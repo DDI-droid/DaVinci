@@ -94,11 +94,11 @@ struct Registered {
     bool empty() const { return systems.empty() && observers.empty(); }
 };
 
-// What one round of the board's observers heard, an event or a component's value, for the agent code observers that hear it, in their order.
+// What one observer of agent code heard in a round: an event, or a component's value; for one that was added, no bytes.
 struct HeardEvent {
     Id id;
     uint64_t step = 0;
-    std::vector<uint64_t> behaviors;
+    uint64_t behavior = 0;
     std::vector<std::byte> event;
 };
 

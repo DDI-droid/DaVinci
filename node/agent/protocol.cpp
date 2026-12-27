@@ -256,8 +256,7 @@ std::vector<std::byte> encode(const ObserverRound& m) {
     for (const HeardEvent& e : m.events) {
         w.id(e.id);
         w.u64(e.step);
-        w.var(e.behaviors.size());
-        for (uint64_t b : e.behaviors) w.u64(b);
+        w.u64(e.behavior);
         w.bytes(e.event.data(), e.event.size());
     }
     return std::move(w.buf());
@@ -269,8 +268,7 @@ bool decode(std::span<const std::byte> b, ObserverRound& m) {
     for (HeardEvent& e : m.events) {
         e.id = r.id();
         e.step = r.u64();
-        e.behaviors.resize(count_of(r));
-        for (uint64_t& behavior : e.behaviors) behavior = r.u64();
+        e.behavior = r.u64();
         std::span<const std::byte> event = bytes_of(r);
         e.event.assign(event.begin(), event.end());
     }
