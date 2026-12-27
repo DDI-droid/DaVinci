@@ -45,17 +45,19 @@ void select_lt0(F32 dst, F32 cond, F32 a);
 // Writes the indices i with a[i] < lo into out; returns how many.
 size_t select_idx(I32 out, F32 a, float lo);
 
-// How much a search for near pairs may do; one that needs more ends in a std::length_error. Without them it runs to its end.
+// How much a search for near pairs may do; one that needs more ends in a std::length_error.
 struct Limits {
-    size_t pairs = SIZE_MAX, tests = SIZE_MAX;
+    size_t pairs, tests;
 };
+// As on the main node: a search with these runs to its end, and is compiled without the counting.
+struct NoLimits {};
 
 // Uniform grid over boxes for near pairs without testing all pairs; build()'s columns must outlive the pairs() calls.
 class Grid {
 public:
-    void build(F32 minx, F32 miny, F32 maxx, F32 maxy, float cell, Limits most = {});
+    template <class Most = NoLimits> void build(F32 minx, F32 miny, F32 maxx, F32 maxy, float cell, Most most = {});
     // Pairs (point i, box j) whose box, grown by radius r[i], contains the point. Returns how many were written.
-    size_t pairs(F32 x, F32 y, F32 r, std::vector<int32_t>& point_out, std::vector<int32_t>& box_out, Limits most = {}) const;
+    template <class Most = NoLimits> size_t pairs(F32 x, F32 y, F32 r, std::vector<int32_t>& point_out, std::vector<int32_t>& box_out, Most most = {}) const;
 
 private:
     float cell_ = 1, x0_ = 0, y0_ = 0;
@@ -66,6 +68,6 @@ private:
 };
 
 // Pairs (i, j), i < j, of points closer than r[i] + r[j].
-size_t point_pairs(F32 x, F32 y, F32 r, float cell, std::vector<int32_t>& a_out, std::vector<int32_t>& b_out, Limits most = {});
+template <class Most = NoLimits> size_t point_pairs(F32 x, F32 y, F32 r, float cell, std::vector<int32_t>& a_out, std::vector<int32_t>& b_out, Most most = {});
 
 } // namespace dv::bulk

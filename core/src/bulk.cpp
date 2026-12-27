@@ -4,6 +4,7 @@
 #include <cmath>
 #include <stdexcept>
 #include <string>
+#include <type_traits>
 
 namespace dv::bulk {
 
@@ -22,11 +23,29 @@ template <class F> void each2(F32 dst, F32 a, F&& f) {
 
 constexpr int32_t kMaxCellsPerAxis = 4096;
 
-[[noreturn]] void too_many(size_t most, const char* what) { throw std::length_error("a bulk operation needs more than " + std::to_string(most) + what); }
+[[noreturn]] void too_many(const char* search, size_t most, const char* what) { throw std::length_error(search + (" needs more than " + std::to_string(most)) + what); }
 
-void at_most(size_t most, size_t n, const char* what) {
-    if (n > most) too_many(most, what);
-}
+// What a search counts against its limits.
+struct Counted {
+    const char* search;
+    Limits most;
+    size_t cells = 0, tests = 0;
+    void cover(int32_t wide, int32_t high) {
+        if ((cells += size_t(std::max(wide, 0)) * size_t(std::max(high, 0))) > most.pairs) too_many(search, most.pairs, " cells: its boxes are too large for them");
+    }
+    void test(size_t n) { tests += n; }
+    void check() const {
+        if (tests > most.tests) too_many(search, most.tests, " tests: too many lie in one place");
+    }
+    void check(size_t pairs) const {
+        check();
+        if (pairs > most.pairs) too_many(search, most.pairs, " pairs: too many lie in one place");
+    }
+};
+
+Counted count_for(const char* search, Limits most) { return {search, most}; }
+NoLimits count_for(const char*, NoLimits most) { return most; }
+template <class Most> constexpr bool kLimited = std::is_same_v<Most, Limits>;
 
 // Cell index of v, clamped to [0, n) before converting, so huge or non-finite coordinates stay defined.
 int32_t cell_of(float v, float origin, float cell, int32_t n) {
@@ -98,7 +117,8 @@ size_t select_idx(I32 out, F32 a, float lo) {
     return k;
 }
 
-void Grid::build(F32 minx, F32 miny, F32 maxx, F32 maxy, float cell, Limits most) {
+template <class Most> void Grid::build(F32 minx, F32 miny, F32 maxx, F32 maxy, float cell, Most most) {
+    [[maybe_unused]] auto count = count_for("Grid", most);
     minx_ = minx;
     miny_ = miny;
     maxx_ = maxx;
@@ -131,11 +151,10 @@ void Grid::build(F32 minx, F32 miny, F32 maxx, F32 maxy, float cell, Limits most
         cx1 = cell_of(maxx[i], x0_, cell_, nx_);
         cy1 = cell_of(maxy[i], y0_, cell_, ny_);
     };
-    size_t covered = 0;
     for (size_t i = 0; i < n; ++i) {
         int32_t cx0, cy0, cx1, cy1;
         range(i, cx0, cy0, cx1, cy1);
-        if (cx0 <= cx1 && cy0 <= cy1) at_most(most.pairs, covered += size_t(cx1 - cx0 + 1) * size_t(cy1 - cy0 + 1), " cells for its boxes");
+        if constexpr (kLimited<Most>) count.cover(cx1 - cx0 + 1, cy1 - cy0 + 1);
         for (int32_t cy = cy0; cy <= cy1; ++cy)
             for (int32_t cx = cx0; cx <= cx1; ++cx) ++start_[size_t(cy) * nx_ + cx + 1];
     }
@@ -150,8 +169,9 @@ void Grid::build(F32 minx, F32 miny, F32 maxx, F32 maxy, float cell, Limits most
     }
 }
 
-size_t Grid::pairs(F32 x, F32 y, F32 r, std::vector<int32_t>& point_out, std::vector<int32_t>& box_out, Limits most) const {
-    size_t before = point_out.size(), tests = 0;
+template <class Most> size_t Grid::pairs(F32 x, F32 y, F32 r, std::vector<int32_t>& point_out, std::vector<int32_t>& box_out, Most most) const {
+    [[maybe_unused]] auto count = count_for("Grid", most);
+    size_t before = point_out.size();
     if (!nx_) return 0;
     for (size_t i = 0; i < x.n; ++i) {
         float px = x[i], py = y[i], rad = r.n ? r[i] : 0;
@@ -161,11 +181,14 @@ size_t Grid::pairs(F32 x, F32 y, F32 r, std::vector<int32_t>& point_out, std::ve
         for (int32_t cy = cy0; cy <= cy1; ++cy)
             for (int32_t cx = cx0; cx <= cx1; ++cx) {
                 size_t c = size_t(cy) * nx_ + cx;
-                tests += 1 + start_[c + 1] - start_[c];
+                if constexpr (kLimited<Most>) count.test(1 + start_[c + 1] - start_[c]);
                 for (uint32_t k = start_[c]; k < start_[c + 1]; ++k) {
                     int32_t j = items_[k];
                     if (px + rad < minx_[size_t(j)] || px - rad > maxx_[size_t(j)] || py + rad < miny_[size_t(j)] || py - rad > maxy_[size_t(j)]) continue;
-                    at_most(most.tests, tests += box_out.size() - first, " tests");
+                    if constexpr (kLimited<Most>) {
+                        count.test(box_out.size() - first);
+                        count.check();
+                    }
                     bool seen = false;
                     for (size_t q = first; q < box_out.size() && !seen; ++q) seen = box_out[q] == j;
                     if (seen) continue;
@@ -173,14 +196,14 @@ size_t Grid::pairs(F32 x, F32 y, F32 r, std::vector<int32_t>& point_out, std::ve
                     box_out.push_back(j);
                 }
             }
-        at_most(most.tests, tests, " tests");
-        at_most(most.pairs, point_out.size() - before, " pairs");
+        if constexpr (kLimited<Most>) count.check(point_out.size() - before);
     }
     return point_out.size() - before;
 }
 
-size_t point_pairs(F32 x, F32 y, F32 r, float cell, std::vector<int32_t>& a_out, std::vector<int32_t>& b_out, Limits most) {
-    size_t n = x.n, before = a_out.size(), tests = 0;
+template <class Most> size_t point_pairs(F32 x, F32 y, F32 r, float cell, std::vector<int32_t>& a_out, std::vector<int32_t>& b_out, Most most) {
+    [[maybe_unused]] auto count = count_for("point_pairs", most);
+    size_t n = x.n, before = a_out.size();
     if (!n) return 0;
     float lx = x[0], ly = y[0], hx = x[0], hy = y[0];
     for (size_t i = 1; i < n; ++i) {
@@ -211,7 +234,7 @@ size_t point_pairs(F32 x, F32 y, F32 r, float cell, std::vector<int32_t>& a_out,
         for (int32_t gy = std::max(0, cy - reach); gy <= std::min(ny - 1, cy + reach); ++gy)
             for (int32_t gx = std::max(0, cx - reach); gx <= std::min(nx - 1, cx + reach); ++gx) {
                 size_t c = size_t(gy) * nx + gx;
-                tests += 1 + start[c + 1] - start[c];
+                if constexpr (kLimited<Most>) count.test(1 + start[c + 1] - start[c]);
                 for (uint32_t k = start[c]; k < start[c + 1]; ++k) {
                     size_t j = size_t(items[k]);
                     if (j <= i) continue;
@@ -222,10 +245,16 @@ size_t point_pairs(F32 x, F32 y, F32 r, float cell, std::vector<int32_t>& a_out,
                     }
                 }
             }
-        at_most(most.tests, tests, " tests");
-        at_most(most.pairs, a_out.size() - before, " pairs");
+        if constexpr (kLimited<Most>) count.check(a_out.size() - before);
     }
     return a_out.size() - before;
 }
+
+template void Grid::build(F32, F32, F32, F32, float, NoLimits);
+template void Grid::build(F32, F32, F32, F32, float, Limits);
+template size_t Grid::pairs(F32, F32, F32, std::vector<int32_t>&, std::vector<int32_t>&, NoLimits) const;
+template size_t Grid::pairs(F32, F32, F32, std::vector<int32_t>&, std::vector<int32_t>&, Limits) const;
+template size_t point_pairs(F32, F32, F32, float, std::vector<int32_t>&, std::vector<int32_t>&, NoLimits);
+template size_t point_pairs(F32, F32, F32, float, std::vector<int32_t>&, std::vector<int32_t>&, Limits);
 
 } // namespace dv::bulk
