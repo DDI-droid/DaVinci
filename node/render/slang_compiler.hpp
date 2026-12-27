@@ -35,7 +35,9 @@ private:
     std::unique_ptr<Impl> impl_;
 };
 
-// Stores the SPIR-V and each entry point's Metal source as payloads, and the shader record that names them.
+// What is stored of it: the SPIR-V, each entry point's Metal source, and last the shader record, which names them.
+std::vector<std::vector<std::byte>> payloads_of(Compiled& c);
+// Stores those as payloads; the record's hash.
 Hash128 store(World& w, Compiled& c);
 
 } // namespace dv::render

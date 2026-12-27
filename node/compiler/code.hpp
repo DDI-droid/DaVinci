@@ -93,7 +93,7 @@ struct Unfit {
 
 // Whether a name in a library is agents' own; any other is a header's, and other libraries can have it too.
 bool agents_own(std::string_view name);
-// Leaves of a snippet what later code can still use: its text and names, not its library.
+// Leaves of a snippet what later code can still use: its text, names and shaders, not its library.
 void put_to_rest(Code& code);
 
 // As bytes, to send and to save.

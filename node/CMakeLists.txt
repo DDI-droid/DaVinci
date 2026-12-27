@@ -134,6 +134,12 @@ if(slang_FOUND)
   add_executable(dv-shaderc tools/shaderc.cpp)
   target_link_libraries(dv-shaderc PRIVATE dv_shader_compiler dv_warnings)
 
+  # The agent process compiles agents' shaders.
+  if(TARGET dv_agent_process)
+    target_link_libraries(dv_agent_process PRIVATE dv_shader_compiler)
+    target_compile_definitions(dv_agent_process PRIVATE DV_SHADER_COMPILER=1)
+  endif()
+
   # The node compiles the scene for its iPads at start, from the shader sources beside it.
   if(TARGET davinci-node)
     target_link_libraries(davinci-node PRIVATE dv_shader_compiler)

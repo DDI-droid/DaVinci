@@ -315,11 +315,22 @@ std::optional<Compiled> SlangCompiler::compile(const std::string& name, const st
     return out;
 }
 
+std::vector<std::vector<std::byte>> payloads_of(Compiled& c) {
+    std::vector<std::vector<std::byte>> out;
+    const auto add = [&](std::span<const std::byte> bytes) {
+        out.emplace_back(bytes.begin(), bytes.end());
+        return content_hash(bytes.data(), bytes.size());
+    };
+    c.shader.spirv = add(c.spirv);
+    for (size_t i = 0; i < c.shader.entries.size() && i < c.msl.size(); ++i) c.shader.entries[i].msl = add(std::as_bytes(std::span(c.msl[i])));
+    add(encode(c.shader));
+    return out;
+}
+
 Hash128 store(World& w, Compiled& c) {
-    c.shader.spirv = w.payloads().put(c.spirv.data(), c.spirv.size(), w.step_number());
-    for (size_t i = 0; i < c.shader.entries.size() && i < c.msl.size(); ++i)
-        c.shader.entries[i].msl = w.payloads().put(c.msl[i].data(), c.msl[i].size(), w.step_number());
-    return put(w, c.shader);
+    Hash128 record;
+    for (const std::vector<std::byte>& bytes : payloads_of(c)) record = w.payloads().put(bytes.data(), bytes.size(), w.step_number());
+    return record;
 }
 
 } // namespace dv::render

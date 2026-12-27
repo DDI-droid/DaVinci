@@ -33,9 +33,12 @@ add_library(dv_compiler STATIC
   library.cpp
   names.cpp
   session.cpp
+  shaders.cpp
   text.cpp
   uses.cpp
 )
+# GCC sees a null `this` in the headers of Clang's AST visitor that can't be one.
+set_source_files_properties(shaders.cpp PROPERTIES COMPILE_OPTIONS -Wno-nonnull)
 target_include_directories(dv_compiler SYSTEM PRIVATE ${DV_LLVM_INCLUDE})
 # GCC sees a null pointer in Clang's own header for visiting a syntax tree, where there can be none.
 set_source_files_properties(uses.cpp PROPERTIES COMPILE_OPTIONS -Wno-nonnull)

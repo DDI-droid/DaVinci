@@ -20,6 +20,7 @@
 
 #include "compiler/layout.hpp"
 #include "compiler/library.hpp"
+#include "compiler/shaders.hpp"
 #include "compiler/uses.hpp"
 
 namespace dv::compiler {
@@ -233,6 +234,7 @@ std::unique_ptr<Session> Session::open(const Settings& settings, std::string* er
     for (const std::string& a : args) argv.push_back(a.c_str());
 
     auto session = std::make_unique<Session>();
+    session->compile_shader_ = settings.shader;
     const auto failed = [&](llvm::Error why) {
         *error = "Clang-REPL: " + llvm::toString(std::move(why)) + "\n" + session->said_;
         return nullptr;
@@ -292,6 +294,8 @@ bool Session::link(Code& code, Modules parts, const Names& names, const Owner& o
         else problem += "error: " + name + " is not defined anywhere\n";
     }
     code.needs.assign(owners.begin(), owners.end());
+    code.shaders.clear();
+    for (const ShaderSource& s : shaders_) problem += compile_shader_(s, code.shaders.emplace_back());
     said_ += problem;
     return problem.empty() && !ci.getDiagnostics().hasErrorOccurred();
 }
@@ -356,6 +360,7 @@ bool Session::parse(Code& code, const Outside& outside, Modules* parts) {
     clang::NamespaceDecl* snippet = namespace_in(body ? body : ci.getASTContext().getTranslationUnitDecl(), kNested);
     if (parts) look_over(code, snippet, body != nullptr);
     if (!body) return false;
+    if (parts) shaders_ = shaders_in(ci.getASTContext(), body);
     const std::vector<StatementSpan> statements = top_level_statements(ci, body, head.size(), split_.body);
     if (!statements.empty() && !input(head + statements_as_initializers(split_.body, statements) + "\n}\n", parts)) return false;
     taken_[code.number] = snippet;

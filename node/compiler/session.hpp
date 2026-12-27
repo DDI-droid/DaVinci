@@ -82,6 +82,8 @@ private:
     uint32_t number_ = 0;
     Split split_;
     size_t body_at_ = 0;
+    std::vector<ShaderSource> shaders_;
+    decltype(Settings::shader) compile_shader_;
 };
 
 } // namespace dv::compiler
