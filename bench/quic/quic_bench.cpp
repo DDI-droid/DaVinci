@@ -22,6 +22,8 @@
 #include "davinci/net/quic/quic_testing.hpp"
 #include "davinci/net/reassembly.hpp"
 
+int run_wires(const std::string& main_certificate, const std::string& main_key, const std::string& pad_certificate, const std::string& pad_key);
+
 namespace {
 
 using namespace dv::net;
@@ -1165,6 +1167,7 @@ int main(int argc, char** argv) {
     if (role == "server") return run_server(args);
     if (role == "receiver") return run_receiver(args);
     if (role == "client") return run_client(args);
-    std::fprintf(stderr, "usage: quic_bench --role server|client --cert file --key file ...\n");
+    if (role == "wires") return run_wires(args.get("cert"), args.get("key"), args.get("pad-cert"), args.get("pad-key"));
+    std::fprintf(stderr, "usage: quic_bench --role server|client|wires --cert file --key file ...\n");
     return 2;
 }
