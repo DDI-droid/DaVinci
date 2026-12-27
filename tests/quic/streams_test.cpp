@@ -174,11 +174,16 @@ TEST_CASE("stream: one source feeds two iPads, each machine has its half in its 
         CHECK(!r.pads[size_t(pad)]->world().alive(stream));
         CHECK(r.w().kids(stream).size() == 2);
     }
-    for (uint64_t i = 1; i <= 300; ++i) REQUIRE(put(producer, record(i, 100 * i)));
-    for (Consumer& consumer : consumers) {
-        const std::vector<StreamRecord> got = take(consumer, 300);
-        CHECK(times_of(got) == counting(1, 300));
-        for (const StreamRecord& one : got) {
+    std::vector<StreamRecord> got[2];
+    for (uint64_t i = 1; i <= 300; ++i) {
+        REQUIRE(put(producer, record(i, 100 * i)));
+        for (int pad : {0, 1})
+            while (std::optional<StreamRecord> one = consumers[pad].next()) got[pad].push_back(std::move(*one));
+    }
+    for (int pad : {0, 1}) {
+        for (StreamRecord& one : take(consumers[pad], 300 - got[pad].size())) got[pad].push_back(std::move(one));
+        CHECK(times_of(got[pad]) == counting(1, 300));
+        for (const StreamRecord& one : got[pad]) {
             CHECK(one.number == one.time);
             CHECK(is_filled(one.bytes, one.time, 100 * one.time));
         }
