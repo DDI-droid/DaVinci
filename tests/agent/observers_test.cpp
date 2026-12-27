@@ -1,6 +1,8 @@
 #include <doctest/doctest.h>
 #include <signal.h>
 
+#include <algorithm>
+
 #include "agent_board.hpp"
 
 using namespace dv;
@@ -117,7 +119,9 @@ namespace {
 
 using obs_test::Marble;
 
-constexpr const char* kMarbles = "#include <cstdlib>\nnamespace obs_test { struct Knock { int n; }; struct Marble { float x; }; struct Shiny { int by; }; }\n";
+constexpr const char* kCrash = "std::abort();";
+constexpr const char* kForever = "for (volatile unsigned i = 0;;) i = i + 1;";
+constexpr const char* kMarbles = "#include <chrono>\n#include <cstdlib>\nnamespace obs_test { struct Knock { int n; }; struct Marble { float x; }; struct Shiny { int by; }; }\n";
 
 std::string add_to(Id counter, const std::string& what) { return "w.write<dv::StepRate>(" + id_of(counter) + ")->hz += " + what + "; "; }
 
@@ -341,8 +345,8 @@ TEST_CASE("agent observer: an agent whose observer crashes or runs past its dead
     const Id heard = b.counter(), steady = b.counter();
     REQUIRE(b.attach());
     std::string wrong;
-    SUBCASE("a crash") { wrong = "std::abort();"; }
-    SUBCASE("a turn over its deadline") { wrong = "for (volatile unsigned i = 0;;) i = i + 1;"; }
+    SUBCASE("a crash") { wrong = kCrash; }
+    SUBCASE("a turn over its deadline") { wrong = kForever; }
     const std::string boom = on_set("boom", "if (m.x == 13) { " + wrong + " } " + add_to(heard, "1"));
     b.send(on_set("steady", add_to(steady, "1")), 7);
     b.send(boom, 7);
@@ -368,8 +372,11 @@ TEST_CASE("agent observer: what happens while the code process is away is heard 
     const Id boomed = b.counter(), beside = b.counter(), other = b.counter(), of_one = b.counter(), last = b.counter();
     const Id one = b.marble(0), two = b.marble(0), three = b.marble(0), brief = b.marble(0);
     REQUIRE(b.attach());
+    std::string wrong;
+    SUBCASE("a crash") { wrong = kCrash; }
+    SUBCASE("a turn over its deadline") { wrong = kForever; }
     const auto write_down = [](Id counter) { return "auto r = w.write<dv::StepRate>(" + id_of(counter) + "); r->hz = r->hz * 10 + m.x; "; };
-    b.send(on_set("boom", "if (m.x == 2) std::abort(); " + write_down(boomed)) + on_set("beside it", write_down(beside)), 7);
+    b.send(on_set("boom", "if (m.x == 2) { " + wrong + " } " + write_down(boomed)) + on_set("beside it", write_down(beside)), 7);
     b.send(on_set("another agent's", write_down(other)) + on_set("of one", write_down(of_one), "", brief) + on_remove("last", write_down(last)), 8);
     const auto change = [&](Id e, float x) { b.world->write<Marble>(e)->x = x; };
     change(one, 1);
@@ -389,6 +396,27 @@ TEST_CASE("agent observer: what happens while the code process is away is heard 
     CHECK(b.counts({boomed, beside, other, of_one, last}) == all);
     b.step();
     CHECK(b.counts({boomed, beside, other, of_one, last}) == all);
+}
+
+TEST_CASE("agent observer: when a turn's deadline comes while its events go by, no observer hears one of them twice or misses one") {
+    constexpr int kMany = 5000;
+    MarbleBoard b;
+    const Id first = b.counter(), second = b.counter();
+    REQUIRE(b.attach());
+    // The first event takes nearly all of the turn's time, so the deadline comes while the many short ones after it run.
+    const auto wait = [](uint64_t at_first) {
+        return "const auto from = std::chrono::steady_clock::now(); while (std::chrono::steady_clock::now() - from < std::chrono::nanoseconds(m.x == 0 ? " +
+               std::to_string(at_first) + " : 2000)) {} ";
+    };
+    b.send(on_set("first", wait(test_settings().wait.deadline_ns - 5'000'000) + add_to(first, "1")) +
+               on_set("second", wait(2000) + add_to(second, "1")),
+           7);
+    for (int i = 0; i < kMany; ++i) b.marble(float(i));
+    b.step();
+    CHECK(b.told({"so it is off"}) == std::vector<size_t>{1});
+    REQUIRE(b.attach());
+    // The one that is off heard fewer.
+    CHECK(std::max(b.count(first), b.count(second)) == float(kMany));
 }
 
 TEST_CASE("agent observer: a name another agent has is refused and its author is told who has it, also after a restart; its own name an agent can give new code") {
