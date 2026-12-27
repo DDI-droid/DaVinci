@@ -534,8 +534,8 @@ void World::system_after(const std::string& after, std::string name, SystemFn fn
 
 void World::replace_system(const std::string& name, SystemFn fn) {
     System& s = system_named(name);
-    s.code = std::make_shared<const SystemFn>(std::move(fn));
-    s.start = nullptr;
+    if (s.start) s.start = std::make_shared<const AsyncStart>(beside_->on_thread(std::move(fn)));
+    else s.code = std::make_shared<const SystemFn>(std::move(fn));
     s.crashed = false;
     ++systems_version_;
 }

@@ -82,7 +82,7 @@ struct Board {
 class OnCopy {
 public:
     OnCopy(Board& board, const std::string& name, Author author = {}) {
-        async_system(*board.world, name, [s = shared_](World& w) { s->work(w); }, author);
+        board->system(name, [s = shared_](World& w) { s->work(w); }, asynchronous, author);
         REQUIRE(board.step_until([&] { return shared_->started.load(); }));
     }
     ~OnCopy() {
@@ -205,13 +205,13 @@ TEST_CASE("async: a system on a copy changes the board while steps run late") {
     });
     // Each step takes 3 ms and the next begins at once.
     board->system("test.slow", [](World&) { spin(0.003); });
-    async_system(*board.world, "train", [run](World& w) {
+    board->system("train", [run](World& w) {
         while (pull(w)) {
             const auto mass = w.read<t::Mass>(run);
             w.set(run, t::Hit{float(mass ? mass->kg : 0) * 10});
             push(w);
         }
-    });
+    }, asynchronous);
     CHECK(board.step_until_set<t::Hit>(run, [](const t::Hit& h) { return h.force == 20; }));
     board.in_step([&](World& w) { w.set(run, t::Mass{5}); });
     CHECK(board.step_until_set<t::Hit>(run, [](const t::Hit& h) { return h.force == 50; }));
@@ -535,7 +535,7 @@ TEST_CASE("async: what a system pushes in a loop never goes back, and what other
     });
     std::atomic<uint64_t> rounds{0}, went_back{0};
     std::atomic<uint32_t> speed{0};
-    async_system(*board.world, "train", [&, run](World& w) {
+    board->system("train", [&, run](World& w) {
         while (pull(w)) {
             const Count now = w.read<Count>(run).value_or(Count{});
             went_back += now.made != rounds;
@@ -543,7 +543,7 @@ TEST_CASE("async: what a system pushes in a loop never goes back, and what other
             w.write<Count>(run)->made = ++rounds;
             push(w);
         }
-    });
+    }, asynchronous);
     CHECK(board.step_until([&] { return rounds > 200; }));
     board.in_step([&](World& w) { w.write<Count>(run)->speed = 5; });
     CHECK(board.step_until([&] { return speed == 5; }));
@@ -556,11 +556,11 @@ TEST_CASE("async: what a system pushes in a loop never goes back, and what other
 TEST_CASE("async: removed or switched off while it waits, it ends; on again, it starts from the top") {
     Board board;
     std::atomic<int> began{0}, ended{0};
-    async_system(*board.world, "sleeper", [&](World& w) {
+    board->system("sleeper", [&](World& w) {
         ++began;
         while (wait(w, Id(0, 12345))) {}
         ++ended;
-    });
+    }, asynchronous);
     CHECK(board.step_until([&] { return began == 1; }));
     board->enable_system("sleeper", false);
     CHECK(board.step_until([&] { return ended == 1; }));
@@ -575,10 +575,10 @@ TEST_CASE("async: removed or switched off while it waits, it ends; on again, it 
 TEST_CASE("async: when its function returns the rest is pushed, and the system is gone") {
     Board board;
     Id made;
-    async_system(*board.world, "once through", [&](World& w) {
+    board->system("once through", [&](World& w) {
         made = w.create();
         w.set(made, t::Mass{3});
-    });
+    }, asynchronous);
     CHECK(board->has_system("once through"));
     CHECK(board.step_until([&] { return !board->has_system("once through"); }));
     REQUIRE(board->alive(made));
@@ -618,21 +618,21 @@ TEST_CASE("async: new code for one that runs starts once the old one ended, and 
     Board board;
     std::atomic<int> before{0}, after{0};
     std::atomic<bool> ended{false};
-    async_system(*board.world, "train", [&](World& w) {
+    board->system("train", [&](World& w) {
         ++before;
         while (wait(w)) {}
         ended = true;
-    });
+    }, asynchronous);
     REQUIRE(board.step_until([&] { return before == 1; }));
-    async_system(*board.world, "train", [&](World& w) {
+    board->replace_system("train", [&](World& w) {
         CHECK(ended);
         ++after;
         while (wait(w)) {}
-    }, Author{0, 7});
+    });
     CHECK(board.step_until([&] { return after == 1; }));
     CHECK(before == 1);
     const std::vector<World::SystemInfo> systems = board->systems();
-    CHECK(std::count_if(systems.begin(), systems.end(), [](const World::SystemInfo& s) { return s.name == "train" && s.author.agent == 7; }) == 1);
+    CHECK(std::count_if(systems.begin(), systems.end(), [](const World::SystemInfo& s) { return s.name == "train" && s.asynchronous; }) == 1);
 }
 
 TEST_CASE("async: one that can't start yet is asked again in every step") {
@@ -656,13 +656,13 @@ TEST_CASE("async: one that throws ends alone, and its author is told") {
     board.in_step([&](World& w) { other = w.create(); });
     std::vector<std::pair<uint16_t, std::string>> told;
     on_async_crash(*board.world, [&](const std::string& system, Author a, const std::string& why) { told.push_back({a.agent, system + ": " + why}); });
-    async_system(*board.world, "faulty", [](World&) { throw std::runtime_error("no such file"); }, Author{kLocalDevice, 6});
-    async_system(*board.world, "sound", [other](World& w) {
+    board->system("faulty", [](World&) { throw std::runtime_error("no such file"); }, asynchronous, Author{kLocalDevice, 6});
+    board->system("sound", [other](World& w) {
         while (pull(w)) {
             w.set(other, t::Mass{8});
             push(w);
         }
-    });
+    }, asynchronous);
     CHECK(board.step_until([&] { return !told.empty() && board->has<t::Mass>(other); }));
     REQUIRE(told.size() == 1);
     CHECK(told[0].first == 6);

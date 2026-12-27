@@ -39,7 +39,7 @@ double median(std::vector<double> v) {
 class OnCopy {
 public:
     explicit OnCopy(World& board) {
-        async_system(board, "bench", [s = shared_](World& w) { s->work(w); });
+        board.system("bench", [s = shared_](World& w) { s->work(w); }, asynchronous);
         board.step();
     }
     ~OnCopy() {
@@ -137,7 +137,7 @@ double step_us(int changed, bool listed) {
     auto board = World::create(0, kReserve);
     const std::vector<Id> ids = fill(*board, std::max(changed, 1));
     if (changed) board->system("changes", [&](World& w) { change(w, ids, 1); });
-    if (listed) async_system(*board, "waits", [](World& w) { while (wait(w, Id(1, 1))) {} });
+    if (listed) board->system("waits", [](World& w) { while (wait(w, Id(1, 1))) {} }, asynchronous);
     // The list's memory is used for the first time in here, so that isn't measured.
     for (int i = 0; i < 20; ++i) board->step();
     std::vector<double> t;
