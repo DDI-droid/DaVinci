@@ -262,6 +262,15 @@ TEST_CASE("pairing: the list is a file with a device a line: its key, its kind a
     CHECK(paired.has(node));
 }
 
+TEST_CASE("pairing: a device that pairs again keeps one line in the list, also when another board paired it a moment ago") {
+    Cluster cluster;
+    Paired paired = cluster.list(), other = cluster.list();
+    REQUIRE(paired.pair(kKey, dv::MachineKind::Node, bytes_of_code(paired.new_code())));
+    REQUIRE(other.pair(kKey, dv::MachineKind::IPad, bytes_of_code(other.new_code())));
+    REQUIRE(other.list().size() == 1);
+    CHECK(text_in(cluster.dir.path + "/paired") == kKey + " iPad " + other.list().front().since + "\n");
+}
+
 TEST_CASE("pairing: while the list cannot be read whole, the devices known from it stay paired and nothing is written over it") {
     Cluster cluster;
     Paired paired = cluster.list();
