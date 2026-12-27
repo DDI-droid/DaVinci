@@ -35,7 +35,7 @@ News Keeper::news() {
 }
 
 void Keeper::keep() {
-    // Programs that outlived a crash of the node are stopped now, not at the first launch.
+    // Programs that outlived a crash of the board process are stopped now, not at the first launch.
     open(nullptr);
     std::vector<Event> events;
     for (;;) {
