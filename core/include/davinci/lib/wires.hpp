@@ -38,6 +38,8 @@ struct Event {
     Id id;
     uint64_t step = 0;
     std::vector<std::byte> bytes;
+    // The machine its link goes to has the entity too, or will once the state it was made in is there.
+    bool shared = false;
 };
 
 // Takes wired events across, after the bytes they name: dv.send_events sends this step's, dv.receive_events raises those that arrived, right after dv.sync.
@@ -62,7 +64,7 @@ private:
         std::deque<std::variant<Event, net::Record>> waiting;
         // The bytes that crossed it, whichever way, so the other machine has had them.
         std::unordered_set<Hash128, Hash128Hash> crossed;
-        // Events that arrived and wait, the first of them for the bytes asked for.
+        // Events that arrived and wait, the first of them for the state it was raised in or the bytes asked for.
         std::deque<net::Arrival> behind;
         Hash128 asked;
     };
@@ -74,6 +76,7 @@ private:
     void store(Link& link, Reader& in);
     net::Record bytes_of(Hash128 named, const Link& link);
     bool raise(Link& link, const net::Arrival& a);
+    bool ahead_of_state(const RaisedEvent& e, bool shared) const;
     void queue(Event e);
     bool merged(Link& link, const Event& next);
     void flush(net::LinkId id, Link& link);
