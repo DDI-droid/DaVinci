@@ -141,7 +141,7 @@ uint64_t SystemTurns::behavior(const std::string& name) const {
 void SystemTurns::run(const std::string& name) {
     if (!host_.attached()) return w_.still_due();
     Entry& e = systems_.at(name);
-    const bool once = w_.how_often(name).once;
+    const bool once = w_.runs_once();
     Writer call;
     call.u64(e.behavior);
     call.u8(once);
