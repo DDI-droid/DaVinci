@@ -1049,17 +1049,13 @@ void World::write_as(Author author) {
     author_ = author;
 }
 
-bool World::may_run(System& s) {
-    if (s.crashed || !author_enabled(s.author.agent)) return false;
-    if (!s.entity || s_->alive(s.entity)) return true;
-    drop_system(s);
-    return false;
-}
-
 // A system whose work wasn't done stays due.
 void World::run_one(System& s) {
     if (!may_run(s)) return;
-    if (s.queries) return run_group({&s});
+    if (s.queries) {
+        double took = 0;
+        return run_group({&s}, took);
+    }
     write_as(s.author);
     s.set_again = still_due_ = false;
     runs_once_ = s.how_often.once;
@@ -1069,10 +1065,21 @@ void World::run_one(System& s) {
     if (!still_due_ && !s.set_again) has_run(s);
 }
 
-void World::has_run(System& s) {
-    s.since = step_number();
-    if (s.how_often.seconds > 0) ++systems_version_;
-    if (s.how_often.once) drop_system(s);
+inline bool World::due(const System& s, double& rate) {
+    if (s.how_often.seconds <= 0) return true;
+    if (!rate) rate = steps_per_second(*this);
+    return double(step_number() - s.since) >= std::round(s.how_often.seconds * rate);
+}
+
+size_t World::run_stretch(const std::shared_ptr<const SystemList>& systems, size_t first, double& rate) {
+    Stretch& stretch = planned(systems, first);
+    for (Group& group : stretch.groups) {
+        running_.clear();
+        for (System* s : group.systems)
+            if (s->enabled && !s->stopped && due(*s, rate) && may_run(*s)) running_.push_back(s);
+        if (!running_.empty()) run_group(running_, group.took);
+    }
+    return stretch.end;
 }
 
 // A system added meanwhile waits for the phase to run again; one removed or switched off is skipped.
@@ -1080,26 +1087,11 @@ void World::run_phase(Phase phase) {
     const std::shared_ptr<const SystemList> run = systems_;
     const Author own = author_;
     double rate = 0;
-    const auto due = [&](const System& s) {
-        if (s.how_often.seconds <= 0) return true;
-        if (!rate) rate = steps_per_second(*this);
-        return double(step_number() - s.since) >= std::round(s.how_often.seconds * rate);
-    };
-    for (size_t at = 0; at < run->size();) {
+    for (size_t at = 0; at < run->size(); ++at) {
         System& s = *(*run)[at];
-        const bool runs = s.phase == phase && s.enabled && !s.stopped && !s.start;
-        if (s.phase != phase || !s.queries) {
-            ++at;
-            if (runs && due(s)) run_one(s);
-            continue;
-        }
-        const Stretch& together = planned(run, at);
-        for (const std::vector<System*>& group : together.groups) {
-            group_.clear();
-            std::ranges::copy_if(group, std::back_inserter(group_), [&](System* one) { return one->enabled && !one->stopped && due(*one) && may_run(*one); });
-            if (!group_.empty()) run_group(group_);
-        }
-        at = together.end;
+        if (s.phase != phase || s.start) continue;
+        if (s.queries) at = run_stretch(run, at, rate) - 1;
+        else if (s.enabled && !s.stopped && due(s, rate)) run_one(s);
     }
     write_as(own);
 }

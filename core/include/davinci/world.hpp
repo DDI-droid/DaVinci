@@ -725,10 +725,10 @@ private:
         uint64_t since = 0;
         // Shared, so code that replaces itself runs to its end.
         std::shared_ptr<const SystemFn> code;
-        // Its code, if it takes queries, and the seconds that took last beside others.
+        Id entity;
+        // Its code, if it takes queries, and the seconds that took when it was last timed by itself.
         std::shared_ptr<QuerySystem> queries;
         double took = 0;
-        Id entity;
         // An asynchronous system has this instead of code that a step runs.
         std::shared_ptr<const AsyncStart> start;
     };
@@ -741,10 +741,15 @@ private:
         virtual AsyncStart on_thread(SystemFn fn) const = 0;
     };
     using SystemList = std::vector<std::shared_ptr<System>>;
+    // Systems that may run at the same time, and the seconds of work that was the last time.
+    struct Group {
+        std::vector<System*> systems;
+        double took = 0;
+    };
     // The systems that take queries, from one place in the list to the next system that takes the World, in the groups they run in.
     struct Stretch {
         size_t first = 0, end = 0;
-        std::vector<std::vector<System*>> groups;
+        std::vector<Group> groups;
     };
     // Those met so far; for another list or other code they are made anew.
     struct Plan {
@@ -833,13 +838,28 @@ private:
     void drop_system(System& s);
     System& system_named(const std::string& name) const;
     void run_phase(Phase phase);
-    // Whether it runs now; one whose entity is gone goes.
-    bool may_run(System& s);
+    // Whether its time has come, at this many steps a second, which are looked up when they are first needed.
+    bool due(const System& s, double& rate);
+    // Whether nothing keeps it from running; one whose entity is gone goes.
+    bool may_run(System& s) {
+        if (s.crashed || !author_enabled(s.author.agent)) return false;
+        if (!s.entity || s_->alive(s.entity)) return true;
+        drop_system(s);
+        return false;
+    }
     void run_one(System& s);
     // It ran: it counts from now, or goes if it runs once.
-    void has_run(System& s);
-    const Stretch& planned(const std::shared_ptr<const SystemList>& systems, size_t first);
-    void run_group(const std::vector<System*>& group);
+    void has_run(System& s) {
+        s.since = step_number();
+        if (s.how_often.seconds > 0) ++systems_version_;
+        if (s.how_often.once) drop_system(s);
+    }
+    // Runs the systems from there to the next one that takes the World, and gives that one's place.
+    size_t run_stretch(const std::shared_ptr<const SystemList>& systems, size_t first, double& rate);
+    Stretch& planned(const std::shared_ptr<const SystemList>& systems, size_t first);
+    // These of a group, whose seconds are updated.
+    void run_group(const std::vector<System*>& systems, double& took);
+    void run_beside(const std::vector<System*>& systems, double& took);
     // How many other threads are worth waking for that many seconds of work in so many pieces.
     uint32_t helpers(double seconds, size_t pieces) const;
     Threads& threads();
@@ -905,7 +925,7 @@ private:
     // Goes up when a system gets new code or a C++ type another number.
     uint64_t code_version_ = 0;
     Plan plan_;
-    std::vector<System*> group_;
+    std::vector<System*> running_;
     uint32_t most_threads_ = 1;
     double worth_waking_ = kWorthWaking;
     std::unique_ptr<Threads> threads_;
