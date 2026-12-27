@@ -2,6 +2,7 @@
 // What the sync tests on real stacks share: their components, a main node that defines them, and the main node with one iPad joined.
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <string>
 #include <utility>
@@ -124,6 +125,8 @@ inline Machine main_with_types(Start start = {}) {
 // A machine as its app runs it: its world saved in its folder beside its session file, and read again from both each time it opens.
 struct App {
     std::string name, folder, endpoint;
+    // Reads its payload files; none is the world's own reader.
+    std::function<bool(dv::Hash128, std::vector<std::byte>&)> files;
     Machine m;
     std::unique_ptr<dv::save::Saver> saver;
 
@@ -137,7 +140,7 @@ struct App {
         REQUIRE_MESSAGE(loaded.error.empty(), loaded.error);
         REQUIRE_MESSAGE(loaded.warning.empty(), loaded.warning);
         options.world = loaded.world ? std::move(loaded.world) : test_world(900);
-        options.world->payloads().backing = dv::save::payload_reader(world_dir());
+        options.world->payloads().backing = files ? files : dv::save::payload_reader(world_dir());
         options.sync.session_file = folder + "/session";
         m = joining(name, dv::MachineKind::IPad, endpoint, std::move(options));
         saver = std::make_unique<dv::save::Saver>(*m.world, world_dir(), 5);

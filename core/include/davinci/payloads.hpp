@@ -84,6 +84,8 @@ private:
     mutable std::atomic<uint32_t> holders_{1};
 };
 
+class Loader;
+
 // Heavy data stored once by content hash, refcounted from components' Hash128 fields and from the payloads that name others; a board's stands in its arena, where agents' code reads it.
 class Payloads {
 public:
@@ -116,6 +118,14 @@ public:
     Source local;
     // The newest version of h held here, `version` naming it; with ask, h itself is fetched.
     const PayloadBytes* newest_held(Hash128 h, uint64_t step, bool ask, Hash128& version);
+    // Reads the files beside the steps.
+    std::shared_ptr<Loader> loader;
+    // While one stands, what is looked for is for this entity.
+    class For {
+    public:
+        For(Payloads&, Id) {}
+        ~For() {}
+    };
     bool has(Hash128 h) const { return get(h) != nullptr; }
     // Keeps a payload in memory as if it was stored in this step; false when it isn't there.
     bool touch(Hash128 h, uint64_t step);
