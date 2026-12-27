@@ -34,8 +34,11 @@ add_library(dv_compiler STATIC
   names.cpp
   session.cpp
   text.cpp
+  uses.cpp
 )
 target_include_directories(dv_compiler SYSTEM PRIVATE ${DV_LLVM_INCLUDE})
+# GCC sees a null pointer in Clang's own header for visiting a syntax tree, where there can be none.
+set_source_files_properties(uses.cpp PROPERTIES COMPILE_OPTIONS -Wno-nonnull)
 target_link_libraries(dv_compiler PUBLIC dv_code PRIVATE dv_warnings)
 # Where this build's Clang headers are, for Settings::resource_dir.
 target_compile_definitions(dv_compiler INTERFACE DV_CLANG_RESOURCE_DIR="${DV_CLANG_RESOURCE_DIR}")

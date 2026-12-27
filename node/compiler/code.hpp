@@ -50,8 +50,6 @@ struct Function {
 struct Code {
     // Which snippet it is, and which compile: the names it defines contain that number.
     uint32_t id = 0, number = 0;
-    // How often it was compiled again while its code before that was loaded.
-    uint32_t version = 0;
     std::string source;
     std::vector<Edit> edits;
     // The function that runs its top-level code.
@@ -70,6 +68,18 @@ struct Code {
     // What it names of earlier ones, and the snippets without whose library its own doesn't load.
     std::vector<Use> uses;
     std::vector<uint32_t> needs;
+};
+
+// A component on the board, and its layout_hash there.
+struct Component {
+    std::string name;
+    uint64_t layout = 0;
+};
+
+// Earlier code that doesn't fit what it uses any more, and what Clang says of it.
+struct Unfit {
+    uint32_t id = 0;
+    std::string diagnostics;
 };
 
 // Whether a name in a library is agents' own; any other is a header's, and other libraries can have it too.

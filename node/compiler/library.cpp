@@ -68,6 +68,16 @@ std::vector<Function> functions_in(const llvm::Module& m) {
     return all;
 }
 
+// A C name is the same in each compile of a snippet, so what is compiled beside code that runs already adds its number.
+void tell_c_names_apart(llvm::Module& m, const Code& code, const Names& names) {
+    for (llvm::GlobalObject& g : m.global_objects()) {
+        const std::string name = g.getName().str();
+        if (name.starts_with("_Z") || name.starts_with("llvm.") || !g.hasExternalLinkage()) continue;
+        if (!g.isDeclaration() && code.number != code.id) g.setName(name + kRenamed + std::to_string(code.number));
+        if (g.isDeclaration() && !names.renamed(name).empty()) g.setName(names.renamed(name));
+    }
+}
+
 // Inline code that exists already is used from there; the optimizer still sees its body.
 void leave_out_known(llvm::Module& m, const Names& names) {
     std::set<const llvm::GlobalObject*> aliased;
@@ -137,7 +147,8 @@ void share_variables(llvm::Module& part, llvm::StringSet<>& made) {
     }
 }
 
-std::string make_library(clang::CompilerInstance& ci, std::vector<std::unique_ptr<llvm::Module>> parts, const Names& names, Code& code) {
+std::string make_library(clang::CompilerInstance& ci, std::vector<std::unique_ptr<llvm::Module>> parts, const Names& names, Code& code,
+                         std::vector<std::string>* needed) {
     for (const std::unique_ptr<llvm::Module>& part : parts) share_functions(*part);
     llvm::Module& m = *parts.front();
     for (size_t i = 1; i < parts.size(); ++i)
@@ -145,6 +156,7 @@ std::string make_library(clang::CompilerInstance& ci, std::vector<std::unique_pt
     // Clang's list of all it made unasked; what matters of it is known by name now.
     if (llvm::GlobalVariable* made = m.getGlobalVariable("llvm.compiler.used")) made->eraseFromParent();
     code.start = "dv_start_" + std::to_string(code.number);
+    tell_c_names_apart(m, code, names);
     leave_out_known(m, names);
     code.functions = functions_in(m);
     add_start(m, code.start);
@@ -159,11 +171,10 @@ std::string make_library(clang::CompilerInstance& ci, std::vector<std::unique_pt
     code.library.assign(data, data + bytes->getBufferSize());
 
     Symbols symbols = llvm::cantFail(symbols_of(bytes->getMemBufferRef()));
-    std::string problem;
-    for (const std::string& name : symbols.needed)
-        if (!names.has(name)) problem += "error: " + name + " is not defined anywhere\n";
+    for (std::string& name : symbols.needed)
+        if (!names.exported(name)) needed->push_back(std::move(name));
     code.names = std::move(symbols.defined);
-    return problem;
+    return {};
 }
 
 } // namespace dv::compiler

@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <fstream>
+#include <stdexcept>
 #include <utility>
 
 #include "two_processes.hpp"
@@ -65,6 +66,14 @@ std::vector<Component> on_board(const TwoProcesses& both, const std::string& nam
         for (const Record& r : c.records)
             if (r.desc.name == name && c.number > std::exchange(number, std::max(number, c.number))) found.layout = dv::layout_hash(r.desc);
     return {found};
+}
+
+// Calls a C function, which has the number of its snippet's compile in its name if that was compiled again.
+int64_t call(TwoProcesses& both, const std::string& name) {
+    for (const Code& c : both.kept)
+        for (const std::string& defined : c.names)
+            if (defined == name || defined == name + "." + std::to_string(c.number)) return both.code->call(defined);
+    throw std::runtime_error("no snippet defines " + name);
 }
 
 // Changes a component, then compiles again what of the snippets kept so far uses it. All of it runs in a fresh process.
@@ -190,20 +199,21 @@ TEST_CASE("change: a component's new fields reach all code that uses it, also th
     const std::vector<uint32_t> had = ids_of(both.kept);
     std::vector<uint32_t> again;
     const Compiled c = change(both, "struct Speed { float x = 1; float more[3] = {}; };\n" + returns("dv_new", "long(sizeof(Speed))"), "Speed", &again);
-    CHECK(c.changed == std::vector<std::string>{"Speed"});
+    REQUIRE(c.changed.size() == 1);
+    CHECK(c.changed[0].name == "Speed");
     CHECK(c.first.empty());
     std::sort(again.begin(), again.end());
     CHECK(again == std::vector<uint32_t>{had[0], had[1], had[2]});
-    for (const char* name : {"dv_direct", "dv_through", "dv_new"}) CHECK_MESSAGE(both.code->call(name) == 16, name);
-    CHECK(both.code->call("dv_other") == 7);
+    for (const char* name : {"dv_direct", "dv_through", "dv_new"}) CHECK_MESSAGE(call(both, name) == 16, name);
+    CHECK(call(both, "dv_other") == 7);
     // What comes next has the new fields, and a compiler that starts from what is kept has them too.
     REQUIRE(both.add(returns("dv_next", "long(sizeof(Speed)) + bytes({})")) == "");
-    CHECK(both.code->call("dv_next") == 32);
+    CHECK(call(both, "dv_next") == 32);
     both.compiler = open_compiler();
     std::sort(both.kept.begin(), both.kept.end(), [](const Code& a, const Code& b) { return a.id < b.id; });
     REQUIRE(both.compiler->know(both.kept) == "");
     REQUIRE(both.add(returns("dv_after_restart", "long(sizeof(Speed)) + bytes({})")) == "");
-    CHECK(both.code->call("dv_after_restart") == 32);
+    CHECK(call(both, "dv_after_restart") == 32);
 }
 
 TEST_CASE("change: new fields that come with code using the old definition's neighbours go where that stands") {
@@ -215,14 +225,14 @@ TEST_CASE("change: new fields that come with code using the old definition's nei
     const Compiled c = change(both, "struct Speed { Place at; float x = 1; int more = 5; };\n" + returns("dv_new", "sum(Speed{}) * 100 + long(sizeof(Speed))"),
                               "Speed", &again);
     CHECK(ids_of(c.first) == std::vector<uint32_t>{both.kept[0].id});
-    CHECK(both.code->call("dv_old") == 12);
-    CHECK(both.code->call("dv_user") == 16);
-    CHECK(both.code->call("dv_new") == 412);
+    CHECK(call(both, "dv_old") == 12);
+    CHECK(call(both, "dv_user") == 16);
+    CHECK(call(both, "dv_new") == 412);
     // The same again, now that the definition stands in another snippet than its text.
     change(both, "struct Speed { Place at; float x = 1; int more = 5; double most = 6; };\n" + returns("dv_newer", "sum(Speed{}) * 100 + long(sizeof(Speed))"),
            "Speed", &again);
-    for (const char* name : {"dv_old", "dv_newer"}) CHECK_MESSAGE(both.code->call(name) % 100 == 24, name);
-    CHECK(both.code->call("dv_new") == 424);
+    for (const char* name : {"dv_old", "dv_newer"}) CHECK_MESSAGE(call(both, name) % 100 == 24, name);
+    CHECK(call(both, "dv_new") == 424);
 }
 
 TEST_CASE("change: what doesn't fit the new fields is said, with its line, and everything stays as it was") {
@@ -239,7 +249,7 @@ TEST_CASE("change: what doesn't fit the new fields is said, with its line, and e
     CHECK_MESSAGE(users.unfit[0].diagnostics.find("no member named 'x' in 'Speed'") != std::string::npos, users.unfit[0].diagnostics);
     REQUIRE(both.compiler->started(false) == "");
     REQUIRE(both.add(returns("dv_next", "long(Speed{}.x) + dv_user()")) == "");
-    CHECK(both.code->call("dv_next") == 2);
+    CHECK(call(both, "dv_next") == 2);
     CHECK(both.add("std::regex left_over;\n").find("regex") != std::string::npos);
 }
 
@@ -250,8 +260,8 @@ TEST_CASE("change: a struct that is no component of the board only hides the ear
     const Compiled c = change(both, "struct Speed { double y = 1; };\n" + returns("dv_new", "long(sizeof(Speed))"), "Other", &again);
     CHECK(c.changed.empty());
     CHECK(again.empty());
-    CHECK(both.code->call("dv_user") == 4);
-    CHECK(both.code->call("dv_new") == 8);
+    CHECK(call(both, "dv_user") == 4);
+    CHECK(call(both, "dv_new") == 8);
 }
 
 TEST_CASE("change: a field starts with the value its definition gives it") {

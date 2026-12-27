@@ -8,7 +8,7 @@
 
 namespace dv::compiler {
 
-// The structs defined in `scope` that can be components, laid out by the compiler.
+// The structs defined in `scope` that can be components, laid out by the compiler, each with its place in the text Clang was given.
 std::vector<Record> records_in(const clang::ASTContext& context, const clang::DeclContext* scope);
 
 } // namespace dv::compiler

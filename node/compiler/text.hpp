@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <string>
 #include <string_view>
+#include <unordered_set>
 #include <vector>
 
 #include "compiler/code.hpp"
@@ -12,7 +13,7 @@
 // A snippet's text on its way into Clang, and Clang's words on their way back.
 namespace dv::compiler {
 
-// Every snippet's declarations sit under this namespace, one nested namespace per snippet: __dv::s1::s2.
+// Each compile of a snippet has a namespace of its own, twice nested: __dv::s7::s7.
 constexpr char kSnippetPrefix = 's';
 
 // What Clang calls a snippet in its messages.
@@ -31,6 +32,17 @@ struct StatementSpan {
 };
 // The statements alone, each an initializer on its own lines, blank lines kept so messages keep their line numbers.
 std::string statements_as_initializers(std::string_view body, const std::vector<StatementSpan>& spans);
+
+// A snippet as it's compiled, its edits made.
+Split text_of(const Code& code);
+// Puts another text in place of a definition of `code`; the lines after it keep their numbers.
+void replace_definition(Code& code, const Record& definition, uint32_t home, std::string text);
+// What stands in place of a definition whose component is defined elsewhere.
+std::string alias_of(const Record& elsewhere);
+// Where a place in the edited text was before.
+uint32_t place_before(const std::vector<Edit>& edits, uint32_t at);
+// What a text can mean of code before it: its identifiers, operators and literals' suffixes, as Clang writes them.
+std::unordered_set<std::string> names_in(const std::string& text, const clang::LangOptions& language);
 
 // A name without the session's own namespaces.
 std::string without_session(std::string_view name);
