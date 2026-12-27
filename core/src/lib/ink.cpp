@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstddef>
 #include <memory>
+#include <optional>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -291,8 +292,7 @@ void end_live(World& w, Id id) {
 }
 
 // The stroke's shape is final; nothing of the drawing stays.
-void settle(World& w, Id id, Stroke s) {
-    s.complete = 1;
+void settle(World& w, Id id, const Stroke& s) {
     w.set(id, s);
     end_live(w, id);
     w.remove<Unsettled>(id);
@@ -300,12 +300,8 @@ void settle(World& w, Id id, Stroke s) {
     w.remove<Unfinished>(id);
 }
 
-// The whole outline from every sample, the sealed blocks kept as its prefix when they still fit.
-void finish(World& w, Id id, Stroke s, Shaping& sh) {
-    if (sh.points.empty()) {
-        w.destroy(id);
-        return;
-    }
+// The finished stroke, with the whole outline from every sample, the sealed blocks kept as its prefix when they still fit.
+Stroke finished(World& w, Stroke s, Shaping& sh) {
     std::vector<Vec2> poly = freehand::outline(sh.points, options(s.brush, true));
     size_t at = sh.bytes.empty() ? kNotFound : sealed_right_at(poly, sh);
     if (at == kNotFound) {
@@ -319,7 +315,13 @@ void finish(World& w, Id id, Stroke s, Shaping& sh) {
     packed::append(sh.bytes, sh.packer, point_schema(), kAfter, all.subspan(std::min(poly.size(), at + sh.sealed[kRight])));
     s.outline = store(w, sh.bytes);
     s.noutline = uint32_t(poly.size());
-    settle(w, id, s);
+    s.complete = 1;
+    return s;
+}
+
+void finish(World& w, Id id, Stroke s, Shaping& sh) {
+    if (sh.points.empty()) w.destroy(id);
+    else settle(w, id, finished(w, s, sh));
 }
 
 // The stroke as drawn here, from the newest outline held and its live end; true when exact.
@@ -361,6 +363,7 @@ bool finish_as_drawn(World& w, Id id) {
     s.noutline = uint32_t(points);
     s.samples = {};
     s.nsamples = 0;
+    s.complete = 1;
     settle(w, id, s);
     return true;
 }
@@ -469,16 +472,13 @@ void install(World& w) {
 
 namespace {
 
-// A new stroke element, which erasers may erase with no agent code.
-Id new_stroke(World& w, const Placement& at, Id parent) {
-    Id id = w.create(parent);
-    w.set(id, at);
-    w.set(id, input::Erasable{});
-    return id;
+// A new stroke, which erasers may erase with no agent code.
+template <class... Drawing> Id new_stroke(World& w, const Placement& at, Id parent, const Stroke& s, const Drawing&... drawing) {
+    return w.create(parent, at, input::Erasable{}, s, drawing...);
 }
 
-// The stroke becomes these samples, kept to the stream's steps, and its whole outline; with none it is destroyed, and this is false.
-bool shape_from(World& w, Id id, const Brush& brush, packed::State st, std::span<const Sample> samples) {
+// The finished stroke of these samples, kept to the stream's steps; none without any.
+std::optional<Stroke> stroke_of(World& w, const Brush& brush, packed::State st, std::span<const Sample> samples) {
     Shaping sh(brush, st.step);
     std::vector<Sample> kept;
     for (const Sample& p : samples) {
@@ -488,15 +488,15 @@ bool shape_from(World& w, Id id, const Brush& brush, packed::State st, std::span
         kept.push_back(k);
         sh.points.push_back(point(k));
     }
+    if (kept.empty()) return std::nullopt;
     std::vector<std::byte> bytes;
     packed::begin(bytes, st);
     packed::append(bytes, st, sample_schema(), 0, std::span<const Sample>(kept));
     Stroke s;
     s.brush = brush;
-    s.samples = kept.empty() ? Hash128{} : store(w, bytes);
+    s.samples = store(w, bytes);
     s.nsamples = uint32_t(kept.size());
-    finish(w, id, s, sh);
-    return !kept.empty();
+    return finished(w, s, sh);
 }
 
 // Steps of the searches for where a pen segment is nearest the cut and where it crosses the cut's edge.
@@ -577,8 +577,8 @@ std::vector<std::vector<Sample>> outside(std::span<const Sample> pts, const Caps
 } // namespace
 
 Id create(World& w, std::span<const Sample> samples, const Brush& brush, const Pen& pen, const Placement& at, Id parent) {
-    Id id = new_stroke(w, at, parent);
-    return shape_from(w, id, brush, pen_stream(pen), samples) ? id : Id{};
+    const std::optional<Stroke> s = stroke_of(w, brush, pen_stream(pen), samples);
+    return s ? new_stroke(w, at, parent, *s) : Id{};
 }
 
 bool cut(World& w, Id stroke, Vec2 from, Vec2 to, float radius) {
@@ -597,8 +597,10 @@ bool cut(World& w, Id stroke, Vec2 from, Vec2 to, float radius) {
         w.destroy(stroke);
         return true;
     }
-    shape_from(w, stroke, brush, stream, runs.front());
-    for (size_t k = 1; k < runs.size(); ++k) shape_from(w, new_stroke(w, at, parent), brush, stream, runs[k]);
+    if (const auto first = stroke_of(w, brush, stream, runs.front())) settle(w, stroke, *first);
+    else w.destroy(stroke);
+    for (size_t k = 1; k < runs.size(); ++k)
+        if (const auto piece = stroke_of(w, brush, stream, runs[k])) new_stroke(w, at, parent, *piece);
     return true;
 }
 
@@ -622,18 +624,12 @@ bool settle_sample(World& w, Id stroke, uint32_t index, float pressure, float al
 }
 
 Id begin(World& w, const Brush& brush, const Pen& pen, const Placement& at, Id parent) {
-    Id id = new_stroke(w, at, parent);
     Stroke s;
     s.brush = brush;
-    w.set(id, s);
-    w.add<Unfinished>(id);
-    w.set(id, Unsettled{});
-    w.set(id, LiveSync{kLiveHz, 0});
     Input in;
     in.shaped_step = w.step_number();
     in.packer = pen_stream(pen);
-    w.set(id, in);
-    return id;
+    return new_stroke(w, at, parent, s, Unfinished{}, Unsettled{}, LiveSync{kLiveHz, 0}, in);
 }
 
 void add(World& w, Id stroke, std::span<const Sample> pts) {

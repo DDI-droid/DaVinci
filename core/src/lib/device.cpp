@@ -88,17 +88,24 @@ Registration register_device(World& w, std::span<const Part> parts) {
 
     for (size_t i = 0; i < parts.size(); ++i) {
         const Part& spec = parts[i];
-        Id part = w.create(device);
-        if (!part) return rollback();
-        registration.parts.push_back(part);
-        if (input_reports[i] && !w.add<InputSource>(part)) return rollback();
-        if (input_reports[i] && categories[i] && !w.set(part, InputCategory{*categories[i]})) return rollback();
-        if (spec.screen && (!w.set(part, *spec.screen) || !w.set(part, ScreenView{spec.view}))) return rollback();
+        const InputCategory category{categories[i].value_or(input::Source{})};
+        const ScreenView view{spec.view};
+        input::HidDescription description;
+        std::vector<ComponentValue> values;
+        if (input_reports[i]) values.push_back({w.type<InputSource>(), nullptr});
+        if (input_reports[i] && categories[i]) values.push_back({w.type<InputCategory>(), &category});
+        if (spec.screen) {
+            values.push_back({w.type<Screen>(), &*spec.screen});
+            values.push_back({w.type<ScreenView>(), &view});
+        }
         if (spec.hid) {
             const HidDescriptor& given = *spec.hid;
-            if (!w.set(part, input::describe(w, given.name, given.vendor, given.product, given.descriptor, given.version))) return rollback();
+            description = input::describe(w, given.name, given.vendor, given.product, given.descriptor, given.version);
+            values.push_back({w.type<input::HidDescription>(), &description});
         }
-        if ((spec.output || spec.screen || output_reports[i]) && !w.add<OutputPort>(part)) return rollback();
+        if (spec.output || spec.screen || output_reports[i]) values.push_back({w.type<OutputPort>(), nullptr});
+        if (std::any_of(values.begin(), values.end(), [](const ComponentValue& v) { return unbound(v.type); })) return rollback();
+        registration.parts.push_back(w.create_raw(device, values));
     }
     return registration;
 }

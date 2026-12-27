@@ -578,10 +578,16 @@ Loaded load_until(const std::string& dir, uint64_t until, const std::function<st
     snap.type = add_type;
     snap.counter = [&](uint16_t d, uint64_t next) { s.set_next_counter(d, next); };
     snap.next_device = [&](uint32_t nd) { s.next_device = std::max(s.next_device, nd); };
+    std::vector<ComponentValue> values;
+    const auto create = [&](Id id, Id parent) {
+        if (!s.create_with_id(id, parent, values))
+            for (const ComponentValue& v : values) s.add(id, v.type, v.value);
+        values.clear();
+    };
     snap.element = [&](Id id, Id parent, std::span<const std::pair<TypeId, std::span<const std::byte>>> comps) {
-        if (!s.alive(id)) s.create_with_id(id, s.alive(parent) ? parent : Id{});
         for (auto& [t, v] : comps)
-            if (t < s.meta.n && v.size() == s.meta[t].size) s.add(id, t, v.empty() ? nullptr : v.data());
+            if (t < s.meta.n && v.size() == s.meta[t].size) values.push_back({t, v.data()});
+        create(id, parent);
     };
     if (!snap.read(snap_path(dir, snaps.back()))) {
         out.error = error.empty() ? "cannot read the snapshot in " + dir : error;
@@ -603,12 +609,17 @@ Loaded load_until(const std::string& dir, uint64_t until, const std::function<st
                 if (!add_type(rec.type_ids[i], rec.types[i])) return;
             for (auto [d, next] : rec.counters) s.set_next_counter(d, next);
             s.next_device = std::max(s.next_device, rec.next_device);
-            for (const Record::OpEntry& e : rec.ops) {
+            for (size_t i = 0; i < rec.ops.size(); ++i) {
+                const Record::OpEntry& e = rec.ops[i];
+                const auto given = [&](TypeId t) {
+                    if (t < s.meta.n) values.push_back({t, nullptr});
+                };
                 switch (e.op) {
                 case Op::Create:
-                    if (!s.alive(e.id)) s.create_with_id(e.id, s.alive(e.other) ? e.other : Id{});
-                    for (TypeId t : e.types)
-                        if (t < s.meta.n) s.add(e.id, t, nullptr);
+                    for (TypeId t : e.types) given(t);
+                    // What it got right after it was made, it is made with; its values are among the record's.
+                    for (; i + 1 < rec.ops.size() && rec.ops[i + 1].op == Op::Add && rec.ops[i + 1].id == e.id; ++i) given(rec.ops[i + 1].type);
+                    create(e.id, e.other);
                     break;
                 case Op::Destroy: s.destroy(e.id); break;
                 case Op::Parent: s.set_parent(e.id, s.alive(e.other) ? e.other : Id{}); break;

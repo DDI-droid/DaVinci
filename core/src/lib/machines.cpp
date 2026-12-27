@@ -51,11 +51,7 @@ bool same_end(const Connection& a, const Connection& b) {
     return true;
 }
 
-Id make_end(World& w, Id machine, Id peer, bool dials) {
-    const Id end = w.create(machine);
-    if (end) w.set(end, end_value(w, peer, dials));
-    return end;
-}
+Id make_end(World& w, Id machine, Id peer, bool dials) { return w.create(machine, end_value(w, peer, dials)); }
 
 void set_kind(World& w, Id machine, MachineKind kind) {
     if (kind == MachineKind::IPad) {
@@ -69,12 +65,7 @@ void set_kind(World& w, Id machine, MachineKind kind) {
 
 // An iPad draws on its board element, which is found again by its tag whatever code does to its other components.
 void keep_board(World& w, Id machine) {
-    if (board_of(w, machine)) return;
-    const Id board = w.create(machine);
-    if (!board) return;
-    w.add<Board>(board);
-    w.add<input::Inkable>(board);
-    w.set(board, Placement{});
+    if (!board_of(w, machine)) w.create(machine, Board{}, input::Inkable{}, Placement{});
 }
 
 // Every end keeps its partner and what the main node knows of its peer; an end whose partner or machine is gone goes too.
@@ -137,23 +128,24 @@ Id pair(World& w, const MachineArrived& arrival) {
         return {};
     }
     Id machine = find(w, std::span<const uint8_t, 32>(arrival.key, 32));
+    Version version;
+    std::memcpy(version.commit, arrival.commit, sizeof(version.commit));
     if (!machine) {
         Store& s = w.store();
         uint32_t number = std::max<uint32_t>(s.next_device, 1);
         while (number < kLocalDevice && w.alive(Id(uint16_t(number), 1))) ++number;
-        if (number >= kLocalDevice || !w.create_with_id(Id(uint16_t(number), 1))) {
+        MachineKey key;
+        std::memcpy(key.sha256, arrival.key, sizeof(key.sha256));
+        const TypeId kind = arrival.kind == MachineKind::IPad ? w.type<IPad>() : w.type<Node>();
+        const ComponentValue values[] = {{w.type<MachineKey>(), &key}, {kind, nullptr}, {w.type<Version>(), &version}};
+        if (number >= kLocalDevice || !w.create_with_id(Id(uint16_t(number), 1), {}, values)) {
             w.report("pairing: no device number is free");
             return {};
         }
         s.next_device = number + 1;
         machine = Id(uint16_t(number), 1);
-        MachineKey key;
-        std::memcpy(key.sha256, arrival.key, sizeof(key.sha256));
-        w.set(machine, key);
     }
     set_kind(w, machine, arrival.kind);
-    Version version;
-    std::memcpy(version.commit, arrival.commit, sizeof(version.commit));
     const Version* had = w.get<Version>(machine);
     if (!had || std::memcmp(had->commit, version.commit, sizeof(version.commit)) != 0) w.set(machine, version);
     if (!end_to(w, kMainMachine, machine)) make_end(w, kMainMachine, machine, false);
