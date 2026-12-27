@@ -22,14 +22,12 @@ namespace dv::compiler {
 
 namespace {
 
-// The session's namespace as it stands in a mangled name.
-constexpr llvm::StringLiteral kMangledSession = "4__dv";
 // How Clang names a lambda outside any function, with a number after it.
 constexpr llvm::StringLiteral kLambda = "$_";
 
 // Whether a function can be a system's or an observer's code: it is the session's and takes a world, an entity and a value, or the first of these.
 bool can_be_code(const llvm::Function& f) {
-    if (f.isDeclarationForLinker() || !f.getName().contains(kMangledSession)) return false;
+    if (f.isDeclarationForLinker() || !f.getName().starts_with("_Z") || !agents_own(f.getName())) return false;
     if (!f.getReturnType()->isVoidTy() || f.arg_empty() || f.arg_size() > 3) return false;
     const auto takes = [&](unsigned i, bool entity) { return i >= f.arg_size() || (entity ? f.getArg(i)->getType()->isIntegerTy(64) : f.getArg(i)->getType()->isPointerTy()); };
     return takes(0, false) && takes(1, true) && takes(2, false);

@@ -17,6 +17,16 @@ std::vector<std::byte> bytes_of(Reader& r) {
     return {data, data + size};
 }
 
+void put_strings(Writer& w, const std::vector<std::string>& all) {
+    w.var(all.size());
+    for (const std::string& s : all) w.str(s);
+}
+
+void get_strings(Reader& r, std::vector<std::string>& all) {
+    all.resize(count_of(r));
+    for (std::string& s : all) s = r.str();
+}
+
 } // namespace
 
 void put_desc(Writer& w, const TypeDesc& d) {
@@ -69,16 +79,33 @@ bool has_lse() {
 #endif
 }
 
+bool agents_own(std::string_view name) { return !name.starts_with("_Z") || name.find(kMangledSession) != std::string_view::npos; }
+
+void put_to_rest(Code& code) {
+    code.library = {};
+    std::erase_if(code.names, [](const std::string& name) { return !agents_own(name); });
+}
+
 std::vector<std::byte> encode(const Code& code) {
     Writer w;
+    w.u32(code.id);
     w.u32(code.number);
+    w.u32(code.version);
     w.str(code.source);
+    w.var(code.edits.size());
+    for (const Edit& e : code.edits) {
+        w.str(e.name);
+        for (uint32_t n : {e.begin, e.size, e.home}) w.u32(n);
+        w.str(e.text);
+    }
     w.str(code.start);
     w.bytes(code.library.data(), code.library.size());
     w.var(code.records.size());
     for (const Record& r : code.records) {
         w.str(r.cxx_name);
         put_desc(w, r.desc);
+        w.u32(r.begin);
+        w.u32(r.size);
     }
     w.var(code.functions.size());
     for (const Function& f : code.functions) {
@@ -86,21 +113,44 @@ std::vector<std::byte> encode(const Code& code) {
         w.str(f.name);
         w.u8(f.takes);
     }
-    w.var(code.names.size());
-    for (const std::string& name : code.names) w.str(name);
+    put_strings(w, code.names);
+    put_strings(w, code.declares);
+    w.var(code.lines.size());
+    for (const Line& l : code.lines) {
+        w.str(l.name);
+        w.str(l.text);
+    }
+    w.var(code.uses.size());
+    for (const Use& u : code.uses) {
+        w.str(u.name);
+        w.u32(u.id);
+        w.u32(u.number);
+    }
+    w.var(code.needs.size());
+    for (uint32_t id : code.needs) w.u32(id);
     return std::move(w.buf());
 }
 
 bool decode(std::span<const std::byte> bytes, Code& code) {
     Reader r(bytes.data(), bytes.size());
+    code.id = r.u32();
     code.number = r.u32();
+    code.version = r.u32();
     code.source = r.str();
+    code.edits.resize(count_of(r));
+    for (Edit& e : code.edits) {
+        e.name = r.str();
+        for (uint32_t* n : {&e.begin, &e.size, &e.home}) *n = r.u32();
+        e.text = r.str();
+    }
     code.start = r.str();
     code.library = bytes_of(r);
     code.records.resize(count_of(r));
     for (Record& record : code.records) {
         record.cxx_name = r.str();
         record.desc = get_desc(r);
+        record.begin = r.u32();
+        record.size = r.u32();
     }
     code.functions.resize(count_of(r));
     for (Function& f : code.functions) {
@@ -108,8 +158,21 @@ bool decode(std::span<const std::byte> bytes, Code& code) {
         f.name = r.str();
         f.takes = r.u8();
     }
-    code.names.resize(count_of(r));
-    for (std::string& name : code.names) name = r.str();
+    get_strings(r, code.names);
+    get_strings(r, code.declares);
+    code.lines.resize(count_of(r));
+    for (Line& l : code.lines) {
+        l.name = r.str();
+        l.text = r.str();
+    }
+    code.uses.resize(count_of(r));
+    for (Use& u : code.uses) {
+        u.name = r.str();
+        u.id = r.u32();
+        u.number = r.u32();
+    }
+    code.needs.resize(count_of(r));
+    for (uint32_t& id : code.needs) id = r.u32();
     return !r.failed() && r.done();
 }
 

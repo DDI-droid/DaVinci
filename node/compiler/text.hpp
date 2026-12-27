@@ -7,11 +7,12 @@
 #include <string_view>
 #include <vector>
 
+#include "compiler/code.hpp"
+
 // A snippet's text on its way into Clang, and Clang's words on their way back.
 namespace dv::compiler {
 
 // Every snippet's declarations sit under this namespace, one nested namespace per snippet: __dv::s1::s2.
-constexpr std::string_view kSessionNs = "__dv";
 constexpr char kSnippetPrefix = 's';
 
 // What Clang calls a snippet in its messages.

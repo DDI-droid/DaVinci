@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <span>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "davinci/bytes.hpp"
@@ -11,10 +12,32 @@
 // What the process that compiles agents' C++ hands to the process that runs it.
 namespace dv::compiler {
 
-// A struct a snippet defined: its compiler-spelled C++ name and its layout, with its definition as source.
+// Every snippet's declarations sit under this namespace, which stands so in a mangled name.
+inline constexpr std::string_view kSessionNs = "__dv", kMangledSession = "4__dv";
+
+// A struct a snippet defined: its compiler-spelled C++ name, its layout with its definition as source, and where that stands in the snippet.
 struct Record {
     std::string cxx_name;
     TypeDesc desc;
+    uint32_t begin = 0, size = 0;
+};
+
+// A name of an earlier snippet that a later one uses, and which compile of the earlier one that was.
+struct Use {
+    std::string name;
+    uint32_t id = 0, number = 0;
+};
+
+// A component's definition as it's compiled now, in place of the one written there: other fields, or the one that stands in the snippet `home`.
+struct Edit {
+    std::string name;
+    uint32_t begin = 0, size = 0, home = 0;
+    std::string text;
+};
+
+// A macro or a using-directive, which holds in all later snippets too.
+struct Line {
+    std::string name, text;
 };
 
 // A function that can be a system's or an observer's code: its symbol, a name that is the same whenever its snippet is compiled, and how many it takes of a world, an entity and a value.
@@ -25,20 +48,34 @@ struct Function {
 
 // One snippet compiled.
 struct Code {
-    // Its place in the session; the names it defines contain it.
-    uint32_t number = 0;
+    // Which snippet it is, and which compile: the names it defines contain that number.
+    uint32_t id = 0, number = 0;
+    // How often it was compiled again while its code before that was loaded.
+    uint32_t version = 0;
     std::string source;
+    std::vector<Edit> edits;
     // The function that runs its top-level code.
     std::string start;
-    // A shared library.
+    // A shared library; none while nothing needs it.
     std::vector<std::byte> library;
     // The structs it defined that can be components, laid out by the compiler.
     std::vector<Record> records;
     // The functions it defines that can be a system's or an observer's code.
     std::vector<Function> functions;
-    // The functions and variables it defines, for later snippets.
+    // The functions and variables its library defines, for later snippets.
     std::vector<std::string> names;
+    // What later snippets can name of it, and what holds in them.
+    std::vector<std::string> declares;
+    std::vector<Line> lines;
+    // What it names of earlier ones, and the snippets without whose library its own doesn't load.
+    std::vector<Use> uses;
+    std::vector<uint32_t> needs;
 };
+
+// Whether a name in a library is agents' own; any other is a header's, and other libraries can have it too.
+bool agents_own(std::string_view name);
+// Leaves of a snippet what later code can still use: its text and names, not its library.
+void put_to_rest(Code& code);
 
 // As bytes, to send and to save.
 std::vector<std::byte> encode(const Code& code);
