@@ -4,7 +4,9 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <functional>
 #include <map>
+#include <memory>
 
 #include "src/stream/nvenc.hpp"
 #include "stage.hpp"
@@ -56,7 +58,7 @@ std::vector<Raw> decoded(const std::vector<std::vector<std::byte>>& pictures, ui
     REQUIRE(pipe);
     std::vector<Raw> out;
     for (;;) {
-        Raw raw{width, std::vector<uint8_t>(size_t(width) * height * surface::kPixelBytes)};
+        Raw raw{width, height, std::vector<uint8_t>(size_t(width) * height * surface::kPixelBytes)};
         if (std::fread(raw.rgba.data(), 1, raw.rgba.size(), pipe) != raw.rgba.size()) break;
         out.push_back(std::move(raw));
     }
@@ -85,6 +87,17 @@ std::map<uint32_t, Raw> film(Stream& s, const std::vector<size_t>& dropped, uint
     return out;
 }
 
+// What decodes a stream's video for a reader whom those records never reached.
+using Decoder = std::function<Follower::Decode(Stream&, const std::vector<size_t>& dropped)>;
+
+Follower::Decode ffmpeg(Stream& s, const std::vector<size_t>& dropped) {
+    // The video is a little larger than the surface, by the sizes videos come in.
+    const auto video = std::make_shared<const std::map<uint32_t, Raw>>(film(s, dropped, 1280, 768));
+    return [video](const surface::Video& v) { return &video->at(v.number); };
+}
+
+Follower::Decode stand_in(Stream&, const std::vector<size_t>&) { return RawDecoder{}; }
+
 enum class Of : uint8_t { Colour, Alpha };
 
 double psnr(const std::vector<uint8_t>& a, const std::vector<uint8_t>& b, Of what) {
@@ -107,7 +120,8 @@ double at_share(std::vector<double> v, double share) {
 
 // An entity that fills the view and moves; what it looked like is kept for some steps.
 struct Movie {
-    explicit Movie(stream::Encoders* encoders) : s(encoders, {kWidth, kHeight}), id(s.spot({}, {kWidth, kHeight}, scene(0))) {
+    Movie(stream::Encoders& encoders, Decoder with)
+        : s(&encoders, {kWidth, kHeight}), id(s.spot({}, {kWidth, kHeight}, scene(0))), decoder(std::move(with)) {
         s.w->set(id, PictureStream{.encoder = true});
     }
     void go(int steps, float alpha = 1) {
@@ -121,9 +135,7 @@ struct Movie {
     // Follows the stream without those records, and compares every picture that was kept.
     double worst(const std::vector<size_t>& dropped = {}, Of what = Of::Colour) {
         Stream& stream = s.stream(id);
-        // The video is a little larger than the surface, by the sizes videos come in.
-        const std::map<uint32_t, Raw> video = film(stream, dropped, 1280, 768);
-        Follower f([&](const surface::Video& v) { return &video.at(v.number); });
+        Follower f(decoder(stream, dropped));
         double least = 99;
         size_t next = 0;
         for (const auto& [step, pixels] : kept) {
@@ -143,16 +155,14 @@ struct Movie {
 
     Stage s;
     Id id;
+    Decoder decoder;
     int at = 0;
     std::map<uint64_t, std::vector<uint8_t>> kept;
     std::map<uint64_t, Clock::time_point> changed;
 };
 
-} // namespace
-
-TEST_CASE("nvenc: a beginning and 300 pictures, decoded by FFmpeg as they were drawn, and exact at the end" * kUnlessNvidia) {
-    const std::unique_ptr<stream::Encoders> encoders = nvenc();
-    Movie m(encoders.get());
+void film_of_300_pictures(stream::Encoders& encoders, Decoder decoder) {
+    Movie m(encoders, std::move(decoder));
     m.go(300);
     Stream& stream = m.s.stream(m.id);
     std::vector<double> took, sizes;
@@ -175,9 +185,8 @@ TEST_CASE("nvenc: a beginning and 300 pictures, decoded by FFmpeg as they were d
                            << " dB");
 }
 
-TEST_CASE("nvenc: after two pictures lost in a row the next ones build on one that arrived, and come out right" * kUnlessNvidia) {
-    const std::unique_ptr<stream::Encoders> encoders = nvenc();
-    Movie m(encoders.get());
+void film_with_two_lost(stream::Encoders& encoders, Decoder decoder) {
+    Movie m(encoders, std::move(decoder));
     m.go(31);
     Stream& stream = m.s.stream(m.id);
     std::vector<size_t> dropped;
@@ -205,9 +214,8 @@ TEST_CASE("nvenc: after two pictures lost in a row the next ones build on one th
     CHECK(m.worst(dropped) > kGoodPsnr);
 }
 
-TEST_CASE("nvenc: a surface with transparency has a video with it, which FFmpeg decodes as it was drawn" * kUnlessNvidia) {
-    const std::unique_ptr<stream::Encoders> encoders = nvenc();
-    Movie m(encoders.get());
+void film_with_transparency(stream::Encoders& encoders, Decoder decoder) {
+    Movie m(encoders, std::move(decoder));
     m.go(20, 0.5f);
     const std::vector<Record> sent = m.s.records(m.id);
     CHECK(std::count_if(sent.begin(), sent.end(), [](const Record& r) { return r.kind == Kind::Video; }) >= 18);
@@ -215,4 +223,37 @@ TEST_CASE("nvenc: a surface with transparency has a video with it, which FFmpeg 
     m.s.step(20);
     CHECK(m.worst() > kGoodPsnr);
     CHECK(m.worst({}, Of::Alpha) > kGoodPsnr);
+}
+
+} // namespace
+
+TEST_CASE("nvenc: a beginning and 300 pictures, decoded by FFmpeg as they were drawn, and exact at the end" * kUnlessNvidia) {
+    film_of_300_pictures(*nvenc(), ffmpeg);
+}
+
+TEST_CASE("nvenc: after two pictures lost in a row the next ones build on one that arrived, and come out right" * kUnlessNvidia) {
+    film_with_two_lost(*nvenc(), ffmpeg);
+}
+
+TEST_CASE("nvenc: a surface with transparency has a video with it, which FFmpeg decodes as it was drawn" * kUnlessNvidia) {
+    film_with_transparency(*nvenc(), ffmpeg);
+}
+
+// The same films with the stand-in, so that on NVENC only NVENC is new.
+TEST_CASE("node picture: a beginning and 300 pictures come as they were drawn, and exact at the end") {
+    if (!device()) return;
+    RawEncoders encoders;
+    film_of_300_pictures(encoders, stand_in);
+}
+
+TEST_CASE("node picture: after two pictures lost in a row the next ones build on one that arrived, and come out right") {
+    if (!device()) return;
+    RawEncoders encoders;
+    film_with_two_lost(encoders, stand_in);
+}
+
+TEST_CASE("node picture: a surface with transparency has a video with it, which comes as it was drawn") {
+    if (!device()) return;
+    RawEncoders encoders;
+    film_with_transparency(encoders, stand_in);
 }

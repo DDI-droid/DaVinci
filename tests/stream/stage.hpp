@@ -54,7 +54,7 @@ struct Stream {
 
 // One picture as it was before it was encoded, rows of `width` pixels.
 struct Raw {
-    uint32_t width = 0;
+    uint32_t width = 0, height = 0;
     std::vector<uint8_t> rgba;
 };
 
@@ -72,11 +72,15 @@ public:
     explicit Follower(Decode decode);
     // Follows only what is put from now on.
     void skip(Stream& s);
+    // Comes to a stream that others read already, which then has to begin for it.
+    void join(Stream& s);
     // Takes what was put since the last time, as far as this step.
     void follow(Stream& s, uint64_t step = UINT64_MAX);
     // The next record that is put never arrives here.
     void lose_next() { ++to_lose_; }
     const Image& shown() const { return shown_; }
+    // The board step of what it shows.
+    uint64_t shown_step() const { return shown_at_; }
     bool exact() const;
     // Records that came and could not be used.
     size_t unusable() const { return unusable_; }
@@ -89,8 +93,8 @@ private:
     dv::surface::Place place_;
     Image next_, shown_;
     // The step that the last record is of, and whether that one had come whole by then.
-    uint64_t step_ = 0;
-    bool whole_ = false;
+    uint64_t step_ = 0, shown_at_ = 0;
+    bool whole_ = false, joins_ = false;
     size_t at_ = 0, to_lose_ = 0, unusable_ = 0;
 };
 
