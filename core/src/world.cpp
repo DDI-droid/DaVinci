@@ -487,20 +487,31 @@ void World::replace_system(const std::string& name, SystemFn fn) {
 
 void World::replace_system(const std::string& name, SystemFn fn, Author author) {
     System& s = system_named(name);
-    if (!s.own && !s.agents && !s.author.agent) s.own = s.code;
+    if (!s.own && !s.agents && !s.author.agent) {
+        s.own = s.code;
+        s.own_how_often = s.how_often;
+    }
     s.author = author;
     replace_system(name, std::move(fn));
 }
 
 bool World::restore_system(const std::string& name) {
+    if (!replaced(name)) return false;
+    give_back(system_named(name));
+    return true;
+}
+
+bool World::replaced(const std::string& name) const {
     const auto at = find_system(name);
-    if (at == systems_->end() || !(*at)->own) return false;
-    System& s = **at;
+    return at != systems_->end() && (*at)->own;
+}
+
+void World::give_back(System& s) {
     s.code = std::exchange(s.own, nullptr);
+    s.how_often = s.own_how_often;
     s.author = {};
     s.crashed = false;
     ++systems_version_;
-    return true;
 }
 
 void World::set_how_often(const std::string& name, HowOften how_often) {
@@ -632,7 +643,7 @@ void World::write_as(Author author) {
     author_ = author;
 }
 
-// Its code, or DaVinci's own that it stands in for while it can't run. A system whose work wasn't done stays due.
+// Its code, or DaVinci's own that it stands in for while it can't run. A system whose work wasn't done stays due; one that ran once goes, or gives DaVinci's own its place back.
 void World::run_one(System& s) {
     const auto run = [&](std::shared_ptr<const SystemFn> code, Author author) {
         write_as(author);
@@ -647,7 +658,9 @@ void World::run_one(System& s) {
     if (!ran && !(s.own && run(s.own, {}))) return;
     if (s.set_again) return;
     s.since = step_number();
-    if (s.how_often.once) drop_system(s);
+    if (!s.how_often.once) return;
+    if (!s.own) drop_system(s);
+    else if (ran) give_back(s);
 }
 
 // A system added meanwhile waits for the phase to run again; one removed or switched off is skipped.

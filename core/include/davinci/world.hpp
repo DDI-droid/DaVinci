@@ -363,8 +363,10 @@ public:
     void replace_system(const std::string& name, SystemFn fn);
     // An agent's code for a system. One of DaVinci's own keeps its code beside it, which runs whenever the agent's can't.
     void replace_system(const std::string& name, SystemFn fn, Author author);
-    // Gives a system of DaVinci's own its code back; false when no agent's code stands in for it.
+    // Gives a system of DaVinci's own its code back, and how often that ran; false when no agent's code stands in for it. Agents' code that runs once does so by itself.
     bool restore_system(const std::string& name);
+    // Whether an agent's code stands in for one of DaVinci's own.
+    bool replaced(const std::string& name) const;
     void set_how_often(const std::string& name, HowOften how_often);
     // Every step for a name no system has.
     HowOften how_often(const std::string& name) const;
@@ -476,8 +478,9 @@ private:
         uint64_t since = 0;
         // Shared, so code that replaces itself runs to its end.
         std::shared_ptr<const SystemFn> code;
-        // DaVinci's own code, while an agent's stands in for it.
+        // DaVinci's own code, while an agent's stands in for it, and how often that ran.
         std::shared_ptr<const SystemFn> own;
+        HowOften own_how_often;
     };
     using SystemList = std::vector<std::shared_ptr<System>>;
     struct Observer {
@@ -521,6 +524,7 @@ private:
     SystemList::const_iterator find_system(const std::string& name) const;
     void add_system(SystemList::const_iterator at, System s, SystemFn fn);
     void drop_system(System& s);
+    void give_back(System& s);
     System& system_named(const std::string& name) const;
     void run_phase(Phase phase);
     void run_one(System& s);

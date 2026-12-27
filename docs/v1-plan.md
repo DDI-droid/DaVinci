@@ -656,6 +656,8 @@ adopted into the doc (rev 151); the sync rebuild builds them.
     `once()`, `every(seconds)` or `once_after(seconds)`, and `set_how_often(name, how_often)` later. Seconds are counted in
     board steps at the machine's own step rate, from when the system was added, set or last ran. One that couldn't run
     when it was due runs once when it can. One that runs once is removed after it ran and its name is free.
+    When an agent's code for one of DaVinci's own ran once, DaVinci's own code runs again, as often as before; agent code
+    can't tell a system of DaVinci's own that no agent replaced to run once.
     `dv::code_process::once(fn)` is such a system without a name; what it prints comes back with its snippet's answer.
   - A name belongs to one system. `system` with a taken name is refused, and its author is told who has it.
     `replace_system(name, fn)` gives a system new code, which runs from the next time it is due: it keeps its place, how

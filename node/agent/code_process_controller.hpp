@@ -26,6 +26,7 @@ public:
 
 private:
     CodeProcessController(SharedWorld& shared, World& w, Id board, HostSettings settings);
+    void open_systems();
     void keep_session();
     void show_systems();
 
@@ -38,6 +39,9 @@ private:
     // World::systems_version() as the session last kept the list, and as which code process was last shown it.
     uint64_t kept_ = 0;
     std::pair<pid_t, uint64_t> shown_;
+    bool opened_ = false, list_too_long_ = false;
+    // Whose snippet compiled last.
+    uint16_t last_agent_ = 0;
 };
 
 } // namespace dv::code_process

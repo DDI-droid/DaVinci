@@ -14,12 +14,11 @@ CodeProcessController::CodeProcessController(SharedWorld& shared, World& w, Id b
         std::fputs("agent session: the saved one cannot be read; it is kept, and this run's is not saved\n", stderr);
         host_.notice("the saved agent session cannot be read; it is kept as it is, and this run's session is not saved");
     }
-    systems_.open(host_.session().systems);
-    for (uint16_t agent : host_.session().authors_off) w_.enable_author(agent, false);
     host_.on_session = [this, saving = saved.has_value()](const SessionState& s) {
         if (saving) record_.write(s);
     };
     host_.on_registered = [this](const Registered& r, uint16_t agent) {
+        last_agent_ = agent;
         systems_.add(r.systems, agent);
         observers_.add(r.observers, agent);
     };
@@ -50,10 +49,17 @@ CodeProcessController::~CodeProcessController() {
 }
 
 void CodeProcessController::poll() {
+    if (!std::exchange(opened_, true)) open_systems();
     host_.wake();
     host_.poll();
     cli_->poll();
     show_systems();
+}
+
+// In the first step, when all of DaVinci's own systems are there, also those added after this opened.
+void CodeProcessController::open_systems() {
+    systems_.open(host_.session().systems);
+    for (uint16_t agent : host_.session().authors_off) w_.enable_author(agent, false);
 }
 
 // Saved in the step it changed in, so a board that opens again runs what this one ran.
@@ -69,7 +75,13 @@ void CodeProcessController::show_systems() {
     if (std::exchange(shown_, now) == now) return;
     const std::vector<std::byte> list = encode(w_.systems());
     const std::span<std::byte> message = host_.message();
-    if (list.size() > message.size()) return;
+    if (list.size() > message.size()) {
+        if (!std::exchange(list_too_long_, true))
+            host_.tell(last_agent_, "the list of systems is too long to show agents' code, which goes on seeing the last one that fitted: " + std::to_string(list.size()) +
+                                        " bytes, and " + std::to_string(message.size()) + " fit");
+        return;
+    }
+    list_too_long_ = false;
     std::memcpy(message.data(), list.data(), list.size());
     host_.call(kShowSystems, list.size());
 }
