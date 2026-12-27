@@ -461,6 +461,7 @@ constexpr std::pair<World::Phase, const char*> kLibraryOrder[] = {
     {World::Phase::Publish, "dv.sync.send"},
     {World::Phase::Publish, "dv.send_events"},
     {World::Phase::Publish, "dv.scene"},
+    {World::Phase::Publish, "dv.render"},
 };
 } // namespace
 
