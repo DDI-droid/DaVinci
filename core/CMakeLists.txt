@@ -114,6 +114,8 @@ if(DV_BUILD_QUIC)
   set(BUILD_PICO_SIM OFF CACHE BOOL "" FORCE)
   set(picoquic_BUILD_TESTS OFF CACHE BOOL "" FORCE)
   add_subdirectory(${DV_PICOQUIC_DIR} picoquic EXCLUDE_FROM_ALL)
+  # picotls sets up its logging without a lock, so two stacks race; nothing here uses it.
+  target_compile_definitions(picotls-core PUBLIC PTLS_HAVE_LOG=0)
 
   # Port mapping: UPnP IGD through miniupnpc, PCP and NAT-PMP through libpcpnatpmp.
   set(DV_MINIUPNPC_DIR ${PROJECT_SOURCE_DIR}/third_party/miniupnp/miniupnpc)
