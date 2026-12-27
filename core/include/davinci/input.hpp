@@ -76,19 +76,20 @@ struct Input {
 // Whether next, right behind prev and both unsent, may fold into prev: hover and sticks to the latest, motion summed. A hat's positions stay, as presses do.
 bool mergeable(const Input& prev, const Input& next);
 void merge_into(Input& prev, const Input& next);
-// Whether both are positions of one source on different axes, as a moving stick gives them, so that next may fold into one from before prev.
-bool beside(const Input& prev, const Input& next);
+// A position of an axis, not a hat's. Between two axes, of one device or of two, which moved first means nothing.
+bool moves_axis(const Input& in);
 
-// Folds next into the unread one it continues, which is then the latest; false when there is none. input_of gives an unread one's input, null to look no further.
-template <class Unread, class InputOf> bool fold(Unread& unread, const Input& next, InputOf&& input_of) {
+// Folds next into the unread one it continues, past other axes, and makes that the latest; false when there is none, or one that input_of gives no input for is before it.
+template <class Unread, class InputOf, class SameWay> bool fold(Unread& unread, const Input& next, InputOf&& input_of, SameWay&& same_way) {
     for (auto at = unread.rbegin(); at != unread.rend(); ++at) {
         Input* prev = input_of(*at);
-        if (prev && mergeable(*prev, next)) {
+        if (!prev) return false;
+        if (same_way(*at) && mergeable(*prev, next)) {
             merge_into(*prev, next);
             std::rotate(std::prev(at.base()), at.base(), unread.end());
             return true;
         }
-        if (!prev || !beside(*prev, next)) return false;
+        if (!moves_axis(*prev) || !moves_axis(next)) return false;
     }
     return false;
 }
