@@ -132,12 +132,12 @@ jobs:
         with:
           submodules: recursive
       - name: Toolchain
-        # SDL and libudev let the pad tests look at pads as games do; lavapipe runs a real Vulkan app under the hook layer; LLVM is what the code process asks for.
+        # SDL and libudev let the pad tests look at pads as games do; lavapipe runs a real Vulkan app under the hook layer; LLVM and lld are what the build asks for before it builds the code process.
         run: |
           sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
           sudo apt-get update -qq -o Acquire::Retries=3
           sudo apt-get install -y -qq ninja-build pkg-config libsdl2-dev libudev-dev libvulkan-dev mesa-vulkan-drivers \
-            llvm-18-dev libclang-18-dev libclang-cpp18-dev libclang-common-18-dev
+            llvm-18-dev libclang-18-dev libclang-cpp18-dev libclang-common-18-dev liblld-18-dev zlib1g-dev libzstd-dev
       - name: Configure
         run: |
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DDV_WERROR=ON -DDV_BUILD_BENCH=OFF -DDV_BUILD_CODE_PROCESS=ON
