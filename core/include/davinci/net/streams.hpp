@@ -50,7 +50,7 @@ struct Record {
     uint64_t time = 0;
     // It needs no record before it, so a new consumer can begin with it.
     bool begins = true;
-    // Later records need it, so only one that begins can replace it; an encoder's key frame begins and is needed.
+    // Later records need it, so only one that begins can replace it; an encoder's key frame is needed too.
     bool needed = false;
     // Which record of the stream it is, counted by the stream; where numbers are missing, records were dropped.
     uint64_t number = 0;

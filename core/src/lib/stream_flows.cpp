@@ -477,6 +477,7 @@ void Flows::whole(net::LinkId link, Id stream, const net::BufferHandle& bytes) {
         flow.asked = false;
         need_beginning(stream, flow);
     }
+    if (head->flags & kBegins) flow.asked = false;
     if (head->number <= flow.newest) return; // A newer one overtook it.
     flow.newest = head->number;
     flow.newest_only = (head->flags & kNewestOnly) != 0;
@@ -486,7 +487,6 @@ void Flows::whole(net::LinkId link, Id stream, const net::BufferHandle& bytes) {
     record.begins = (head->flags & kBegins) != 0;
     record.needed = (head->flags & kNeeded) != 0;
     record.number = head->number;
-    if (record.begins) flow.asked = false;
     pass(stream, flow, record);
 }
 
