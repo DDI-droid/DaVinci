@@ -7,6 +7,7 @@
 
 #include "agent/behaviors.hpp"
 #include "agent_board.hpp"
+#include "davinci/save.hpp"
 
 using namespace dv;
 using namespace dv::code_process;
@@ -612,4 +613,164 @@ TEST_CASE("agent system: run-once code that throws says so in its snippet's answ
                                 "dv::code_process::once([](dv::World&) { dv::code_process::print(\"so far\\n\"); throw std::runtime_error(\"nope\"); });\n");
     CHECK(r.ok);
     CHECK(r.output == "so far\nit threw: nope\n");
+}
+
+TEST_CASE("agent system: one of DaVinci's own whose replacement runs once is back after it, as often as before and also after a restart; unreplaced, it can't be told to run once") {
+    AgentBoard b;
+    World& w = *b.world;
+    int ours = 0;
+    w.system("ours", [&](World&) { ++ours; });
+    REQUIRE(b.attach());
+    compile_as(b, 7, kHeaders + top_level("set_how_often(\"ours\", dv::once_after(0.1))"));
+    CHECK(b.notices("for agent 7: system ours is DaVinci's own") == 1);
+    steps(b, 10);
+    REQUIRE(w.has_system("ours"));
+    CHECK(w.how_often("ours") == HowOften{});
+
+    compile_as(b, 7, call_snippet("replace_system", "ours", b.counted, "r->hz += 1;") + top_level("set_how_often(\"ours\", dv::once())"));
+    const auto ours_again = [&] {
+        CHECK(b.count() == 1);
+        REQUIRE(w.has_system("ours"));
+        CHECK(w.how_often("ours") == HowOften{});
+        CHECK(info_of(w, "ours").author == Author{});
+        const int ran = ours;
+        steps(b, 5);
+        CHECK(ours == ran + 5);
+        CHECK(b.count() == 1);
+    };
+    ours_again();
+    reopen(b);
+    ours_again();
+}
+
+TEST_CASE("agent system: one of DaVinci's own that is added after the board's agent code opens comes back replaced") {
+    AgentBoard b;
+    World& w = *b.world;
+    int ours = 0;
+    const auto add_ours = [&] { w.system("late", [&](World&) { ++ours; }); };
+    add_ours();
+    REQUIRE(b.attach());
+    compile_as(b, 7, call_snippet("replace_system", "late", b.counted, "r->hz += 1;"));
+    b.code_process_controller.reset();
+    w.remove_system("late");
+
+    b.open();
+    add_ours();
+    REQUIRE(b.attach());
+    const int ran = ours;
+    const float was = b.count();
+    steps(b, 5);
+    CHECK(b.count() == was + 5);
+    CHECK(ours == ran);
+    CHECK(b.notices("is not back") == 0);
+}
+
+TEST_CASE("agent system: an agent's own gives way when the board opens again and DaVinci has one of its name by then, and its author is told") {
+    AgentBoard b;
+    World& w = *b.world;
+    REQUIRE(b.attach());
+    compile_as(b, 7, system_snippet("late", b.counted, "r->hz += 1;"));
+    b.code_process_controller.reset();
+
+    b.open();
+    REQUIRE_FALSE(w.has_system("late"));
+    int ours = 0;
+    w.system("late", [&](World&) { ++ours; });
+    REQUIRE(b.attach());
+    const int ran = ours;
+    const float was = b.count();
+    steps(b, 5);
+    CHECK(ours == ran + 5);
+    CHECK(b.count() == was);
+    CHECK(b.notices("for agent 7: system late is not back") == 1);
+}
+
+TEST_CASE("agent system: a list of systems too long to show is told once, to the agent whose code came last; once it fits, agents' code sees it again") {
+    AgentBoard b;
+    World& w = *b.world;
+    REQUIRE(b.attach());
+    compile_as(b, 7, call_snippet("system", "looks", b.counted, "r->hz = float(w.systems().size());"));
+    b.step();
+    const float shown = b.count();
+    const std::string endless(test_settings().turn_bytes, 'x');
+    w.system(endless, [](World&) {});
+    steps(b, 2);
+    w.enable_system("test.before", false);
+    steps(b, 2);
+    CHECK(b.count() == shown);
+    CHECK(b.notices("for agent 7: the list of systems") == 1);
+
+    w.remove_system(endless);
+    w.system("one more", [](World&) {});
+    steps(b, 2);
+    CHECK(b.count() == shown + 1);
+    CHECK(b.notices("the list of systems") == 0);
+}
+
+TEST_CASE("agent system: a board whose agent code asked for dv.save once a second loads as it was when it stopped") {
+    AgentBoard b;
+    ScratchDir disk;
+    auto saver = std::make_unique<save::Saver>(*b.world, disk.path, 1);
+    REQUIRE(b.attach());
+    compile_as(b, 0, kHeaders + top_level("set_how_often(\"dv.save\", dv::every(1))"));
+    for (int i = 1; i <= 180; ++i) {
+        b.world->set(b.counted, StepRate{float(i)});
+        b.step();
+    }
+    saver.reset();
+    const save::Loaded loaded = save::load(disk.path);
+    REQUIRE_MESSAGE(loaded.world, loaded.error);
+    CHECK(loaded.warning == "");
+    CHECK(loaded.world->get<StepRate>(b.counted)->hz == 180);
+}
+
+TEST_CASE("agent system: a board loaded from disk runs the systems it ran, with their places, settings and authors, and none that ran once") {
+    AgentBoard b;
+    ScratchDir disk;
+    auto saver = std::make_unique<save::Saver>(*b.world, disk.path, 1);
+    const World::SystemFn own = [](World&) {};
+    b.world->system("ours", own);
+    REQUIRE(b.attach());
+    const Id clock = counter(b), later = counter(b), first = counter(b);
+    const std::string body = "r->hz += 1;";
+    compile_as(b, 7, call_snippet("system", "clock", clock, body, ", dv::every(0.5)") + call_with("system", "later", later, body, ", dv::once_after(3600)") +
+                         call_with("system", "first", first, body, ", dv::once()"));
+    compile_as(b, 8, call_snippet("replace_system", "ours", b.counted, body));
+    steps(b, 2);
+    const auto running = [&] {
+        std::vector<World::SystemInfo> out;
+        for (const World::SystemInfo& s : b.world->systems())
+            if (s.name == "clock" || s.name == "later" || s.name == "first" || s.name == "ours") out.push_back(s);
+        return out;
+    };
+    const std::vector<World::SystemInfo> ran = running();
+    CHECK(ran.size() == 3);
+
+    // As the main node stops, and starts from the disk.
+    b.code_process_controller.reset();
+    saver.reset();
+    b.library.reset();
+    b.world.reset();
+    b.shared.reset();
+    b.compiled.clear();
+    b.shared = SharedWorld::create(0, test_place(), nullptr);
+    REQUIRE(b.shared);
+    save::Loaded loaded = save::load(disk.path, [&] { return b.shared->make_world(); });
+    REQUIRE_MESSAGE(loaded.world, loaded.error);
+    CHECK(loaded.warning == "");
+    b.world = std::move(loaded.world);
+    b.world->payloads().backing = save::payload_reader(disk.path);
+    b.library = std::make_unique<board::Library>(*b.world);
+    b.root = b.library->open();
+    b.world->system("ours", own);
+    b.open();
+    REQUIRE(b.attach());
+
+    CHECK((running() == ran));
+    const float clocked = b.count(clock), counted = b.count();
+    steps(b, 60);
+    CHECK(b.count() == counted + 60);
+    CHECK(b.count(clock) == clocked + 2);
+    CHECK(b.count(later) == 0);
+    CHECK(b.count(first) == 1);
 }
