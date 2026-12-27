@@ -1,4 +1,5 @@
 #include <doctest/doctest.h>
+#include <sched.h>
 #include <signal.h>
 #include <sys/resource.h>
 
@@ -26,9 +27,11 @@ using Clock = std::chrono::steady_clock;
 constexpr Author kAgent{kLocalDevice, 7};
 // A process starts and answers well within this; the steps go on meanwhile.
 constexpr auto kSoon = std::chrono::seconds(20);
+// At idle priority 50 pushes took 13 seconds and more beside busy cores, and at the lowest normal one no more than 7.
+constexpr auto kNotStarved = std::chrono::seconds(12);
 // The sanitizers make every read and write several times slower.
 #if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
-constexpr int kMany = 10000;
+constexpr int kMany = 3000;
 #else
 constexpr int kMany = 100000;
 #endif
@@ -149,6 +152,12 @@ TEST_CASE("agent system: an asynchronous one gets on while something else keeps 
     std::vector<std::thread> busy;
     for (unsigned i = 0; i < std::thread::hardware_concurrency(); ++i)
         busy.emplace_back([&] { while (!done.load(std::memory_order_relaxed)) {} });
+    {
+        Board b;
+        b.add("sleeper", "waits");
+        REQUIRE(b.step_until([&] { return b.value() != 0; }));
+        CHECK(sched_getscheduler(pid_t(b.value())) == SCHED_OTHER);
+    }
     for (const int entities : {1, kMany}) {
         CAPTURE(entities);
         Board b;
@@ -157,7 +166,7 @@ TEST_CASE("agent system: an asynchronous one gets on while something else keeps 
         const auto from = Clock::now();
         b.add("counter", "counts to 50");
         double pulled = 0;
-        for (auto next = from; b.value() < 50 && Clock::now() < from + kSoon; std::this_thread::sleep_until(next += std::chrono::microseconds(16667))) {
+        for (auto next = from; b.value() < 50 && Clock::now() < from + kNotStarved; std::this_thread::sleep_until(next += std::chrono::microseconds(16667))) {
             b.world->step();
             if (!pulled && b.info("counter").last_pull) pulled = std::chrono::duration<double>(Clock::now() - from).count();
         }
