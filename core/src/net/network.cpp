@@ -412,8 +412,7 @@ bool Network::reach(const EndLink& end) {
         return false;
     }
     if (config_.paired && !config_.paired->has(end.key)) {
-        view.status = ConnectionStatus::Failed;
-        view.reason = kNotPaired;
+        turn_away(end.link);
         return true;
     }
     const IntentResult result = stack_.reach(end.key, end.endpoints, end.dial);
