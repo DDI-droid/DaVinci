@@ -1,4 +1,4 @@
-// A table growing to millions of rows, passes over its columns and through queries, then a board of 1M. Args: --rows --step.
+// A table growing to millions of rows, passes over its columns and through queries, loops in agents' code, then a board of 1M. Args: --rows --step.
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
@@ -92,6 +92,44 @@ void query_passes(World& w, int reps) {
         p.z += v.z;
         p.w += v.w;
     });
+}
+
+// A loop over n Placements that moves one: DaVinci's own, and one in agents' code with the end of its turn.
+void loops_of_agents(uint32_t n) {
+    constexpr int kReps = 1001;
+    auto home = World::create(0);
+    World agents(&home->store());
+    const uint32_t table = table_of<Placement>(*home);
+    Id moved;
+    for (uint32_t i = 0; i < n; ++i) {
+        const Id id = home->store().create_in(table);
+        if (i == n / 2) moved = id;
+    }
+    agents.set_deferred(true);
+    size_t changed = 0;
+    const auto drain = [&] {
+        changed = 0;
+        home->store().drain_changes([&](Id, TypeId, const void*) { ++changed; });
+    };
+    drain();
+    const auto loop = [&](World& w) {
+        std::vector<double> us;
+        for (int rep = 0; rep < kReps; ++rep) {
+            Timer t;
+            w.query<Placement>().each([&](Id e, Placement& p) {
+                if (e == moved) p.m[0] += 1;
+            });
+            if (w.deferred()) w.end_turn();
+            us.push_back(t.us());
+            drain();
+        }
+        return median(us);
+    };
+    const double own = loop(*home);
+    const size_t own_changed = changed;
+    const double theirs = loop(agents);
+    std::printf("a loop over %u Placements that moves one (us, median of %d): DaVinci's own %.2f, %zu count as changed; in agents' code %.2f, %zu count as changed\n", n,
+                kReps, own, own_changed, theirs, changed);
 }
 
 // A board of `n` entities, 10,000 of them moving; 10,000 more are created and destroyed, every other time by ids looked up first.
@@ -195,6 +233,7 @@ int main(int argc, char** argv) {
     query_passes(*w, 11);
     std::printf("arena: %.1f MB in the heap, %.1f MB of ranges\n", double(s->arena->used()) / 1e6, double(s->arena->range_bytes()) / 1e6);
     w.reset();
+    for (uint32_t n : {1000u, 10000u}) loops_of_agents(n);
     board(1000000);
     return 0;
 }
