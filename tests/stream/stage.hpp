@@ -1,0 +1,147 @@
+#pragma once
+#include <atomic>
+#include <chrono>
+#include <deque>
+#include <functional>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <set>
+#include <span>
+#include <string>
+#include <vector>
+
+#include "davinci/lib/board.hpp"
+#include "davinci/lib/surface_stream.hpp"
+#include "src/stream/pictures.hpp"
+
+// What the picture tests share: a board with a view on it, streams in memory, a reader as an iPad is one, and a stand-in for NVENC.
+namespace streamtest {
+
+// What shaders spot.slang draws: a pattern in one colour, and a rectangle of another in it, in the entity's own space.
+struct Spot {
+    dv::Vec4 ground{0, 0, 1, 1};
+    dv::Vec4 rect;
+    dv::Vec4 colour{1, 0, 0, 1};
+};
+
+using Clock = std::chrono::steady_clock;
+
+bool env_on(const char* name);
+// The GPU every test draws on, or null when this machine has none and need not have one.
+dv::render::VulkanDevice* device();
+// What validation found wrong so far; empty when nothing.
+std::string problems();
+dv::render::Compiled compiled(const std::string& directory, const std::string& name);
+
+// A stream in memory, and what a network would say about it.
+struct Stream {
+    struct Put {
+        std::vector<std::byte> bytes;
+        uint64_t step = 0;
+        bool begins = false;
+        Clock::time_point at;
+    };
+    std::mutex mu;
+    std::vector<Put> puts;
+    std::vector<uint64_t> lost;
+    // Whether a reader waits for a beginning; the first one does.
+    std::atomic<bool> wanted{true};
+};
+
+// One picture as it was before it was encoded, rows of `width` pixels.
+struct Raw {
+    uint32_t width = 0;
+    std::vector<uint8_t> rgba;
+};
+
+// Follows a stream as an iPad does, and keeps the picture it shows.
+class Follower {
+public:
+    enum class Has : uint8_t { Nothing, Video, Exact };
+    struct Image {
+        dv::surface::Surface surface;
+        std::vector<uint8_t> rgba;
+        std::vector<Has> squares;
+    };
+    using Decode = std::function<const Raw*(const dv::surface::Video&)>;
+
+    explicit Follower(Decode decode);
+    // Follows only what is put from now on.
+    void skip(Stream& s);
+    // Takes what was put since the last time, as far as this step.
+    void follow(Stream& s, uint64_t step = UINT64_MAX);
+    // The next record that is put never arrives here.
+    void lose_next() { ++to_lose_; }
+    const Image& shown() const { return shown_; }
+    bool exact() const;
+    // Records that came and could not be used.
+    size_t unusable() const { return unusable_; }
+
+private:
+    void take(std::span<const std::byte> bytes);
+
+    Decode decode_;
+    dv::surface::Place place_;
+    Image next_, shown_;
+    size_t at_ = 0, to_lose_ = 0, unusable_ = 0;
+};
+
+// Decodes what RawEncoders made, so a picture whose reference is missing comes out wrong, as real video would.
+class RawDecoder {
+public:
+    const Raw* operator()(const dv::surface::Video& v);
+
+private:
+    std::map<uint32_t, Raw> pictures_;
+};
+
+// Stands in for NVENC: its pictures are differences to an earlier one, of which it keeps as many as NVENC does.
+class RawEncoders final : public dv::stream::Encoders {
+public:
+    std::unique_ptr<dv::stream::EncoderInput> make_input(dv::render::VulkanDevice& device, uint64_t bytes) override;
+    std::unique_ptr<dv::stream::VideoEncoder> open(const dv::stream::VideoFormat& format,
+                                                   std::span<const std::unique_ptr<dv::stream::EncoderInput>> inputs, std::string* why) override;
+    // Sessions allowed at once, open now, and opened ever.
+    std::atomic<int> most{4}, sessions{0}, opened{0};
+    std::atomic<bool> alpha{false};
+    std::atomic<uint32_t> bits{0};
+};
+
+// A board on the main node with one screen that shows it, and the entities drawn there.
+class Stage {
+public:
+    explicit Stage(dv::stream::Encoders* encoders = nullptr, dv::Vec2 screen = {256, 192});
+    ~Stage();
+
+    // An entity of this size around `at`, drawn by the node.
+    dv::Id spot(dv::Vec3d at, dv::Vec2 size, const Spot& look = {});
+    void look_at(dv::Vec3d camera, float zoom = 1);
+    // One step, and the wait until the pictures it drew are in their streams.
+    void step(int count = 1);
+
+    Stream& stream(dv::Id id);
+    const dv::stream::Picture& picture(dv::Id id);
+    // The picture on the GPU, rows from the top.
+    std::vector<uint8_t> pixels(dv::Id id);
+    // The records put since the last call, read.
+    std::vector<dv::surface::Record> records(dv::Id id);
+
+    std::unique_ptr<dv::World> w;
+    dv::board::Library lib{*w};
+    dv::Id view;
+    std::unique_ptr<dv::stream::Pictures> pictures;
+    // What was reported to the board; a test that expects one takes it out.
+    std::vector<std::string> reports;
+
+private:
+    bool busy();
+
+    std::map<uint64_t, std::shared_ptr<Stream>> streams_;
+    std::map<uint64_t, size_t> read_;
+    dv::Hash128 description_;
+};
+
+} // namespace streamtest
+
+DV_FIELDS(streamtest::Spot, ground, rect, colour)

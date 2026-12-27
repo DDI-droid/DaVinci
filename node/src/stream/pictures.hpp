@@ -1,0 +1,100 @@
+#pragma once
+#include <functional>
+#include <memory>
+#include <optional>
+#include <span>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+#include "davinci/lib/board.hpp"
+#include "davinci/render/renderer.hpp"
+#include "picture.hpp"
+
+// dv.render on a node: draws the entities whose RenderOn names it, each into a surface of its own, and sends their pictures.
+namespace dv::stream {
+
+struct PicturesConfig {
+    render::VulkanDevice* device = nullptr;
+    // Null on a machine without a video encoder.
+    Encoders* encoders = nullptr;
+    // shaders/surface.slang, compiled.
+    render::Compiled surface_shader;
+    // The scene's shaders, the ones every iPad draws text, ink and images with.
+    Hash128 scene_cull, scene_draw;
+    // Where an entity's records go; called once it is drawn for the first time.
+    std::function<std::unique_ptr<Records>(World&, Id)> open_stream;
+};
+
+class Pictures {
+public:
+    // Installs dv.render as the last system of a step; nothing, and why, when the GPU cannot run it.
+    static std::unique_ptr<Pictures> make(World& w, const order::Index& order, PicturesConfig config, std::string* why);
+    ~Pictures();
+    Pictures(const Pictures&) = delete;
+    Pictures& operator=(const Pictures&) = delete;
+
+    // What dv.render runs, for code that replaces it.
+    void render();
+
+    // An entity's picture, or null while it has none.
+    const Picture* picture(Id id) const;
+    uint64_t drawings() const { return drawings_; }
+
+private:
+    // What a view shows of its machine's tree, in board units, and its pixels for each of them.
+    struct View {
+        Id tree;
+        Vec2d min, max;
+        float zoom = 1, scale = 1;
+        float density() const { return zoom * scale; }
+    };
+    // What a picture depends on besides the entity's other components: nothing of where the entity is.
+    struct Look {
+        Quat rot;
+        Vec3 scale;
+        Bounds bounds;
+    };
+    struct Part {
+        Vec2d min, max;
+    };
+    struct Drawn {
+        std::unique_ptr<Picture> picture;
+        Look look;
+        Part part;
+        View view;
+        // The density a view asks for, and since which step.
+        float wanted = 0;
+        uint64_t wanted_since = 0;
+        bool changed = true, animated = false, refused = false;
+        uint64_t step = 0;
+    };
+
+    Pictures(World& w, const order::Index& order, PicturesConfig config);
+    void note_changes();
+    std::vector<View> views();
+    const View* seen_by(const std::vector<View>& all, Id id, const WorldPlacement& at) const;
+    void consider(Id id, const WorldPlacement& at, const std::vector<View>& all);
+    Part part_for(const WorldPlacement& at, const View& view) const;
+    bool needs_surface(Drawn& d, const Look& look, const WorldPlacement& at, const View& view, bool seen, uint64_t step) const;
+    bool begin_surface(Id id, Drawn& d, const Look& look, const WorldPlacement& at, const View& view, const Sending& how);
+    void draw(Id id, Drawn& d, const WorldPlacement& at, const Sending& how);
+    bool make_target(uint32_t width, uint32_t height);
+    bool uses_time(Id id);
+    void fail(Id id, const std::string& why);
+
+    World& w_;
+    PicturesConfig config_;
+    render::VulkanDevice& device_;
+    std::unique_ptr<Passes> passes_;
+    render::Renderer renderer_;
+    std::unordered_map<uint64_t, Drawn> drawn_;
+    std::unordered_map<Hash128, bool, Hash128Hash> timed_;
+    // Every drawing goes through this one texture, one after another.
+    render::DeviceHandle target_ = render::kNoHandle;
+    uint32_t target_width_ = 0, target_height_ = 0;
+    uint64_t arrivals_ = 0, drawings_ = 0;
+    bool stopped_ = false;
+};
+
+} // namespace dv::stream
