@@ -109,6 +109,62 @@ TEST_CASE("programs: another way to launch a running program stops it and starts
     CHECK(b.wanted(program) == Wanted::Running);
 }
 
+TEST_CASE("programs: another launch written while what the program left behind is still ending is started") {
+    BoardRig b;
+    LaunchSpec first = b.shell("trap '' TERM; sleep 1000 & echo done", "first.log");
+    first.stop_grace_ms = 2000;
+    const LaunchSpec second = b.shell(kStaysUp, "second.log");
+    const Id program = b.program(first);
+    REQUIRE(b.until([&] { return slurp(first.log) == "done\n"; }));
+    // Its main process ends now, and its child ignores SIGTERM until the grace is over.
+    b.run_for(kQuietTime);
+
+    b.world->set(program, DaVinciProcess{store(*b.world, second), Wanted::Running});
+    CHECK(b.until([&] { return slurp(second.log) == "started\n"; }));
+    CHECK(b.reaches(program, Doing::Running));
+    CHECK(b.wanted(program) == Wanted::Running);
+}
+
+TEST_CASE("programs: an entity that isn't a program of this machine any more is stopped, and says nothing of one") {
+    BoardRig b;
+    const LaunchSpec one = b.shell("echo $$; exec sleep 1000", "one.log"), two = b.shell("echo $$; exec sleep 1000", "two.log");
+    const Id no_program = b.program(one), moved = b.program(two), machine(uint16_t(7), 1);
+    REQUIRE(b.reaches(no_program, Doing::Running));
+    REQUIRE(b.reaches(moved, Doing::Running));
+    REQUIRE(b.until([&] { return !slurp(one.log).empty() && !slurp(two.log).empty(); }));
+    const pid_t first = std::stoi(slurp(one.log)), second = std::stoi(slurp(two.log));
+
+    b.world->remove<DaVinciProcess>(no_program);
+    REQUIRE(b.world->create_with_id(machine));
+    REQUIRE(b.world->set(machine, MachineKey{}));
+    REQUIRE(b.world->set_parent(moved, machine));
+    CHECK(b.until([&] { return !exists(first) && !exists(second); }));
+    b.run_for(kQuietTime);
+    CHECK_FALSE(b.state(no_program));
+    CHECK_FALSE(b.state(moved));
+}
+
+TEST_CASE("programs: when the board closes, one that saves on SIGTERM has the time to, and one that ignores it is gone after its grace") {
+    ScratchDir kept;
+    constexpr auto kGrace = 500ms;
+    pid_t ignores = 0;
+    Clock::time_point closing;
+    {
+        BoardRig b;
+        const LaunchSpec saves = b.shell("trap 'echo kept > " + kept.path + "/file; exit 0' TERM; echo up; while :; do sleep 0.01; done", "saves.log");
+        LaunchSpec stays = b.shell("trap '' TERM; echo $$; while :; do sleep 0.01; done", "stays.log");
+        stays.stop_grace_ms = uint32_t(kGrace.count());
+        b.program(saves);
+        b.program(stays);
+        REQUIRE(b.until([&] { return !slurp(saves.log).empty() && !slurp(stays.log).empty(); }));
+        ignores = std::stoi(slurp(stays.log));
+        closing = Clock::now();
+    }
+    CHECK(slurp(kept.path + "/file") == "kept\n");
+    CHECK_FALSE(exists(ignores));
+    CHECK(Clock::now() - closing >= kGrace);
+}
+
 TEST_CASE("programs: deleting the entity stops every process of the program") {
     BoardRig b;
     const LaunchSpec tree = b.shell("sleep 1000 & echo $!; echo $$; echo all; wait", "tree.log");
