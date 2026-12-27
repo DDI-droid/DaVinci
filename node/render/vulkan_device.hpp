@@ -70,6 +70,8 @@ public:
     uint64_t send(std::span<const DeviceHandle> read_back, std::string* error);
     // Waits until the sending with this number is done; false when the GPU failed. Any thread may call it.
     bool wait(uint64_t sending) const;
+    // Whether the GPU is gone, so that nothing more can be drawn.
+    bool lost() const;
 
     std::optional<ReadBack> create_read_back(uint64_t bytes);
     // Nothing where the driver shares no memory.

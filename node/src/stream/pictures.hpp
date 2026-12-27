@@ -63,11 +63,14 @@ private:
         Look look;
         Part part;
         View view;
+        // The density its surface has: the view's, or less while it plays.
+        double density = 0;
         // The density a view asks for, and since which step.
         float wanted = 0;
         uint64_t wanted_since = 0;
-        bool changed = true, animated = false, refused = false;
-        uint64_t step = 0;
+        bool changed = true, animated = false, refused = false, failed = false;
+        // The last steps it was drawn at, was in a view, and could not be drawn.
+        uint64_t step = 0, seen = 0, failed_at = 0;
     };
 
     Pictures(World& w, const order::Index& order, PicturesConfig config);
@@ -75,13 +78,16 @@ private:
     std::vector<View> views();
     const View* seen_by(const std::vector<View>& all, Id id, const WorldPlacement& at) const;
     void consider(Id id, const WorldPlacement& at, const std::vector<View>& all);
+    void let_go(Id id, float rate);
     Part part_for(const WorldPlacement& at, const View& view) const;
-    bool needs_surface(Drawn& d, const Look& look, const WorldPlacement& at, const View& view, bool seen, uint64_t step) const;
+    double density_for(const Drawn& d, const Part& part, const View& view, const Sending& how) const;
+    bool needs_surface(Drawn& d, const Look& look, const WorldPlacement& at, const View& view, bool seen, const Sending& how) const;
     bool begin_surface(Id id, Drawn& d, const Look& look, const WorldPlacement& at, const View& view, const Sending& how);
     void draw(Id id, Drawn& d, const WorldPlacement& at, const Sending& how);
     bool make_target(uint32_t width, uint32_t height);
     bool uses_time(Id id);
-    void fail(Id id, const std::string& why);
+    void tell(Id id, const std::string& why);
+    void fail(Id id, Drawn& d, const std::string& why);
 
     World& w_;
     PicturesConfig config_;

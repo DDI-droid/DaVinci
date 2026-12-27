@@ -903,6 +903,8 @@ uint64_t VulkanDevice::send(std::span<const DeviceHandle> read_back, std::string
 
 bool VulkanDevice::wait(uint64_t sending) const { return impl_->wait(sending); }
 
+bool VulkanDevice::lost() const { return impl_->lost; }
+
 std::optional<ReadBack> VulkanDevice::create_read_back(uint64_t bytes) {
     Object o = impl_->make_buffer(align_up(bytes, kWordBytes), kAnyBuffer | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, Memory::ReadBack);
     if (!o.buffer) return std::nullopt;
