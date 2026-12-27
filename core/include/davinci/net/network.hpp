@@ -20,7 +20,7 @@ namespace dv::net {
 // The secret in a pairing link, which a device shows the main node once.
 using PairingCode = std::array<std::uint8_t, 16>;
 
-// The devices a main node takes: those on its list, and one more while a code waits for it. has and expects_one are also asked on the stack's key thread.
+// The devices a main node takes: those on its list, and one more while a code waits for it. has and expects_one answer from memory, also on the stack's key thread.
 class PairedDevices {
 public:
     virtual ~PairedDevices() = default;
@@ -56,6 +56,7 @@ public:
     const QueueLimits& limits() const override { return stack_.limits(); }
     // This machine's element: the main node's at once, another machine's once its tree holds it.
     Id machine() const override { return machine_; }
+    // A main node with a list gives a link only while its device is let in and connected, so nothing is ever sent on another.
     LinkId link_of(Id end) const override;
     LinkId main_link() const override { return main_link_; }
     LinkEpoch epoch(LinkId link) const override;
@@ -123,6 +124,7 @@ private:
     void read(LinkId link);
     void check_devices(std::chrono::steady_clock::time_point now);
     void turn_away(LinkId link);
+    void not_let_in(LinkId link);
     void arrived(Arrival&& arrival);
     void reconcile(World& w);
     void write_addresses(World& w, std::chrono::steady_clock::time_point now);

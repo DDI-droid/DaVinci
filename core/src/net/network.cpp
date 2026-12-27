@@ -23,6 +23,8 @@ constexpr size_t kCommitAt = 2, kCodeAt = kCommitAt + sizeof(MachineArrived::com
 static_assert(kCodeAt + sizeof(PairingCode) == kFirstMessageBytes);
 // What is kept of what a device sends ahead of its first message: enough for its sync's request to join, which goes by another stream.
 constexpr size_t kMostEarly = 8, kMostEarlyBytes = 1024;
+// The most room made for a record on its header's word; past that, room comes with the bytes.
+constexpr std::uint64_t kMostAhead = 1 << 20;
 
 std::string hex_of(const uint8_t* bytes, size_t size) {
     static constexpr char kDigits[] = "0123456789abcdef";
@@ -118,7 +120,11 @@ bool Network::set_main_endpoint(const std::string& endpoint) {
 
 LinkId Network::link_of(Id end) const {
     const auto found = ends_.find(end.v);
-    return found == ends_.end() ? 0 : found->second.link;
+    if (found == ends_.end()) return 0;
+    const LinkId link = found->second.link;
+    if (!config_.paired) return link;
+    const auto view = links_.find(link);
+    return view != links_.end() && view->second.status == ConnectionStatus::Up ? link : 0;
 }
 
 LinkEpoch Network::epoch(LinkId link) const {
@@ -183,13 +189,17 @@ void Network::poll() {
             const LinkStatus& status = statuses[i];
             if (status.kind == LinkStatusKind::Candidate) {
                 const std::string key = key_fingerprint(status.peer_key);
-                if (config_.paired && !config_.paired->has(key)) strangers_[status.link].key = key;
-                else links_[status.link].key = key;
+                if (config_.paired && !config_.paired->has(key)) {
+                    strangers_[status.link].key = key;
+                    not_let_in(status.link);
+                } else {
+                    links_[status.link].key = key;
+                }
                 continue;
             }
             if (strangers_.count(status.link)) {
                 // Its next connection starts afresh, so it says again what this one lost.
-                if (status.kind == LinkStatusKind::Down) forget(status.link);
+                if (status.kind == LinkStatusKind::Down) turn_away(status.link);
                 continue;
             }
             const auto found = links_.find(status.link);
@@ -257,14 +267,21 @@ void Network::check_devices(Clock::time_point now) {
     }
     if (now - devices_at_ < kEverySecond) return;
     devices_at_ = now;
+    config_.paired->refresh();
+    // One that is away too: its link still holds what was meant for it.
     for (const auto& [link, view] : links_)
-        if (view.status == ConnectionStatus::Up && !config_.paired->has(view.key)) turn_away(link);
+        if (view.status != ConnectionStatus::Failed && !config_.paired->has(view.key)) turn_away(link);
 }
 
 void Network::turn_away(LinkId link) {
     stack_.refuse(link);
     strangers_.erase(link);
     inbound_.erase(link);
+    not_let_in(link);
+}
+
+// The link's state, if the device had one from when it was paired.
+void Network::not_let_in(LinkId link) {
     const auto view = links_.find(link);
     if (view == links_.end()) return;
     view->second.status = ConnectionStatus::Failed;
@@ -280,7 +297,7 @@ void Network::arrived(Arrival&& arrival) {
     if (const auto stranger = strangers_.find(arrival.link); stranger != strangers_.end()) {
         Stranger& device = stranger->second;
         if (!first) {
-            if (device.early.size() < kMostEarly && bytes.size() <= kMostEarlyBytes) device.early.push_back(std::move(arrival));
+            if (!device.refused && device.early.size() < kMostEarly) device.early.push_back(std::move(arrival));
             return;
         }
         PairingCode code;
@@ -302,8 +319,8 @@ void Network::arrived(Arrival&& arrival) {
         for (Arrival& waited : early) arrived(std::move(waited));
         return;
     }
-    // The main node sends nothing to a device before it has let it in, which ends the code's use.
-    if (arrival.link == main_link_) {
+    // The main node sends nothing to a device before it has let it in, so what comes after the code was shown ends its use.
+    if (arrival.link == main_link_ && links_[main_link_].hello_sent) {
         config_.code.clear();
         not_paired_ = false;
     }
@@ -322,13 +339,17 @@ Network::Inbound::Open& Network::Inbound::open(const RecordFragment& fragment) {
 }
 
 void Network::Inbound::chunk(const RecordFragment& fragment) {
+    if (const auto stranger = net.strangers_.find(link); stranger != net.strangers_.end() && fragment.record_size > kMostEarlyBytes) {
+        stranger->second.refused = true;
+        return;
+    }
     if (fragment.standalone) return;
     Open& record = open(fragment);
     if (fragment.record_offset == 0) {
         record.traffic = fragment.traffic;
         record.channel = fragment.channel;
         record.bytes.clear();
-        record.bytes.reserve(size_t(fragment.record_size));
+        record.bytes.reserve(size_t(std::min(fragment.record_size, kMostAhead)));
     }
     if (fragment.payload) {
         const auto bytes = fragment.payload->bytes();
