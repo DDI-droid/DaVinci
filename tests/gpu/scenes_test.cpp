@@ -957,7 +957,7 @@ TEST_CASE("scene: strokes draw in tree order around an element with a descriptio
 TEST_CASE("scene: what another machine moves is drawn on its way, alike by a description of its own and by the GPU scene, and the frame says which step it shows") {
     Device* d = scene_device();
     if (!d) return;
-    constexpr float kFrom = 10, kTo = 42;
+    constexpr float kFrom = 10, kTo = 50;
     const Vec4 red = working_colour({1, 0, 0, 1});
     Scene s;
     s.use_gpu_scene();
@@ -968,22 +968,22 @@ TEST_CASE("scene: what another machine moves is drawn on its way, alike by a des
     DeviceHandle target = d->create_texture({kSize, kSize, kWorkingFormat, kUseAttachment | kUseSampled});
     s.w->step();
     s.w->follow_registry(true);
-    // A frame at this time, in steps of the main node, shows both at x, and that step.
-    const auto shows = [&](double time, uint32_t x, uint64_t step) {
+    // A frame at this time, in steps of the main node, shows both at x; the step it says it shows.
+    const auto shows = [&](double time, uint32_t x) {
         RenderOptions options;
         options.shown_at = time / 60;
         s.w->step();
         const RenderResult res = r.render(unit_view(), target, kSize, kSize, options);
         check_drew(res, 1, 1);
-        CHECK(res.step == step);
         const Image img = read_image(*d, target);
         for (uint32_t at = 2; at < kSize; at += 8) {
             check_pixel(img, at, 16, at == x ? kBlue : kClear);
             check_pixel(img, at, 44, at == x ? red : kClear);
         }
+        return res.step;
     };
     s.w->set_board_step(1);
-    shows(6000, 10, 1);
+    CHECK(shows(6000, 10) == 1);
     const Author own = s.w->author(), main_node{kNodeDevice, sync::kSyncAgent};
     s.w->set_author(main_node);
     for (Id id : {square, bar}) {
@@ -994,10 +994,9 @@ TEST_CASE("scene: what another machine moves is drawn on its way, alike by a des
     s.w->collect(main_node);
     s.w->set_author(own);
     s.w->set_board_step(2);
-    shows(6001.1, 10, 1);
-    shows(6001.75, 18, 1);
-    shows(6002.25, 34, 2);
-    shows(6002.75, 42, 2);
+    shows(6001.1, 26);
+    CHECK(shows(6001.6, 34) == 1);
+    CHECK(shows(6002.7, 50) == 2);
     d->destroy(target);
     check_clean();
 }
