@@ -254,6 +254,7 @@ void World::create_later(Id id, Id parent) {
 void World::set_deferred(bool on) {
     DV_CHECK(!iterating_, "set_deferred: not while a query iterates");
     flush();
+    end_turn();
     deferred_ = on;
 }
 
@@ -291,8 +292,8 @@ bool World::set_raw(Handle h, TypeId t, const void* value) {
         s_->add(h, seat, t, value);
         return true;
     }
-    if ((deferred_ || cmds_.empty()) && s_->get(seat, t)) {
-        s_->add(h, seat, t, value);
+    if (const void* now = deferred_ || cmds_.empty() ? s_->get(seat, t) : nullptr) {
+        if (!deferred_ || (value && !same_value(s_->type(t), now, value))) s_->add(h, seat, t, value);
         return true;
     }
     const auto* bytes = static_cast<const std::byte*>(value);
