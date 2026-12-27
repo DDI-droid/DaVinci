@@ -79,8 +79,6 @@ public:
     // The next record that is put never arrives here.
     void lose_next() { ++to_lose_; }
     const Image& shown() const { return shown_; }
-    // The board step of what it shows.
-    uint64_t shown_step() const { return shown_at_; }
     bool exact() const;
     // Records that came and could not be used.
     size_t unusable() const { return unusable_; }
@@ -93,7 +91,7 @@ private:
     dv::surface::Place place_;
     Image next_, shown_;
     // The step that the last record is of, and whether that one had come whole by then.
-    uint64_t step_ = 0, shown_at_ = 0;
+    uint64_t step_ = 0;
     bool whole_ = false, joins_ = false;
     size_t at_ = 0, to_lose_ = 0, unusable_ = 0;
 };
