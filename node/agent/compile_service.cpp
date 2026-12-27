@@ -7,7 +7,7 @@
 #include "agent/once.hpp"
 #include "agent/wire.hpp"
 
-namespace dv::board_process {
+namespace dv::code_process {
 
 namespace {
 
@@ -26,7 +26,7 @@ Compiled compile_registering(Engine& engine, std::string_view source, Registered
     return c;
 }
 
-LoadResult load(BoardProcessRuntime& rt, Engine& engine, const LoadRequest& req) {
+LoadResult load(CodeProcessRuntime& rt, Engine& engine, const LoadRequest& req) {
     OnceQueue::Scope replay(OnceQueue::kReplay, nullptr);
     LoadResult r;
     for (size_t i = 0; i < req.sources.size(); ++i) {
@@ -45,11 +45,11 @@ LoadResult load(BoardProcessRuntime& rt, Engine& engine, const LoadRequest& req)
 
 } // namespace
 
-void serve_compiles(BoardProcessRuntime& rt, Engine& engine) {
-    BoardProcessRuntime::as_thread(Faulted::Compile);
+void serve_compiles(CodeProcessRuntime& rt, Engine& engine) {
+    CodeProcessRuntime::as_thread(Faulted::Compile);
     Frame f;
     LoadRequest first;
-    if (!recv_frame(rt.control(), f) || f.kind != uint32_t(Msg::Load) || !decode(f.body, first)) quit("the main process sent no Load first");
+    if (!recv_frame(rt.control(), f) || f.kind != uint32_t(Msg::Load) || !decode(f.body, first)) quit("the board process sent no Load first");
     LoadResult loaded = load(rt, engine, first);
     rt.turns().set_resident(resident_bytes());
     rt.send(uint32_t(Msg::Ready), encode(loaded));
@@ -58,7 +58,7 @@ void serve_compiles(BoardProcessRuntime& rt, Engine& engine) {
         CompileRequest req;
         if (f.kind != uint32_t(Msg::Compile) || !decode(f.body, req)) quit("unexpected control frame %u", f.kind);
         CompileResult result{req.id};
-        // A damaged session compiles nothing more; the main process sends these on to the fresh one.
+        // A damaged session compiles nothing more; the board process sends these on to the fresh one.
         if (damaged) {
             result.not_compiled = true;
             rt.send(uint32_t(Msg::Compiled), encode(result));
@@ -83,4 +83,4 @@ void serve_compiles(BoardProcessRuntime& rt, Engine& engine) {
     std::_Exit(0);
 }
 
-} // namespace dv::board_process
+} // namespace dv::code_process

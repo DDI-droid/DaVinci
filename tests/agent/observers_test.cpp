@@ -3,7 +3,7 @@
 #include "agent_board.hpp"
 
 using namespace dv;
-using namespace dv::board_process;
+using namespace dv::code_process;
 using namespace agent_board;
 
 namespace obs_test {
@@ -20,7 +20,7 @@ using obs_test::Knock;
 // A snippet with Knock as agent code defines it for itself, and an observer of it named `name` whose body runs with `k`.
 std::string observer_snippet(const std::string& name, const std::string& body) {
     return std::string(kHeaders) + "#include <cstdlib>\nnamespace obs_test { struct Knock { int n; }; }\n" +
-           "dv::board_process::on<obs_test::Knock>(\"" + name + "\", [](dv::World& w, dv::Id id, const obs_test::Knock& k) { " + body + " });\n";
+           "dv::code_process::on<obs_test::Knock>(\"" + name + "\", [](dv::World& w, dv::Id id, const obs_test::Knock& k) { " + body + " });\n";
 }
 
 } // namespace
@@ -33,7 +33,7 @@ TEST_CASE("agent observer: hears each event of its type on a node element in the
     REQUIRE_MESSAGE(r.ok, r.diagnostics);
     REQUIRE(r.registered.observers.size() == 1);
     CHECK(r.registered.observers[0].event.name == "obs_test::Knock");
-    CHECK(b.board_process_controller->observers().behavior("count knocks") == r.registered.observers[0].behavior);
+    CHECK(b.code_process_controller->observers().behavior("count knocks") == r.registered.observers[0].behavior);
 
     float was = b.count();
     uint64_t sent_at = b.world->board_step();
@@ -57,7 +57,7 @@ TEST_CASE("agent observer: what it sends is heard in the next round of the same 
     CHECK(board_heard == std::vector<int32_t>{3, 2, 1, 0});
 }
 
-TEST_CASE("agent observer: one that crashes the board process is disabled; the others and the board's own go on") {
+TEST_CASE("agent observer: one that crashes the code process is disabled; the others and the board's own go on") {
     AgentBoard b;
     REQUIRE(b.attach());
     REQUIRE(b.compile(observer_snippet("steady", "w.write<dv::StepRate>(id)->hz += 1;")).ok);
@@ -68,7 +68,7 @@ TEST_CASE("agent observer: one that crashes the board process is disabled; the o
     b.world->on<Knock>([&](World&, Id, const Knock&) { ++board_heard; });
 
     b.world->emit(b.counted, Knock{13});
-    REQUIRE(b.step_until([&] { return b.board_process_controller->host().disabled(crashed); }));
+    REQUIRE(b.step_until([&] { return b.code_process_controller->host().disabled(crashed); }));
     CHECK(b.notices("behavior " + std::to_string(crashed) + " is disabled") == 1);
     REQUIRE(b.attach());
     float was = b.count();
@@ -76,14 +76,14 @@ TEST_CASE("agent observer: one that crashes the board process is disabled; the o
     b.step();
     CHECK(b.count() == was + 1);
     CHECK(board_heard == 2);
-    CHECK(b.board_process_controller->host().starts() == 2);
+    CHECK(b.code_process_controller->host().starts() == 2);
 }
 
 TEST_CASE("agent observer: a notice the board raises, such as BoardJoined, reaches agent code as an ordinary event") {
     AgentBoard b;
     REQUIRE(b.attach());
     std::string snippet = std::string(kHeaders) +
-                          "dv::board_process::on<dv::BoardJoined>(\"joined\", [](dv::World& w, dv::Id id, const dv::BoardJoined& d) {\n"
+                          "dv::code_process::on<dv::BoardJoined>(\"joined\", [](dv::World& w, dv::Id id, const dv::BoardJoined& d) {\n"
                           "    w.write<dv::StepRate>(id)->hz = float(d.step);\n"
                           "});\n";
     CompileResult r = b.compile(snippet);
@@ -105,5 +105,5 @@ TEST_CASE("agent observer: one throwing on every event is reported to the Clang 
         b.step();
     }
     CHECK(b.notices("observer thrower: it threw: no knocks") == 1);
-    CHECK(b.board_process_controller->host().session().disabled.empty());
+    CHECK(b.code_process_controller->host().session().disabled.empty());
 }

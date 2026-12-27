@@ -1,4 +1,4 @@
-// Q13: handing a board step to the board process and back, three ways of waiting, and shared-row access.
+// Q13: handing a board step to the code process and back, three ways of waiting, and shared-row access.
 #include <linux/futex.h>
 #include <sched.h>
 #include <sys/syscall.h>
@@ -108,8 +108,8 @@ volatile float g_sink;
 
 int main(int argc, char** argv) {
     int iters = argc > 1 ? std::atoi(argv[1]) : 20000;
-    int cpu_main = argc > 2 ? std::atoi(argv[2]) : 0;
-    int cpu_agent = argc > 3 ? std::atoi(argv[3]) : 2;
+    int cpu_board = argc > 2 ? std::atoi(argv[2]) : 0;
+    int cpu_code = argc > 3 ? std::atoi(argv[3]) : 2;
     int fd = -1;
     void* addr = reinterpret_cast<void*>(uintptr_t(0x7c0000000000));
     dv::Arena* arena = dv::Arena::create_shared(size_t(4) << 30, addr, &fd);
@@ -120,7 +120,7 @@ int main(int argc, char** argv) {
 
     pid_t pid = fork();
     if (pid == 0) {
-        pin(cpu_agent);
+        pin(cpu_code);
         uint32_t seen = 0;
         for (;;) {
             wait_for(sh->go, seen + 1, sh->wait, sh->spin_ns);
@@ -130,7 +130,7 @@ int main(int argc, char** argv) {
             signal(sh->done, seen);
         }
     }
-    pin(cpu_main);
+    pin(cpu_board);
 
     struct Config {
         const char* name;
@@ -159,7 +159,7 @@ int main(int argc, char** argv) {
                 }
             }
             Result r = summarize(rt), a = summarize(after);
-            std::printf("RESULT handoff rows=%u wait=%s round_trip_us p50=%.2f p99=%.2f p999=%.2f | main_reads_after_us p50=%.2f p99=%.2f\n", rows,
+            std::printf("RESULT handoff rows=%u wait=%s round_trip_us p50=%.2f p99=%.2f p999=%.2f | board_process_reads_after_us p50=%.2f p99=%.2f\n", rows,
                         c.name, r.p50, r.p99, r.p999, a.p50, a.p99);
             std::fflush(stdout);
         }

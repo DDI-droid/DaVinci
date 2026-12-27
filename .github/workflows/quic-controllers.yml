@@ -21,7 +21,7 @@ jobs:
           sudo apt-get update -qq -o Acquire::Retries=3
           sudo apt-get install -y -qq ninja-build libssl-dev iproute2 iptables ethtool
       - name: Configure
-        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DDV_BUILD_BENCH=ON -DDV_BUILD_TESTS=OFF -DDV_BUILD_NODE=OFF -DDV_BUILD_BOARD_PROCESS=OFF -DDV_BUILD_QUIC=ON
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DDV_BUILD_BENCH=ON -DDV_BUILD_TESTS=OFF -DDV_BUILD_NODE=OFF -DDV_BUILD_CODE_PROCESS=OFF -DDV_BUILD_QUIC=ON
       - name: Build
         run: cmake --build build --target quic_bench rt_picoquic_select -- -k 0
       - name: One round of every controller on one path
@@ -57,7 +57,7 @@ jobs:
       - name: Machine
         run: uname -a && lscpu && free -g
       - name: Configure
-        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DDV_BUILD_BENCH=ON -DDV_BUILD_TESTS=OFF -DDV_BUILD_NODE=OFF -DDV_BUILD_BOARD_PROCESS=OFF -DDV_BUILD_QUIC=ON
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DDV_BUILD_BENCH=ON -DDV_BUILD_TESTS=OFF -DDV_BUILD_NODE=OFF -DDV_BUILD_CODE_PROCESS=OFF -DDV_BUILD_QUIC=ON
       - name: Build
         run: cmake --build build --target quic_bench rt_picoquic_select -- -k 0
       - name: Every controller and raw picoquic, five rounds, between two network namespaces

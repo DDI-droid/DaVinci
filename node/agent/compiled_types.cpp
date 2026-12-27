@@ -4,7 +4,7 @@
 #include <string>
 #include <unordered_map>
 
-namespace dv::board_process {
+namespace dv::code_process {
 
 namespace {
 
@@ -36,4 +36,4 @@ void keep_records(const std::vector<Record>& records) {
 
 void use_compiled_layouts() { set_compiled_layouts(find); }
 
-} // namespace dv::board_process
+} // namespace dv::code_process

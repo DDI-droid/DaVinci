@@ -21,7 +21,7 @@
 #include "red_png.hpp"
 
 using namespace dv;
-using namespace dv::board_process;
+using namespace dv::code_process;
 using namespace agent_board;
 
 namespace writes_test {
@@ -45,7 +45,7 @@ using writes_test::FakeRate;
 using writes_test::Note;
 using writes_test::Ping;
 
-// The board's world and agent code's deferred world over the same store, as the main and board processes hold them.
+// The board's world and agent code's deferred world over the same store, as the board and code processes hold them.
 struct Pair {
     std::unique_ptr<World> home = World::create(kNodeDevice, kTestReserve);
     World agent{&home->store()};
@@ -69,7 +69,7 @@ const TypeDesc* fake_rate(std::string_view cxx_name) {
 
 } // namespace
 
-TEST_CASE("turn commands: a deferred world's turn, applied by the main process, leaves the board as the code meant") {
+TEST_CASE("turn commands: a deferred world's turn, applied by the board process, leaves the board as the code meant") {
     Pair p;
     World& home = *p.home;
     Id kept = home.create(p.root);
@@ -85,7 +85,7 @@ TEST_CASE("turn commands: a deferred world's turn, applied by the main process, 
     p.agent.write<StepRate>(kept)->hz = 2;
     Id twin = p.agent.copy(kept, p.root);
     CHECK(p.agent.destroy(gone));
-    // Values in place at once; nothing structural until the main process applies the turn.
+    // Values in place at once; nothing structural until the board process applies the turn.
     CHECK(home.get<StepRate>(kept)->hz == 2);
     CHECK_FALSE(home.alive(a));
     CHECK(home.alive(gone));
@@ -163,7 +163,7 @@ TEST_CASE("turn commands: ink, text and an image agent code makes with the libra
     CHECK(home.get<image::Image>(picture)->width == 4);
 }
 
-TEST_CASE("turn commands: a write to an element in a machine's tree applies on the main node, and an event goes through the main process's own routing") {
+TEST_CASE("turn commands: a write to an entity in a machine's tree applies on the main node, and an event goes through the board process's own routing") {
     Pair p;
     World& home = *p.home;
     Id theirs(3, 1);
@@ -178,7 +178,7 @@ TEST_CASE("turn commands: a write to an element in a machine's tree applies on t
 
     CHECK(p.agent.set(theirs, StepRate{9}));
     CHECK(p.agent.send(ours, Ping{7}));
-    // An event to an element on the main node goes on too, so the main process's observers hear it.
+    // An event to an entity on the main node goes on too, so the board process's observers hear it.
     CHECK(heard.empty());
     CommandsApplied r = apply_commands(home, p.commands.take());
     CHECK(r.error.empty());
@@ -188,7 +188,7 @@ TEST_CASE("turn commands: a write to an element in a machine's tree applies on t
     CHECK(heard == std::vector<int32_t>{7});
 }
 
-TEST_CASE("turn commands: nothing the board process sends is trusted: ids it never reserved, wrong sizes, unknown kinds") {
+TEST_CASE("turn commands: nothing the code process sends is trusted: ids it never reserved, wrong sizes, unknown kinds") {
     Pair p;
     World& home = *p.home;
     Id kept = home.create(p.root);
@@ -249,13 +249,13 @@ TEST_CASE("agent writes: a once-action's creates, copies and deletes are queued 
     AgentBoard b;
     REQUIRE(b.attach());
     std::string snippet = std::string(kHeaders) + "#include <string>\n" +
-                          "dv::board_process::once([](dv::World& w) {\n"
+                          "dv::code_process::once([](dv::World& w) {\n"
                           "    dv::Id a = w.create(" + id_of(b.root) + ");\n"
                           "    w.set(a, dv::StepRate{5});\n"
                           "    dv::Id kid = w.create(a);\n"
                           "    dv::Id twin = w.copy(" + id_of(b.counted) + ", " + id_of(b.root) + ");\n"
                           "    w.destroy(" + id_of(b.other) + ");\n"
-                          "    dv::board_process::print(std::string(w.alive(a) ? \"applied\" : \"queued\") + \" \" + std::to_string(a.v) + \" \" +\n"
+                          "    dv::code_process::print(std::string(w.alive(a) ? \"applied\" : \"queued\") + \" \" + std::to_string(a.v) + \" \" +\n"
                           "                     std::to_string(kid.v) + \" \" + std::to_string(twin.v) + \"\\n\");\n"
                           "});\n";
     CompileResult r = b.compile(snippet);
@@ -280,7 +280,7 @@ TEST_CASE("agent writes: a struct agent code defines is a component laid out by 
     AgentBoard b;
     REQUIRE(b.attach());
     std::string snippet = std::string(kHeaders) + "struct Spin { float rate; int turns; };\n" +
-                          "dv::board_process::system(\"spin\", [](dv::World& w) {\n"
+                          "dv::code_process::system(\"spin\", [](dv::World& w) {\n"
                           "    dv::Id e = " + id_of(b.counted) + ";\n"
                           "    if (!w.has<Spin>(e)) w.set(e, Spin{1.5f, 0});\n"
                           "    else w.write<Spin>(e)->turns += 1;\n"
@@ -304,14 +304,14 @@ TEST_CASE("agent writes: a struct agent code defines is a component laid out by 
     CHECK(spin.turns >= 4);
 }
 
-TEST_CASE("agent writes: a payload a once-action stores, and an event it sends, reach the board through the main process") {
+TEST_CASE("agent writes: a payload a once-action stores, and an event it sends, reach the board through the board process") {
     AgentBoard b;
     std::vector<int32_t> heard;
     b.world->on<Ping>([&](World&, Id, const Ping& ping) { heard.push_back(ping.n); });
     REQUIRE(b.attach());
     std::string snippet = std::string(kHeaders) + "#include \"davinci/payloads.hpp\"\n" +
                           "namespace writes_test { struct Note { dv::Hash128 text; }; struct Ping { int n; }; }\n"
-                          "dv::board_process::once([](dv::World& w) {\n"
+                          "dv::code_process::once([](dv::World& w) {\n"
                           "    dv::Hash128 h = w.payloads().put(\"hello from agent code\", 21);\n"
                           "    w.set(" + id_of(b.counted) + ", writes_test::Note{h});\n"
                           "    w.send(" + id_of(b.counted) + ", writes_test::Ping{7});\n"
@@ -352,10 +352,10 @@ TEST_CASE("agent writes: loops over queries in agent code mark what they wrote, 
     });
     REQUIRE(b.attach());
     CompileResult r = b.compile(std::string(kHeaders) + "struct Spin { float rate; int turns; };\n"
-                                "dv::board_process::once([](dv::World& w) {\n"
+                                "dv::code_process::once([](dv::World& w) {\n"
                                 "    w.query<const dv::StepRate>().each([&](dv::Id e, const dv::StepRate&) { w.set(e, Spin{1.5f, 0}); });\n"
                                 "});\n"
-                                "dv::board_process::system(\"spin\", [](dv::World& w) {\n"
+                                "dv::code_process::system(\"spin\", [](dv::World& w) {\n"
                                 "    w.query<Spin>().each([](dv::Id, Spin& s) { s.turns += 1; });\n"
                                 "    int n = 0;\n"
                                 "    w.query<dv::StepRate>().each_tracked([&](dv::Id, dv::Mut<dv::StepRate> rate) { if (n++ % 3 == 0) rate->hz += 1; });\n"
@@ -385,7 +385,7 @@ TEST_CASE("agent writes: boxes a once-action makes take their order keys before 
     });
     REQUIRE(b.attach());
     REQUIRE(seen.size() == 1);
-    CompileResult r = b.compile(std::string(kHeaders) + "dv::board_process::once([](dv::World& w) {\n"
+    CompileResult r = b.compile(std::string(kHeaders) + "dv::code_process::once([](dv::World& w) {\n"
                                 "    for (int i = 0; i < 3; ++i) w.set(w.create(" + id_of(b.root) + "), dv::Placement{});\n"
                                 "});\n");
     REQUIRE_MESSAGE(r.ok, r.diagnostics);
@@ -412,9 +412,9 @@ TEST_CASE("agent writes: what an agent's system and observer write keeps that ag
     });
     REQUIRE(b.attach());
     constexpr uint16_t kAgent = 7;
-    b.board_process_controller->host().compile(system_snippet("counts", b.counted, "r->hz += 1;") +
+    b.code_process_controller->host().compile(system_snippet("counts", b.counted, "r->hz += 1;") +
                                                    "namespace writes_test { struct Ping { int n; }; }\n"
-                                                   "dv::board_process::on<writes_test::Ping>(\"hears\", [](dv::World& w, dv::Id, const writes_test::Ping&) {\n"
+                                                   "dv::code_process::on<writes_test::Ping>(\"hears\", [](dv::World& w, dv::Id, const writes_test::Ping&) {\n"
                                                    "    w.write<dv::StepRate>(" + id_of(b.other) + ")->hz += 1;\n"
                                                    "});\n",
                                                kAgent);
@@ -460,7 +460,7 @@ struct NodeParts {
     quic_test::Machine main;
     std::unique_ptr<board::Library> library;
     std::unique_ptr<save::Saver> saver;
-    std::unique_ptr<BoardProcessController> controller;
+    std::unique_ptr<CodeProcessController> controller;
     std::unique_ptr<pairing::Invitation> invitation;
 
     explicit NodeParts(bool saver_before_payloads = false) {
@@ -494,7 +494,7 @@ struct NodeParts {
     }
     void open_code_process() {
         std::string error;
-        controller = BoardProcessController::open(*shared, *main.world, library ? library->root() : kMainMachine, dir.path, test_settings(), &error);
+        controller = CodeProcessController::open(*shared, *main.world, library ? library->root() : kMainMachine, dir.path, test_settings(), &error);
         REQUIRE_MESSAGE(controller, error);
     }
     void open_pairing() {

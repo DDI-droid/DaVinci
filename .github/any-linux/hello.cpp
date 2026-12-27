@@ -41,7 +41,7 @@ bool reached_by(const std::filesystem::path& file) {
     return false;
 }
 
-dv::board_process::once([](dv::World& w) {
+dv::code_process::once([](dv::World& w) {
     const std::filesystem::path font_file = programs() / "fonts" / "InterVariable.ttf";
     std::ifstream in(font_file, std::ios::binary);
     const std::vector<char> font{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
@@ -55,10 +55,10 @@ dv::board_process::once([](dv::World& w) {
     std::string third;
     std::thread([&] { third = std::format("{:.3f}", 1.0 / 3); }).join();
 
-    dv::board_process::print("hello from the board process\n");
-    dv::board_process::print(std::format("caught: {}\n", caught()));
-    dv::board_process::print(std::format("a third from a thread: {}, font read whole: {}\n", third, whole));
-    dv::board_process::print(std::format("the node's open file reached agent code: {}\n", reached_by("/any-linux/hello.txt")));
-    dv::board_process::print(std::format("headers: GCC {}, glibc {}.{}\n", _GLIBCXX_RELEASE, __GLIBC__, __GLIBC_MINOR__));
-    dv::board_process::print(std::format("C++ library: {}\n", cxx_library()));
+    dv::code_process::print("hello from the code process\n");
+    dv::code_process::print(std::format("caught: {}\n", caught()));
+    dv::code_process::print(std::format("a third from a thread: {}, font read whole: {}\n", third, whole));
+    dv::code_process::print(std::format("the node's open file reached agent code: {}\n", reached_by("/any-linux/hello.txt")));
+    dv::code_process::print(std::format("headers: GCC {}, glibc {}.{}\n", _GLIBCXX_RELEASE, __GLIBC__, __GLIBC_MINOR__));
+    dv::code_process::print(std::format("C++ library: {}\n", cxx_library()));
 });

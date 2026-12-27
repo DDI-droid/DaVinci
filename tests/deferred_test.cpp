@@ -27,7 +27,7 @@ namespace {
 
 constexpr uint16_t kPad = 2;
 
-// The main process's world and agent code's deferred world over the same store, as in shared memory.
+// The board process's world and agent code's deferred world over the same store, as in shared memory.
 struct Pair {
     std::unique_ptr<World> home = test_world(kNodeDevice);
     World agent{&home->store()};

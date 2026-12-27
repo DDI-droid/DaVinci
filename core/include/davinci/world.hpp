@@ -361,7 +361,7 @@ public:
     // The step the event an observer hears is tagged with, as Croquet's now() is; elsewhere the board step.
     uint64_t event_step() const { return event_step_ == kNoEventStep ? board_step() : event_step_; }
     static constexpr uint64_t kNoEventStep = ~uint64_t(0);
-    // What event_step() names while code outside dispatch delivers one event (the board process); kNoEventStep clears it.
+    // What event_step() names while code outside dispatch delivers one event (the code process); kNoEventStep clears it.
     void set_event_step(uint64_t step) { event_step_ = step; }
 
     // Runs the four phases; what a system changes in Publish goes out with the next step.

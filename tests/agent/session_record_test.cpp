@@ -12,7 +12,7 @@
 #include "test_support.hpp"
 
 using namespace dv;
-using namespace dv::board_process;
+using namespace dv::code_process;
 
 namespace {
 

@@ -8,7 +8,7 @@ add_library(dv_loader STATIC loader.cpp)
 target_link_libraries(dv_loader PUBLIC dv_code ${CMAKE_DL_LIBS} PRIVATE dv_warnings)
 
 # The side that compiles it needs lld beside LLVM and Clang 18 (apt: liblld-18-dev zlib1g-dev libzstd-dev).
-if(NOT DV_BUILD_BOARD_PROCESS)
+if(NOT DV_BUILD_CODE_PROCESS)
   return()
 endif()
 execute_process(COMMAND ${DV_LLVM_CONFIG} --includedir OUTPUT_VARIABLE DV_LLVM_INCLUDE OUTPUT_STRIP_TRAILING_WHITESPACE)

@@ -4,11 +4,11 @@
 #include "davinci/world.hpp"
 
 using namespace dv;
-using namespace dv::board_process;
+using namespace dv::code_process;
 
 namespace {
 
-// The session lives as long as the process, as in the board process, which is killed rather than torn down.
+// The session lives as long as the process, as in the code process, which is killed rather than torn down.
 Engine& engine() {
     static Engine* e = [] {
         std::string error;

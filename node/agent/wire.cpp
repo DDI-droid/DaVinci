@@ -6,7 +6,7 @@
 #include <cerrno>
 #include <cstring>
 
-namespace dv::board_process {
+namespace dv::code_process {
 
 namespace {
 
@@ -111,4 +111,4 @@ bool FrameReader::next(Frame& out) {
     return true;
 }
 
-} // namespace dv::board_process
+} // namespace dv::code_process

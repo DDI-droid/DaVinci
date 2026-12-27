@@ -50,7 +50,7 @@ jobs:
         run: bash .github/apple/openssl.sh macos "$HOME/openssl-soak/macos" OPENSSL_MACOS
       - name: Build
         run: |
-          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DDV_BUILD_TESTS=ON -DDV_BUILD_BENCH=OFF -DDV_BUILD_NODE=OFF -DDV_BUILD_BOARD_PROCESS=OFF -DDV_BUILD_QUIC=ON ${OPENSSL_MACOS:-}
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DDV_BUILD_TESTS=ON -DDV_BUILD_BENCH=OFF -DDV_BUILD_NODE=OFF -DDV_BUILD_CODE_PROCESS=OFF -DDV_BUILD_QUIC=ON ${OPENSSL_MACOS:-}
           cmake --build build --target dv_quic_tests -j 4
       # Simulation processes side by side, each on its own range of seeds; each keeps going past a failing seed.
       - name: Soak

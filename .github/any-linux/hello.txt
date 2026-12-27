@@ -1,4 +1,4 @@
-hello from the board process
+hello from the code process
 caught: thrown in agent code
 a third from a thread: 0.333, font read whole: true
 the node's open file reached agent code: false

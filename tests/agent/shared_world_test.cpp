@@ -10,7 +10,7 @@
 #include "test_support.hpp"
 
 using namespace dv;
-using namespace dv::board_process;
+using namespace dv::code_process;
 
 TEST_CASE("shared world: the place is checked against this machine's address bits") {
     uintptr_t end = user_address_end();
@@ -57,7 +57,7 @@ TEST_CASE("shared world: another process maps it at the same place and finds the
 
     pid_t pid = fork();
     if (pid == 0) {
-        // As the board process does: nothing at the place yet, then the world mapped there.
+        // As the code process does: nothing at the place yet, then the world mapped there.
         munmap(reinterpret_cast<void*>(test_place().address), kTestReserve);
         auto again = SharedWorld::map(shared->fd(), test_place(), nullptr);
         std::unique_ptr<World> mapped = again ? again->make_world() : nullptr;

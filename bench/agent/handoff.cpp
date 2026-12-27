@@ -1,4 +1,4 @@
-// The step handoff (doc, Q13): turn after turn against the same system in the main process, and at the node's pace. CI only.
+// The step handoff (doc, Q13): turn after turn against the same system in the board process, and at the node's pace. CI only.
 #include <algorithm>
 #include <array>
 #include <chrono>
@@ -31,13 +31,13 @@ struct Load {
 DV_FIELDS(bench::Body, pos, vel)
 DV_FIELDS(bench::Load, work_ns, spent_ns, first_at)
 
-// What the paced steps' snippets call in the board process: registers agent systems `from` up to `to`.
+// What the paced steps' snippets call in the code process: registers agent systems `from` up to `to`.
 extern "C" void bench_add_systems(uint64_t load, int from, int to);
 
 namespace {
 
 using namespace dv;
-using namespace dv::board_process;
+using namespace dv::code_process;
 
 enum : uint32_t { kEmpty = 1, kMove = 2 };
 constexpr uint32_t kMaxRows = 100000;
@@ -58,7 +58,7 @@ void move(World& w, uint32_t rows) {
     });
 }
 
-// What the main process does after the step: reads what moved, as publishing does.
+// What the board process does after the step: reads what moved, as publishing does.
 float read_back(World& w, uint32_t rows) {
     float s = 0;
     w.query<const bench::Body>().each_chunk([&](size_t n, const Id*, const bench::Body* b) {
@@ -69,8 +69,8 @@ float read_back(World& w, uint32_t rows) {
     return s;
 }
 
-[[noreturn]] void run_as_agent(int argc, char** argv) {
-    run_board_process(argc, argv, [](BoardProcessRuntime& rt) {
+[[noreturn]] void run_as_code_process(int argc, char** argv) {
+    run_code_process(argc, argv, [](CodeProcessRuntime& rt) {
         rt.on(kEmpty, [](auto) { return Answer{kEmpty, {}}; });
         rt.on(kMove, [&rt](std::span<const std::byte> call) {
             Reader r(call.data(), call.size());
@@ -104,7 +104,7 @@ void measure_turns(Host& host, World& w, const char* wait, int iters) {
             std::memcpy(host.message().data(), b.buf().data(), b.size());
             uint64_t t0 = now_ns();
             if (host.call(rows ? kMove : kEmpty, b.size()) != Waited::Answered) {
-                std::fprintf(stderr, "the board process died during a turn\n");
+                std::fprintf(stderr, "the code process died during a turn\n");
                 std::exit(1);
             }
             uint64_t t1 = now_ns();
@@ -115,7 +115,7 @@ void measure_turns(Host& host, World& w, const char* wait, int iters) {
             after.push_back(double(t2 - t1) / 1000.0);
         }
         Quantiles t = quantiles(turn), a = quantiles(after);
-        std::printf("RESULT handoff rows=%u wait=%s turn_us p50=%.2f p99=%.2f p999=%.2f | main_reads_after_us p50=%.2f p99=%.2f\n", rows, wait, t.p50,
+        std::printf("RESULT handoff rows=%u wait=%s turn_us p50=%.2f p99=%.2f p999=%.2f | board_process_reads_after_us p50=%.2f p99=%.2f\n", rows, wait, t.p50,
                     t.p99, t.p999, a.p50, a.p99);
         std::fflush(stdout);
     }
@@ -151,14 +151,14 @@ struct Waiting {
     WaitSettings wait;
 };
 
-// A step's agent systems, the work of each, and the main process's own work before the first of them.
+// A step's agent systems, the work of each, and the board process's own work before the first of them.
 struct Asked {
     int systems;
     uint64_t work_us, ahead_us;
 };
 
 constexpr const char* kCostNames[] = {"added p50", "added p99", "first turn called at p50", "first turn starts late p50", "first turn starts late p99",
-                                      "main CPU", "board process CPU"};
+                                      "board process CPU", "code process CPU"};
 // One repeat's costs in microseconds, CPU time per step.
 using Costs = std::array<double, std::size(kCostNames)>;
 
@@ -180,7 +180,7 @@ double cpu_us(pid_t pid) {
     return double(t.tv_sec) * 1e6 + double(t.tv_nsec) / 1000.0;
 }
 
-// A board as the node opens it: the library's systems, then agent code's, in a world shared with its board process.
+// A board as the node opens it: the library's systems, then agent code's, in a world shared with its code process.
 class PacedBoard {
 public:
     PacedBoard(int place, const std::string& engine, const WaitSettings& wait) : dir_("paced-board-" + std::to_string(place)) {
@@ -203,7 +203,7 @@ public:
         s.program = "/proc/self/exe";
         s.engine = engine;
         s.wait = wait;
-        controller_ = BoardProcessController::open(*shared_, *world_, root, dir_, s, &error);
+        controller_ = CodeProcessController::open(*shared_, *world_, root, dir_, s, &error);
         if (!controller_) fail(error);
         host().on_compiled = [this, before = host().on_compiled](const CompileResult& r) {
             if (before) before(r);
@@ -225,12 +225,12 @@ public:
         ahead_ns_ = a.ahead_us * kNsPerUs;
         world_->write<bench::Load>(load_)->work_ns = a.work_us * kNsPerUs;
         std::vector<double> added, called, late;
-        double main_cpu = 0, board_cpu = 0;
+        double board_cpu = 0, code_cpu = 0;
         auto next = std::chrono::steady_clock::now();
         for (int i = 0; i < kPacedWarmup + kPacedSteps; ++i) {
             if (i == kPacedWarmup) {
-                main_cpu = cpu_us(0);
-                board_cpu = cpu_us(host().pid());
+                board_cpu = cpu_us(0);
+                code_cpu = cpu_us(host().pid());
             }
             uint64_t spent = load().spent_ns;
             uint64_t begin = now_ns();
@@ -244,10 +244,10 @@ public:
             next += kStepTime;
             std::this_thread::sleep_until(next);
         }
-        main_cpu = cpu_us(0) - main_cpu;
-        board_cpu = cpu_us(host().pid()) - board_cpu;
+        board_cpu = cpu_us(0) - board_cpu;
+        code_cpu = cpu_us(host().pid()) - code_cpu;
         Quantiles add = quantiles(added), at = quantiles(called), first = quantiles(late);
-        return {add.p50, add.p99, at.p50, first.p50, first.p99, main_cpu / kPacedSteps, board_cpu / kPacedSteps};
+        return {add.p50, add.p99, at.p50, first.p50, first.p99, board_cpu / kPacedSteps, code_cpu / kPacedSteps};
     }
 
 private:
@@ -257,7 +257,7 @@ private:
     template <class F> void step_until(F&& done) {
         auto until = std::chrono::steady_clock::now() + kAttachPatience;
         while (!done()) {
-            if (std::chrono::steady_clock::now() > until) fail("the board process did not answer in time");
+            if (std::chrono::steady_clock::now() > until) fail("the code process did not answer in time");
             step();
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
         }
@@ -267,7 +267,7 @@ private:
     std::unique_ptr<SharedWorld> shared_;
     std::unique_ptr<World> world_;
     std::unique_ptr<board::Library> library_;
-    std::unique_ptr<BoardProcessController> controller_;
+    std::unique_ptr<CodeProcessController> controller_;
     Id load_;
     uint64_t ahead_ns_ = 0, ahead_spent_ = 0, called_at_ = 0;
     bool compiled_ = false;
@@ -283,7 +283,7 @@ std::string median_and_range(std::vector<double> v) {
 void print_paced_header() {
     std::printf("Microseconds, median (lowest-highest) of %d repeats of %d steps at 60 a second; CPU time is per step of %.0f.\n\n", kRepeats, kPacedSteps,
                 double(kStepTime.count()) / 1000.0);
-    std::printf("| agent systems | each works | main works first | waiting |");
+    std::printf("| agent systems | each works | board process works first | waiting |");
     for (const char* name : kCostNames) std::printf(" %s |", name);
     std::printf("\n|---|---|---|---|");
     for (size_t i = 0; i < std::size(kCostNames); ++i) std::printf("---|");
@@ -304,7 +304,7 @@ void print_paced(const Asked& a, const Waiting& w, const std::vector<Costs>& rep
 // Every way of waiting takes its turn within each repeat, so a runner's slow spell falls on all of them.
 void measure_paced(const std::string& engine, bool all) {
     std::vector<Waiting> waits = {{"turn 20, no early wake", WaitSettings{.turn_spin_ns = 20000, .awake_ns = 0}}, {"as built", WaitSettings{}}};
-    // The first shows a late first turn and a board process that stays awake after its turns, the second a main process that sleeps during them.
+    // The first shows a late first turn and a code process that stays awake after its turns, the second a board process that sleeps during them.
     std::vector<Asked> asked = {{1, 0, 100}, {100, 30, 0}};
     if (all) {
         waits.push_back({"turn 200, no early wake", WaitSettings{.turn_spin_ns = 200000, .awake_ns = 0}});
@@ -337,7 +337,7 @@ std::unique_ptr<Host> attached_host(SharedWorld& shared, const std::string& engi
     auto until = std::chrono::steady_clock::now() + kAttachPatience;
     while (!host->attached()) {
         if (std::chrono::steady_clock::now() > until) {
-            std::fprintf(stderr, "the board process did not attach\n");
+            std::fprintf(stderr, "the code process did not attach\n");
             std::exit(1);
         }
         host->poll();
@@ -350,7 +350,7 @@ std::unique_ptr<Host> attached_host(SharedWorld& shared, const std::string& engi
 
 extern "C" void bench_add_systems(uint64_t load, int from, int to) {
     for (int i = from; i < to; ++i)
-        dv::board_process::system("bench.turn" + std::to_string(i), [load, first = i == 0](World& w) {
+        dv::code_process::system("bench.turn" + std::to_string(i), [load, first = i == 0](World& w) {
             uint64_t begin = now_ns();
             auto l = w.write<bench::Load>(Id(load));
             if (first) l->first_at = begin;
@@ -362,7 +362,7 @@ extern "C" void bench_add_systems(uint64_t load, int from, int to) {
 int main(int argc, char** argv) {
     bool paced = false, all = false;
     for (int i = 1; i < argc; ++i) {
-        if (std::strcmp(argv[i], "--world") == 0) run_as_agent(argc, argv);
+        if (std::strcmp(argv[i], "--world") == 0) run_as_code_process(argc, argv);
         if (std::strcmp(argv[i], "--paced") == 0) paced = true;
         if (std::strcmp(argv[i], "--all") == 0) all = true;
     }

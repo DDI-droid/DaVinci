@@ -9,9 +9,9 @@
 #include "davinci/base.hpp"
 #include "davinci/bytes.hpp"
 
-namespace dv::board_process {
+namespace dv::code_process {
 
-// What agent code did that only the main process may apply, in order, answered at a turn's end (as Bevy's Commands).
+// What agent code did that only the board process may apply, in order, answered at a turn's end (as Bevy's Commands).
 class CommandBuffer {
 public:
     // One command: its kind, then the bytes `body` writes.
@@ -53,4 +53,4 @@ private:
     std::unordered_map<uint16_t, Handler> handlers_;
 };
 
-} // namespace dv::board_process
+} // namespace dv::code_process

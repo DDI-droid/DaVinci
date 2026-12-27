@@ -14,7 +14,7 @@
 
 #include "agent/protocol.hpp"
 
-namespace dv::board_process {
+namespace dv::code_process {
 
 namespace {
 
@@ -146,7 +146,7 @@ CliServer::CliServer(int fd, std::string path, Host& host, uid_t allowed, CliLim
     auto crashed = host_.on_crash;
     host_.on_crash = [this, crashed](const Crash& c) {
         if (crashed) crashed(c);
-        if (c.successor) answer_retired(LoadResult{0, 0, "the fresh board process ended while it loaded: " + c.what + "\n"});
+        if (c.successor) answer_retired(LoadResult{0, 0, "the fresh code process ended while it loaded: " + c.what + "\n"});
     };
 }
 
@@ -250,4 +250,4 @@ void CliServer::answer_retired(const LoadResult& r) {
     retires_.clear();
 }
 
-} // namespace dv::board_process
+} // namespace dv::code_process

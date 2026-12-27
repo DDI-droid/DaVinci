@@ -4,7 +4,7 @@
 #include "davinci/framework.hpp"
 #include "davinci/payloads.hpp"
 
-namespace dv::board_process {
+namespace dv::code_process {
 
 namespace {
 
@@ -59,4 +59,4 @@ void SessionRecord::write(const SessionState& s) {
     w_.set(e, AgentSession{store(w_, snippets), store(w_, disabled)});
 }
 
-} // namespace dv::board_process
+} // namespace dv::code_process
