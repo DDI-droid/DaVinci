@@ -12,6 +12,7 @@ add_executable(dv_quic_tests
   held_test.cpp
   interop_test.cpp
   network_test.cpp
+  pairing_test.cpp
   pause_test.cpp
   pencil_test.cpp
   reach_test.cpp
