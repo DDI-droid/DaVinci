@@ -13,7 +13,7 @@ namespace {
 
 constexpr const char* kSystem = "dv.processes";
 constexpr const char* kInput = "dv.processes.input";
-constexpr const char* kStoppedByRestart = "its node started again, which stops every program";
+constexpr const char* kStoppedByRestart = "its board was opened again, which stops every program";
 
 } // namespace
 

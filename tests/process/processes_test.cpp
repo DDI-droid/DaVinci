@@ -1,6 +1,8 @@
 // Programs as entities, with real process trees and real input devices: run in a delegated cgroup, as the supervisor's tests.
 #include <doctest/doctest.h>
 
+#include <signal.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 #include <chrono>
@@ -150,6 +152,46 @@ TEST_CASE("programs: a board saved with a running program loads with it stopped,
 
     b.want(program, Wanted::Running);
     CHECK(b.until([&] { return slurp(spec.log) == "started\nstarted\n"; }));
+}
+
+TEST_CASE("programs: when the board process crashes, the next one ends its program and doesn't start it again") {
+    ScratchDir saved;
+    const std::string board = saved.path + "/board";
+    LaunchSpec spec;
+    spec.argv = {"/bin/sh", "-c", "echo $$; exec sleep 1000"};
+    spec.log = saved.path + "/program.log";
+    const pid_t crashing = ::fork();
+    if (crashing == 0) {
+        BoardRig b;
+        save::Saver saver(*b.world, board, 1);
+        const Id program = b.program(spec);
+        if (!b.reaches(program, Doing::Running) || !b.until([&] { return !slurp(spec.log).empty(); })) ::_exit(1);
+        b.world->step();
+        saver.flush();
+        ::raise(SIGKILL);
+    }
+    int status = 0;
+    REQUIRE(::waitpid(crashing, &status, 0) == crashing);
+    REQUIRE(WIFSIGNALED(status));
+    const std::string started = slurp(spec.log);
+    const pid_t pid = pid_t(std::atoi(started.c_str()));
+    REQUIRE(pid > 0);
+    CHECK(exists(pid));
+
+    save::Loaded loaded = save::load(board, size_t(1) << 30);
+    REQUIRE_MESSAGE(loaded.world, loaded.error);
+    BoardRig b(std::move(loaded.world));
+    CHECK(b.until([&] { return !exists(pid); }));
+    size_t programs = 0;
+    b.world->query<const DaVinciProcess, const ProcessState>().each([&](Id, const DaVinciProcess& asked, const ProcessState& state) {
+        ++programs;
+        CHECK(asked.wanted == Wanted::Stopped);
+        CHECK(state.doing == Doing::Ended);
+        CHECK(std::string(state.why) == "its board was opened again, which stops every program");
+    });
+    CHECK(programs == 1);
+    b.run_for(kQuietTime);
+    CHECK(slurp(spec.log) == started);
 }
 
 TEST_CASE("programs: one in another machine's tree isn't started here") {
