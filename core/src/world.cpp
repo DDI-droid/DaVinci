@@ -226,6 +226,7 @@ bool World::reshape(TypeId from, TypeId to, const std::vector<std::byte>& defaul
         report("type %s: values cannot be converted to the new layout; nothing was changed", a.name.p);
         s_->types[from].next_version = kNoType;
         s_->types[to].flags |= kTypeDead;
+        s_->forget_lists();
         for (uint32_t key = 0; key < describers_.size(); ++key)
             if (type_cache_[key] == to) type_cache_[key] = placeholder(key);
         return false;
@@ -238,7 +239,8 @@ bool World::reshape(TypeId from, TypeId to, const std::vector<std::byte>& defaul
 }
 
 Id World::create_raw(Id parent, std::span<const ComponentValue> values) {
-    if (!deferred_ && !iterating_ && all_given(values)) return s_->create(parent, values);
+    if (!deferred_ && !iterating_)
+        if (const uint32_t list = s_->list_of(values)) return s_->create(parent, list, values.data());
     const Id id = s_->new_id();
     create_with_id(id, parent, values);
     return id;
@@ -246,12 +248,13 @@ Id World::create_raw(Id parent, std::span<const ComponentValue> values) {
 
 bool World::create_with_id(Id id, Id parent, std::span<const ComponentValue> values) {
     if (!id.counter() || s_->alive(id)) return false;
-    if (!all_given(values)) {
+    const bool now = !deferred_ && !iterating_;
+    if (now ? !s_->list_of(values) : !all_given(values)) {
         create_with_id(id, parent);
         for (const ComponentValue& v : values) set_raw(id, v.type, v.value);
         return true;
     }
-    if (!deferred_ && !iterating_) return s_->create_with_id(id, parent, values);
+    if (now) return s_->create_with_id(id, parent, values);
     create_later(id, parent, values);
     return true;
 }
