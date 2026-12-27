@@ -21,17 +21,12 @@ namespace {
 // The session's namespace as it stands in a mangled name.
 constexpr llvm::StringLiteral kMangledSession = "4__dv";
 
-// A snippet's variables are known by name to all other parts, and a part that didn't make one knows nothing but its name.
+// A snippet's variables are known by name to all other parts.
 void share_variables(llvm::Module& m) {
     for (llvm::GlobalVariable& g : m.globals()) {
-        if (g.hasAvailableExternallyLinkage()) {
-            // Clang writes zero here for a value it can't know.
-            g.setInitializer(nullptr);
-            g.setLinkage(llvm::GlobalValue::ExternalLinkage);
-        } else if (g.hasInternalLinkage() && g.getName().contains(kMangledSession)) {
-            g.setLinkage(llvm::GlobalValue::WeakODRLinkage);
-            g.setDSOLocal(false);
-        }
+        if (!g.hasInternalLinkage() || !g.getName().contains(kMangledSession)) continue;
+        g.setLinkage(llvm::GlobalValue::WeakODRLinkage);
+        g.setDSOLocal(false);
     }
 }
 
@@ -42,6 +37,12 @@ void leave_out_known(llvm::Module& m, const Names& names) {
     for (llvm::GlobalObject& g : m.global_objects()) {
         // The library is one object, so nothing needs a group.
         g.setComdat(nullptr);
+        auto* variable = llvm::dyn_cast<llvm::GlobalVariable>(&g);
+        if (variable && variable->hasAvailableExternallyLinkage() && names.has(variable->getName())) {
+            // Of a variable made earlier only the name is right: Clang writes zero for a value it can't know.
+            variable->setInitializer(nullptr);
+            variable->setLinkage(llvm::GlobalValue::ExternalLinkage);
+        }
         if (g.isDeclaration() || !g.isWeakForLinker() || !g.hasDefaultVisibility() || g.isThreadLocal() || aliased.contains(&g)) continue;
         if (names.has(g.getName())) g.setLinkage(llvm::GlobalValue::AvailableExternallyLinkage);
     }
