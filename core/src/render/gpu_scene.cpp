@@ -90,7 +90,7 @@ bool GpuScene::drawn_here(Id id) {
 
 void GpuScene::show_at(double) {}
 
-std::optional<WorldPlacement> GpuScene::drawn_at(Id id) const { return w_.read<WorldPlacement>(id); }
+const WorldPlacement* GpuScene::drawn_at(Id id) const { return w_.get<WorldPlacement>(id); }
 
 uint64_t GpuScene::shown_step() const { return w_.board_step(); }
 

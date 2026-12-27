@@ -138,7 +138,7 @@ struct Pad {
 void play(Pad& pad, int steps, const Late& late, const Changes& change, const std::function<void()>& drawn) {
     const double began = pad.now;
     int made = 0;
-    for (int frame = 0; frame < 2 * (steps + kSettle); ++frame) {
+    for (int resting = 0; resting < 2 * kSettle; resting += made == steps) {
         while (made < steps && began + (made + 1) * kStepSeconds + late(made + 1) <= pad.now + kFrameSeconds) {
             ++made;
             pad.arrive([&](World& w) { change(w, made); });
@@ -146,7 +146,6 @@ void play(Pad& pad, int steps, const Late& late, const Changes& change, const st
         pad.frame();
         drawn();
     }
-    CHECK(made == steps);
 }
 
 // Where a ball is drawn from left to right, frame by frame, the frame before its first step first.
@@ -156,12 +155,13 @@ std::vector<double> rolled(Pad& pad, Id ball, int steps, const Late& late, const
     return xs;
 }
 
-// How far it moved in each frame, from the first in which it moved to the last.
+// How far it moved in each frame, from the first in which it moved to the last but one, as it may arrive between two frames.
 std::vector<double> moves(const std::vector<double>& at) {
     std::vector<double> by;
     for (size_t i = 1; i < at.size(); ++i) by.push_back(at[i] - at[i - 1]);
     const auto moved = [](double d) { return std::abs(d) > kStill; };
     while (!by.empty() && !moved(by.back())) by.pop_back();
+    if (!by.empty()) by.pop_back();
     return {std::find_if(by.begin(), by.end(), moved), by.end()};
 }
 
