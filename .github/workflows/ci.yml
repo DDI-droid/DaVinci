@@ -40,7 +40,7 @@ jobs:
         run: DV_TEST_SLOTS=recycled timeout 1200 stdbuf -oL ./build/tests/agent/dv_code_process_tests --duration=true
 
   # Agent code on arm64, where the world's place and the turn block's ordering meet a weaker memory model.
-  board-process-arm64:
+  code-process-arm64:
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 45
     steps:
@@ -60,7 +60,7 @@ jobs:
         run: timeout 1200 stdbuf -oL ./build/tests/agent/dv_code_process_tests --duration=true
 
   # Agent code under ASan and UBSan; any finding fails, and their crash handlers are off for deliberate crashes.
-  board-process-sanitizers:
+  code-process-sanitizers:
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     steps:
@@ -90,7 +90,7 @@ jobs:
         run: timeout 3600 ./build/tests/agent/dv_code_process_tests --duration=true
 
   # Turns and the compile thread under TSan, with the world moved to its high range off TSan's shadow memory.
-  board-process-threads:
+  code-process-threads:
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     steps:
