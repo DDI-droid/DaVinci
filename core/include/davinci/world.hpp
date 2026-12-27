@@ -113,10 +113,6 @@ template <class T> struct TableColumn {
         if constexpr (std::is_const_v<T>) return at(first + row);
         else return Mut<T>(&at(first + row), store, type, block, row, kept);
     }
-    // In agents' code, before a loop is handed the column.
-    void keep(Kept& kept) const {
-        if constexpr (kWrites<T>) kept.rows(*table, type);
-    }
     void mark(uint32_t rows) const {
         if constexpr (kWrites<T>) store->mark_rows(*table, type, rows);
     }
@@ -187,9 +183,10 @@ protected:
     QueryBase(World* w, std::vector<TypeId> table_req, std::vector<TypeId> sparse_req);
     void refresh();
     bool matches(uint32_t table) const;
+    bool tables_only() const { return sparse_req_.empty() && sparse_excl_.empty(); }
     // f(seat) for each entity that matches, in a query with sparse components or exclusions.
     template <class F> void each_match(F&& f);
-    // In agents' code, before a loop with sparse components: keeps the values it may write, of n types, in each entity that matches.
+    // Keeps the values of the types that a loop may write, of n, in every entity that matches.
     void keep_matches(Kept& kept, const TypeId* types, const bool* written, size_t n);
 
     World* w_;
@@ -216,7 +213,13 @@ private:
     friend class World;
     Query(World* w, std::vector<TypeId> table_req, std::vector<TypeId> sparse_req, std::array<TypeId, N> ids, std::array<bool, N> sparse)
         : QueryBase(w, std::move(table_req), std::move(sparse_req)), ids_(ids), sparse_(sparse) {}
-    bool tables_only() const { return sparse_req_.empty() && sparse_excl_.empty(); }
+    // In agents' code, before a loop's first row; out of line, so that the loops stay as they are and compile fast.
+    void keep() {
+        if constexpr ((detail::kWrites<Ts> || ...)) {
+            static constexpr std::array<bool, N> written{detail::kWrites<Ts>...};
+            if (Kept* kept = w_->kept()) keep_matches(*kept, ids_.data(), written.data(), N);
+        }
+    }
     // f(table, rows, detail::TableColumn<Ts>...) for each matching table that has rows.
     template <class F> void each_table(F&& f);
     template <bool Tracked, class F> void run_sparse(F&& f);
@@ -574,9 +577,9 @@ template <class... Ts> template <class F> void Query<Ts...>::each_table(F&& f) {
 }
 
 template <class... Ts> template <class F> void Query<Ts...>::each(F&& f) {
+    keep();
     if (!tables_only()) return run_sparse<false>(f);
     each_table([&](const Table& tb, uint32_t rows, detail::TableColumn<Ts>... cols) {
-        if (Kept* kept = w_->kept()) (cols.keep(*kept), ...);
         const Id* ids = tb.ids;
         uint32_t reached = 0;
         const detail::AtEnd marks([&] { (cols.mark(reached), ...); });
@@ -601,8 +604,8 @@ template <class... Ts> template <class F> void Query<Ts...>::each_tracked(F&& f)
 
 template <class... Ts> template <class F> void Query<Ts...>::each_chunk(F&& f) {
     DV_CHECK(tables_only(), "each_chunk: every component must be stored in tables");
+    keep();
     each_table([&](const Table& tb, uint32_t rows, detail::TableColumn<Ts>... cols) {
-        if (Kept* kept = w_->kept()) (cols.keep(*kept), ...);
         const detail::AtEnd marks([&] { (cols.mark(rows), ...); });
         f(size_t(rows), static_cast<const Id*>(tb.ids), cols.values...);
     });
@@ -623,10 +626,6 @@ template <class... Ts> template <bool Tracked, class F> void Query<Ts...>::run_s
     constexpr std::array<uint32_t, N> sizes{detail::kStoredSize<std::remove_const_t<Ts>>...};
     std::array<Pool*, N> pools{};
     Kept* const kept = w_->kept();
-    if constexpr (!Tracked && (detail::kWrites<Ts> || ...)) {
-        static constexpr std::array<bool, N> written{detail::kWrites<Ts>...};
-        if (kept) keep_matches(*kept, ids_.data(), written.data(), N);
-    }
     // The values of each type in tables, in the block that is walked.
     std::array<std::byte*, N> values{};
     for (size_t k = 0; k < N; ++k)

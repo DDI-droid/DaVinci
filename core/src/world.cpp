@@ -720,20 +720,27 @@ template <class F> void QueryBase::each_match(F&& f) {
 }
 
 void QueryBase::keep_matches(Kept& kept, const TypeId* types, const bool* written, size_t n) {
-    each_match([&](Store::Seat seat) {
+    if (!tables_only()) {
+        each_match([&](Store::Seat seat) {
+            for (size_t k = 0; k < n; ++k)
+                if (written[k]) kept.value(seat, types[k]);
+        });
+        return;
+    }
+    refresh();
+    for (uint32_t ti : matched_)
         for (size_t k = 0; k < n; ++k)
-            if (written[k]) kept.value(seat, types[k]);
-    });
+            if (written[k]) kept.rows(w_->s_->tables[ti], types[k]);
 }
 
 size_t QueryBase::count() {
     size_t n = 0;
-    if (sparse_req_.empty() && sparse_excl_.empty()) {
-        refresh();
-        for (uint32_t ti : matched_) n += w_->s_->tables[ti].rows;
-    } else {
+    if (!tables_only()) {
         each_match([&](Store::Seat) { ++n; });
+        return n;
     }
+    refresh();
+    for (uint32_t ti : matched_) n += w_->s_->tables[ti].rows;
     return n;
 }
 
