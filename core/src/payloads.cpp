@@ -2,6 +2,7 @@
 
 #include <blake3.h>
 
+#include <cstdint>
 #include <cstdlib>
 #include <cstring>
 #include <new>
@@ -45,8 +46,10 @@ const PayloadBytes* PayloadBytes::make(Arena* arena, const void* data, size_t n)
     return b;
 }
 
+bool PayloadBytes::was_last() const { return holders_.fetch_sub(1, std::memory_order_acq_rel) == 1; }
+
 void PayloadBytes::let_go(const PayloadBytes* b) {
-    if (b->holders_.fetch_sub(1, std::memory_order_acq_rel) == 1) give_back(b->arena_, const_cast<PayloadBytes*>(b));
+    if (b->was_last()) give_back(b->arena_, const_cast<PayloadBytes*>(b));
 }
 
 struct Payloads::Entry {
@@ -56,6 +59,8 @@ struct Payloads::Entry {
     uint64_t touched = 0, born = 0;
     uint32_t refs = 0;
     bool pinned = false;
+    // In `unreferenced_`, where it also stays when it is referred to again, until a sweep comes to it.
+    bool listed = false;
 };
 
 // Payloads by hash, with their bytes and buckets where the table itself stands.
@@ -72,14 +77,17 @@ struct Payloads::Table {
         Bucket* reuse(uint64_t) { return nullptr; }
         void drop(Bucket* t, uint64_t n) { of.drop(t, n * sizeof(Bucket)); }
     };
+    // Memory the table is done with, noted in its own first bytes.
+    struct Dropped {
+        Dropped* next;
+        size_t bytes;
+    };
 
     Arena* arena;
     SteadyCore<Bucket> core{};
     size_t bytes = 0;
     uint64_t arrivals = 0;
-    // Large buckets the table grew out of go back a slice a step, so no step pays for all of them.
-    void* dropped = nullptr;
-    size_t dropped_bytes = 0;
+    Dropped* dropped = nullptr;
 
     static Table* make(Arena* arena) { return new (take(arena, sizeof(Table))) Table{arena}; }
     static void end(Table* t) {
@@ -87,6 +95,7 @@ struct Payloads::Table {
             if (const PayloadBytes* bytes = b.item().second.bytes) PayloadBytes::let_go(bytes);
         });
         t->core.clear(Buckets{*t});
+        t->release(SIZE_MAX);
         give_back(t->arena, t);
     }
     Entry* find(Hash128 h) const {
@@ -97,20 +106,28 @@ struct Payloads::Table {
         if (Entry* e = find(h)) return *e;
         return core.insert(Buckets{*this}, h).item().second;
     }
-    void erase(Hash128 h) { core.erase(Buckets{*this}, h); }
-    void drop(void* t, size_t n) {
-        if (!t) return;
-        if (!arena || n < Arena::kHuge) return give_back(arena, t);
-        arena->free(std::exchange(dropped, t));
-        dropped_bytes = n;
+    void erase(Hash128 h, const Entry& e) {
+        if (e.bytes) {
+            bytes -= e.bytes->size();
+            if (e.bytes->was_last()) drop(const_cast<PayloadBytes*>(e.bytes), sizeof(PayloadBytes) + e.bytes->size());
+        }
+        core.erase(Buckets{*this}, h);
     }
-    void settle(uint64_t buckets) {
-        core.settle(Buckets{*this}, buckets);
-        if (!dropped) return;
-        const size_t slice = std::min(Arena::kHuge, dropped_bytes);
-        dropped_bytes -= slice;
-        arena->discard(static_cast<std::byte*>(dropped) + dropped_bytes, slice);
-        if (!dropped_bytes) arena->free(std::exchange(dropped, nullptr));
+    void drop(void* p, size_t n) {
+        if (p) dropped = new (p) Dropped{dropped, n};
+    }
+    // Gives up to `most` dropped bytes back, a large block from its end on; returns how much of `most` is left.
+    size_t release(size_t most) {
+        while (dropped && most) {
+            if (most < dropped->bytes) {
+                dropped->bytes -= most;
+                if (arena) arena->discard(reinterpret_cast<std::byte*>(dropped) + dropped->bytes, most);
+                return 0;
+            }
+            most -= dropped->bytes;
+            give_back(arena, std::exchange(dropped, dropped->next));
+        }
+        return most;
     }
 };
 
@@ -165,7 +182,7 @@ bool Payloads::keep(Hash128 h, const void* data, size_t n, uint64_t step) {
         ++t.arrivals;
     }
     e.touched = step;
-    if (!e.refs) unreferenced_.insert(h);
+    if (!e.refs) list(h, e);
     return fresh;
 }
 
@@ -174,10 +191,12 @@ const PayloadBytes* Payloads::get(Hash128 h) const {
     return e ? e->bytes : nullptr;
 }
 
+// Agents' code gets a copy of its own: its process can end at any moment, and would never let go of the board's.
 std::shared_ptr<const PayloadBytes> Payloads::share(Hash128 h) const {
     const PayloadBytes* b = get(h);
     if (!b) return nullptr;
-    b->holders_.fetch_add(1, std::memory_order_relaxed);
+    if (agents_) b = PayloadBytes::make(nullptr, b->data(), b->size());
+    else b->holders_.fetch_add(1, std::memory_order_relaxed);
     return {b, &PayloadBytes::let_go};
 }
 
@@ -236,28 +255,43 @@ void Payloads::ref(Hash128 h, int delta, uint64_t step) {
     Entry& e = own_table().at(h);
     e.refs = uint32_t(int64_t(e.refs) + delta < 0 ? 0 : int64_t(e.refs) + delta);
     e.touched = step;
-    if (e.refs) unreferenced_.erase(h);
-    else unreferenced_.insert(h);
+    if (!e.refs) list(h, e);
+}
+
+void Payloads::list(Hash128 h, Entry& e) {
+    if (!std::exchange(e.listed, true)) unreferenced_.emplace_back(h, e.touched);
 }
 
 size_t Payloads::sweep(uint64_t step, uint64_t grace) {
-    std::vector<Hash128> freed;
-    // Leaves the set those referred to again, or freed.
-    unreferenced_.erase_if([&](Hash128 h) {
-        const Entry* e = table_->find(h);
-        if (!e || e->refs) return true;
-        if (e->pinned || step < e->touched + grace) return false;
-        freed.push_back(h);
-        return true;
-    });
-    for (Hash128 h : freed) {
-        if (const PayloadBytes* bytes = table_->find(h)->bytes) {
-            table_->bytes -= bytes->size();
-            PayloadBytes::let_go(bytes);
+    if (step < grace) return 0;
+    due_ = step - grace;
+    to_visit_ = unreferenced_.size();
+    // While something is left of the sweep before, each step frees its amount already.
+    return behind_ ? 0 : free_due();
+}
+
+// Oldest first and a fixed amount a step, more only once it stays behind, so what waits never grows without end.
+size_t Payloads::free_due() {
+    if (!table_) return 0;
+    auto is_due = [&] { return to_visit_ && unreferenced_.front().second <= due_; };
+    size_t freed = 0, left = table_->release(table_->arena ? kFreeBytes * (1 + behind_ / kBehindSteps) : SIZE_MAX);
+    for (; left && is_due(); --to_visit_) {
+        const Hash128 h = unreferenced_.front().first;
+        unreferenced_.pop_front();
+        Entry& e = *table_->find(h);
+        e.listed = false;
+        left -= std::min(left, kFreeCharge);
+        if (e.refs) continue;
+        if (e.pinned || e.touched > due_) {
+            list(h, e);
+            continue;
         }
-        table_->erase(h);
+        table_->erase(h, e);
+        left = table_->release(left);
+        ++freed;
     }
-    return freed.size();
+    behind_ = table_->dropped || is_due() ? behind_ + 1 : 0;
+    return freed;
 }
 
 // A board's go with its arena.
@@ -282,8 +316,8 @@ void Payloads::track(World& w) {
             for (uint32_t c = 0; c < s.tables[ti].ntypes; ++c) refresh(s, s.tables[ti].ids[r], s.tables[ti].types[c], w.step_number());
     for (size_t pi = 0; pi < s.pools.n; ++pi)
         for (uint32_t i = 0; i < s.pools[pi].count; ++i) refresh(s, s.pools[pi].owner[i], s.pools[pi].type, w.step_number());
-    table_->core.each([&](const Table::Bucket& b) {
-        if (!b.item().second.refs) unreferenced_.insert(b.item().first);
+    table_->core.each([&](Table::Bucket& b) {
+        if (auto& [h, e] = b.item(); !e.refs) list(h, e);
     });
     library_system(w, "dv.payloads", [this](World& wd) { observe(wd, wd.step_changes(), wd.step_ops()); });
 }
@@ -366,9 +400,9 @@ void Payloads::observe(World& w, std::span<const Change> changes, std::span<cons
 
 // Each table's resize moves on a little every step, so none waits for its next change to finish.
 void Payloads::settle() {
-    table_->settle(kSettleBuckets);
+    table_->core.settle(Table::Buckets{*table_}, kSettleBuckets);
     held_.settle(kSettleBuckets);
-    unreferenced_.settle(kSettleBuckets);
+    free_due();
 }
 
 } // namespace dv
