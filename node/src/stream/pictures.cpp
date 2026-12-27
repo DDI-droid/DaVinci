@@ -103,7 +103,7 @@ void Pictures::note_changes() {
     const bool arrived = std::exchange(arrivals_, arrivals) != arrivals;
     if (drawn_.empty()) return;
     if (arrived)
-        for (auto& [id, d] : drawn_) d.changed = true;
+        for (auto& [id, d] : drawn_) d.changed = d.changed || d.lacks;
     const TypeId place = w_.type<Placement>(), placed = w_.type<WorldPlacement>();
     const auto changed = [&](Id id, TypeId type) {
         if (type == place || type == placed) return;
@@ -279,6 +279,7 @@ void Pictures::draw(Id id, Drawn& d, const WorldPlacement& at, const Sending& ho
     const RenderResult r = renderer_.render(view, target_, s.width, s.height, {true, kDrawnHere, id});
     device_.hold(false);
     d.changed = false;
+    d.lacks = !r.refused.empty() || renderer_.scene().waits(id);
     std::string why = r.failed;
     if (!r.refused.empty()) {
         // Nothing half drawn goes out; a payload that arrives or a change brings it back here.
