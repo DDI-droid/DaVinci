@@ -32,6 +32,13 @@ inline CompileResult compile_as(AgentBoard& b, uint16_t agent, const std::string
     return *answer();
 }
 
+// How often a text says something.
+inline int times(const std::string& text, const std::string& what) {
+    int n = 0;
+    for (size_t at = text.find(what); at != std::string::npos; at = text.find(what, at + what.size())) ++n;
+    return n;
+}
+
 inline Id counter(AgentBoard& b) {
     const Id e = b.world->create(b.root);
     b.world->set(e, StepRate{0});

@@ -1,6 +1,8 @@
 // What becomes of an agent's code reaches whoever sent it: what it printed, that it finished, and why it didn't.
 #include <doctest/doctest.h>
 
+#include <algorithm>
+
 #include "agent_code.hpp"
 
 using namespace dv;
@@ -95,6 +97,79 @@ TEST_CASE("answers: what a system or an observer prints reaches its agent, once 
     // 150 steps of 60 a second.
     CHECK(told("for agent 7: system counts printed: step ") >= 2);
     CHECK(told("for agent 7: system counts printed: step ") <= 3);
+
+    // What was held back within a second comes with the next notice, so no step is missing.
+    std::vector<uint64_t> told_steps;
+    for (const std::string& s : notices)
+        if (says(s, "system counts printed: "))
+            for (size_t at = s.find("step "); at != std::string::npos; at = s.find("step ", at + 1)) told_steps.push_back(std::stoull(s.substr(at + 5)));
+    CHECK(told_steps.size() > 60);
+    for (size_t i = 1; i < told_steps.size(); ++i) CHECK(told_steps[i] == told_steps[i - 1] + 1);
+}
+
+TEST_CASE("answers: what an observer prints is told again for a later event, and what was held back is told also when nothing more is printed") {
+    AgentBoard b;
+    REQUIRE(b.attach());
+    compile_as(b, 7, kHeaders + ("namespace answers_test { struct Knock { int n; }; }\n" +
+                                 top_level("on<answers_test::Knock>(\"hears\", [](dv::World&, dv::Id, const answers_test::Knock& k) { dv::code_process::print(\"knock \" + std::to_string(k.n) + \"\\n\"); })")));
+    const auto knock = [&](int32_t n) {
+        b.world->emit(b.counted, Knock{n});
+        b.step();
+    };
+    const std::string hears = "for agent 7: observer hears printed: ";
+    knock(3);
+    CHECK(b.notices(hears + "knock 3") == 1);
+    steps(b, 70);
+    knock(3);
+    CHECK(b.notices(hears + "knock 3") == 1);
+    knock(4);
+    knock(5);
+    CHECK(b.notices(hears) == 0);
+    steps(b, 70);
+    CHECK(b.notices(hears + "knock 4\nknock 5") == 1);
+}
+
+namespace {
+
+// Agents' code that puts an entity above one that isn't its sibling, which the board refuses.
+std::string misplaces(Id e, Id other) { return "dv::order::place_above(w, " + id_of(e) + ", " + id_of(other) + ");"; }
+
+const std::string kOrder = std::string(kHeaders) + "#include \"davinci/lib/order.hpp\"\n";
+
+} // namespace
+
+TEST_CASE("answers: a refusal is told also to an agent whose system prints in every step, and to each of two agents in the same second") {
+    AgentBoard b;
+    World& w = *b.world;
+    REQUIRE(b.attach());
+    const Id inner = w.create(b.other);
+    w.set(b.counted, Placement{});
+    w.set(inner, Placement{});
+    compile_as(b, 7, kOrder + top_level("system(\"counts\", [](dv::World& w) { auto r = w.write<dv::StepRate>(" + id_of(b.counted) +
+                                        "); dv::code_process::print(\"step \" + std::to_string(w.step_number()) + \"\\n\"); if (++r->hz == 10) " + misplaces(b.counted, inner) + " })"));
+    steps(b, 30);
+    CHECK(b.notices("not placed above") == 1);
+
+    const std::string types = "namespace answers_test { struct Knock { int n; }; }\n";
+    for (const uint16_t agent : {uint16_t(7), uint16_t(8)})
+        compile_as(b, agent, kOrder + types + top_level("on<answers_test::Knock>(\"hears " + std::to_string(agent) + "\", [](dv::World& w, dv::Id, const answers_test::Knock&) { " + misplaces(b.counted, inner) + " })"));
+    w.emit(b.counted, Knock{1});
+    steps(b, 2);
+    const auto notices = b.code_process_controller->host().look().notices;
+    for (const char* agent : {"for agent 7: ", "for agent 8: "})
+        CHECK(std::count_if(notices.begin(), notices.end(), [&](const std::string& s) { return s.starts_with(agent) && says(s, "not placed above"); }) == 1);
+}
+
+TEST_CASE("answers: a system whose turn is refused the same thing in every step says so once, and leaves everyone's notices where they are") {
+    AgentBoard b;
+    REQUIRE(b.attach());
+    b.code_process_controller->host().notice("told before");
+    compile_as(b, 7, kHeaders + ("void f(dv::World&) {}\n" + top_level("system(\"f\", f)") + top_level("system(\"adds\", [](dv::World& w) { w.system(\"f\", f); })")));
+    steps(b, 200);
+    const auto notices = b.code_process_controller->host().look().notices;
+    const auto told = [&](const std::string& what) { return std::count_if(notices.begin(), notices.end(), [&](const std::string& s) { return says(s, what); }); };
+    CHECK(told("told before") == 1);
+    CHECK(told("already runs") == 1);
 }
 
 TEST_CASE("answers: a component whose layout the board refuses is told to whoever sent the code") {

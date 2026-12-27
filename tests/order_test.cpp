@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <random>
 #include <set>
 
 #include "davinci/lib/board.hpp"
@@ -281,4 +282,45 @@ TEST_CASE("order: without the index an entity moves among its siblings just as w
     moved({z, x, y, later, made});
     CHECK_FALSE(order::place_above(w, made, b.place(0, x)));
     CHECK_FALSE(order::to_front(w, w.create(b.lib.root())));
+}
+
+TEST_CASE("order: without the index any row of moves leaves the siblings as moving them in a list would, also new ones and where keys have no room") {
+    Board b;
+    World& w = *b.w;
+    std::vector<Id> expected;
+    for (int i = 0; i < 6; ++i) {
+        expected.push_back(b.place());
+        b.set_key(expected.back(), Key(i + 1));
+    }
+    std::mt19937 random(7);
+    const auto any = [&] { return expected[random() % expected.size()]; };
+    for (int i = 0; i < 300; ++i) {
+        if (i % 30 == 0)
+            for (int n = 0; n < 2; ++n) expected.push_back(b.place());
+        const Id id = any(), other = any();
+        const auto take_out = [&] { std::erase(expected, id); };
+        switch (random() % 3) {
+        case 0:
+            CHECK(order::to_front(w, id));
+            take_out();
+            expected.push_back(id);
+            break;
+        case 1:
+            CHECK(order::to_back(w, id));
+            take_out();
+            expected.insert(expected.begin(), id);
+            break;
+        default:
+            CHECK(order::place_above(w, id, other) == (id != other));
+            if (id == other) break;
+            take_out();
+            expected.insert(std::find(expected.begin(), expected.end(), other) + 1, id);
+        }
+        std::vector<Id> now;
+        order::children(w, b.lib.root(), [&](Id kid) { now.push_back(kid); });
+        REQUIRE(now == expected);
+        if (i % 7 == 0) w.step();
+    }
+    w.step();
+    CHECK(b.stack() == expected);
 }

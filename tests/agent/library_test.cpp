@@ -75,14 +75,16 @@ Names on_an_ipad() {
 // Prints DaVinci's library, a line each.
 const std::string kPrintLibrary = R"cpp(
     for (const dv::World::LibraryInfo& s : w.library())
-        dv::code_process::print(s.name + (s.observer ? " observer " : " system ") + std::to_string(int(s.phase)) + (s.runs ? " runs" : " stopped") + "\n");
+        dv::code_process::print("library: " + s.name + (s.observer ? " observer " : " system ") + std::to_string(int(s.phase)) + (s.runs ? " runs" : " stopped") + "\n");
 )cpp";
 
+// Every line that kPrintLibrary marked, so also one of a part without a name.
 Names lines_of(const std::string& text) {
+    static const std::string kMark = "library: ";
     Names out;
     std::istringstream in(text);
     for (std::string line; std::getline(in, line);)
-        if (line.starts_with("dv.")) out.push_back(line);
+        if (line.starts_with(kMark)) out.push_back(line.substr(kMark.size()));
     return sorted(out);
 }
 
@@ -216,10 +218,10 @@ TEST_CASE("library: an agent stops dv.lifetime and starts it again, over restart
     REQUIRE(b.attach());
     works();
     // Its name is taken now, and a name DaVinci doesn't have is told too.
-    compile_as(b, 8, kHeaders + now("w.system(\"dv.lifetime\"); w.system(\"dv.nothing\");"));
-    const auto notices = b.code_process_controller->host().look().notices;
-    CHECK(std::count_if(notices.begin(), notices.end(), [](const std::string& s) { return s.find("a system named dv.lifetime already runs") != std::string::npos; }) == 1);
-    CHECK(std::count_if(notices.begin(), notices.end(), [](const std::string& s) { return s.find("DaVinci's library has no system named dv.nothing") != std::string::npos; }) == 1);
+    const std::string said = compile_as(b, 8, kHeaders + now("w.system(\"dv.lifetime\"); w.system(\"dv.parent_gone\"); w.system(\"dv.nothing\");")).output;
+    CHECK(times(said, "a system named dv.lifetime already runs") == 1);
+    CHECK(times(said, "an observer named dv.parent_gone already runs") == 1);
+    CHECK(times(said, "DaVinci's library has no system or observer named dv.nothing") == 1);
 }
 
 TEST_CASE("library: nothing of DaVinci's comes back by itself when an agent removes its version, or it ran once, or crashed; the agent starts it again") {

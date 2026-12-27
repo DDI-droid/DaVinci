@@ -480,3 +480,19 @@ TEST_CASE("phases: the parts of an iPad's step run in the node's order as its ap
     CHECK_FALSE(w.has_system("dv.scene.2"));
     CHECK(w.has_system("dv.scene"));
 }
+
+TEST_CASE("turn commands: a turn that can't be applied leaves the board telling its problems where it did before") {
+    Pair p;
+    World& home = *p.home;
+    std::string told;
+    home.on_error = [&](const std::string& why) { told = why; };
+    home.payloads().on_put = [](Hash128, const void*, size_t) { throw std::bad_alloc(); };
+    CommandBuffer cb;
+    cb.add(uint16_t(Command::Payload), [](Writer& w) {
+        const std::byte one{1};
+        w.bytes(&one, 1);
+    });
+    CHECK_THROWS_AS(apply_commands(home, cb.take()), std::bad_alloc);
+    home.report("%s", "after");
+    CHECK(told == "after");
+}
