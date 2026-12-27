@@ -8,6 +8,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstdint>
+#include <deque>
 #include <functional>
 #include <map>
 #include <memory>
@@ -166,8 +167,11 @@ public:
     void drop_next(From from, std::size_t at_least = 0, std::size_t at_most = SIZE_MAX);
     // Drops every datagram both ways while on, as a link that went away.
     void block(bool on) { blocked_.store(on); }
-    // Forwards at most that many bytes a second, both ways together, as a slow link; zero is no limit.
-    void limit(std::size_t bytes_per_second) { rate_.store(bytes_per_second); }
+    // Forwards at most that many bytes a second, both ways together, each arriving after the delay, as a slow link; before anything connects.
+    void limit(std::size_t bytes_per_second, std::chrono::microseconds delay) {
+        rate_.store(bytes_per_second);
+        delay_us_.store(delay.count());
+    }
     int dropped() const { return dropped_.load(); }
     // The connections the client's side has tried so far, told apart by the id each chose for itself.
     int dials() const { return dials_.load(); }
@@ -182,6 +186,15 @@ private:
     void run();
     bool drops(From from, std::size_t bytes);
     void forward(int socket, const std::uint8_t* data, std::size_t bytes, const sockaddr_in& to);
+    void deliver();
+
+    // A datagram that has left the slow link and has not arrived yet.
+    struct UnderWay {
+        std::chrono::steady_clock::time_point due;
+        int socket = -1;
+        std::vector<std::uint8_t> bytes;
+        sockaddr_in to{};
+    };
 
     int front_ = -1;
     int back_ = -1;
@@ -189,6 +202,8 @@ private:
     std::atomic<bool> stop_{false};
     std::atomic<bool> blocked_{false};
     std::atomic<std::size_t> rate_{0};
+    std::atomic<std::int64_t> delay_us_{0};
+    std::deque<UnderWay> under_way_;
     std::array<Drop, 2> drops_;
     std::atomic<int> dropped_{0};
     std::atomic<int> dials_{0};

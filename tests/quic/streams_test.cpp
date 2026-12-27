@@ -1,6 +1,5 @@
 // Streams between machines on real stacks: the wiring in two to four worlds stepped in turn, and the records that never go through a step.
 #include <algorithm>
-#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
@@ -75,10 +74,10 @@ struct Party {
 // The queues DaVinci's own machines have, in which a record of a megabyte fits.
 void shipped_limits(QuicConfig& config) { config.limits = default_limits(); }
 
-// The main node and a few iPads, the first behind the relay when the test cuts its link or has it slow, which it then is from the start.
+// The main node and a few iPads, the first behind the relay when the test cuts its link or has it slow, which it then is from the start, with a round trip of 10 ms.
 struct Rig {
     explicit Rig(int count, bool relayed = false, std::size_t bytes_per_second = 0) : relay(relayed ? std::make_unique<UdpRelay>(address_of(*main.machine.stack)) : nullptr) {
-        if (relay) relay->limit(bytes_per_second);
+        if (relay) relay->limit(bytes_per_second, milliseconds(5));
         for (int i = 0; i < count; ++i) {
             pads.push_back(dialing(i));
             forest.machines.push_back(&pads.back()->machine);
@@ -207,13 +206,14 @@ TEST_CASE("stream: one source feeds two iPads, each machine has its half in its 
         CHECK(r.w().kids(stream).size() == 2);
     }
     std::vector<StreamRecord> got[2];
+    // Both take each record before the next one is made, since one that falls behind would lose some.
     for (uint64_t i = 1; i <= 300; ++i) {
         REQUIRE(put(producer, record(i, 100 * i)));
         for (int pad : {0, 1})
-            while (std::optional<StreamRecord> one = consumers[pad].next()) got[pad].push_back(std::move(*one));
+            if (std::optional<StreamRecord> one = consumers[pad].next(kPatience)) got[pad].push_back(std::move(*one));
     }
     for (int pad : {0, 1}) {
-        for (StreamRecord& one : take(consumers[pad], 300 - got[pad].size())) got[pad].push_back(std::move(one));
+        CHECK(!consumers[pad].next(kQuiet));
         CHECK(times_of(got[pad]) == counting(1, 300));
         for (const StreamRecord& one : got[pad]) {
             CHECK(one.number == one.time);
@@ -246,65 +246,78 @@ TEST_CASE("stream: records go from thread to thread while no machine steps") {
     CHECK(copied < 52000);
 }
 
+// What an event and a change of the main node's take to reach the first iPad, both made as a step begins.
+class Latency {
+public:
+    struct Medians {
+        double event = 0, state = 0;
+    };
+
+    explicit Latency(Rig& rig) : r_(rig), entity_(rig.marked(0)) {
+        r_.pads[0]->world().on<Mark>([this](World&, Id, const Mark& mark) { heard_ = mark.number; });
+    }
+    // The main node steps 60 times a second, as it does in use; the iPad looks every millisecond, and the rest goes on in between.
+    template <class F> Medians over(int turns, F&& meanwhile) {
+        World& w = r_.w();
+        World& pw = r_.pads[0]->world();
+        const LinkId link = r_.main.machine.network->link_of(dv::machines::end_to(w, kMainMachine, r_.machines[0]));
+        std::vector<double> events, states;
+        for (size_t turn = 1; turn <= size_t(turns); ++turn) {
+            ++raised_;
+            const std::uint64_t began = now_ns();
+            w.emit(entity_, Mark{raised_});
+            w.set(entity_, dv::Placement{{double(raised_), 0, 0}});
+            std::uint64_t next_step = began;
+            while (ms_since(began) < 50 || events.size() < turn || states.size() < turn) {
+                INFO("turn " << turn << ", events " << events.size() << ", states " << states.size() << "; main: " << health(r_.main, link)
+                             << "; iPad: " << health(*r_.pads[0], r_.pads[0]->machine.network->main_link()));
+                REQUIRE(ms_since(began) < double(kPatience.count()));
+                if (now_ns() >= next_step) {
+                    w.step();
+                    next_step += 16666667;
+                }
+                pw.step();
+                if (events.size() < turn && heard_ == raised_) events.push_back(ms_since(began));
+                const dv::Placement* at = pw.get<dv::Placement>(entity_);
+                if (states.size() < turn && at && at->pos.x == double(raised_)) states.push_back(ms_since(began));
+                meanwhile();
+                std::this_thread::sleep_for(milliseconds(1));
+            }
+        }
+        return {median(events), median(states)};
+    }
+
+private:
+    Rig& r_;
+    Id entity_;
+    uint32_t raised_ = 0, heard_ = 0;
+};
+
+constexpr size_t kSlowBytesPerSecond = 2000000;
+// The most that streams may add on that link to what an event or a change takes without them: an eighth of a picture of 400 kB.
+constexpr double kMostAddedMs = 25 * kSlowdown;
+
 TEST_CASE("stream: behind a slow link older records are dropped, those on their way arrive, and events and state don't wait for them") {
     // Each record takes 200 ms on this link, and a new one comes every 10 ms.
-    constexpr size_t kBytes = 400000, kBytesPerSecond = 2000000;
-    constexpr double kRecordMs = 200;
-    // The main node steps 60 times a second, as it does in use; the iPad looks every millisecond.
-    constexpr std::uint64_t kStepNs = 16666667;
-    Rig r(1, true, kBytesPerSecond);
+    constexpr size_t kBytes = 400000;
+    Rig r(1, true, kSlowBytesPerSecond);
     const Id stream = r.stream(kNewest);
     const Id sink = r.shown(0, stream);
-    const Id entity = r.marked(0);
-    World& pw = r.pads[0]->world();
-    // What the link itself takes there and back, and what events and state wait beyond that.
-    std::vector<double> events_ms, state_ms, link_ms, events_wait_ms, state_wait_ms;
-    std::uint64_t raised_ns = 0;
-    uint32_t raised = 0;
-    pw.on<Mark>([&](World&, Id, const Mark& mark) {
-        if (mark.number == raised) events_ms.push_back(ms_since(raised_ns));
-    });
+    Latency latency(r);
     Consumer consumer = r.pads[0]->streams.consumer(sink);
     Producer producer = r.main.streams.producer(stream);
     r.wire(stream, 0, sink);
-
-    const LinkId link = r.main.machine.network->link_of(dv::machines::end_to(r.w(), kMainMachine, r.machines[0]));
+    const Latency::Medians without = latency.over(20, [] {});
     std::vector<StreamRecord> got;
     uint64_t made = 0;
-    for (int turn = 0; turn < 40; ++turn) {
-        ++raised;
-        raised_ns = now_ns();
-        r.w().emit(entity, Mark{raised});
-        r.w().set(entity, dv::Placement{{double(raised), 0, 0}});
-        bool state_there = false;
-        const std::uint64_t until = raised_ns + std::uint64_t(50e6 * kSlowdown);
-        std::uint64_t next_put = raised_ns, next_step = raised_ns;
-        while (now_ns() < until || events_ms.size() < size_t(raised) || !state_there) {
-            INFO("turn " << turn << ", events " << events_ms.size() << ", state " << state_there << ", records " << got.size() << "; main: " << health(r.main, link)
-                         << "; iPad: " << health(*r.pads[0], r.pads[0]->machine.network->main_link()));
-            REQUIRE(ms_since(raised_ns) < double(kPatience.count()));
-            if (now_ns() >= next_put) {
-                ++made;
-                CHECK(producer.put(record(made, kBytes)));
-                next_put += 10000000;
-            }
-            if (now_ns() >= next_step) {
-                r.w().step();
-                next_step += kStepNs;
-            }
-            pw.step();
-            const dv::Placement* at = pw.get<dv::Placement>(entity);
-            if (!state_there && at && at->pos.x == double(raised)) {
-                state_there = true;
-                state_ms.push_back(ms_since(raised_ns));
-            }
-            while (std::optional<StreamRecord> one = consumer.next()) got.push_back(std::move(*one));
-            std::this_thread::sleep_for(milliseconds(1));
+    std::uint64_t next_put = now_ns();
+    const Latency::Medians with = latency.over(40, [&] {
+        if (now_ns() >= next_put) {
+            CHECK(producer.put(record(++made, kBytes)));
+            next_put += 10000000;
         }
-        link_ms.push_back(double(r.main.machine.stack->link_stats(link)->rtt_us) / 1000);
-        events_wait_ms.push_back(events_ms.back() - link_ms.back());
-        state_wait_ms.push_back(state_ms.back() - link_ms.back());
-    }
+        while (std::optional<StreamRecord> one = consumer.next()) got.push_back(std::move(*one));
+    });
     const size_t got_meanwhile = got.size();
     while (got.empty() || got.back().number < made) {
         std::optional<StreamRecord> one = consumer.next(kPatience);
@@ -317,14 +330,259 @@ TEST_CASE("stream: behind a slow link older records are dropped, those on their 
         CHECK(is_filled(got[i].bytes, got[i].number, kBytes));
         if (i) CHECK(got[i].number > got[i - 1].number);
     }
-    std::printf("stream: of %llu records of 400 kB on a link of 2 MB/s %zu arrived; events took %.1f ms and state %.1f ms, where the link takes %.1f ms there and back (medians)\n",
-                (unsigned long long)made, got.size(), median(events_ms), median(state_ms), median(link_ms));
-    CHECK(median(events_wait_ms) < kRecordMs / 8 * kSlowdown);
-    CHECK(median(state_wait_ms) < kRecordMs / 8 * kSlowdown);
+    std::printf("stream: of %llu records of 400 kB on a link of 2 MB/s %zu arrived; events took %.1f ms and state %.1f ms (%.1f and %.1f ms without them)\n", (unsigned long long)made,
+                got.size(), with.event, with.state, without.event, without.state);
+    CHECK(with.event < without.event + kMostAddedMs);
+    CHECK(with.state < without.state + kMostAddedMs);
     REQUIRE(r.forest.until([&] {
         const StreamState* state = r.w().get<StreamState>(r.end_of(r.w(), stream, r.machines[0]));
         return state && state->newest == made && state->dropped + got.size() == made;
     }));
+}
+
+TEST_CASE("stream: two busy Ordered streams don't hold up state on a slow link, whether their consumers take or not") {
+    constexpr size_t kBytes = 20000;
+    Rig r(1, true, kSlowBytesPerSecond);
+    const Id streams[] = {r.stream(kOrdered), r.stream(kOrdered)};
+    const Id sinks[] = {r.shown(0, streams[0]), r.shown(0, streams[1])};
+    Latency latency(r);
+    Consumer consumers[] = {r.pads[0]->streams.consumer(sinks[0]), r.pads[0]->streams.consumer(sinks[1])};
+    Producer producers[] = {r.main.streams.producer(streams[0]), r.main.streams.producer(streams[1])};
+    for (int i : {0, 1}) r.wire(streams[i], 0, sinks[i]);
+    bool taken = true;
+    SUBCASE("they take") {}
+    SUBCASE("they don't") { taken = false; }
+    const Latency::Medians without = latency.over(20, [] {});
+    uint64_t made[2] = {}, got[2] = {};
+    const Latency::Medians with = latency.over(40, [&] {
+        for (int i : {0, 1}) {
+            while (producers[i].put(record(made[i] + 1, kBytes))) ++made[i];
+            while (taken && consumers[i].next()) ++got[i];
+        }
+    });
+    std::printf("stream: beside two Ordered streams on a link of 2 MB/s, %s, events took %.1f ms and state %.1f ms (%.1f and %.1f ms without them); %llu and %llu records arrived\n",
+                taken ? "taken" : "not taken", with.event, with.state, without.event, without.state, (unsigned long long)got[0], (unsigned long long)got[1]);
+    CHECK(with.event < without.event + kMostAddedMs);
+    CHECK(with.state < without.state + kMostAddedMs);
+}
+
+TEST_CASE("stream: a consumer that falls behind loses what waits for it and goes on at a beginning, and one beside it gets every record") {
+    Rig r(1);
+    const Id stream = r.stream(kOrdered);
+    const Id sinks[] = {r.shown(0, stream), r.shown(0, stream)};
+    Consumer kept_up = r.pads[0]->streams.consumer(sinks[0]);
+    Consumer behind = r.pads[0]->streams.consumer(sinks[1]);
+    Producer producer = r.main.streams.producer(stream);
+    for (Id sink : sinks) r.wire(stream, 0, sink);
+    std::vector<uint64_t> got;
+    uint64_t made = 0;
+    int asked = 0;
+    // Each record needs the one before it, unless a consumer needs one to begin with.
+    const auto make = [&] {
+        const bool begins = producer.beginning_wanted();
+        asked += begins;
+        ++made;
+        REQUIRE(put(producer, record(made, 5000, begins, true)));
+        const std::optional<StreamRecord> one = kept_up.next(kPatience);
+        REQUIRE(one);
+        got.push_back(one->time);
+    };
+    while (made < 100) make();
+    CHECK(asked == 1);
+    std::vector<StreamRecord> late;
+    const std::uint64_t back = now_ns();
+    while (late.size() < 10) {
+        REQUIRE(ms_since(back) < double(kPatience.count()));
+        while (std::optional<StreamRecord> one = behind.next()) late.push_back(std::move(*one));
+        make();
+    }
+    while (std::optional<StreamRecord> one = behind.next(kQuiet)) late.push_back(std::move(*one));
+    CHECK(late.front().begins);
+    CHECK(late.front().number > 100);
+    CHECK(times_of(late) == counting(late.front().time, made));
+    CHECK(got == counting(1, made));
+    CHECK(asked == 2);
+    REQUIRE(r.forest.until([&] {
+        const StreamState* states[] = {r.pads[0]->world().get<StreamState>(sinks[0]), r.pads[0]->world().get<StreamState>(sinks[1])};
+        return states[0] && states[1] && states[0]->newest == made && states[0]->dropped == 0 && states[1]->dropped + late.size() == made;
+    }));
+}
+
+TEST_CASE("stream: a relay whose iPad is slow loses records, and a consumer beside it on the main node gets every one") {
+    Rig r(2, true, kSlowBytesPerSecond);
+    const Id far = r.stream(kOrdered, 1);
+    StreamSource source = kOrdered;
+    source.passes_on = 1;
+    const Id relay = r.stream(source);
+    r.w().set(relay, StreamSink{far});
+    const Id sink = r.shown(0, relay);
+    Consumer kept_up = r.main.streams.consumer(relay);
+    Consumer slow = r.pads[0]->streams.consumer(sink);
+    Producer producer = r.pads[1]->streams.producer(far);
+    r.wire(r.pads[1]->world(), far, r.w(), kMainMachine, relay);
+    r.wire(relay, 0, sink);
+    REQUIRE(wait_until([&] { return producer.beginning_wanted(); }, int(kPatience.count())));
+    std::vector<uint64_t> got;
+    std::vector<StreamRecord> late;
+    uint64_t made = 0;
+    const std::uint64_t began = now_ns();
+    // Far more than the slow link carries meanwhile, and then on until its iPad has begun again.
+    while (made < 300 || late.empty() || late.back().number <= 300) {
+        REQUIRE(ms_since(began) < 4 * double(kPatience.count()));
+        const bool begins = producer.beginning_wanted();
+        ++made;
+        REQUIRE(put(producer, record(made, 50000, begins, true)));
+        const std::optional<StreamRecord> one = kept_up.next(kPatience);
+        REQUIRE(one);
+        got.push_back(one->time);
+        while (std::optional<StreamRecord> came = slow.next()) late.push_back(std::move(*came));
+        if (made > 300) std::this_thread::sleep_for(milliseconds(30));
+    }
+    while (std::optional<StreamRecord> came = slow.next(kQuiet)) late.push_back(std::move(*came));
+    CHECK(got == counting(1, made));
+    for (size_t i = 1; i < late.size(); ++i) CHECK((late[i].number == late[i - 1].number + 1 || late[i].begins));
+    CHECK(late.size() < made);
+    REQUIRE(r.forest.until([&] {
+        const StreamState* state = r.w().get<StreamState>(r.end_of(r.w(), relay, r.machines[0]));
+        return state && state->newest == late.back().number && state->dropped + late.size() == made;
+    }));
+}
+
+TEST_CASE("stream: an iPad that vanishes without a word doesn't hold up another, and goes on at a beginning when it's back") {
+    Rig r(2, true);
+    const Id stream = r.stream(kOrdered);
+    const Id sinks[] = {r.shown(0, stream), r.shown(1, stream)};
+    Consumer consumers[] = {r.pads[0]->streams.consumer(sinks[0]), r.pads[1]->streams.consumer(sinks[1])};
+    Producer producer = r.main.streams.producer(stream);
+    for (int pad : {0, 1}) r.wire(stream, pad, sinks[pad]);
+    uint64_t made = 0;
+    double longest = 0;
+    const auto make = [&] {
+        const std::uint64_t began = now_ns();
+        const bool begins = producer.beginning_wanted();
+        ++made;
+        REQUIRE(put(producer, record(made, 20000, begins, true)));
+        const std::optional<StreamRecord> one = consumers[1].next(kPatience);
+        REQUIRE(one);
+        CHECK(one->time == made);
+        longest = std::max(longest, ms_since(began));
+    };
+    while (made < 10) make();
+    CHECK(times_of(take(consumers[0], 10)) == counting(1, 10));
+    r.relay->block(true);
+    while (made < 300) make();
+    CHECK(longest < 1000 * kSlowdown);
+    r.relay->block(false);
+    std::vector<StreamRecord> late;
+    const bool back = wait_until(
+        [&] {
+            make();
+            while (std::optional<StreamRecord> one = consumers[0].next()) late.push_back(std::move(*one));
+            return !late.empty() && late.back().number > 300;
+        },
+        kJoinMs);
+    REQUIRE(back);
+    for (size_t i = 1; i < late.size(); ++i) CHECK((late[i].number == late[i - 1].number + 1 || late[i].begins));
+}
+
+TEST_CASE("stream: ready() waits until the record before has begun to go out to some consumer, and then there is room") {
+    Rig r(2, true, kSlowBytesPerSecond);
+    const Id stream = r.stream(kOrdered);
+    const Id slow = r.shown(0, stream);
+    Consumer slow_consumer = r.pads[0]->streams.consumer(slow);
+    Producer producer = r.main.streams.producer(stream);
+    r.wire(stream, 0, slow);
+    REQUIRE(wait_until([&] { return producer.ready(); }, int(kPatience.count())));
+    // The first two take most of a second on this link, so the second one can't have begun yet.
+    for (uint64_t i : {1, 2}) CHECK(producer.put(record(i, 1000000)));
+    std::this_thread::sleep_for(milliseconds(50));
+    CHECK(!producer.ready());
+    CHECK(times_of(take(slow_consumer, 2)) == counting(1, 2));
+    CHECK(producer.ready());
+
+    const Id fast = r.shown(1, stream);
+    Consumer fast_consumer = r.pads[1]->streams.consumer(fast);
+    r.wire(stream, 1, fast);
+    std::vector<uint64_t> got;
+    for (uint64_t i = 3; i <= 202; ++i) {
+        REQUIRE(wait_until([&] { return producer.ready(); }, int(kPatience.count())));
+        REQUIRE(producer.put(record(i, 50000)));
+        const std::optional<StreamRecord> one = fast_consumer.next(kPatience);
+        REQUIRE(one);
+        got.push_back(one->time);
+    }
+    CHECK(got == counting(3, 202));
+}
+
+TEST_CASE("stream: an entity that moves to another iPad's board shows its stream there, and a stream that moves is made there") {
+    Rig r(2);
+    World& pad0 = r.pads[0]->world();
+    World& pad1 = r.pads[1]->world();
+    const auto goes_on = [&](Producer& producer, Consumer& consumer, uint64_t mark) {
+        REQUIRE(wait_until([&] { return producer.beginning_wanted(); }, int(kPatience.count())));
+        REQUIRE(producer.put(record(mark, 1000, true, true)));
+        REQUIRE(producer.put(record(mark + 1, 1000, false, true)));
+        CHECK(times_of(take(consumer, 2)) == counting(mark, mark + 1));
+    };
+    SUBCASE("the one that shows it") {
+        const Id stream = r.stream(kOrdered);
+        const Id sink = r.shown(0, stream);
+        Consumer consumers[] = {r.pads[0]->streams.consumer(sink), r.pads[1]->streams.consumer(sink)};
+        Producer producer = r.main.streams.producer(stream);
+        r.wire(stream, 0, sink);
+        goes_on(producer, consumers[0], 1);
+        REQUIRE(r.w().set_parent(sink, dv::machines::board_of(r.w(), r.machines[1])));
+        r.wire(stream, 1, sink);
+        CHECK(!r.end_of(r.w(), stream, r.machines[0]));
+        goes_on(producer, consumers[1], 3);
+        CHECK(!consumers[0].next());
+    }
+    SUBCASE("the stream") {
+        const Id stream = r.stream(kOrdered, 0);
+        const Id sink = r.w().create(r.main.library.root());
+        r.w().set(sink, StreamSink{stream});
+        Consumer consumer = r.main.streams.consumer(sink);
+        Producer producers[] = {r.pads[0]->streams.producer(stream), r.pads[1]->streams.producer(stream)};
+        r.wire(pad0, stream, r.w(), kMainMachine, sink);
+        goes_on(producers[0], consumer, 1);
+        REQUIRE(r.w().set_parent(stream, dv::machines::board_of(r.w(), r.machines[1])));
+        r.wire(pad1, stream, r.w(), kMainMachine, sink);
+        CHECK(r.w().get<StreamEnd>(sink)->machine == r.machines[1]);
+        goes_on(producers[1], consumer, 3);
+    }
+}
+
+TEST_CASE("stream: a record that a newer one overtook on the way counts as dropped") {
+    Rig r(1, true, kSlowBytesPerSecond);
+    const Id stream = r.stream(kNewest);
+    const Id sink = r.shown(0, stream);
+    Consumer consumer = r.pads[0]->streams.consumer(sink);
+    Producer producer = r.main.streams.producer(stream);
+    r.wire(stream, 0, sink);
+    // The first one loses a packet, which is sent again only a round trip later; the second is a datagram.
+    r.relay->drop_next(UdpRelay::From::Server, 1000);
+    CHECK(producer.put(record(1, 3000)));
+    const std::uint64_t began = now_ns();
+    while (!r.relay->dropped() && ms_since(began) < double(kPatience.count())) std::this_thread::yield();
+    CHECK(producer.put(record(2, 100)));
+    CHECK(times_of(take(consumer, 1)) == std::vector<uint64_t>{2});
+    REQUIRE(r.forest.until([&] {
+        const StreamState* state = r.pads[0]->world().get<StreamState>(sink);
+        return state && state->newest == 2 && state->dropped == 1;
+    }));
+}
+
+TEST_CASE("stream: a consumer whose machine's streams are gone waits as long as it's told") {
+    Rig r(1);
+    const Id stream = r.stream(kOrdered);
+    const Id sink = r.shown(0, stream);
+    Consumer consumer = r.pads[0]->streams.consumer(sink);
+    r.wire(stream, 0, sink);
+    r.forest.machines.clear();
+    r.pads.clear();
+    const std::uint64_t began = now_ns();
+    CHECK(!consumer.next(milliseconds(50)));
+    CHECK(ms_since(began) >= 49);
 }
 
 TEST_CASE("stream: a record that later ones need is not dropped, one that nothing needs is, and one that begins replaces all before it") {
@@ -350,6 +608,14 @@ TEST_CASE("stream: a record that later ones need is not dropped, one that nothin
     CHECK(!producer.ready());
     r.relay->block(false);
     CHECK(times_of(take(consumer, 3)) == std::vector<uint64_t>{7, 10, 11});
+
+    // A small one that needs the large one before it stays behind it, and goes with it.
+    r.relay->block(true);
+    for (const StreamRecord& one : {record(12, kBytes, true, true), record(13, kBytes, false, true), record(14, 100, false, true)}) CHECK(producer.put(one));
+    std::this_thread::sleep_for(milliseconds(50));
+    CHECK(producer.put(record(15, kBytes, true, true)));
+    r.relay->block(false);
+    CHECK(times_of(take(consumer, 2)) == std::vector<uint64_t>{12, 15});
 }
 
 TEST_CASE("stream: a consumer that comes later, or lost its way, is given nothing until a record that begins") {
@@ -637,60 +903,63 @@ TEST_CASE("stream: beside a megabyte a frame at 60 a second taps take what they 
     Consumer consumer = r.pads[0]->streams.consumer(sink);
     Producer producer = r.main.streams.producer(stream);
     r.wire(stream, 0, sink);
-    uint32_t heard = 0;
+    uint32_t heard = 0, raised = 0;
     pw.on<Mark>([&](World&, Id, const Mark& mark) { heard = mark.number; });
-    uint32_t raised = 0;
     struct Took {
         std::vector<double> tap, step;
     };
-    const auto measure = [&] {
+    // A tap at a time, each raised just after what goes before it.
+    const auto measure = [&](auto&& before) {
         Took took;
-        for (int i = 0; i < 100; ++i) {
+        for (int i = 0; i < 60; ++i) {
+            std::this_thread::sleep_for(std::chrono::microseconds(int(16667 * kSlowdown)));
+            before();
             const std::uint64_t began = now_ns();
             r.w().emit(entity, Mark{++raised});
             r.w().step();
             took.step.push_back(ms_since(began));
-            const bool arrived = wait_until(
-                [&] {
-                    pw.step();
-                    return heard == raised;
-                },
-                int(kPatience.count()));
-            REQUIRE(arrived);
+            while (heard != raised) {
+                REQUIRE(ms_since(began) < double(kPatience.count()));
+                pw.step();
+            }
             took.tap.push_back(ms_since(began));
         }
         return took;
     };
-    const Took without = measure();
+    const Took without = measure([] {});
 
     constexpr size_t kFrame = 1000000;
-    std::atomic<bool> stop{false};
     uint64_t made = 0;
     std::vector<double> frames_ms;
-    // One that wakes late has made fewer frames, never several at once.
-    std::thread encoder([&] {
-        while (!stop) {
-            producer.put({filled(++made, kFrame), now_ns()});
-            std::this_thread::sleep_for(std::chrono::microseconds(int(16667 * kSlowdown)));
-        }
-    });
     std::thread decoder([&] {
         while (std::optional<StreamRecord> frame = consumer.next(kPatience)) {
             if (frame->bytes->size() != kFrame) break;
             frames_ms.push_back(ms_since(frame->time));
         }
     });
-    REQUIRE(wait_until([&] { return !producer.beginning_wanted(); }, int(kPatience.count())));
-    const Took with = measure();
+    // The whole frame is still to come when the tap is raised.
+    const Took with = measure([&] {
+        const StreamRecord frame{filled(++made, kFrame), now_ns()};
+        producer.put(frame);
+        while (!producer.ready() && ms_since(frame.time) < double(kPatience.count())) std::this_thread::yield();
+    });
     std::this_thread::sleep_for(milliseconds(int(500 * kSlowdown)));
-    stop = true;
-    encoder.join();
     producer.put({filled(0, 1), now_ns()});
     decoder.join();
-    std::printf("stream: beside %llu frames of 1 MB, of which %zu arrived in %.2f ms (median), taps took %.2f ms (%.2f ms without), steps %.3f ms (%.3f ms without)\n",
-                (unsigned long long)made, frames_ms.size(), median(frames_ms), median(with.tap), median(without.tap), median(with.step), median(without.step));
+    const StreamState* sent = nullptr;
+    const StreamState* came = nullptr;
+    REQUIRE(r.forest.until([&] {
+        sent = r.w().get<StreamState>(r.end_of(r.w(), stream, r.machines[0]));
+        came = pw.get<StreamState>(sink);
+        return sent && came && sent->newest == made + 1 && came->newest == made + 1;
+    }));
+    std::printf("stream: beside %llu frames of 1 MB, of which %zu arrived in %.2f ms (median; %llu dropped before they went, %llu on the way or untaken), taps took %.2f ms (%.2f ms without), "
+                "steps %.3f ms (%.3f ms without)\n",
+                (unsigned long long)made, frames_ms.size(), median(frames_ms), (unsigned long long)sent->dropped, (unsigned long long)came->dropped, median(with.tap),
+                median(without.tap), median(with.step), median(without.step));
+    CHECK(frames_ms.size() + sent->dropped + came->dropped == made);
     CHECK(frames_ms.size() >= made / 2);
-    CHECK(median(with.tap) < median(without.tap) + 5 * kSlowdown);
+    CHECK(median(with.tap) < median(without.tap) + median(frames_ms) / 3);
     CHECK(median(with.step) < median(without.step) + 1 * kSlowdown);
 }
 
