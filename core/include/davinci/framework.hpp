@@ -125,6 +125,19 @@ struct InputBinding {
     uint8_t pad[7] = {};
 };
 
+// On the Pencil's entity while the Pencil touches or hovers: its newest sample, written once a step by its iPad, and only there unless LiveSync on the entity asks for it.
+struct PencilPosition {
+    // On the board.
+    Vec2d at;
+    // The topmost entity there, or the board; while the Pencil touches, the one it went down on.
+    Id under;
+    // Below 0 where none is measured, as while it hovers.
+    float pressure = -1;
+    float altitude = 0, azimuth = 0;
+    uint8_t touching = 0;
+    uint8_t pad[3] = {};
+};
+
 // Marks a part that provides output.
 struct OutputPort {};
 
@@ -251,6 +264,8 @@ DV_FIELDS(dv::InputCategory, category)
 DV_SPARSE(dv::InputCategory)
 DV_FIELDS(dv::InputBinding, element, target, pad)
 DV_SPARSE(dv::InputBinding)
+DV_FIELDS(dv::PencilPosition, at, under, pressure, altitude, azimuth, touching, pad)
+DV_SPARSE(dv::PencilPosition)
 DV_TAG(dv::OutputPort)
 DV_SPARSE(dv::OutputPort)
 DV_FIELDS(dv::Screen, size, scale, refresh_hz, colour)
