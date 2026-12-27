@@ -22,6 +22,7 @@ TEST_CASE("programs: from end to end, agents' code makes a program on a board an
     settings.engine = DV_AGENT_CODE;
     auto controller = code_process::CodeProcessController::open(*shared, *b.world, b.root, b.dir.path, settings, &error);
     REQUIRE_MESSAGE(controller, error);
+    REQUIRE(b.until([&] { return controller->host().attached(); }));
     controller->host().compile("agent_code.cpp", 0);
 
     std::optional<float> read;
@@ -29,6 +30,8 @@ TEST_CASE("programs: from end to end, agents' code makes a program on a board an
         b.world->query<const DaVinciProcess, const StepRate>().each([&](Id, const DaVinciProcess&, const StepRate& exit_code) { read = exit_code.hz; });
         return read.has_value();
     });
-    REQUIRE(done);
+    std::string notices;
+    for (const std::string& notice : controller->host().look().notices) notices += notice + "\n";
+    REQUIRE_MESSAGE(done, notices);
     CHECK(*read == 7);
 }
