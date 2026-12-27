@@ -726,11 +726,12 @@ TEST_CASE("agent system: run-once code that throws says so in its snippet's answ
     CHECK(r.output == "so far\nit threw: nope\n");
 }
 
-TEST_CASE("agent system: one of DaVinci's own whose replacement runs once is back after it, as often as before and also after a restart; unreplaced, it can't be told to run once") {
+TEST_CASE("agent system: one of DaVinci's own whose replacement ran once doesn't come back by itself, also after a restart, and its name is free; unreplaced, it can't be told to run once") {
     AgentBoard b;
     World& w = *b.world;
     int ours = 0;
-    w.system("ours", [&](World&) { ++ours; });
+    const auto add_ours = [&] { w.system("ours", [&](World&) { ++ours; }); };
+    add_ours();
     REQUIRE(b.attach());
     compile_as(b, 7, kHeaders + top_level("set_how_often(\"ours\", dv::once_after(0.1))"));
     CHECK(b.notices("for agent 7: system ours is DaVinci's own") == 1);
@@ -739,19 +740,33 @@ TEST_CASE("agent system: one of DaVinci's own whose replacement runs once is bac
     CHECK(w.how_often("ours") == HowOften{});
 
     compile_as(b, 7, call_snippet("replace_system", "ours", b.counted, "r->hz += 1;") + top_level("set_how_often(\"ours\", dv::once())"));
-    const auto ours_again = [&] {
-        CHECK(b.count() == 1);
-        REQUIRE(w.has_system("ours"));
-        CHECK(w.how_often("ours") == HowOften{});
-        CHECK(info_of(w, "ours").author == Author{});
-        const int ran = ours;
+    const int ran = ours;
+    const auto gone = [&] {
         steps(b, 5);
-        CHECK(ours == ran + 5);
         CHECK(b.count() == 1);
+        CHECK(ours == ran);
+        CHECK_FALSE(w.has_system("ours"));
     };
-    ours_again();
-    reopen(b);
-    ours_again();
+    gone();
+    // DaVinci adds every system of its own when the main node starts.
+    const auto restart = [&] {
+        b.code_process_controller.reset();
+        w.remove_system("ours");
+        add_ours();
+        b.compiled.clear();
+        b.open();
+        REQUIRE(b.attach());
+    };
+    restart();
+    gone();
+
+    compile_as(b, 8, system_snippet("ours", b.counted, "r->hz += 1;"));
+    restart();
+    const float was = b.count();
+    steps(b, 5);
+    CHECK(b.count() == was + 5);
+    CHECK(ours == ran);
+    CHECK(b.notices("is not back") == 0);
 }
 
 TEST_CASE("agent system: one of DaVinci's own that is added after the board's agent code opens comes back replaced") {
