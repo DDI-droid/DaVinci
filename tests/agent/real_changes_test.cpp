@@ -227,13 +227,13 @@ TEST_CASE("real changes: a box follows the finger while an agent's loop over 1,0
 
 TEST_CASE("real changes: what agents' code wrote before the code process crashed stays, and the main node, the iPad and the saved board agree on it") {
     Boxes b(3 * int(kBlockRows));
+    // The boxes in the order a loop meets them, three blocks of them.
     Store& s = b.w().store();
-    const Id boom = b.ids[1500], last = b.ids.back();
-    const auto block = [&](Id e) { return place_at_row(s.tables[s.loc(e)->table], s.loc(e)->row) >> kBlockShift; };
-    Ids counted, changed;
-    for (Id e : b.ids)
-        if (e == last || block(e) == block(b.ids[0]) || block(e) == block(boom)) counted.insert(e);
-    REQUIRE(counted.size() < b.ids.size());
+    const Table& boxes = s.tables[s.loc(b.ids[0])->table];
+    REQUIRE(boxes.rows == b.ids.size());
+    const Id boom = boxes.ids[kBlockRows + 500], last = boxes.ids[boxes.rows - 1];
+    Ids counted(boxes.ids, boxes.ids + 2 * kBlockRows), changed;
+    counted.insert(last);
     record_changes<Placement>(b.w(), changed);
 
     const size_t starts = b.code->host().starts();
