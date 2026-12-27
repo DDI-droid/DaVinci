@@ -260,6 +260,8 @@ TEST_CASE("network: a device taken off the list, also while it was away, gets no
         Forest forest{main, {&pad}};
         const Id entity = join(forest, pad);
         const std::string key = pad.stack->key();
+        // What it says of itself has arrived, so from here on only the list changes.
+        forest.run(200);
         const auto leave = [&] {
             forest.machines.clear();
             pad.stop();
