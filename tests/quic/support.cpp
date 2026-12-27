@@ -393,10 +393,7 @@ Pair::Pair(std::function<void(QuicConfig&)> tweak_server, std::function<void(Qui
 }
 
 UdpRelay::UdpRelay(const std::string& target) {
-    const std::size_t colon = target.rfind(':');
-    target_.sin_family = AF_INET;
-    ::inet_pton(AF_INET, target.substr(0, colon).c_str(), &target_.sin_addr);
-    target_.sin_port = htons(static_cast<std::uint16_t>(std::stoi(target.substr(colon + 1))));
+    point_at(target);
     front_ = ::socket(AF_INET, SOCK_DGRAM, 0);
     back_ = ::socket(AF_INET, SOCK_DGRAM, 0);
     sockaddr_in local{};
@@ -415,6 +412,14 @@ UdpRelay::~UdpRelay() {
     if (thread_.joinable()) thread_.join();
     ::close(front_);
     ::close(back_);
+}
+
+void UdpRelay::point_at(const std::string& target) {
+    const std::size_t colon = target.rfind(':');
+    const std::lock_guard<std::mutex> guard(target_lock_);
+    target_.sin_family = AF_INET;
+    ::inet_pton(AF_INET, target.substr(0, colon).c_str(), &target_.sin_addr);
+    target_.sin_port = htons(static_cast<std::uint16_t>(std::stoi(target.substr(colon + 1))));
 }
 
 void UdpRelay::drop_next(From from, std::size_t at_least, std::size_t at_most) {
@@ -465,6 +470,7 @@ void UdpRelay::run() {
                 client_known = true;
                 const std::size_t bytes = static_cast<std::size_t>(size);
                 if (std::vector<std::uint8_t> id = dialer_id(buffer.data(), bytes); !id.empty() && dialers.insert(std::move(id)).second) ++dials_;
+                const std::lock_guard<std::mutex> guard(target_lock_);
                 if (!drops(From::Client, bytes)) ::sendto(back_, buffer.data(), bytes, 0, reinterpret_cast<const sockaddr*>(&target_), sizeof(target_));
             }
         }

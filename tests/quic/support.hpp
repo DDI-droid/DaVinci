@@ -11,6 +11,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <span>
 #include <string>
 #include <thread>
@@ -159,6 +160,8 @@ public:
     UdpRelay& operator=(const UdpRelay&) = delete;
 
     std::string address() const { return address_; }
+    // Sends what the client sends to another server from now on.
+    void point_at(const std::string& target);
     // Drops the next datagram from that side whose size is within the range.
     void drop_next(From from, std::size_t at_least = 0, std::size_t at_most = SIZE_MAX);
     // Drops every datagram both ways while on, as a link that went away.
@@ -185,6 +188,7 @@ private:
     std::array<Drop, 2> drops_;
     std::atomic<int> dropped_{0};
     std::atomic<int> dials_{0};
+    std::mutex target_lock_;
     sockaddr_in target_{};
     std::thread thread_;
 };
