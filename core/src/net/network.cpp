@@ -18,6 +18,11 @@ using Clock = std::chrono::steady_clock;
 constexpr auto kEverySecond = std::chrono::seconds(1);
 constexpr auto kWaitFails = std::chrono::seconds(5); // A side that waits for its peer's connection says it failed after this long without one.
 constexpr char kFirstMessage = 'M';
+constexpr const char* kNotPaired = "the device is not paired";
+constexpr size_t kCommitAt = 2, kCodeAt = kCommitAt + sizeof(MachineArrived::commit);
+static_assert(kCodeAt + sizeof(PairingCode) == kFirstMessageBytes);
+// What is kept of what a device sends ahead of its first message: enough for its sync's request to join, which goes by another stream.
+constexpr size_t kMostEarly = 8, kMostEarlyBytes = 1024;
 
 std::string hex_of(const uint8_t* bytes, size_t size) {
     static constexpr char kDigits[] = "0123456789abcdef";
@@ -139,7 +144,9 @@ PeerKeyHook Network::peer_hook(bool main) {
     return [main](std::span<const std::byte>) { return main; };
 }
 
-PeerKeyHook Network::peer_hook(const PairedDevices&) { return peer_hook(true); }
+PeerKeyHook Network::peer_hook(const PairedDevices& paired) {
+    return [&paired](std::span<const std::byte> key) { return paired.has(key_fingerprint(key)) || paired.expects_one(); };
+}
 
 void Network::step(World& w) {
     if (!error_.empty()) return;
@@ -147,6 +154,7 @@ void Network::step(World& w) {
     poll();
     if (!config_.main) find_machine(w);
     receive();
+    if (config_.paired) check_devices(now);
     reconcile(w);
     if (main_link_)
         if (const auto found = links_.find(main_link_); found != links_.end() && found->second.status == ConnectionStatus::Up && !found->second.hello_sent)
@@ -174,21 +182,23 @@ void Network::poll() {
         for (size_t i = 0; i < count; ++i) {
             const LinkStatus& status = statuses[i];
             if (status.kind == LinkStatusKind::Candidate) {
-                links_[status.link].key = key_fingerprint(status.peer_key);
+                const std::string key = key_fingerprint(status.peer_key);
+                if (config_.paired && !config_.paired->has(key)) strangers_[status.link].key = key;
+                else links_[status.link].key = key;
+                continue;
+            }
+            if (strangers_.count(status.link)) {
+                // Its next connection starts afresh, so it says again what this one lost.
+                if (status.kind == LinkStatusKind::Down) forget(status.link);
                 continue;
             }
             const auto found = links_.find(status.link);
             if (found == links_.end() && !(config_.main && status.kind == LinkStatusKind::Up)) continue;
             LinkView& view = links_[status.link];
             if (status.kind == LinkStatusKind::Up) {
-                const auto stats = stack_.link_stats(status.link);
-                view.status = ConnectionStatus::Up;
-                view.reason.clear();
-                view.hello_sent = false;
-                view.epoch = stats ? stats->peer_epoch : 0;
-                view.connection = ++connections_;
-                view.since = Clock::now();
+                came_up(status.link, view.key);
             } else if (status.kind == LinkStatusKind::Down) {
+                if (view.status == ConnectionStatus::Failed) continue;
                 view.status = ConnectionStatus::Down;
                 view.reason = "the connection closed; reconnecting";
                 view.since = Clock::now();
@@ -197,38 +207,105 @@ void Network::poll() {
                 view.status = ConnectionStatus::Failed;
                 view.reason = stats && !stats->last_failure.empty() ? stats->last_failure : error_words(status.error);
                 view.since = Clock::now();
+                if (stats && stats->key_refused && status.link == main_link_) not_paired_ = true;
             }
         }
         if (count < statuses.size()) break;
     }
 }
 
-// Every record of every link up goes whole to its handler, the reassembler holding no piece.
+void Network::came_up(LinkId link, const std::string& key) {
+    const auto stats = stack_.link_stats(link);
+    LinkView& view = links_[link];
+    // A device that is let in again is reached again, as the link it had was closed.
+    if (config_.paired && view.status == ConnectionStatus::Failed)
+        for (auto& [id, end] : ends_)
+            if (end.link == link) end.reached = false;
+    view.key = key;
+    view.status = ConnectionStatus::Up;
+    view.reason.clear();
+    view.hello_sent = false;
+    view.epoch = stats ? stats->peer_epoch : 0;
+    view.connection = ++connections_;
+    view.since = Clock::now();
+}
+
 void Network::receive() {
+    for (const auto& [link, view] : links_)
+        if (view.status == ConnectionStatus::Up) read(link);
+}
+
+// Every record of the link goes whole to its handler, the reassembler holding no piece.
+void Network::read(LinkId link) {
     std::array<RecordFragment, 32> fragments;
-    for (const auto& [link, view] : links_) {
-        if (view.status != ConnectionStatus::Up) continue;
-        auto& in = inbound_[link];
-        if (!in) in = std::make_unique<Inbound>(*this, link, reassembly_limits_for(stack_.limits(), 0, 0));
-        for (;;) {
-            const ReceiveResult result = receive_records(stack_, link, fragments, in->reassembler, *in);
-            if (result.code != ReceiveCode::Data || result.fragments < fragments.size()) break;
-        }
+    auto& in = inbound_[link];
+    if (!in) in = std::make_unique<Inbound>(*this, link, reassembly_limits_for(stack_.limits(), 0, 0));
+    for (;;) {
+        const ReceiveResult result = receive_records(stack_, link, fragments, in->reassembler, *in);
+        if (result.code != ReceiveCode::Data || result.fragments < fragments.size()) break;
     }
 }
 
-// The main node raises each machine's first message on its own element, for the pairing system; the rest go to their handlers.
+// A stranger is let in by its first message or turned away; once a second, so is every device that was taken off the list.
+void Network::check_devices(Clock::time_point now) {
+    std::vector<LinkId> strangers;
+    for (const auto& entry : strangers_) strangers.push_back(entry.first);
+    for (const LinkId link : strangers) {
+        read(link);
+        const auto found = strangers_.find(link);
+        if (found != strangers_.end() && (found->second.refused || !config_.paired->expects_one())) turn_away(link);
+    }
+    if (now - devices_at_ < kEverySecond) return;
+    devices_at_ = now;
+    for (const auto& [link, view] : links_)
+        if (view.status == ConnectionStatus::Up && !config_.paired->has(view.key)) turn_away(link);
+}
+
+void Network::turn_away(LinkId link) {
+    stack_.refuse(link);
+    strangers_.erase(link);
+    inbound_.erase(link);
+    const auto view = links_.find(link);
+    if (view == links_.end()) return;
+    view->second.status = ConnectionStatus::Failed;
+    view->second.reason = kNotPaired;
+}
+
+// The main node raises each machine's first message on its own entity, for the pairing system; the rest go to their handlers.
 void Network::arrived(Arrival&& arrival) {
     const auto& bytes = arrival.bytes;
-    if (config_.main && arrival.traffic == TrafficKind::Event && bytes.size() == kFirstMessageBytes && bytes[0] == std::byte(kFirstMessage)) {
+    const bool first = config_.main && arrival.traffic == TrafficKind::Event && bytes.size() == kFirstMessageBytes && bytes[0] == std::byte(kFirstMessage);
+    const MachineKind kind_said = first ? MachineKind(uint8_t(bytes[1])) : MachineKind::None;
+    std::vector<Arrival> early;
+    if (const auto stranger = strangers_.find(arrival.link); stranger != strangers_.end()) {
+        Stranger& device = stranger->second;
+        if (!first) {
+            if (device.early.size() < kMostEarly && bytes.size() <= kMostEarlyBytes) device.early.push_back(std::move(arrival));
+            return;
+        }
+        PairingCode code;
+        std::memcpy(code.data(), bytes.data() + kCodeAt, sizeof(code));
+        device.refused = device.refused || !config_.paired->pair(device.key, kind_said, code);
+        if (device.refused) return;
+        early = std::move(device.early);
+        came_up(arrival.link, device.key);
+        strangers_.erase(stranger);
+    }
+    if (first) {
         const auto view = links_.find(arrival.link);
         MachineArrived machine;
         if (view != links_.end() && bytes_of(view->second.key, machine.key, sizeof(machine.key))) {
-            machine.kind = MachineKind(uint8_t(bytes[1]));
-            std::memcpy(machine.commit, bytes.data() + 2, sizeof(machine.commit));
+            machine.kind = kind_said;
+            std::memcpy(machine.commit, bytes.data() + kCommitAt, sizeof(machine.commit));
             w_.emit(kMainMachine, machine);
         }
+        for (Arrival& waited : early) arrived(std::move(waited));
         return;
+    }
+    // The main node sends nothing to a device before it has let it in, which ends the code's use.
+    if (arrival.link == main_link_) {
+        config_.code.clear();
+        not_paired_ = false;
     }
     const size_t kind = size_t(arrival.traffic);
     if (kind >= handlers_.size()) return;
@@ -334,6 +411,11 @@ bool Network::reach(const EndLink& end) {
         view.reason = "no address of the peer is known yet";
         return false;
     }
+    if (config_.paired && !config_.paired->has(end.key)) {
+        view.status = ConnectionStatus::Failed;
+        view.reason = kNotPaired;
+        return true;
+    }
     const IntentResult result = stack_.reach(end.key, end.endpoints, end.dial);
     if (result == IntentResult::Accepted) {
         if (view.status == ConnectionStatus::Failed && view.reason == "no address of the peer is known yet") view.reason.clear();
@@ -349,7 +431,8 @@ void Network::send_first_message(LinkId link) {
     bytes->fill(std::byte{0});
     (*bytes)[0] = std::byte(kFirstMessage);
     (*bytes)[1] = std::byte(uint8_t(config_.kind));
-    std::memcpy(bytes->data() + 2, config_.commit.data(), std::min<size_t>(config_.commit.size(), kFirstMessageBytes - 2));
+    std::memcpy(bytes->data() + kCommitAt, config_.commit.data(), std::min<size_t>(config_.commit.size(), kCodeAt - kCommitAt));
+    bytes_of(config_.code, reinterpret_cast<uint8_t*>(bytes->data()) + kCodeAt, sizeof(PairingCode));
     const std::span<const std::byte> view(bytes->data(), bytes->size());
     Record record;
     record.traffic = TrafficKind::Event;
@@ -365,6 +448,7 @@ void Network::forget(LinkId link) {
     intent.link = link;
     stack_.apply(intent);
     links_.erase(link);
+    strangers_.erase(link);
     inbound_.erase(link);
 }
 

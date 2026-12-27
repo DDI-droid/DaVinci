@@ -40,6 +40,8 @@ inline constexpr std::uint8_t kEventPriority = 2;
 inline constexpr std::uint8_t kDatagramPriority = 7; // Small latest-only values go before the records' streams, after events.
 inline constexpr std::uint8_t kChannelPriority = 8; // Even, so picoquic takes the records' streams in turns.
 inline constexpr std::uint64_t kAckDelayMinUs = 1000; // picoquic's PICOQUIC_ACK_DELAY_MIN, the min_ack_delay a connection announces unless told otherwise.
+inline constexpr std::uint64_t kRefusedClose = 5; // The application close of a peer that doesn't take this machine's key, or no longer does.
+inline constexpr std::uint64_t kRefusedHandshake = 0x100 | 42; // How the listener's key hook refuses this machine's key: TLS bad_certificate.
 inline constexpr std::uint64_t kVersionClose = 4; // The application close of a listener that turns a peer away for its network version; its reason names the listener's.
 inline constexpr std::size_t kPunchTagBytes = 12; // A probe names its sender by this much of its key hash, in a STUN header's transaction id.
 inline constexpr std::size_t kPunchBytes = 20; // A STUN binding header with no attributes, which routers and the stack's probe check take as not QUIC.
@@ -250,6 +252,7 @@ struct QuicStack::Impl {
         bool hello_pending = false;
         std::uint64_t dial_at_us = 0;
         std::uint64_t retired_at_us = 0;
+        std::uint64_t close_code = 0; // What the peer is told when the link is retired.
         std::uint32_t backoff_ms = 0;
         bool failure_reported = false;
         bool handshake_rejected = false;
