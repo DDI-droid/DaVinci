@@ -1,4 +1,5 @@
 #pragma once
+#include <array>
 #include <memory>
 #include <optional>
 #include <string>
@@ -27,6 +28,19 @@ struct Invocations {
     uint64_t vertex = 0, fragment = 0;
 };
 
+// A buffer in the CPU's memory that the GPU writes; `bytes` stay in place while the buffer lives.
+struct ReadBack {
+    DeviceHandle buffer = kNoHandle;
+    const std::byte* bytes = nullptr;
+};
+
+// A buffer in the GPU's memory that another library in this process opens through `fd`, which the caller closes or hands on.
+struct Shared {
+    DeviceHandle buffer = kNoHandle;
+    int fd = -1;
+    uint64_t allocated = 0;
+};
+
 class VulkanDevice final : public Device {
 public:
     // Opens a device, or returns nothing and says why.
@@ -47,6 +61,21 @@ public:
     std::vector<StepTime> step_times() const;
     // The last timed submit's shader invocations, where the device counts pipeline statistics.
     std::optional<Invocations> invocations() const;
+    // The GPU itself, by the id CUDA knows it by too.
+    std::array<uint8_t, 16> uuid() const;
+
+    // While held, a submit sends nothing, so a rendering and what is recorded after it go to the GPU together.
+    void hold(bool on);
+    // Sends what was recorded and doesn't wait: this sending's number, or 0 and why. The CPU may read `read_back` once it is done.
+    uint64_t send(std::span<const DeviceHandle> read_back, std::string* error);
+    // Waits until the sending with this number is done; false when the GPU failed. Any thread may call it.
+    bool wait(uint64_t sending) const;
+
+    std::optional<ReadBack> create_read_back(uint64_t bytes);
+    // Nothing where the driver shares no memory.
+    std::optional<Shared> create_shared(uint64_t bytes);
+    // Copies `rows` rows of `row` bytes, each buffer with its own distance from row to row.
+    void copy_rows(DeviceHandle from, uint64_t from_stride, DeviceHandle to, uint64_t to_stride, uint64_t row, uint32_t rows);
 
     uint32_t features() const override;
     Limits limits() const override;

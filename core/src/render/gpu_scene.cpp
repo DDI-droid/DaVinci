@@ -224,6 +224,12 @@ std::vector<Segment> GpuScene::segments(std::span<const DrawKey> others) const {
     return out;
 }
 
+std::vector<Segment> GpuScene::segments_of(Id only) const {
+    for (const Placed& p : placed_)
+        if (p.id == only.v && p.count) return {{p.begin, p.begin + p.count, p.key, p.image ? only : Id{}}};
+    return {};
+}
+
 std::vector<std::pair<uint32_t, uint32_t>> GpuScene::take_items_written() { return pools_->items_written.take(); }
 
 std::vector<std::pair<uint32_t, uint32_t>> GpuScene::take_elements_written() { return pools_->elements_written.take(); }

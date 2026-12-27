@@ -160,7 +160,7 @@ std::vector<Id> Renderer::visible(const ViewParams& view, const RenderOptions& o
     std::vector<DrawKey> found;
     w_.query<const RenderDescription>().each([&](Id id, const RenderDescription&) {
         const WorldPlacement* at = w_.get<WorldPlacement>(id);
-        if (!at) return;
+        if (!at || (options.only && id != options.only)) return;
         const RenderOn* on = w_.get<RenderOn>(id);
         RenderMethod method = on ? on->method : RenderMethod::IPadNative;
         if (!(options.methods & (1u << uint32_t(method)))) return;
@@ -872,7 +872,7 @@ RenderResult Renderer::render(const ViewParams& view, DeviceHandle target, uint3
     if (scene_description_) {
         scene_->update(options.methods);
         scene_->atlas().sweep(rendering_);
-        segments_ = scene_->segments(keys);
+        segments_ = options.only ? scene_->segments_of(options.only) : scene_->segments(keys);
         std::string error;
         if (!segments_.empty()) {
             scene_ready = prepare_scene(scene, width, height, result.refused, error);
