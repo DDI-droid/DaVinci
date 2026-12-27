@@ -171,7 +171,7 @@ TEST_CASE("sync: once code no longer asks for the Pencil's position it goes from
     CHECK(d.at(d.pw()) == newest);
 }
 
-TEST_CASE("sync: when an iPad's link goes down, its Pencil's position goes from the main node") {
+TEST_CASE("sync: when an iPad's link goes down its Pencil's position goes from the main node, and is there again once it is back") {
     Desk d;
     d.ask();
     d.feed(Phase::Hover, 10);
@@ -184,6 +184,14 @@ TEST_CASE("sync: when an iPad's link goes down, its Pencil's position goes from 
             return !d.w().has<PencilPosition>(d.pencil);
         },
         kJoinMs));
+    d.pad.stack->unpause();
+    REQUIRE(d.forest.until([&] { return up(d.pw(), d.machine, kMainMachine) && up(d.w(), kMainMachine, d.machine); }));
+    d.feed(Phase::Hover, 20);
+    d.step();
+    CHECK(d.forest.until([&] { return d.at(d.w()) == 20; }));
+    d.forest.run(kSettle);
+    CHECK(d.at(d.w()) == 20);
+    CHECK(d.at(d.pw()) == 20);
 }
 
 TEST_CASE("wire: an observer on the main node hears all of the Pencil's 240 samples of a second in order, while ink is drawn") {
