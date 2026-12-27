@@ -140,13 +140,17 @@ TEST_CASE("compiled code: the agent process has nothing of the board, only its s
     REQUIRE(b.attach());
     REQUIRE(b.compile(system_snippet("runs", b.counted, "r->hz += 1;")).ok);
     all_run(b, 1);
+    // An error is answered once the snippet before is taken in, and leaves nothing to take in, so from here on it only waits.
+    REQUIRE_FALSE(b.compile("int broken = no_such_name;\n").ok);
     const std::string place = "/proc/" + std::to_string(agent_process());
     int sockets = 0;
     for (const auto& file : std::filesystem::directory_iterator(place + "/fd")) {
         if (std::stoi(file.path().filename().string()) <= STDERR_FILENO) continue;
         const std::string held = std::filesystem::read_symlink(file.path()).string();
         const bool socket = held.starts_with("socket:"), watches_the_board_process = held.find("pidfd") != std::string::npos;
-        CHECK_MESSAGE((socket || watches_the_board_process), held);
+        // Clang keeps a header open that code only asked for with __has_include; the archive's are in headers.
+        const bool header = held.find("/include/") != std::string::npos || held.find("/headers/") != std::string::npos;
+        CHECK_MESSAGE((socket || watches_the_board_process || header), held);
         sockets += socket;
     }
     CHECK(sockets == 1);
