@@ -84,6 +84,69 @@ TEST_CASE("agent calls: a system added in a turn runs its function, static funct
     CHECK(b.notices("no longer loads") == 0);
 }
 
+TEST_CASE("agent calls: a snippet's static functions and helpers are handed in by its own code and by later snippets, also in a fresh code process and after a restart") {
+    AgentBoard b;
+    REQUIRE(b.attach());
+    const Id shared = counter(b), own = counter(b);
+    float shared_by = 2, owned_by = 0;
+    SUBCASE("a function, by a later snippet") {
+        compile_as(b, 7, kHeaders + adds("static void tick", shared) + top_level("system(\"a\", tick)"));
+        compile_as(b, 8, kHeaders + top_level("system(\"b\", tick)"));
+    }
+    SUBCASE("a function, by a function and the top level of one snippet") {
+        compile_as(b, 7, kHeaders + adds("static void tick", shared) + "void add_a(dv::World& w) { w.system(\"a\", tick); }\n" + top_level("system(\"b\", tick)") +
+                             top_level("once(add_a)"));
+    }
+    SUBCASE("a helper that hands in a lambda, by a later snippet with a lambda of its own") {
+        compile_as(b, 7, kHeaders + ("static void hand_in(dv::World& w, const char* name) { w.system(name, [](dv::World& w) " + plus(shared, "1") + "); }\n") + now("hand_in(w, \"a\");"));
+        compile_as(b, 8, kHeaders + now("hand_in(w, \"b\");") + top_level("system(\"c\", [](dv::World& w) " + plus(own, "1") + ")"));
+        owned_by = 1;
+    }
+    const auto run_on = [&] {
+        const float was = b.count(shared), had = b.count(own);
+        steps(b, 10);
+        CHECK(b.count(shared) == was + 10 * shared_by);
+        CHECK(b.count(own) == had + 10 * owned_by);
+    };
+    run_on();
+    reload(b);
+    run_on();
+    reopen(b);
+    run_on();
+    CHECK(b.notices("no longer loads") == 0);
+}
+
+TEST_CASE("agent calls: what a turn asks for is done in the order it was written, systems, observers and entities together") {
+    AgentBoard b;
+    World& w = *b.world;
+    REQUIRE(b.attach());
+    const Id early = w.create(b.root), late = w.create(b.root), first = counter(b), second = counter(b);
+    const auto on_add = [&](const std::string& name, Id counts) { return "w.on_add<calls_test::Hinge>(\"" + name + "\", [](dv::World& w, dv::Id) " + plus(counts, "1") + ");"; };
+    const auto hinge = [&](Id e) { return "w.set(" + id_of(e) + ", calls_test::Hinge{1});"; };
+    const CompileResult r = compile_as(b, 7, kHeaders + kTypes + now("w.remove_observer(\"dv.parent_gone\"); w.system(\"dv.parent_gone\");" + on_add("first", first) + hinge(early) +
+                                                                      on_add("second", second) + hinge(late)));
+    steps(b, 2);
+    CHECK(r.output == "");
+    CHECK(b.notices("dv.parent_gone") == 0);
+    CHECK(w.has_observer("dv.parent_gone"));
+    CHECK(b.count(first) == 2);
+    CHECK(b.count(second) == 1);
+}
+
+TEST_CASE("agent calls: when a function that two systems share crashes, both are off and both agents are told") {
+    AgentBoard b;
+    REQUIRE(b.attach());
+    compile_as(b, 7, "#include <cstdlib>\n" + std::string(kHeaders) + "void dies(dv::World&) { std::abort(); }\n");
+    compile_as(b, 8, kHeaders + now("w.system(\"theirs\", dies, dv::every(100000));"));
+    compile_as(b, 7, kHeaders + now("w.system(\"mine\", dies);"));
+    REQUIRE(b.step_until([&] { return info_of(*b.world, "mine").crashed; }));
+    CHECK(info_of(*b.world, "theirs").crashed);
+    const Names notices = b.code_process_controller->host().look().notices;
+    const auto told = [&](const std::string& what) { return std::count_if(notices.begin(), notices.end(), [&](const std::string& n) { return n.find(what) != std::string::npos; }); };
+    CHECK(told("for agent 7: system mine: its code crashed") == 1);
+    CHECK(told("for agent 8: system theirs: its code crashed") == 1);
+}
+
 TEST_CASE("agent calls: system_before and system_after place a system from a turn, and a restart puts it back in its place") {
     AgentBoard b;
     REQUIRE(b.attach());
@@ -160,24 +223,29 @@ TEST_CASE("agent calls: what a turn can't change is refused as at a snippet's to
     w.payloads();
     REQUIRE(b.attach());
     const std::string f = adds("void f", b.counted);
-    compile_as(b, 7, kHeaders + f + now("w.system(\"test.before\", f); w.replace_system(\"nobody\", f); w.enable_system(\"nobody\", false);"
-                                        "w.set_how_often(\"nobody\", dv::every(1)); w.remove_system(\"nobody\"); w.enable_author(0, false);"));
-    CHECK(b.notices("for agent 7: a system named test.before already runs on the board: it is DaVinci's own") == 1);
+    const auto said = [&](const std::string& body) { return compile_as(b, 7, kHeaders + now(body)).output; };
+    compile_as(b, 7, kHeaders + f);
+    const std::string all = said("w.system(\"test.before\", f); w.replace_system(\"nobody\", f); w.enable_system(\"nobody\", false);"
+                                 "w.set_how_often(\"nobody\", dv::every(1)); w.remove_system(\"nobody\"); w.enable_author(0, false);");
+    CHECK(times(all, "a system named test.before already runs on the board: it is DaVinci's own") == 1);
+    CHECK(times(all, "there is no system named nobody") == 4);
+    CHECK(times(all, "agent 0 is DaVinci itself and can't be switched off") == 1);
     CHECK(b.code_process_controller->host().starts() == 1);
     for (const char* fixed : {"dv.code_process", "dv.code_process.observers", "dv.payloads", "dv.text.changed", "dv.derive", "dv.save"}) {
         INFO(fixed);
         REQUIRE(w.has_system(fixed));
         const std::string name = "\"" + std::string(fixed) + "\"";
-        compile_as(b, 7, kHeaders + now("w.replace_system(" + name + ", f); w.enable_system(" + name + ", false); w.set_how_often(" + name +
-                                        ", dv::every(1)); w.remove_system(" + name + ");"));
+        const std::string why = said("w.replace_system(" + name + ", f); w.enable_system(" + name + ", false); w.set_how_often(" + name + ", dv::every(1)); w.remove_system(" + name + ");");
         const World::SystemInfo now_is = info_of(w, fixed);
         CHECK(now_is.on);
         CHECK(now_is.how_often == HowOften{});
         CHECK(now_is.author.agent == 0);
-        CHECK(b.notices("for agent 7: agents' code can't change system " + std::string(fixed)) == 4);
+        CHECK(times(why, "agents' code can't change system " + std::string(fixed)) == 4);
     }
-    compile_as(b, 7, kHeaders + now("w.enable_system(\"nobody\", false);") + now("w.enable_author(0, false);"));
-    CHECK(b.notices("for agent 7: there is no system named nobody") == 1);
+    // Outside a snippet's answer it is a notice.
+    compile_as(b, 7, kHeaders + top_level("system(\"asks\", [](dv::World& w) { w.enable_system(\"nobody\", false); })"));
+    b.step();
+    CHECK(b.notices("for agent 7: system asks: there is no system named nobody") == 1);
     CHECK(b.code_process_controller->host().starts() == 1);
 }
 
@@ -213,6 +281,9 @@ TEST_CASE("agent calls: a lambda that captures is refused when it is compiled, w
         CHECK(r.diagnostics.find("a system or an observer is a plain function") != std::string::npos);
         CHECK(r.diagnostics.find("keep the value in a component") != std::string::npos);
     }
+    const CompileResult by_value = b.compile(std::string(kHeaders) + "void add(dv::World& w) { w.on_set<dv::StepRate>(\"x\", [](dv::World&, dv::Id, dv::StepRate) {}); }\n");
+    CHECK_FALSE(by_value.ok);
+    CHECK(by_value.diagnostics.find("(World&, Id, const T&)") != std::string::npos);
     REQUIRE(b.attach());
     compile_as(b, 7, system_snippet("x", b.counted, "r->hz += 1;"));
     b.step();
@@ -258,10 +329,10 @@ TEST_CASE("agent calls: observers added in a turn, and observers and a system of
 
     const std::string seen = compile_as(b, 8, kHeaders + now("if (w.has_observer(\"heard\") && w.has_observer(\"dv.parent_gone\") && !w.has_observer(\"nobody\")) dv::code_process::print(\"seen\");")).output;
     CHECK(seen == "seen");
-    compile_as(b, 8, kHeaders + now("for (const char* name : {\"heard\", \"top\", \"its\", \"added\", \"changed\", \"last\", \"nobody\"}) w.remove_observer(name);"
-                                    "w.remove_system(\"runs\");"));
+    const std::string removed = compile_as(b, 8, kHeaders + now("for (const char* name : {\"heard\", \"top\", \"its\", \"added\", \"changed\", \"last\", \"nobody\"}) w.remove_observer(name);"
+                                                                "w.remove_system(\"runs\");")).output;
     b.step();
-    CHECK(b.notices("for agent 8: there is no observer named nobody to remove") == 1);
+    CHECK(times(removed, "there is no observer named nobody to remove") == 1);
     hears(nothing);
     reload(b);
     hears(nothing);
@@ -275,18 +346,36 @@ TEST_CASE("agent calls: an observer added in a turn takes the place of the one w
     const Id gone = b.world->create(b.root);
     b.world->destroy(gone);
     const std::string adds = "[](dv::World& w, dv::Id, const calls_test::Knock& k) ";
-    compile_as(b, 7, kHeaders + kTypes + now("w.on<calls_test::Knock>(\"x\", " + adds + plus(b.counted, "k.n") + ");"
+    const std::string said = compile_as(b, 7, kHeaders + kTypes + now("w.on<calls_test::Knock>(\"x\", " + adds + plus(b.counted, "k.n") + ");"
                                              "w.on<calls_test::Knock>(\"x\", " + adds + plus(b.counted, "10 * k.n") + ");"
                                              "w.on<calls_test::Knock>(" + adds + plus(b.counted, "100 * k.n") + ");"
-                                             "w.on<calls_test::Knock>(" + id_of(gone) + ", \"y\", " + adds + plus(b.counted, "1000 * k.n") + ");"));
-    const Names notices = b.code_process_controller->host().look().notices;
-    const auto told = [&](const std::string& what) { return std::count_if(notices.begin(), notices.end(), [&](const std::string& n) { return n.find(what) != std::string::npos; }); };
-    CHECK(told("for agent 7: an observer of agents' code needs a name") == 1);
-    CHECK(told("for agent 7: observer y: its entity is not on the board") == 1);
-    CHECK(told("for agent 7: observer x") == 0);
+                                             "w.on<calls_test::Knock>(" + id_of(gone) + ", \"y\", " + adds + plus(b.counted, "1000 * k.n") + ");")).output;
+    CHECK(times(said, "an observer of agents' code needs a name") == 1);
+    CHECK(times(said, "observer y: its entity is not on the board") == 1);
+    CHECK(times(said, "observer x") == 0);
     b.world->emit(b.counted, Knock{1});
     b.step();
     CHECK(b.count() == 10);
+}
+
+TEST_CASE("agent calls: a name of DaVinci's own is refused for an agent's observer as for its system, and for an observer also while DaVinci's is stopped") {
+    AgentBoard b;
+    World& w = *b.world;
+    REQUIRE(b.attach());
+    const std::string observer = "on<dv::ParentGone>(\"dv.parent_gone\", [](dv::World&, dv::Id, const dv::ParentGone&) {})", system = "system(\"dv.lifetime\", [](dv::World&) {})";
+    const auto refused = [&](const std::string& said, const std::string& named) {
+        CHECK(times(said, named) == 1);
+        CHECK(times(said, "DaVinci's own") == 1);
+        CHECK(times(said, "not added") == 1);
+    };
+    refused(compile_as(b, 7, kHeaders + now("w." + system + ";")).output, "a system named dv.lifetime");
+    refused(compile_as(b, 7, kHeaders + now("w." + observer + ";")).output, "an observer named dv.parent_gone");
+    compile_as(b, 7, kHeaders + top_level(observer));
+    CHECK(b.notices("for agent 7: an observer named dv.parent_gone") == 1);
+    compile_as(b, 7, kHeaders + now("w.remove_observer(\"dv.parent_gone\");"));
+    refused(compile_as(b, 7, kHeaders + now("w." + observer + ";")).output, "an observer named dv.parent_gone");
+    CHECK(b.code_process_controller->observers().empty());
+    CHECK_FALSE(w.has_observer("dv.parent_gone"));
 }
 
 namespace {

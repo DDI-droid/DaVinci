@@ -55,6 +55,7 @@ void apply_turn(World& w, const std::vector<StructChange>& changes) {
         case StructChange::Kind::Event: w.send_raw(c.id, type(c.type), c.value.data(), c.value.size()); break;
         case StructChange::Kind::ToFront: order::to_front(w, c.id); break;
         case StructChange::Kind::PlaceAbove: order::place_above(w, c.id, c.source); break;
+        case StructChange::Kind::Ask: break;
         }
     }
 }
