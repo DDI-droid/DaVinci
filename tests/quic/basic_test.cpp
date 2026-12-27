@@ -221,7 +221,7 @@ TEST_CASE("quic: a peer that dials again with the same key replaces its inbound 
         10000));
 }
 
-TEST_CASE("quic: a listener killed and started again on the same port with the same key has its dialer back within three seconds if it sends, else soon after its next keep-alive") {
+TEST_CASE("quic: a listener killed and at once started again on the same port with the same key has its dialer back within three seconds if it sends, else soon after its next keep-alive") {
     bool sends = true;
     int within_ms = int(3000 * kSlowdown);
     SUBCASE("the dialer sends") {}
