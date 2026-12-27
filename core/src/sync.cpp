@@ -40,7 +40,7 @@ void register_framework(World& w) {
     w.component<MachineArrived>(Storage::Sparse, kTypeNoSync | kTypeNoSave);
     w.component<NextId>(Storage::Sparse);
     w.component<MainChanges>(Storage::Sparse, kTypeNoSync);
-    w.component<PencilPosition>(Storage::Sparse, kTypeNoSync | kTypeNoSave);
+    w.component<PencilPosition>(Storage::Sparse, kTypeAskedSync | kTypeNoSave);
 }
 
 Id root(World& w) {

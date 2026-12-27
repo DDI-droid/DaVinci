@@ -19,6 +19,8 @@ enum TypeFlag : uint32_t {
     kTypeTag = 1,
     kTypeNoSync = 2,
     kTypeNoSave = 4,
+    // Crosses only while LiveSync on its entity names it; no part of what the two copies compare.
+    kTypeAskedSync = 8,
     kTypeNoCopy = 16,
     // A layout whose reshape failed: kept so numbering stays stable, never bound, linked or sent.
     kTypeDead = 32,

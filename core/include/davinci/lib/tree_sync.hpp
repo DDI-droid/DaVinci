@@ -327,6 +327,7 @@ private:
     Author author_of(const Peer& p) const;
     uint64_t gap(const Peer& p);
     const LiveSync* live_policy(Id id);
+    bool crosses(Id id, TypeId t);
 
     World& w_;
     Store& s_;
