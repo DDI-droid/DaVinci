@@ -120,6 +120,23 @@ TEST_CASE("wire: an event that names bytes of a component both machines hold doe
     CHECK(stats_to(r.pad.machine, r.pad_machine, kMainMachine).bytes_sent - before < kLittle);
 }
 
+TEST_CASE("wire: an event on an entity that the main node takes only once its bytes are there is heard then, and those raised after it follow") {
+    Rig r;
+    r.w().type<Shape>();
+    const Id known = r.wired<Ping>(kMainMachine);
+    std::vector<Id> heard;
+    r.w().on<Ping>([&](World& w, Id id, const Ping&) { heard.push_back(w.alive(id) ? id : Id{}); });
+    const Bytes outline = bytes(kLong, 1);
+    const Id made = r.pw().create(dv::machines::board_of(r.pw(), r.pad_machine));
+    r.pw().set(made, Shape{r.pw().payloads().put(outline.data(), outline.size())});
+    r.pw().set(made, SendTo<Ping>{kMainMachine});
+    r.pw().emit(made, Ping{1});
+    r.pw().emit(known, Ping{2});
+    CHECK(r.forest.until([&] { return r.w().alive(made) && !heard.empty(); }));
+    r.forest.run(kSettle);
+    CHECK(heard == std::vector<Id>{made, known});
+}
+
 TEST_CASE("wire: an event from the main node brings the words that a component outside the iPad's tree names, without being asked for them") {
     Rig r;
     r.w().type<Shape>();

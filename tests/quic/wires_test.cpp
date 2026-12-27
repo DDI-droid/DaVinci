@@ -306,6 +306,155 @@ TEST_CASE("wire: an event of a type agent code defined while the board runs cros
     CHECK(heard == std::vector<int32_t>{42});
 }
 
+// An event that was heard, and whether its entity was here then.
+struct Heard {
+    int number = 0;
+    bool entity_here = false;
+    bool operator==(const Heard&) const = default;
+};
+
+// What a world hears of pings and scores, in order.
+std::shared_ptr<std::vector<Heard>> listen(World& w) {
+    const auto heard = std::make_shared<std::vector<Heard>>();
+    w.on<Ping>([heard](World& w, Id id, const Ping& ping) { heard->push_back({int(ping.number), w.alive(id)}); });
+    w.on<Score>([heard](World& w, Id id, const Score& score) { heard->push_back({int(score.points), w.alive(id)}); });
+    return heard;
+}
+
+const std::vector<Heard> kInOrder{{1, true}, {2, true}};
+
+TEST_CASE("wire: an event of a type made in the same step is heard on the iPad once that step's state is there, and those raised after it follow") {
+    const AgentTypes types;
+    Rig r(false, unchecked());
+    const Id known = r.wired<Ping>(r.pad_machine);
+    const auto heard = listen(r.pw());
+    hold_state(r.w(), r.pad_machine);
+    r.w().set(known, SendTo<Score>{r.pad_machine});
+    r.w().emit(known, Score{1});
+    r.w().emit(known, Ping{2});
+    r.forest.run(kSettle);
+    CHECK(heard->empty());
+    send_state(r.w(), r.pad_machine);
+    CHECK(r.forest.until([&] { return heard->size() >= 2; }));
+    r.forest.run(kSettle);
+    CHECK(*heard == kInOrder);
+}
+
+TEST_CASE("wire: an event on an entity made in the same step is heard on the iPad once that step's state is there, and those raised after it follow") {
+    const AgentTypes types;
+    Rig r(false, unchecked());
+    const Id known = r.wired<Ping>(r.pad_machine);
+    const auto heard = listen(r.pw());
+    hold_state(r.w(), r.pad_machine);
+    const Id made = r.w().create(dv::machines::board_of(r.w(), r.pad_machine));
+    r.w().set(made, SendTo<Ping>{r.pad_machine});
+    r.w().emit(made, Ping{1});
+    r.w().emit(known, Ping{2});
+    r.forest.run(kSettle);
+    CHECK(heard->empty());
+    send_state(r.w(), r.pad_machine);
+    CHECK(r.forest.until([&] { return heard->size() >= 2; }));
+    r.forest.run(kSettle);
+    CHECK(*heard == kInOrder);
+}
+
+TEST_CASE("wire: an event on an entity the iPad made in the same step is heard on the main node once that step's state is there, and those raised after it follow") {
+    const AgentTypes types;
+    Rig r(false, unchecked());
+    const Id known = r.wired<Ping>(kMainMachine);
+    const auto heard = listen(r.w());
+    hold_state(r.pw(), r.pad_machine);
+    const Id made = r.pw().create(dv::machines::board_of(r.pw(), r.pad_machine));
+    r.pw().set(made, SendTo<Ping>{kMainMachine});
+    r.pw().emit(made, Ping{1});
+    r.pw().emit(known, Ping{2});
+    r.forest.run(kSettle);
+    CHECK(heard->empty());
+    send_state(r.pw(), r.pad_machine);
+    CHECK(r.forest.until([&] { return heard->size() >= 2; }));
+    r.forest.run(kSettle);
+    CHECK(*heard == kInOrder);
+}
+
+TEST_CASE("wire: an event on an entity an iPad made in the same step goes on to another iPad once its state is on the main node, and those raised after it follow") {
+    Rig r(false, unchecked());
+    Wired other{joining("wires-other", dv::MachineKind::IPad, r.main.machine)};
+    r.forest.machines.push_back(&other.machine);
+    const Id there = join(r.forest, other.machine);
+    const Id known = r.wired<Ping>(there);
+    hold_state(r.pw(), r.pad_machine);
+    const Id made = r.pw().create(dv::machines::board_of(r.pw(), r.pad_machine));
+    r.pw().set(made, SendTo<Ping>{there});
+    r.pw().emit(made, Ping{1});
+    r.pw().emit(known, Ping{2});
+    r.forest.run(kSettle);
+    CHECK(other.pings.empty());
+    send_state(r.pw(), r.pad_machine);
+    CHECK(r.forest.until([&] { return other.pings.size() >= 2; }));
+    r.forest.run(kSettle);
+    CHECK(other.pings == std::vector<uint32_t>{1, 2});
+    CHECK(r.main.pings.empty());
+}
+
+TEST_CASE("wire: over a direct connection an event of a type the other machine doesn't know yet is heard once the main node's state brought it, and those raised after it follow") {
+    const AgentTypes types;
+    DirectRig r;
+    const Id known = r.wired<Ping>(r.x, r.xe, r.ye);
+    std::vector<int> heard;
+    r.y.world().on<Ping>([&](World&, Id, const Ping& ping) { heard.push_back(int(ping.number)); });
+    r.y.world().on<Score>([&](World&, Id, const Score& score) { heard.push_back(score.points); });
+    hold_state(r.main.world(), r.ye);
+    r.main.world().type<Score>();
+    const Id scored = r.wired<Score>(r.x, r.xe, r.ye);
+    r.x.world().emit(scored, Score{1});
+    r.x.world().emit(known, Ping{2});
+    r.forest.run(kSettle);
+    CHECK(heard.empty());
+    send_state(r.main.world(), r.ye);
+    CHECK(r.forest.until([&] { return heard.size() >= 2; }));
+    r.forest.run(kSettle);
+    CHECK(heard == std::vector<int>{1, 2});
+}
+
+TEST_CASE("wire: an event on an entity that was made and deleted before its state went does nothing, and those raised after it follow") {
+    Rig r(false, unchecked());
+    const Id known = r.wired<Ping>(kMainMachine);
+    hold_state(r.pw(), r.pad_machine);
+    const Id made = r.pw().create(dv::machines::board_of(r.pw(), r.pad_machine));
+    r.pw().set(made, SendTo<Ping>{kMainMachine});
+    r.pw().emit(made, Ping{1});
+    r.pw().emit(known, Ping{2});
+    r.forest.run(kSettle);
+    CHECK(r.main.pings.empty());
+    r.pw().destroy(made);
+    r.forest.run(kSettle);
+    send_state(r.pw(), r.pad_machine);
+    CHECK(r.forest.until([&] { return !r.main.pings.empty(); }));
+    r.forest.run(kSettle);
+    CHECK(r.main.pings == std::vector<uint32_t>{2});
+}
+
+TEST_CASE("wire: other events overtake state as ever, also one on an entity the iPad doesn't hold, and one on an entity the main node deleted holds up none") {
+    Rig r(false, unchecked());
+    const Id shown = r.wired<Ping>(r.pad_machine);
+    const Id deleted = r.wired<Ping>(kMainMachine), button = r.wired<Ping>(kMainMachine);
+    hold_state(r.w(), r.pad_machine);
+    const Id elsewhere = r.w().create();
+    r.w().set(elsewhere, SendTo<Ping>{r.pad_machine});
+    r.w().emit(elsewhere, Ping{1});
+    r.w().emit(shown, Ping{2});
+    CHECK(r.forest.until([&] { return r.pad.pings.size() >= 2; }));
+    CHECK(r.pad.pings == std::vector<uint32_t>{1, 2});
+
+    r.w().destroy(deleted);
+    r.main.pings.clear();
+    r.pw().emit(deleted, Ping{3});
+    r.pw().emit(button, Ping{4});
+    CHECK(r.forest.until([&] { return !r.main.pings.empty(); }));
+    r.forest.run(kSettle);
+    CHECK(r.main.pings == std::vector<uint32_t>{4});
+}
+
 TEST_CASE("wire: code switches either system off by name and what is raised meanwhile is lost, or puts its own in its place") {
     Rig r;
     const Id entity = r.wired<Ping>(kMainMachine);

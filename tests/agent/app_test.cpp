@@ -204,6 +204,37 @@ dv::code_process::on<Cheer>("cheer", [](dv::World& w, dv::Id button, const Cheer
 )cpp";
 }
 
+// Agent code that sets how often state goes to and from the one iPad, or as often as it changes again.
+std::string pace_state(const std::string& change) {
+    return R"cpp(
+#include "agent/api.hpp"
+#include "davinci/framework.hpp"
+#include "davinci/lib/machines.hpp"
+dv::code_process::once([](dv::World& w) {
+    dv::Id board;
+    w.query<const dv::machines::Board>().each([&](dv::Id id, const dv::machines::Board&) { board = id; });
+    )cpp" + change + R"cpp(
+});
+)cpp";
+}
+
+// Agent code that makes an event type and an entity on the one iPad's board, and sends that iPad an event at once.
+constexpr const char* kCheerAtOnce = R"cpp(
+#include "agent/api.hpp"
+#include "davinci/lib/machines.hpp"
+#include "davinci/lib/wires.hpp"
+struct Cheer {
+    int32_t loud = 0;
+};
+dv::code_process::once([](dv::World& w) {
+    dv::Id board;
+    w.query<const dv::machines::Board>().each([&](dv::Id id, const dv::machines::Board&) { board = id; });
+    const dv::Id band = w.create(board);
+    w.set(band, dv::SendTo<Cheer>{dv::machines::machine_of(w, board)});
+    w.send(band, Cheer{3});
+});
+)cpp";
+
 // A value of a type only the board's registry knows here, read by the type's name; nothing while the entity has none.
 template <class T> std::optional<T> value_of(World& w, Id id, const std::string& type) {
     const dv::TypeId t = w.store().find_type(type);
@@ -501,4 +532,36 @@ TEST_CASE("app: a finger taps a button agent code made on the iPad's board and w
     const Cheer cheer{3};
     w.emit_raw(w.store().find_type("Cheer"), button, &cheer, sizeof(cheer));
     CHECK_MESSAGE(pad.until([&] { return value_of<Cheer>(w, button, "Cheer").value_or(Cheer{}).loud == 3; }), text_of(log));
+}
+
+TEST_CASE("app: agent code makes an event and an entity on the iPad's board and sends the event at once, and the iPad hears it though it comes before both") {
+    ScratchDir dir;
+    const std::string board = dir.path + "/board", log = dir.path + "/node.log";
+    Node node(board, log, kCompileMs, kForIPads);
+    REQUIRE_MESSAGE(attached(board), text_of(log));
+    Pad pad(pairing_in(log));
+    World& w = pad.w();
+    const dv::wires::Wires wires(w, *pad.machine.network);
+    REQUIRE_MESSAGE(pad.until([&] { return pad.board() != Id{}; }), text_of(log));
+    std::vector<int32_t> heard;
+    w.system(World::Phase::Publish, "heard", [&](World& w) {
+        w.step_events([&](const dv::RaisedEvent& e) {
+            if (e.type != w.store().find_type("Cheer") || !w.alive(e.id)) return;
+            Cheer cheer;
+            std::memcpy(&cheer, e.bytes.data(), sizeof(cheer));
+            heard.push_back(cheer.loud);
+        });
+    });
+
+    for (const std::string& code : {pace_state("w.set(w.parent(board), dv::SyncRate{0.01f});"), std::string(kCheerAtOnce)}) {
+        const Run made = clang(board, "", code);
+        REQUIRE_MESSAGE(made.code == 0, made.output);
+    }
+    pad.run(200);
+    CHECK(heard.empty());
+    const Run paced = clang(board, "", pace_state("w.remove<dv::SyncRate>(w.parent(board));"));
+    REQUIRE_MESSAGE(paced.code == 0, paced.output);
+    CHECK_MESSAGE(pad.until([&] { return !heard.empty(); }), text_of(log));
+    pad.run(50);
+    CHECK(heard == std::vector<int32_t>{3});
 }
