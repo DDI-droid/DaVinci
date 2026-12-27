@@ -8,6 +8,8 @@
 #include <new>
 #include <utility>
 
+#include "board_reader.hpp"
+
 namespace dv {
 
 // BLAKE3's first 128 bits.
@@ -157,6 +159,28 @@ size_t Payloads::bytes() const {
 uint64_t Payloads::arrivals() const {
     const Table* b = board_table();
     return (table_ ? table_->arrivals : 0) + (b ? b->arrivals : 0);
+}
+
+// The table's own search, where every bucket is checked before its bytes are followed.
+bool Payloads::find_beside(const BoardReader& board, const void* table, Hash128 h, const std::byte*& at, size_t& size) {
+    using Bucket = Table::Bucket;
+    at = nullptr;
+    if (!table) return true;
+    SteadyCore<Bucket> core;
+    if (!board.read(&static_cast<const Table*>(table)->core, core)) return false;
+    for (const auto& [buckets, cap] : {std::pair(core.tab, core.cap), std::pair(core.old, core.old_cap)})
+        for (uint64_t i = Bucket::hash(h); cap; ++i) {
+            Bucket b{};
+            if (!board.read(buckets + (i & (cap - 1)), b)) return false;
+            if (Bucket::empty(b)) break;
+            if (!Bucket::full(b) || Bucket::key_of(b) != h) continue;
+            const PayloadBytes* bytes = b.item().second.bytes;
+            if (!bytes) return true;
+            if (!board.read(&bytes->size_, size)) return false;
+            at = bytes->data();
+            return true;
+        }
+    return true;
 }
 
 Hash128 Payloads::put(const void* data, size_t n, uint64_t step) {

@@ -22,6 +22,8 @@ bool wait(World& w, Id entity, double seconds = kForever);
 // The same for anything on the copy.
 bool wait(World& w, double seconds = kForever);
 
+// A payload's bytes come with w.payloads().fetch and stay until the next pull. Those the board doesn't hold it's asked for, and fetch finds them some steps later.
+
 // The memory one asynchronous system shares with its board.
 struct CopyBlock;
 struct StepList;
