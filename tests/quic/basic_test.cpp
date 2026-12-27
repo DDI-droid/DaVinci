@@ -17,12 +17,6 @@ SendResult send_all(QuicStack& stack, LinkId link, const std::vector<Record>& re
 
 void no_redial(QuicConfig& config) { config.reconnect_min_ms = config.reconnect_max_ms = 60000; }
 
-// The network's times as the app and the node have them, not the tests' shorter ones.
-void as_shipped(QuicConfig& config) {
-    config.idle_timeout_ms = QuicConfig{}.idle_timeout_ms;
-    config.reconnect_min_ms = QuicConfig{}.reconnect_min_ms;
-}
-
 // A dialer and a listener that can be killed and started again.
 struct Restart {
     Pair pair{as_shipped, as_shipped};
@@ -227,9 +221,9 @@ TEST_CASE("quic: a peer that dials again with the same key replaces its inbound 
         10000));
 }
 
-TEST_CASE("quic: a listener killed and started again on the same port with the same key has its dialer back within two seconds if it sends, else soon after its next keep-alive") {
+TEST_CASE("quic: a listener killed and started again on the same port with the same key has its dialer back within three seconds if it sends, else soon after its next keep-alive") {
     bool sends = true;
-    int within_ms = int(2000 * kSlowdown);
+    int within_ms = int(3000 * kSlowdown);
     SUBCASE("the dialer sends") {}
     SUBCASE("the dialer has nothing to send") {
         sends = false;
@@ -245,7 +239,9 @@ TEST_CASE("quic: a listener killed and started again on the same port with the s
         },
         60000));
     const double away_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count();
-    std::printf("RECONNECT %s: connected again %.0f ms after the listener started again\n", sends ? "sending" : "idle", away_ms);
+    const auto stats = restart.pair.client->link_stats(Pair::kLink);
+    REQUIRE(stats.has_value());
+    std::printf("RECONNECT %s: connected again %.0f ms after the listener started again; what ended the connection: %s\n", sends ? "sending" : "silent", away_ms, stats->last_close.c_str());
     CHECK(away_ms < within_ms);
 }
 

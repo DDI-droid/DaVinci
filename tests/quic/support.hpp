@@ -73,6 +73,8 @@ long resident_kib();
 
 QueueLimits limits();
 QuicConfig make_config(const Identity& identity, std::vector<std::string> listen = {});
+// The network's times as the app and the node have them, not the tests' shorter ones.
+void as_shipped(QuicConfig& config);
 
 std::uint64_t now_ns();
 
