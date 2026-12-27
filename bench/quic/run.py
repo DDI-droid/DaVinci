@@ -459,6 +459,13 @@ def gate_ours(binary: str, certs: dict, out: pathlib.Path, case: dict, label: st
     return figures
 
 
+def reference_hands_up(reference: str) -> bool:
+    """Whether plain picoquic's loop hands up two packets that came together with none after them, before anything is measured against it."""
+    done = sh([reference, "--role", "server", "--duty", "loop-check", "--port", str(PORT)])
+    print(done.stdout.strip() or f"loop-check ended with {done.returncode}: {done.stderr[-2000:]}", flush=True)
+    return done.returncode == 0
+
+
 def gate_raw(reference: str, certs: dict, out: pathlib.Path, case: dict, label: str) -> dict:
     """Plain picoquic in the same layout: a sender process per peer, one receiver process holding every connection, with our picoquic settings."""
     peers = case["peers"]

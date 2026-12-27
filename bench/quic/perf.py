@@ -264,6 +264,9 @@ def main() -> int:
     out.mkdir(parents=True, exist_ok=True)
     if args.set in ("shaped", "gate", "gate-profile") and not args.reference:
         parser.error("the shaped and gate sets need --reference: every performance job runs raw picoquic beside our stack")
+    if args.reference and not bench.reference_hands_up(args.reference):
+        print("plain picoquic's loop keeps a packet back until the next one comes, so it can't be measured against: no gate holds", flush=True)
+        return 1
     certs = bench.make_certs(out)
     runner = {"shaped": shaped, "extras": extras, "gate": gate, "gate-profile": gate_profile}[args.set]
     try:
