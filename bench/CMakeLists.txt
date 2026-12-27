@@ -76,7 +76,7 @@ endif()
 
 # The QUIC benchmark between two network namespaces on CI, built when the transport is.
 if(TARGET dv_quic)
-  add_executable(quic_bench quic/quic_bench.cpp)
+  add_executable(quic_bench quic/quic_bench.cpp quic/wires_bench.cpp)
   target_link_libraries(quic_bench PRIVATE dv_quic)
   target_compile_options(quic_bench PRIVATE -O2)
   # Raw picoquic on its own loop built for select, R11c's CPU yardstick, run on the same path in the same job.
