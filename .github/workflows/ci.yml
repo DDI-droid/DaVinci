@@ -129,15 +129,16 @@ jobs:
         with:
           submodules: recursive
       - name: Toolchain
-        # SDL and libudev let the pad tests look at pads as games do; lavapipe runs a real Vulkan app under the hook layer.
+        # SDL and libudev let the pad tests look at pads as games do; lavapipe runs a real Vulkan app under the hook layer; LLVM is what the code process asks for.
         run: |
           sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
           sudo apt-get update -qq -o Acquire::Retries=3
-          sudo apt-get install -y -qq ninja-build pkg-config libsdl2-dev libudev-dev libvulkan-dev mesa-vulkan-drivers
+          sudo apt-get install -y -qq ninja-build pkg-config libsdl2-dev libudev-dev libvulkan-dev mesa-vulkan-drivers \
+            llvm-18-dev libclang-18-dev libclang-cpp18-dev libclang-common-18-dev
       - name: Configure
         run: |
-          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DDV_WERROR=ON -DDV_BUILD_BENCH=OFF
-          cmake -S . -B build-san -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DDV_BUILD_BENCH=OFF -DDV_BUILD_NODE=ON \
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DDV_WERROR=ON -DDV_BUILD_BENCH=OFF -DDV_BUILD_CODE_PROCESS=ON
+          cmake -S . -B build-san -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DDV_BUILD_BENCH=OFF -DDV_BUILD_NODE=ON -DDV_BUILD_CODE_PROCESS=ON \
             "-DCMAKE_CXX_FLAGS=-fsanitize=address,undefined -fno-sanitize-recover=undefined -fno-omit-frame-pointer" \
             "-DCMAKE_EXE_LINKER_FLAGS=-fsanitize=address,undefined" "-DCMAKE_SHARED_LINKER_FLAGS=-fsanitize=address,undefined" \
             "-DCMAKE_MODULE_LINKER_FLAGS=-fsanitize=address,undefined"
@@ -483,10 +484,18 @@ jobs:
           mkdir build/node/agent/lib
           cp -L "$RUNNER_TEMP"/base/lib/libstdc++.so.6 "$RUNNER_TEMP"/base/lib/libgcc_s.so.1 build/node/agent/lib
           ldd build/tests/agent/dv_agent_test_code_process | grep "$PWD/build/node/agent/lib/libstdc++.so.6"
-      # On the archive's own LLVM, headers and C++ library, and with the scene.
-      - name: Agent code, and an iPad's first use
-        run: timeout 900 stdbuf -oL ./build/tests/agent/dv_code_process_tests --duration=true
+      - name: What programs on the board need of a machine
+        run: |
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          sudo loginctl enable-linger "$USER"
+          timeout 30 bash -c 'until test -S "/run/user/$(id -u)/systemd/private"; do sleep 0.2; done'
+      # On the archive's own LLVM, headers and C++ library, with the scene, and in a cgroup of its own, where programs have to start.
+      - name: Agent code, programs, and an iPad's first use
+        run: >
+          DV_REQUIRE_PROGRAMS=1 XDG_RUNTIME_DIR="/run/user/$(id -u)"
+          systemd-run --user --scope --quiet -p Delegate=yes timeout 900 stdbuf -oL ./build/tests/agent/dv_code_process_tests --duration=true
       - name: Gather the programs with what they read
+        if: ${{ !cancelled() }}
         run: |
           mkdir -p "$PROGRAMS/include/agent" "$PROGRAMS/fonts" "$PROGRAMS/licenses" "$PROGRAMS/lib"
           cp build/node/davinci-node build/node/agent/davinci-clang build/node/agent/davinci-code-process build/node/agent/libdv_clang.so "$PROGRAMS"
@@ -509,6 +518,9 @@ jobs:
           ls -l "$PROGRAMS" "$PROGRAMS.tar.gz"
       - name: Every file asks only for what a glibc 2.28 system has
         run: python3 .github/any-linux/check_archive.py "$PROGRAMS"
+      - name: The archive's node runs a program for agents' code, which reads its exit code
+        if: ${{ !cancelled() }}
+        run: XDG_RUNTIME_DIR="/run/user/$(id -u)" bash .github/any-linux/run_program.sh "$PROGRAMS"
       - name: A system with a much newer g++
         run: |
           docker run --name newer-gcc fedora:latest dnf install -y -q gcc-c++ > /dev/null

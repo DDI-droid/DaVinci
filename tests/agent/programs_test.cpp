@@ -1,53 +1,110 @@
+// Programs that agents' code starts on the board of the davinci-node the user runs.
 #include <doctest/doctest.h>
+#include <signal.h>
+#include <sys/wait.h>
 
 #include <chrono>
+#include <cstdlib>
 #include <string>
-#include <thread>
 
 #include "node_support.hpp"
 
 using namespace node_run;
+using namespace std::chrono_literals;
 
 namespace {
 
-constexpr const char* kMakeProgram = R"(
+// Agents' code that starts a program: a script for the shell.
+std::string start_program(const std::string& script) {
+    return R"cpp(
 #include "agent/api.hpp"
 #include "davinci/framework.hpp"
 #include "davinci/lib/process.hpp"
 dv::code_process::once([](dv::World& w) {
     dv::process::LaunchSpec spec;
-    spec.argv = {"/bin/sh", "-c", "exit 7"};
+    spec.argv = {"/bin/sh", "-c", R"sh()cpp" + script + R"cpp()sh"};
     w.set(w.create(dv::root(w)), dv::process::DaVinciProcess{dv::process::store(w, spec), dv::process::Wanted::Running});
 });
-)";
+)cpp";
+}
 
-constexpr const char* kReadState = R"(
+constexpr const char* kPrintState = R"cpp(
+#include <string>
+#include "agent/api.hpp"
+#include "davinci/lib/process.hpp"
 dv::code_process::once([](dv::World& w) {
     w.query<const dv::process::ProcessState>().each([](dv::Id, const dv::process::ProcessState& state) {
-        if (state.doing != dv::process::Doing::Ended) return;
-        dv::code_process::print(state.why[0] ? std::string("it could not start: ") + state.why : "it ended with " + std::to_string(state.exit_code));
+        if (state.why[0]) dv::code_process::print(std::string("can't start: ") + state.why);
+        else if (state.doing == dv::process::Doing::Ended) dv::code_process::print("ended with " + std::to_string(state.exit_code));
+        else dv::code_process::print("runs");
     });
 });
-)";
+)cpp";
+
+// Whether the program gets that far. CI sets DV_REQUIRE_PROGRAMS where the node has a cgroup of its own, so there one that can't start fails the case.
+bool program_gets_to(const std::string& board, const std::string& script, const std::string& state) {
+    const Run made = clang(board, "", start_program(script));
+    REQUIRE_MESSAGE(made.code == 0, made.output);
+    std::string said;
+    const auto has = [&](const std::string& text) { return said.find(text) != std::string::npos; };
+    const bool answered = within(kPatience, [&] {
+        said = clang(board, "", kPrintState).output;
+        return has(state) || has("can't start: ");
+    });
+    REQUIRE_MESSAGE(answered, said);
+    if (has(state)) return true;
+    REQUIRE_MESSAGE(has("can't start: cgroup "), said);
+    REQUIRE_FALSE_MESSAGE(std::getenv("DV_REQUIRE_PROGRAMS"), said);
+    MESSAGE("programs can't start on this machine: " << said);
+    return false;
+}
 
 } // namespace
 
-// Where CI runs this test no program can start, as its machine gives the node no cgroup of its own; tests/process has one that runs.
-TEST_CASE("node: agents' code makes a program on the board and reads how it ended, or why the machine can't run one") {
+TEST_CASE("node: agents' code starts a program on the board and reads its exit code") {
     ScratchDir dir;
     const std::string board = dir.path + "/board", log = dir.path + "/node.log";
     Node node(board, log);
     REQUIRE_MESSAGE(attached(board), text_of(log));
-    const Run made = clang(board, "", kMakeProgram);
-    REQUIRE_MESSAGE(made.code == 0, made.output);
+    program_gets_to(board, "exit 7", "ended with 7");
+}
 
-    Run read;
-    const auto until = std::chrono::steady_clock::now() + kPatience;
-    while (read.output.find("it ") == std::string::npos && std::chrono::steady_clock::now() < until) {
-        std::this_thread::sleep_for(std::chrono::milliseconds(100));
-        read = clang(board, "", kReadState);
-        REQUIRE_MESSAGE(read.code == 0, read.output);
-    }
-    const bool ran = read.output.find("it ended with 7") != std::string::npos, refused = read.output.find("it could not start: cgroup ") != std::string::npos;
-    CHECK_MESSAGE((ran || refused), read.output);
+TEST_CASE("node: when the board process crashes its program ends with it, though a stop comes before the board is open again") {
+    ScratchDir dir;
+    const std::string board = dir.path + "/board", log = dir.path + "/node.log", started = dir.path + "/started";
+    Node node(board, log);
+    // Only a second crash has a pause after it.
+    const pid_t first = next_board_process(node.pid);
+    REQUIRE_MESSAGE(first > 0, text_of(log));
+    REQUIRE_MESSAGE(attached(board), text_of(log));
+    kill(first, SIGSEGV);
+    const pid_t second = next_board_process(node.pid, first);
+    REQUIRE_MESSAGE(second > 0, text_of(log));
+    REQUIRE_MESSAGE(attached(board), text_of(log));
+    if (!program_gets_to(board, "echo $$ > " + started + "; exec sleep 1000", "runs")) return;
+    REQUIRE(within(kPatience, [&] { return text_of(started).ends_with("\n"); }));
+    const pid_t program = std::stoi(text_of(started));
+    CHECK_FALSE(ended(program));
+
+    const std::string crashed = "the board process crashed";
+    kill(second, SIGSEGV);
+    REQUIRE(within(kPatience, [&] { return text_of(log).find(crashed) != text_of(log).rfind(crashed); }));
+    const int status = node.stop();
+    CHECK(WIFEXITED(status));
+    CHECK(WEXITSTATUS(status) == 0);
+    CHECK_MESSAGE(within(10s, [&] { return ended(program); }), text_of(log));
+}
+
+TEST_CASE("node: a stop leaves its program the time to end as it wants to") {
+    ScratchDir dir;
+    const std::string board = dir.path + "/board", log = dir.path + "/node.log", started = dir.path + "/started", kept = dir.path + "/kept";
+    Node node(board, log);
+    REQUIRE_MESSAGE(attached(board), text_of(log));
+    const std::string script = "trap 'echo kept > " + kept + "; exit 0' TERM; echo up > " + started + "; while :; do sleep 0.05; done";
+    if (!program_gets_to(board, script, "runs")) return;
+    REQUIRE(within(kPatience, [&] { return text_of(started) == "up\n"; }));
+    const int status = node.stop();
+    CHECK(WIFEXITED(status));
+    CHECK(WEXITSTATUS(status) == 0);
+    CHECK_MESSAGE(text_of(kept) == "kept\n", text_of(log));
 }
