@@ -75,7 +75,7 @@ private:
     net::Record bytes_of(Hash128 named, const Link& link);
     bool raise(Link& link, const net::Arrival& a);
     void queue(Event e);
-    bool merged(Event& last, const Event& next);
+    bool merged(Link& link, const Event& next);
     void flush(net::LinkId id, Link& link);
 
     World& w_;

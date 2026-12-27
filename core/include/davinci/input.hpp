@@ -1,5 +1,6 @@
 #pragma once
 #include <algorithm>
+#include <iterator>
 #include <optional>
 #include <span>
 #include <vector>
@@ -23,7 +24,7 @@ enum class Kind : uint8_t {
     Motion,        // relative pointer motion, summed when merged
     Scroll,        // scroll amounts, summed when merged
     Key,           // a key or gamepad button going down or up
-    Axis,          // a gamepad axis's absolute value, merged to the latest
+    Axis,          // a controller axis's absolute value, a stick's merged to the latest and a hat's never
     Text,          // a chunk of typed or composed text
     PencilTap,     // Pencil double-tap, no position
     PencilSqueeze, // Pencil squeeze, no position: Down, Move, Up
@@ -72,9 +73,25 @@ struct Input {
     uint8_t pad[3] = {};
 };
 
-// Whether next, right behind prev and both unsent, may fold into prev: hover and axis to the latest, motion summed.
+// Whether next, right behind prev and both unsent, may fold into prev: hover and sticks to the latest, motion summed. A hat's positions stay, as presses do.
 bool mergeable(const Input& prev, const Input& next);
 void merge_into(Input& prev, const Input& next);
+// Whether both are positions of one source on different axes, as a moving stick gives them, so that next may fold into one from before prev.
+bool beside(const Input& prev, const Input& next);
+
+// Folds next into the unread one it continues, which is then the latest; false when there is none. input_of gives an unread one's input, null to look no further.
+template <class Unread, class InputOf> bool fold(Unread& unread, const Input& next, InputOf&& input_of) {
+    for (auto at = unread.rbegin(); at != unread.rend(); ++at) {
+        Input* prev = input_of(*at);
+        if (prev && mergeable(*prev, next)) {
+            merge_into(*prev, next);
+            std::rotate(std::prev(at.base()), at.base(), unread.end());
+            return true;
+        }
+        if (!prev || !beside(*prev, next)) return false;
+    }
+    return false;
+}
 
 // One iPad's outgoing records, kept until the node acknowledges them; the sync layer numbers frames and resends.
 class Stream {

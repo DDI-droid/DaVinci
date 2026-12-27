@@ -37,10 +37,11 @@ constexpr float kNoPressure = -1;
 uint64_t zigzag(int64_t v) { return (uint64_t(v) << 1) ^ uint64_t(v >> 63); }
 int64_t unzigzag(uint64_t v) { return int64_t(v >> 1) ^ -int64_t(v & 1); }
 
-// Hover and axis positions merge; contact samples are never dropped, nor a D-pad's presses, which are its hat's positions.
-bool is_absolute_move(const Input& in) {
-    return (in.kind == Kind::Axis && in.code != hid::usage(hid::kGenericDesktop, hid::kHatSwitch)) || (in.kind == Kind::Pointer && in.phase == Phase::Hover);
-}
+// Not a hat's, whose positions are a D-pad's presses.
+bool is_axis_move(const Input& in) { return in.kind == Kind::Axis && in.code != hid::usage(hid::kGenericDesktop, hid::kHatSwitch); }
+
+// Hover and axis positions merge; contact samples are never dropped.
+bool is_absolute_move(const Input& in) { return is_axis_move(in) || (in.kind == Kind::Pointer && in.phase == Phase::Hover); }
 
 bool is_summed(const Input& in) { return in.kind == Kind::Motion || in.kind == Kind::Scroll; }
 
@@ -111,6 +112,10 @@ void merge_into(Input& prev, const Input& next) {
     prev = next;
     prev.seq = seq;
     if (is_summed(next)) prev.delta = sum;
+}
+
+bool beside(const Input& prev, const Input& next) {
+    return is_axis_move(prev) && is_axis_move(next) && prev.source == next.source && prev.code != next.code;
 }
 
 uint64_t Stream::push(const Input& in) {

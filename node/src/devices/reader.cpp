@@ -172,8 +172,7 @@ void Reader::hand_over(Id part, std::vector<input::Input>& done) {
     for (input::Input& in : done) {
         in.source = part;
         in.time_ns -= std::min(in.time_ns, began_);
-        if (!unread.empty() && input::mergeable(unread.back(), in)) input::merge_into(unread.back(), in);
-        else unread.push_back(in);
+        if (!input::fold(unread, in, [](input::Input& before) { return &before; })) unread.push_back(in);
     }
 }
 
