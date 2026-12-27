@@ -116,12 +116,17 @@ jobs:
           "-DCMAKE_SHARED_LINKER_FLAGS=-fsanitize=thread"
           "-DCMAKE_MODULE_LINKER_FLAGS=-fsanitize=thread"
       - name: Build
-        run: cmake --build build --target dv_code_process_tests
+        run: cmake --build build --target dv_tests dv_code_process_tests
       - name: Turns and code processes
         env:
           DV_TEST_WORLD_ADDRESS: "7e8000000000"
           TSAN_OPTIONS: halt_on_error=1:handle_segv=0:handle_sigbus=0:handle_sigill=0:handle_sigfpe=0
         run: timeout 3600 stdbuf -oL ./build/tests/agent/dv_code_process_tests --duration=true "-tc=turns:*,code process:*,compiled code:*,agent system:*,agent observer:*,agent writes:*,commands:*"
+      - name: Copies of the board
+        env:
+          DV_TEST_WORLD_ADDRESS: "7e8000000000"
+          TSAN_OPTIONS: halt_on_error=1:handle_segv=0:handle_sigbus=0:handle_sigill=0:handle_sigfpe=0
+        run: timeout 1800 stdbuf -oL ./build/tests/dv_tests --duration=true "-tc=async:*"
 
   # Real process trees in a cgroup systemd delegates to the runner's user, as built and under the sanitizers.
   process:
