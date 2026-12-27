@@ -520,7 +520,8 @@ private:
     const TypeDesc* queued_type(TypeId t) const;
     // A value's size for a type this world can write: bound, or queued by this deferred world.
     bool sized(TypeId t, uint32_t& size) const;
-    bool all_sized(std::span<const ComponentValue> values) const;
+    // Whether each component has a value, of a type this world can write; if not, create() sets them one by one.
+    bool all_given(std::span<const ComponentValue> values) const;
     StructChange& queue(StructChange::Kind kind, Id id, Id parent = {}, TypeId type = kNoType);
     bool set_in_turn(Handle h, Store::Seat seat, TypeId t, const void* value, uint32_t size);
     void create_later(Id id, Id parent, std::span<const ComponentValue> values);

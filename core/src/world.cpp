@@ -235,7 +235,7 @@ bool World::reshape(TypeId from, TypeId to, const std::vector<std::byte>& defaul
 }
 
 Id World::create_raw(Id parent, std::span<const ComponentValue> values) {
-    if (!deferred_ && !iterating_ && all_sized(values)) return s_->create(parent, values);
+    if (!deferred_ && !iterating_ && all_given(values)) return s_->create(parent, values);
     const Id id = s_->new_id();
     create_with_id(id, parent, values);
     return id;
@@ -243,7 +243,7 @@ Id World::create_raw(Id parent, std::span<const ComponentValue> values) {
 
 bool World::create_with_id(Id id, Id parent, std::span<const ComponentValue> values) {
     if (!id.counter() || s_->alive(id)) return false;
-    if (!all_sized(values)) {
+    if (!all_given(values)) {
         create_with_id(id, parent);
         for (const ComponentValue& v : values) set_raw(id, v.type, v.value);
         return true;
@@ -253,9 +253,9 @@ bool World::create_with_id(Id id, Id parent, std::span<const ComponentValue> val
     return true;
 }
 
-bool World::all_sized(std::span<const ComponentValue> values) const {
+bool World::all_given(std::span<const ComponentValue> values) const {
     uint32_t size = 0;
-    return std::all_of(values.begin(), values.end(), [&](const ComponentValue& v) { return sized(v.type, size); });
+    return std::all_of(values.begin(), values.end(), [&](const ComponentValue& v) { return sized(v.type, size) && (v.value || !size); });
 }
 
 // Mid-iteration the values are queued as sets right after the entity, which is made with them.
