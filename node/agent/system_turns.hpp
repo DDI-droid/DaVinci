@@ -14,7 +14,6 @@ namespace dv::code_process {
 class SystemTurns {
 public:
     SystemTurns(World& w, Host& host);
-    // DaVinci's own code runs again where an agent's stood in for it.
     ~SystemTurns();
     SystemTurns(const SystemTurns&) = delete;
     SystemTurns& operator=(const SystemTurns&) = delete;
@@ -27,7 +26,7 @@ public:
     void loaded(const std::vector<SystemEntry>& loaded);
     // Before the session keeps them: those that ran once have left the board.
     void forget_ended();
-    // The systems as the session keeps them, and DaVinci's own whose replacement ended.
+    // The systems as the session keeps them, and those of DaVinci's own that agents' code replaced and that are gone.
     std::vector<KeptSystem> kept() const;
     const std::vector<std::string>& gone() const { return gone_; }
     bool empty() const { return systems_.empty(); }
@@ -38,7 +37,7 @@ private:
     struct Entry {
         uint64_t behavior = 0;
         uint16_t agent = 0;
-        bool stands_in = false;
+        bool replaced = false;
         // What its code last failed with, and whether it took longer than a step: each is told once.
         std::string error;
         bool slow = false;

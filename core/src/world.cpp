@@ -486,29 +486,8 @@ void World::replace_system(const std::string& name, SystemFn fn) {
 }
 
 void World::replace_system(const std::string& name, SystemFn fn, Author author) {
-    System& s = system_named(name);
-    if (!s.own && !s.agents && !s.author.agent) {
-        s.own = s.code;
-        s.own_how_often = s.how_often;
-    }
-    s.author = author;
+    system_named(name).author = author;
     replace_system(name, std::move(fn));
-}
-
-bool World::restore_system(const std::string& name) {
-    if (!replaced(name)) return false;
-    System& s = system_named(name);
-    s.code = std::exchange(s.own, nullptr);
-    s.how_often = s.own_how_often;
-    s.author = {};
-    s.crashed = false;
-    ++systems_version_;
-    return true;
-}
-
-bool World::replaced(const std::string& name) const {
-    const auto at = find_system(name);
-    return at != systems_->end() && (*at)->own;
 }
 
 void World::set_how_often(const std::string& name, HowOften how_often) {
@@ -652,23 +631,19 @@ void World::write_as(Author author) {
     author_ = author;
 }
 
-// Its code, or DaVinci's own that it stands in for while it can't run. A system whose work wasn't done stays due; one that ran once goes.
+// A system whose work wasn't done stays due; one that ran once goes.
 void World::run_one(System& s) {
-    const auto run = [&](std::shared_ptr<const SystemFn> code, Author author) {
-        write_as(author);
-        still_due_ = false;
-        runs_once_ = s.how_often.once;
-        (*code)(*this);
-        flush();
-        return !still_due_;
-    };
-    s.set_again = false;
-    const bool ran = !s.crashed && author_enabled(s.author.agent) && run(s.code, s.author);
-    if (!ran && !(s.own && run(s.own, {}))) return;
-    if (s.set_again) return;
+    if (s.crashed || !author_enabled(s.author.agent)) return;
+    write_as(s.author);
+    s.set_again = still_due_ = false;
+    runs_once_ = s.how_often.once;
+    const std::shared_ptr<const SystemFn> code = s.code;
+    (*code)(*this);
+    flush();
+    if (still_due_ || s.set_again) return;
     s.since = step_number();
     if (s.how_often.seconds > 0) ++systems_version_;
-    if (ran && s.how_often.once) drop_system(s);
+    if (s.how_often.once) drop_system(s);
 }
 
 // A system added meanwhile waits for the phase to run again; one removed or switched off is skipped.

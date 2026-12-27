@@ -120,8 +120,8 @@ struct KeptSystem {
     uint16_t agent = 0;
     HowOften how_often;
     bool on = true;
-    // It stands in for one of DaVinci's own.
-    bool stands_in = false;
+    // It was one of DaVinci's own until agents' code replaced it.
+    bool replaced = false;
     // The step its seconds count from, for one that has any.
     uint64_t counts_from = 0;
     bool operator==(const KeptSystem&) const = default;
@@ -132,7 +132,7 @@ struct SessionState {
     std::vector<std::string> snippets;
     std::vector<uint64_t> disabled;
     std::vector<KeptSystem> systems;
-    // DaVinci's own whose replacement ended, which don't come back by themselves.
+    // DaVinci's own that agents' code replaced and that ran once, which don't come back by themselves.
     std::vector<std::string> gone;
     // Each observer's behavior and the agent that wrote it.
     std::vector<std::pair<uint64_t, uint16_t>> observers;
