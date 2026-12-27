@@ -10,6 +10,13 @@
 
 using namespace dv;
 
+namespace payloads_test {
+struct Said {
+    Hash128 words;
+};
+} // namespace payloads_test
+DV_FIELDS(payloads_test::Said, words)
+
 namespace {
 
 constexpr size_t kReserve = size_t(1) << 30, kBig = size_t(4) << 20, kSlack = size_t(64) << 10;
@@ -94,6 +101,39 @@ TEST_CASE("payloads: one put again while others wait to be freed stays") {
     CHECK(p.count() == 1);
     p.sweep(2 * kGrace, kGrace);
     CHECK_FALSE(p.has(h.back()));
+}
+
+TEST_CASE("payloads: a board whose payloads come faster than a step frees them catches up, and its memory stays within a bound") {
+    constexpr uint64_t kSteps = 480, kSweepEvery = 60, kAStep = 4;
+    constexpr size_t kMost = size_t(600) << 20;
+    auto w = test_world(0, size_t(1) << 32);
+    Payloads& p = w->payloads();
+    std::vector<std::byte> bytes(size_t(1) << 20);
+    size_t most = 0;
+    for (uint64_t step = 0; step < kSteps; ++step) {
+        for (uint64_t k = 0; k < kAStep; ++k) {
+            const uint64_t number = step * kAStep + k;
+            std::memcpy(bytes.data(), &number, sizeof(number));
+            p.put(bytes.data(), bytes.size(), step);
+        }
+        if (step % kSweepEvery == 0) p.sweep(step, 0);
+        w->step();
+        if (step >= kSteps / 2) most = std::max(most, w->store().arena->used());
+    }
+    CHECK(most < kMost);
+}
+
+TEST_CASE("payloads: one an event names stays as long as one put in the step the event was raised in") {
+    auto w = test_world(0, kReserve);
+    Payloads& p = w->payloads();
+    const Hash128 words = p.put("words", 5, w->step_number());
+    for (int i = 0; i < 10; ++i) w->step();
+    const uint64_t raised = w->step_number();
+    w->emit(w->create(), payloads_test::Said{words});
+    p.sweep(raised + kGrace - 1, kGrace);
+    CHECK(p.has(words));
+    p.sweep(raised + kGrace, kGrace);
+    CHECK_FALSE(p.has(words));
 }
 
 TEST_CASE("payloads: bytes another thread still reads outlive the board's hold on them, and go when that thread lets go") {

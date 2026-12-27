@@ -45,6 +45,19 @@ TEST_CASE("wire: an event with 5 MB of words is heard once, its words whole in t
     CHECK(r.forest.until([&] { return !r.pw().payloads().has(named) && !r.w().payloads().has(named); }));
 }
 
+TEST_CASE("wire: an event's words arrive whole although its machine frees them while they are under way, and stores others") {
+    Rig r;
+    const Id entity = r.wired<Said>(kMainMachine);
+    const Bytes words = bytes(kLong, 1), others = bytes(kLong, 2);
+    const Hash128 named = say(r.pw(), entity, 1, words);
+    r.pw().step();
+    r.pw().payloads().sweep(r.pw().step_number(), 0);
+    REQUIRE(!r.pw().payloads().has(named));
+    r.pw().payloads().put(others.data(), others.size(), r.pw().step_number());
+    r.settled([&] { return !r.main.said.empty(); });
+    CHECK((r.main.words == std::vector<Bytes>{words}));
+}
+
 TEST_CASE("wire: events after one with 5 MB of words are heard after it, with words and without") {
     Rig r;
     const Id entity = r.wired<Said>(kMainMachine);
