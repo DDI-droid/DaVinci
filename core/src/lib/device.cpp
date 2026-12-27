@@ -1,14 +1,56 @@
 #include "davinci/lib/device.hpp"
 
 #include <algorithm>
+#include <cstdlib>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <system_error>
 
 #include "davinci/hid.hpp"
 #include "davinci/payloads.hpp"
 
 namespace dv::device {
 
-std::map<std::string, Hardware> plugged_in() { return {}; }
+namespace {
+
+constexpr const char* kInputClass = "/sys/class/input";
+constexpr const char* kInputDir = "/dev/input/";
+// Linux's EV_KEY, EV_REL and EV_ABS, and its properties of a surface that is touched: INPUT_PROP_POINTER and INPUT_PROP_DIRECT.
+constexpr unsigned long kKeys = 1u << 1, kMotion = 1u << 2, kAxes = 1u << 3, kTouched = 1u << 0 | 1u << 1;
+
+std::string line_in(const std::filesystem::path& file) {
+    std::ifstream in(file);
+    std::string line;
+    std::getline(in, line);
+    return line;
+}
+
+unsigned long hex_in(const std::filesystem::path& file) { return std::strtoul(line_in(file).c_str(), nullptr, 16); }
+
+void copy(char (&to)[input::kDeviceNameBytes], const std::string& from) { std::memcpy(to, from.data(), std::min(from.size(), sizeof(to) - 1)); }
+
+} // namespace
+
+std::map<std::string, Hardware> plugged_in() {
+    std::map<std::string, Hardware> here;
+    std::error_code none;
+    for (const auto& entry : std::filesystem::directory_iterator(kInputClass, none)) {
+        const std::filesystem::path device = entry.path() / "device";
+        const std::string file = entry.path().filename().string(), port = line_in(device / "phys");
+        if (!file.starts_with("event") || port == input::kVirtualPort) continue;
+        const unsigned long has = hex_in(device / "capabilities/ev");
+        if (!(has & (kKeys | kMotion | kAxes)) || (has & kAxes && hex_in(device / "properties") & kTouched)) continue;
+        Hardware hardware;
+        copy(hardware.name, line_in(device / "name"));
+        copy(hardware.serial, line_in(device / "uniq"));
+        copy(hardware.port, port);
+        hardware.vendor = uint16_t(hex_in(device / "id/vendor"));
+        hardware.product = uint16_t(hex_in(device / "id/product"));
+        here[kInputDir + file] = hardware;
+    }
+    return here;
+}
 
 Registration register_device(World& w, std::span<const Part> parts) {
     if (w.device() != kNodeDevice || parts.empty()) return {};

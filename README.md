@@ -134,3 +134,17 @@ Without these the node runs as before, and a program's entity says why it can't 
 Stopping the node stops its programs: each gets SIGTERM, and what is left of it is killed after the grace its launch spec sets, 10 seconds if it sets none.
 The board is saved before that wait, and the terminal says how long it can take.
 If the board process crashes, its programs end at once. Nothing starts a program again by itself; agents' code does.
+
+## Controllers, keyboards and mice on the node
+
+Agents' code can use a controller, keyboard or mouse that is plugged into this machine: tell your agent that it is there, and what it should do.
+Linux lets only root read input devices, so the node needs a rule that lets you read them, once:
+
+```
+echo "SUBSYSTEM==\"input\", KERNEL==\"event*\", OWNER=\"$USER\"" | sudo tee /etc/udev/rules.d/71-davinci-devices.rules
+sudo udevadm control --reload-rules
+sudo udevadm trigger --settle --subsystem-match=input
+```
+
+Every program that you run can then read them too, what you type included. Without the rule, the device's entity says that it can't be read.
+Touchpads, touchscreens and pen tablets aren't read yet.

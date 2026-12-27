@@ -42,7 +42,7 @@ target_link_libraries(dv_process PUBLIC dv_core Threads::Threads PRIVATE dv_warn
 add_dependencies(dv_process davinci-launch)
 
 # Controllers, keyboards and mice plugged into this machine, read through evdev.
-add_library(dv_devices STATIC src/devices/devices.cpp src/devices/evdev.cpp)
+add_library(dv_devices STATIC src/devices/devices.cpp src/devices/evdev.cpp src/devices/reader.cpp src/devices/usages.cpp)
 target_include_directories(dv_devices PUBLIC src include)
 target_link_libraries(dv_devices PUBLIC dv_core Threads::Threads PRIVATE dv_warnings)
 

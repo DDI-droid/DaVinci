@@ -46,7 +46,7 @@ private:
     std::vector<uint8_t> descriptor_;
     std::map<uint16_t, Axis> axes_;
     std::set<uint16_t> held_;
-    // The kernel ran out of room for its events, and the rest of the ones around the gap say nothing.
+    // The kernel had no room for some events, and what comes before its next whole report is worth nothing.
     bool missed_ = false;
 };
 
