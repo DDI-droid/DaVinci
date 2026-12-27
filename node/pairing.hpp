@@ -3,6 +3,7 @@
 #include <chrono>
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <vector>
@@ -18,7 +19,7 @@ struct Device {
     std::string key, kind, since;
 };
 
-// The devices paired with this main node, in a file beside its key that every board uses; and the code that lets one more in, kept only in memory.
+// The devices paired with this main node, as last read from the file beside its key that every board uses; and the code that lets one more in, kept only in memory.
 class Paired final : public net::PairedDevices {
 public:
     using Clock = std::chrono::steady_clock;
@@ -34,14 +35,19 @@ public:
 
     bool has(const std::string& key) const override;
     bool expects_one() const override;
-    bool refresh() override { return true; }
+    // Also says when the code has ended unused.
+    bool refresh() override;
     bool pair(const std::string& key, MachineKind kind, const net::PairingCode& code) override;
 
 private:
-    bool change(const std::function<void(std::vector<Device>&)>& edit) const;
+    std::optional<std::vector<Device>> read() const;
+    void know(std::vector<Device> devices);
+    bool change(const std::function<void(std::vector<Device>&)>& edit);
 
     std::string file_;
     std::function<Clock::time_point()> now_;
+    mutable std::mutex lock_; // Holds devices_, which the stack's key thread asks about too.
+    std::vector<Device> devices_;
     net::PairingCode code_{};
     std::atomic<Clock::time_point> until_{Clock::time_point::min()};
 };

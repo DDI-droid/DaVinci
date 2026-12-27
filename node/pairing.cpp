@@ -23,6 +23,7 @@
 #include <filesystem>
 #include <fstream>
 #include <qrcodegen.hpp>
+#include <sstream>
 #include <string_view>
 #include <utility>
 
@@ -94,19 +95,50 @@ int local_socket(const std::string& path, sockaddr_un& address, int flags) {
 
 } // namespace
 
-Paired::Paired(std::string file, std::function<Clock::time_point()> now) : file_(std::move(file)), now_(std::move(now)) {}
+Paired::Paired(std::string file, std::function<Clock::time_point()> now) : file_(std::move(file)), now_(std::move(now)) { refresh(); }
 
 std::vector<Device> Paired::list() const {
-    std::vector<Device> devices;
-    std::ifstream file(file_);
-    for (Device d; file >> d.key >> d.kind >> d.since;) devices.push_back(d);
-    return devices;
+    const std::lock_guard<std::mutex> guard(lock_);
+    return devices_;
 }
 
-// Read from the file every time, so whatever another board or a command changed counts at once.
 bool Paired::has(const std::string& key) const {
-    const std::vector<Device> devices = list();
-    return std::any_of(devices.begin(), devices.end(), [&](const Device& d) { return d.key == key; });
+    const std::lock_guard<std::mutex> guard(lock_);
+    return std::any_of(devices_.begin(), devices_.end(), [&](const Device& d) { return d.key == key; });
+}
+
+bool Paired::refresh() {
+    if (until_.load() != Clock::time_point::min() && !expects_one()) {
+        until_ = Clock::time_point::min();
+        code_ = {};
+        std::puts("the code to pair a device with has ended; for another: davinci-node pair");
+        std::fflush(stdout);
+    }
+    std::optional<std::vector<Device>> devices = read();
+    if (devices) know(std::move(*devices));
+    return devices.has_value();
+}
+
+// The list as the file has it, empty before the first device; nothing if it can't be read whole, with errno saying why.
+std::optional<std::vector<Device>> Paired::read() const {
+    std::vector<Device> devices;
+    std::ifstream file(file_);
+    if (!file) return errno == ENOENT ? std::optional(devices) : std::nullopt;
+    for (std::string line; std::getline(file, line);) {
+        std::istringstream words(line);
+        Device d;
+        if (!(words >> d.key >> d.kind >> d.since)) {
+            errno = EINVAL;
+            return std::nullopt;
+        }
+        devices.push_back(std::move(d));
+    }
+    return file.bad() ? std::nullopt : std::optional(devices);
+}
+
+void Paired::know(std::vector<Device> devices) {
+    const std::lock_guard<std::mutex> guard(lock_);
+    devices_ = std::move(devices);
 }
 
 bool Paired::expects_one() const { return now_() < until_.load(); }
@@ -130,7 +162,12 @@ std::string Paired::code() const {
 bool Paired::pair(const std::string& key, MachineKind kind, const net::PairingCode& code) {
     if (!expects_one() || CRYPTO_memcmp(code.data(), code_.data(), code.size()) != 0) return false;
     const Device device{key, kind == MachineKind::IPad ? "iPad" : "node", today()};
-    if (!change([&](std::vector<Device>& devices) { devices.push_back(device); })) {
+    const auto put = [&](std::vector<Device>& devices) {
+        // Another board may have paired it a moment ago.
+        std::erase_if(devices, [&](const Device& d) { return d.key == key; });
+        devices.push_back(device);
+    };
+    if (!change(put)) {
         std::fprintf(stderr, "cannot pair a device: its key cannot be saved in %s: %s\n", file_.c_str(), std::strerror(errno));
         return false;
     }
@@ -147,18 +184,21 @@ bool Paired::remove(const std::string& key) {
 }
 
 // The new list is whole on disk before it takes the old one's name, and counts once that name is on disk too.
-bool Paired::change(const std::function<void(std::vector<Device>&)>& edit) const {
+bool Paired::change(const std::function<void(std::vector<Device>&)>& edit) {
     const Folder folder(file_);
-    std::vector<Device> devices = list();
-    edit(devices);
+    std::optional<std::vector<Device>> devices = read();
+    if (!devices) return false;
+    edit(*devices);
     std::string text;
-    for (const Device& d : devices) text += d.key + " " + d.kind + " " + d.since + "\n";
+    for (const Device& d : *devices) text += d.key + " " + d.kind + " " + d.since + "\n";
     const std::string unnamed = file_ + ".new";
     const int fd = ::open(unnamed.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, kOwnerOnly);
     if (fd < 0) return false;
     const bool whole = ::write(fd, text.data(), text.size()) == ssize_t(text.size()) && ::fsync(fd) == 0;
     ::close(fd);
-    return whole && std::rename(unnamed.c_str(), file_.c_str()) == 0 && folder.sync();
+    if (!whole || std::rename(unnamed.c_str(), file_.c_str()) != 0 || !folder.sync()) return false;
+    know(std::move(*devices));
+    return true;
 }
 
 std::string reachable(const std::string& listening) {
