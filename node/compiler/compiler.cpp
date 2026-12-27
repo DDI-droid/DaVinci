@@ -106,7 +106,21 @@ Again Compiler::again(std::span<const uint32_t> ids) {
         if (const auto why = absent_.find(id); why != absent_.end()) unfit_.push_back({id, why->second});
         else freshen(id, true);
     }
+    rest_outdated();
     return {std::exchange(made_, {}), std::exchange(unfit_, {})};
+}
+
+// Loaded code that uses what changed and wasn't compiled again would load no more, so until something uses it, it's out.
+void Compiler::rest_outdated() {
+    const auto outdated = [&](uint32_t id) { return stale(next_.at(id)->code); };
+    for (const auto& [id, k] : Codes(next_)) {
+        const std::set<uint32_t> used = used_by(k->code.uses);
+        if (!k->loads || !(outdated(id) || std::any_of(used.begin(), used.end(), outdated))) continue;
+        Code code = k->code;
+        put_to_rest(code);
+        keep(code, false);
+        made_.push_back(std::move(code));
+    }
 }
 
 std::string Compiler::started(bool ok) {
@@ -188,14 +202,19 @@ Compiled Compiler::build_here(Code& code, const Outside& outside) {
     for (const auto& [id, k] : next_) {
         if (!k->loads) continue;
         session_->made(k->code.names);
-        names_->add_renamed(k->code.names);
+        names_->add_loaded(k->code.names);
     }
+    if (const auto had = known_.find(code.id); had != known_.end() && had->second->loads) names_->set_mark(kMark + std::to_string(code.number));
     Session::Modules parts;
     bool ok = session_->parse(code, outside, &parts);
     if (ok) {
         const std::set<uint32_t> used = used_by(code.uses);
-        for (uint32_t id : used)
-            if (next_.at(id)->loads) names_->add(next_.at(id)->code.names);
+        code.used_records.clear();
+        for (uint32_t id : used) {
+            const Known& k = *next_.at(id);
+            if (k.loads) names_->add(k.code.names);
+            code.used_records.insert(code.used_records.end(), k.code.records.begin(), k.code.records.end());
+        }
         ok = session_->link(code, std::move(parts), *names_, [&](const std::string& name) { return owner_of(name, used); });
     }
     return {ok, session_->messages(), std::move(code), {}, {}, {}, false};

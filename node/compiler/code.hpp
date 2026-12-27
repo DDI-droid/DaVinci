@@ -58,6 +58,8 @@ struct Code {
     std::vector<std::byte> library;
     // The structs it defined that can be components, laid out by the compiler.
     std::vector<Record> records;
+    // Those of other snippets it can use, as their own code isn't always loaded.
+    std::vector<Record> used_records;
     // The functions it defines that can be a system's or an observer's code.
     std::vector<Function> functions;
     // The functions and variables its library defines, for later snippets.

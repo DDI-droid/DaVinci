@@ -27,6 +27,26 @@ void get_strings(Reader& r, std::vector<std::string>& all) {
     for (std::string& s : all) s = r.str();
 }
 
+void put_records(Writer& w, const std::vector<Record>& all) {
+    w.var(all.size());
+    for (const Record& r : all) {
+        w.str(r.cxx_name);
+        put_desc(w, r.desc);
+        w.u32(r.begin);
+        w.u32(r.size);
+    }
+}
+
+void get_records(Reader& r, std::vector<Record>& all) {
+    all.resize(count_of(r));
+    for (Record& record : all) {
+        record.cxx_name = r.str();
+        record.desc = get_desc(r);
+        record.begin = r.u32();
+        record.size = r.u32();
+    }
+}
+
 } // namespace
 
 void put_desc(Writer& w, const TypeDesc& d) {
@@ -84,6 +104,7 @@ bool agents_own(std::string_view name) { return !name.starts_with("_Z") || name.
 void put_to_rest(Code& code) {
     code.library = {};
     code.functions = {};
+    code.used_records = {};
     std::erase_if(code.names, [](const std::string& name) { return !agents_own(name); });
 }
 
@@ -100,13 +121,8 @@ std::vector<std::byte> encode(const Code& code) {
     }
     w.str(code.start);
     w.bytes(code.library.data(), code.library.size());
-    w.var(code.records.size());
-    for (const Record& r : code.records) {
-        w.str(r.cxx_name);
-        put_desc(w, r.desc);
-        w.u32(r.begin);
-        w.u32(r.size);
-    }
+    put_records(w, code.records);
+    put_records(w, code.used_records);
     w.var(code.functions.size());
     for (const Function& f : code.functions) {
         w.str(f.symbol);
@@ -144,13 +160,8 @@ bool decode(std::span<const std::byte> bytes, Code& code) {
     }
     code.start = r.str();
     code.library = bytes_of(r);
-    code.records.resize(count_of(r));
-    for (Record& record : code.records) {
-        record.cxx_name = r.str();
-        record.desc = get_desc(r);
-        record.begin = r.u32();
-        record.size = r.u32();
-    }
+    get_records(r, code.records);
+    get_records(r, code.used_records);
     code.functions.resize(count_of(r));
     for (Function& f : code.functions) {
         f.symbol = r.str();

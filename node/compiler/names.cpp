@@ -3,8 +3,6 @@
 #include <llvm/Object/ELFObjectFile.h>
 #include <llvm/Support/MemoryBuffer.h>
 
-#include "compiler/library.hpp"
-
 namespace dv::compiler {
 
 llvm::Expected<Symbols> symbols_of(llvm::MemoryBufferRef file) {
@@ -35,9 +33,11 @@ std::string Names::add_exports(const std::string& file) {
     return {};
 }
 
-void Names::add_renamed(const std::vector<std::string>& names) {
-    for (const std::string& name : names)
-        if (const size_t end = name.rfind(kRenamed); !name.starts_with("_Z") && end != std::string::npos) renamed_[name.substr(0, end)] = name;
+void Names::add_loaded(const std::vector<std::string>& names) {
+    for (const std::string& name : names) {
+        loaded_.insert(name);
+        if (const size_t end = name.rfind(kMark); !name.starts_with("_Z") && end != std::string::npos) renamed_[name.substr(0, end)] = name;
+    }
 }
 
 void Names::add(const std::vector<std::string>& names) {
