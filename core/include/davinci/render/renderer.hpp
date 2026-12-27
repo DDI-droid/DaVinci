@@ -46,8 +46,6 @@ struct RenderResult {
     // Elements drawn by descriptions of their own, and items the GPU scene gave the GPU to cull and draw.
     uint32_t drawn = 0;
     uint32_t scene_items = 0;
-    // The board step the frame shows, which input made on it carries.
-    uint64_t step = 0;
     std::vector<Refusal> refused;
     // Why the device failed the whole rendering; empty when it did not.
     std::string failed;
