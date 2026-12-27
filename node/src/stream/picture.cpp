@@ -298,6 +298,8 @@ void Picture::process(Shot& shot) {
         next += now;
         if (now ? !video && shot.asked[i] != kNever : shot.asked[i] == kAlways) exact.push_back(i);
     }
+    // From where the last one stopped, so that none waits forever when more changes than goes out.
+    std::rotate(exact.begin(), std::lower_bound(exact.begin(), exact.end(), turn_), exact.end());
     pack(shot, exact, video ? kBytesBesideVideo : kShotBytes);
 }
 
@@ -394,6 +396,7 @@ bool Picture::put_squares(const Shot& shot, std::span<const surface::Square> squ
     head.surface.alpha = alpha_;
     if (!put(surface::write_squares(head, squares), shot.step, head.begins, 0, std::move(indices))) return false;
     squares_ = std::move(after);
+    turn_ = squares.back().index + 1;
     return true;
 }
 

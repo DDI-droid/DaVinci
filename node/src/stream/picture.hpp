@@ -128,6 +128,8 @@ private:
     // The picture's own thread's.
     std::shared_ptr<Video> playing_;
     uint32_t pictures_ = 0;
+    // The square after the last one that went exactly.
+    uint32_t turn_ = 0;
     std::chrono::steady_clock::time_point refused_at_{};
 
     std::atomic<bool> refused_{false}, encoding_{false};
