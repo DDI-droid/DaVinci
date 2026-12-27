@@ -528,6 +528,40 @@ TEST_CASE("sync: sharing: an entity deleted on one iPad is gone from all with wh
     }
 }
 
+TEST_CASE("sync: sharing: what an iPad moves into something and deletes with it in one step is gone from all") {
+    Shared s(2);
+    World& w = s.pad(0).w();
+    const Id inner = s.make(s.pad(0), Paint{1, 1, 1}), box = s.make(s.pad(0), Paint{2, 2, 2}), other = s.make(s.pad(0), Paint{3, 3, 3});
+    const std::vector<Id> inners = s.all_of(inner), others = s.all_of(other);
+    REQUIRE(w.set_parent(inner, box));
+    REQUIRE(w.set_parent(other, inner));
+    w.destroy(box);
+    CHECK(s.forest.until([&] { return s.nowhere(inners) && s.nowhere(others); }));
+    s.settle();
+    CHECK(s.nowhere(others));
+}
+
+TEST_CASE("sync: sharing: what one iPad moves out of something while another deletes that is still there on both, and either can change it") {
+    Shared s(2);
+    Pad& a = s.pad(0);
+    Pad& b = s.pad(1);
+    const Id inner = s.make(a, Paint{1, 1, 1}), box = s.make(a, Paint{2, 2, 2}), other = s.make(a, Paint{3, 3, 3}, inner), under = s.make(a, Paint{4, 4, 4}, other);
+    const Id there = s.at(b, other), under_there = s.at(b, under);
+    REQUIRE(a.w().set_parent(other, a.board));
+    REQUIRE(s.until_among({&a}, [&] { return s.w().parent(there) == b.board; }));
+    // It arrives in the very step in which the other iPad deletes what it was in.
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    REQUIRE(b.w().set_parent(s.at(b, inner), s.at(b, box)));
+    b.w().destroy(s.at(b, box));
+    REQUIRE(s.forest.until([&] { return s.nowhere(s.all_of(inner)) && !s.w().alive(box); }));
+    REQUIRE(b.w().alive(there));
+    REQUIRE(b.w().alive(under_there));
+    b.w().write<Paint>(there)->red = 30;
+    b.w().write<Paint>(under_there)->red = 40;
+    CHECK(s.forest.until([&] { return s.painted(other, {30, 3, 3}) && s.painted(under, {40, 4, 4}); }));
+    s.settle();
+}
+
 TEST_CASE("sync: sharing: an entity moved under another moves on every iPad, and when two iPads move it at the same moment it ends in one place") {
     Shared s(3);
     Pad& a = s.pad(0);
