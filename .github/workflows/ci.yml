@@ -171,6 +171,59 @@ jobs:
           export ASAN_OPTIONS=abort_on_error=1:verify_asan_link_order=0 UBSAN_OPTIONS=print_stacktrace=1 DV_REQUIRE_UHID=1 DV_REQUIRE_VKHOOK=1
           XDG_RUNTIME_DIR="/run/user/$(id -u)" systemd-run --user --scope --quiet -p Delegate=yes ./build-san/tests/process/dv_process_tests
 
+  # Devices plugged into the node, made through uhid: on its own, over a wire to an iPad, playing a program, and used by agents' code.
+  devices:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: Toolchain
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
+          sudo apt-get update -qq -o Acquire::Retries=3
+          sudo apt-get install -y -qq ninja-build pkg-config libssl-dev libsdl2-dev libudev-dev \
+            llvm-18-dev libclang-18-dev libclang-cpp18-dev libclang-common-18-dev
+      # The sanitized builds have the devices alone, without QUIC and agents' code.
+      - name: Configure
+        run: |
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DDV_WERROR=ON -DDV_BUILD_BENCH=OFF -DDV_BUILD_CODE_PROCESS=ON -DDV_BUILD_QUIC=ON
+          sanitized() {
+            cmake -S . -B "$1" -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DDV_BUILD_BENCH=OFF -DDV_BUILD_CODE_PROCESS=OFF \
+              "-DCMAKE_CXX_FLAGS=$2 -fno-omit-frame-pointer" "-DCMAKE_C_FLAGS=$2 -fno-omit-frame-pointer" \
+              "-DCMAKE_EXE_LINKER_FLAGS=$2" "-DCMAKE_SHARED_LINKER_FLAGS=$2"
+          }
+          sanitized build-asan "-fsanitize=address,undefined -fno-sanitize-recover=undefined"
+          sanitized build-tsan "-fsanitize=thread"
+      - name: Build
+        run: |
+          for build in build build-asan build-tsan; do cmake --build $build --target dv_devices_tests; done
+      - name: Prepare the runner
+        run: |
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          # What the thread sanitizer supports.
+          sudo sysctl -w vm.mmap_rnd_bits=28
+          sudo loginctl enable-linger "$USER"
+          timeout 30 bash -c 'until test -S "/run/user/$(id -u)/systemd/private"; do sleep 0.2; done'
+          sudo modprobe uhid || { sudo apt-get install -y -qq "linux-modules-extra-$(uname -r)" && sudo modprobe uhid; }
+          sudo modprobe joydev || true
+          # The README's rules, for programs' gamepads and for the devices plugged into the node.
+          printf '%s\n' "KERNEL==\"uhid\", OWNER=\"$USER\"" "SUBSYSTEM==\"input\", KERNELS==\"uhid\", OWNER=\"$USER\"" | sudo tee /etc/udev/rules.d/70-davinci.rules
+          echo "SUBSYSTEM==\"input\", KERNEL==\"event*\", OWNER=\"$USER\"" | sudo tee /etc/udev/rules.d/71-davinci-devices.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --settle /dev/uhid
+          sudo udevadm trigger --settle --subsystem-match=input
+          ls -l /dev/uhid /dev/input
+      - name: Test in a delegated cgroup
+        run: >
+          DV_REQUIRE_UHID=1 XDG_RUNTIME_DIR="/run/user/$(id -u)"
+          systemd-run --user --scope --quiet -p Delegate=yes timeout 900 stdbuf -oL ./build/tests/devices/dv_devices_tests --duration=true
+      - name: Test under the sanitizers
+        run: |
+          export ASAN_OPTIONS=abort_on_error=1 UBSAN_OPTIONS=print_stacktrace=1 TSAN_OPTIONS=halt_on_error=1 DV_REQUIRE_UHID=1
+          for build in build-asan build-tsan; do timeout 600 ./$build/tests/devices/dv_devices_tests --duration=true "-tc=devices:*,evdev:*"; done
+
   # davinci-compositor on wlroots 0.20 built from source; the package list is what a node needs to build it.
   compositor:
     runs-on: ubuntu-24.04
