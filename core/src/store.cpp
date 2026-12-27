@@ -834,7 +834,8 @@ Id Store::create(Id parent, std::span<const ComponentValue> values) {
     return id;
 }
 
-Id Store::create(Id parent, uint32_t list, const ComponentValue* values) {
+// What fills a board with entities: its few steps are compiled as one.
+[[gnu::flatten]] Id Store::create(Id parent, uint32_t list, const ComponentValue* values) {
     const Id id = new_id();
     place(id, parent, list, values);
     return id;
