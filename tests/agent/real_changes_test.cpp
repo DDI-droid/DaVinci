@@ -3,6 +3,7 @@
 #include <cmath>
 #include <cstring>
 #include <memory>
+#include <optional>
 #include <set>
 #include <string>
 #include <vector>
@@ -181,6 +182,48 @@ TEST_CASE("agent writes: in a once-action, a system, an observer and any other t
     CHECK(write(5) == 0);
     CHECK(write(6) == 1);
     CHECK(w.get<agent_test::Counter>(counter)->value == 6);
+}
+
+TEST_CASE("agent writes: a member that keeps its data in a base class holds what agents' code writes to it, and counts as changed") {
+    struct Timer {
+        float left;
+    };
+    struct Cooldown : Timer {};
+    struct Gun {
+        int32_t ammo;
+        Cooldown cooldown;
+        std::optional<Id> target;
+    };
+    AgentBoard b;
+    const Store& s = b.world->store();
+    int changes = 0;
+    b.world->system(World::Phase::Publish, "test.changed", [&](World& w) {
+        for (const Change& c : w.step_changes()) changes += c.type == s.find_type("Gun");
+    });
+    REQUIRE(b.attach());
+    const auto once = [&](const std::string& before, const std::string& body) {
+        const CompileResult r = b.compile(std::string(kHeaders) + before + "dv::code_process::once([](dv::World& w) {\n" + body + "});\n");
+        REQUIRE_MESSAGE(r.ok, r.diagnostics);
+    };
+    const auto gun = [&] { return *static_cast<const Gun*>(s.get(b.counted, s.find_type("Gun"))); };
+    once("#include <optional>\nstruct Timer { float left; };\nstruct Cooldown : Timer {};\n"
+         "struct Gun { int ammo; Cooldown cooldown; std::optional<dv::Id> target; };\n",
+         "    w.set(" + id_of(b.counted) + ", Gun{6, {}, {}});\n");
+    REQUIRE(s.find_type("Gun") != kNoType);
+
+    changes = 0;
+    once("", each("Gun", "v.cooldown.left = 2; v.target = " + id_of(b.other) + ";"));
+    CHECK(changes == 1);
+    CHECK(gun().cooldown.left == 2);
+    CHECK(gun().target.value_or(Id{}) == b.other);
+
+    changes = 0;
+    once("", "    Gun g = *w.get<Gun>(" + id_of(b.counted) + ");\n    g.cooldown.left = 3;\n    g.target = " + id_of(b.counted) + ";\n" +
+                 "    w.set(" + id_of(b.counted) + ", g);\n");
+    CHECK(changes == 1);
+    CHECK(gun().cooldown.left == 3);
+    CHECK(gun().target.value_or(Id{}) == b.counted);
+    CHECK(gun().ammo == 6);
 }
 
 TEST_CASE("real changes: a box follows the finger while an agent's loop over 1,000 boxes moves another, and only those two are sent and saved") {
