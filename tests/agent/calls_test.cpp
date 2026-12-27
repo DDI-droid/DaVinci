@@ -14,11 +14,16 @@ namespace calls_test {
 struct Knock {
     int32_t n = 0;
 };
+struct Hinge {
+    float angle = 0;
+};
 } // namespace calls_test
 DV_FIELDS(calls_test::Knock, n)
+DV_FIELDS(calls_test::Hinge, angle)
 
 namespace {
 
+using calls_test::Hinge;
 using calls_test::Knock;
 using Names = std::vector<std::string>;
 
@@ -29,6 +34,12 @@ std::string adds(const std::string& name, Id e, const std::string& by = "1") {
 
 // Code that runs once, now.
 std::string now(const std::string& body) { return "dv::code_process::once([](dv::World& w) { " + body + " });\n"; }
+
+// The test's types as agents' code defines them for itself.
+const std::string kTypes = "namespace calls_test { struct Knock { int n; }; struct Hinge { float angle; }; }\n";
+
+// The body of a function that adds to the entity's StepRate.
+std::string plus(Id e, const std::string& what) { return "{ w.write<dv::StepRate>(" + id_of(e) + ")->hz += " + what + "; }\n"; }
 
 // The systems in Systems that aren't DaVinci's, in the order they run.
 Names agents_order(World& w) {
@@ -192,18 +203,90 @@ TEST_CASE("agent calls: a lambda that captures is refused when it is compiled, w
         "w.system(\"x\", " + lambda + ");",
         "w.system_after(\"test.before\", \"x\", " + lambda + ", dv::every(1));",
         "w.replace_system(\"x\", " + lambda + ");",
+        "dv::code_process::on<dv::StepRate>(\"x\", [n](dv::World&, dv::Id, const dv::StepRate& r) { if (r.hz == n) dv::code_process::print(\"same\"); });",
+        "w.on_add<dv::StepRate>(\"x\", [n](dv::World& w, dv::Id id) { w.write<dv::StepRate>(id)->hz += n; });",
     };
     for (const std::string& call : calls) {
         INFO(call);
         const CompileResult r = b.compile(kHeaders + ("void add(dv::World& w) { float n = 2; " + call + " }\n"));
         CHECK_FALSE(r.ok);
-        CHECK(r.diagnostics.find("a system is a plain function") != std::string::npos);
+        CHECK(r.diagnostics.find("a system or an observer is a plain function") != std::string::npos);
         CHECK(r.diagnostics.find("keep the value in a component") != std::string::npos);
     }
     REQUIRE(b.attach());
     compile_as(b, 7, system_snippet("x", b.counted, "r->hz += 1;"));
     b.step();
     CHECK(b.count() >= 1);
+}
+
+TEST_CASE("agent calls: observers added in a turn, and observers and a system of one entity, run on over a fresh code process and a restart until a turn removes them") {
+    AgentBoard b;
+    World& w = *b.world;
+    REQUIRE(b.attach());
+    const Id door = w.create(b.root), window = w.create(b.root);
+    const Id heard = counter(b), added = counter(b), changed = counter(b), last = counter(b), its = counter(b), ran = counter(b), top = counter(b);
+    const std::string knock = "(dv::World& w, dv::Id, const calls_test::Knock& k) ", hinge = "(dv::World& w, dv::Id, const calls_test::Hinge& h) ";
+    compile_as(b, 7, kHeaders + kTypes + "void on_knock" + knock + plus(heard, "k.n") + "static void on_its_knock" + knock + plus(its, "k.n") +
+                         "dv::code_process::on<calls_test::Knock>(\"top\", []" + knock + plus(top, "k.n") + ");\n" +
+                         now("w.on<calls_test::Knock>(\"heard\", on_knock);\n"
+                             "w.on<calls_test::Knock>(" + id_of(door) + ", \"its\", on_its_knock);\n"
+                             "w.on_add<calls_test::Hinge>(\"added\", [](dv::World& w, dv::Id) " + plus(added, "1") + ");\n"
+                             "w.on_set<calls_test::Hinge>(\"changed\", []" + hinge + plus(changed, "h.angle") + ");\n"
+                             "w.on_remove<calls_test::Hinge>(\"last\", []" + hinge + plus(last, "h.angle") + ");\n"
+                             "w.system(" + id_of(door) + ", \"runs\", [](dv::World& w, dv::Id e) { if (e == " + id_of(door) + ") " + plus(ran, "1") + "});"));
+    b.step();
+    const auto hears = [&](const std::vector<float>& expected) {
+        const std::vector<Id> all{heard, top, its, added, changed, last, ran};
+        std::vector<float> was, more;
+        for (const Id e : all) was.push_back(b.count(e));
+        w.emit(door, Knock{2});
+        w.emit(window, Knock{3});
+        w.set(window, Hinge{4});
+        b.step();
+        w.remove<Hinge>(window);
+        b.step();
+        for (size_t i = 0; i < all.size(); ++i) more.push_back(b.count(all[i]) - was[i]);
+        CHECK(more == expected);
+    };
+    const std::vector<float> everything{5, 5, 2, 1, 4, 4, 2}, nothing(7, 0.0f);
+    hears(everything);
+    reload(b);
+    hears(everything);
+    reopen(b);
+    hears(everything);
+    CHECK(b.notices("no longer loads") == 0);
+
+    const std::string seen = compile_as(b, 8, kHeaders + now("if (w.has_observer(\"heard\") && w.has_observer(\"dv.parent_gone\") && !w.has_observer(\"nobody\")) dv::code_process::print(\"seen\");")).output;
+    CHECK(seen == "seen");
+    compile_as(b, 8, kHeaders + now("for (const char* name : {\"heard\", \"top\", \"its\", \"added\", \"changed\", \"last\", \"nobody\"}) w.remove_observer(name);"
+                                    "w.remove_system(\"runs\");"));
+    b.step();
+    CHECK(b.notices("for agent 8: there is no observer named nobody to remove") == 1);
+    hears(nothing);
+    reload(b);
+    hears(nothing);
+    reopen(b);
+    hears(nothing);
+}
+
+TEST_CASE("agent calls: an observer added in a turn takes the place of the one with its name; one without a name, or of an entity that isn't there, is refused with a notice") {
+    AgentBoard b;
+    REQUIRE(b.attach());
+    const Id gone = b.world->create(b.root);
+    b.world->destroy(gone);
+    const std::string adds = "[](dv::World& w, dv::Id, const calls_test::Knock& k) ";
+    compile_as(b, 7, kHeaders + kTypes + now("w.on<calls_test::Knock>(\"x\", " + adds + plus(b.counted, "k.n") + ");"
+                                             "w.on<calls_test::Knock>(\"x\", " + adds + plus(b.counted, "10 * k.n") + ");"
+                                             "w.on<calls_test::Knock>(" + adds + plus(b.counted, "100 * k.n") + ");"
+                                             "w.on<calls_test::Knock>(" + id_of(gone) + ", \"y\", " + adds + plus(b.counted, "1000 * k.n") + ");"));
+    const Names notices = b.code_process_controller->host().look().notices;
+    const auto told = [&](const std::string& what) { return std::count_if(notices.begin(), notices.end(), [&](const std::string& n) { return n.find(what) != std::string::npos; }); };
+    CHECK(told("for agent 7: an observer of agents' code needs a name") == 1);
+    CHECK(told("for agent 7: observer y: its entity is not on the board") == 1);
+    CHECK(told("for agent 7: observer x") == 0);
+    b.world->emit(b.counted, Knock{1});
+    b.step();
+    CHECK(b.count() == 10);
 }
 
 namespace {
