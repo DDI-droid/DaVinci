@@ -526,6 +526,57 @@ TEST_CASE("async: wait sleeps through what happens to others, and wakes for its 
     CHECK(waits([&](World& w) { CHECK(wait(w, mine, 5)); }, [&](World& w) { w.set(mine, Count{w.step_number(), 0}); }) < 4);
 }
 
+TEST_CASE("async: a system that waits for its entity hears a message for it, however much changed before that") {
+    Board board;
+    Id agent;
+    std::vector<Id> busy(4096);
+    board.in_step([&](World& w) {
+        agent = w.create();
+        for (Id& id : busy) id = w.create();
+    });
+    OnCopy copy(board, "agent");
+    uint32_t heard = 0;
+    copy([&](World& w) {
+        w.on<Message>([&](World&, Id, const Message& m) { heard = m.number; });
+        REQUIRE(pull(w));
+    });
+    copy.begin([&](World& w) { CHECK(wait(w, agent)); });
+    // More than the list of changes holds.
+    for (int i = 0; i < 100; ++i) {
+        board.in_step([&](World& w) {
+            for (const Id id : busy) w.set(id, Count{w.step_number(), 0});
+        });
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    CHECK(copy.busy());
+    board.in_step([&](World& w) { w.send(agent, Message{5}); });
+    CHECK(board.step_until([&] { return !copy.busy(); }));
+    CHECK(heard == 5);
+}
+
+TEST_CASE("async: an event of two megabytes reaches the copy whole") {
+    Board board;
+    TypeDesc d;
+    d.name = "copied::Large";
+    d.size = 2u << 20;
+    std::vector<std::byte> sent(d.size);
+    for (size_t i = 0; i < sent.size(); ++i) sent[i] = std::byte(i * 31 >> 8);
+    Id target;
+    board.in_step([&](World& w) { target = w.create(); });
+    OnCopy copy(board, "listener");
+    std::vector<std::byte> heard;
+    copy([&](World& w) {
+        w.observe(World::Hears::Event, w.component(d), "test.large", [&](World&, Id, const void* bytes) {
+            const auto* p = static_cast<const std::byte*>(bytes);
+            heard.assign(p, p + sent.size());
+        }, {});
+        REQUIRE(pull(w));
+    });
+    board.in_step([&](World& w) { REQUIRE(w.send_raw(target, w.component(d), sent.data(), sent.size())); });
+    copy([](World& w) { REQUIRE(pull(w)); });
+    CHECK(heard == sent);
+}
+
 TEST_CASE("async: what a system pushes in a loop never goes back, and what others change meanwhile still comes") {
     Board board;
     Id run;
