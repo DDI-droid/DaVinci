@@ -31,7 +31,7 @@ public:
 };
 
 struct NetworkConfig {
-    bool main = false; // The main node: it creates its own machine element and takes every machine's connection.
+    bool main = false; // The main node: it creates its own machine entity and takes the connections of the machines it lets in.
     MachineKind kind = MachineKind::Node; // What this machine says it is in its first message to the main node.
     std::string commit = build_commit();
     std::string main_endpoint; // "host:port#key": where a machine dials the main node while it has no connection end to it.

@@ -17,6 +17,7 @@
 #include <iterator>
 #include <map>
 #include <optional>
+#include <span>
 #include <string>
 #include <thread>
 #include <utility>
@@ -162,8 +163,13 @@ struct Cluster {
     }
 };
 
+// Whether the main node has made an entity for the device.
+bool known(const quic_test::Forest& forest, const quic_test::Machine& device) {
+    return bool(dv::machines::find(*forest.main.world, std::span<const uint8_t, 32>(quic_test::key_of(*device.stack))));
+}
+
 bool turned_away(quic_test::Forest& forest, const quic_test::Machine& device) {
-    return forest.until([&] { return device.network->not_paired(); }) && !device.sync->joined() && !forest.element(device);
+    return forest.until([&] { return device.network->not_paired(); }) && !device.sync->joined() && !known(forest, device);
 }
 
 } // namespace
@@ -239,7 +245,7 @@ TEST_CASE("pairing: over QUIC, of two devices that show one code at once one get
     const quic_test::Machine& in = a.sync->joined() ? a : b;
     const quic_test::Machine& out = a.sync->joined() ? b : a;
     CHECK(paired.has(in.stack->key()));
-    CHECK_FALSE(forest.element(out));
+    CHECK_FALSE(known(forest, out));
 
     quic_test::Machine late = Cluster::device("paired-late", code, main);
     forest.machines.push_back(&late);
