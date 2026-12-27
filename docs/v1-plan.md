@@ -662,8 +662,11 @@ adopted into the doc (rev 151); the sync rebuild builds them.
   - A name belongs to one system. `system` with a taken name is refused, and its author is told who has it.
     `replace_system(name, fn)` gives a system new code, which runs from the next time it is due: it keeps its place, how
     often it runs and whether it is on, and its author is the new code's. Agent code can replace one of DaVinci's own
-    too, except the two that run agent code (`dv.code_process`, `dv.code_process.observers`). DaVinci's own code stays beside
-    it and runs whenever the agent's can't: while no code process is attached, after a crash, or while its author is off.
+    too. DaVinci's own code stays beside it and runs whenever the agent's can't: while no code process is attached, after a
+    crash, or while its author is off.
+  - Agent code can't change six of DaVinci's own in any way, and its author is told why: `dv.save`, `dv.payloads`,
+    `dv.derive` and `dv.text.changed` have to see every step, and `dv.code_process` and `dv.code_process.observers` run
+    agent code. DaVinci's own C++ can change them.
   - A crash, or a turn past its deadline, switches off that code and not the system: new code for it runs at once.
   - `enable_author(agent, on)` switches everything with one author, systems and observers. Agent 0 is DaVinci itself and
     can't be switched off. `World::systems()` lists the systems of all four phases with how often they run, whether they
