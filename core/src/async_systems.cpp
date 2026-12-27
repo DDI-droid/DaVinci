@@ -1,6 +1,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cstring>
+#include <future>
 #include <optional>
 #include <thread>
 #include <utility>
@@ -19,10 +20,24 @@ using Clock = std::chrono::steady_clock;
 
 // How long a step that comes late still leaves a waiting copy.
 constexpr auto kPause = std::chrono::milliseconds(1);
-// What is written of all pushes in one step, about 0.5 ms on CI; the rest waits for the next.
-constexpr size_t kCommandsPerStep = 5000;
+// What a step has room for of all pushes, about 0.5 ms on CI; the rest waits for the next.
+struct Room {
+    size_t commands = 5000, bytes = size_t(1) << 20;
+    explicit operator bool() const { return commands && bytes; }
+    void use(size_t c, size_t b) {
+        commands -= std::min(commands, c);
+        bytes -= std::min(bytes, b);
+    }
+};
+// A larger payload is hashed on another thread, as that would take most of a step.
+constexpr size_t kHashedInStep = size_t(256) << 10;
 // How long a system that should stop has, before it's ended.
 constexpr auto kGrace = std::chrono::seconds(2);
+
+void nobody_takes(CopyBlock& b) {
+    b.stop.store(Stop::NobodyTakes);
+    ring(b);
+}
 
 // One of DaVinci's own, on a thread of this process.
 class ThreadRun final : public AsyncRun {
@@ -32,8 +47,7 @@ public:
         thread_ = std::thread([this, fn] { run(fn); });
     }
     ~ThreadRun() override {
-        block_->stop.store(1);
-        ring(*block_);
+        nobody_takes(*block_);
         thread_.join();
     }
     CopyBlock& block() override { return *block_; }
@@ -61,6 +75,15 @@ private:
     std::thread thread_;
 };
 
+// Adds n entries, which `write` puts there. More than there is room for are only counted, so every copy sees that it missed some.
+template <class List, class F> void append(List& list, uint64_t n, F&& write) {
+    const uint64_t at = list.end.load();
+    list.reached.store(at + n, std::memory_order_relaxed);
+    std::atomic_thread_fence(std::memory_order_release);
+    if (n <= List::kEntries) write(at);
+    list.end.store(at + n);
+}
+
 } // namespace
 
 // A board's side of its asynchronous systems: the list of changes, dv.running, and who runs.
@@ -83,14 +106,20 @@ private:
     struct Running {
         std::shared_ptr<World::System> system;
         uint16_t number = 0;
-        // What it was started by, which another author may have replaced since.
+        // What it was started by and for whom, which may have been replaced since.
         std::shared_ptr<const AsyncStart> start;
+        Author author;
         std::unique_ptr<AsyncRun> run;
-        // The board's number for each of the system's types, and a payload that came in part.
+        // The board's number for each of the system's types.
         std::vector<TypeId> types;
-        std::vector<std::byte> payload;
+        // A payload that came in part, how much of it, and its hash once all of it is here.
+        Payloads::NewBytes payload;
+        size_t filled = 0;
+        std::future<Hash128> hash;
         std::optional<Clock::time_point> stopped;
         bool broken = false;
+
+        bool replaced() const { return start != system->start; }
     };
     // Which of a step's changes and events one system handed in, as places in the world's lists.
     struct Pushed {
@@ -104,18 +133,22 @@ private:
     void start_new();
     void stop_the_rest();
     uint64_t block_of_ids();
-    // What is left of this step's commands after one system's pushes.
-    size_t take(Running& r, size_t commands);
+    void take(Running& r, Room& room);
     size_t write_frame(Running& r, const std::vector<std::byte>& frame);
     bool write(Running& r, Reader& in);
     bool write_value(Running& r, Reader& in);
-    TypeId type_of(const Running& r, TypeId theirs) const { return theirs < r.types.size() ? r.types[theirs] : kNoType; }
+    bool write_payload(Running& r, Reader& in);
+    bool payload_stored(Running& r);
+    TypeId type_of(Running& r, TypeId theirs);
     // Whether it can go; one that crashed stays listed and its author hears of it.
     bool ended(Running& r);
+    void say(const World::System& s, Author author, const std::string& what, bool crashed = false);
+    void crash(World::System& s, const std::string& why);
     void show_times();
     uint16_t from(size_t i, size_t Pushed::*first, size_t Pushed::*end) const;
-    void write_list();
-    bool woken(const Running& r, uint64_t since) const;
+    void list_changes();
+    void list_events();
+    void wake(uint64_t changes, uint64_t events);
 
     World& w_;
     StepList* steps_;
@@ -138,7 +171,7 @@ AsyncSystems::AsyncSystems(World& w) : w_(w) {
 }
 
 AsyncSystems::~AsyncSystems() {
-    for (Running& r : running_) r.run->block().stop.store(1);
+    for (Running& r : running_) nobody_takes(r.run->block());
     running_.clear();
     w_.store().arena->free(steps_);
 }
@@ -173,23 +206,23 @@ void AsyncSystems::before_step() {
 }
 
 void AsyncSystems::after_step() {
-    const uint64_t since = steps_->end.load();
-    write_list();
+    w_.collect(w_.author_);
+    const uint64_t changes = steps_->changes.end.load(), events = steps_->events.end.load();
+    list_changes();
+    list_events();
+    pushed_.clear();
     steps_->steps_done.store(w_.step_number());
     ended_at_ = Clock::now();
     steps_->turn.fetch_add(1);
-    for (Running& r : running_) {
-        const Asleep asleep = r.run->block().asleep.load();
-        if (asleep == Asleep::ForPause || (asleep == Asleep::ForChange && woken(r, since))) ring(r.run->block());
-    }
+    wake(changes, events);
 }
 
 // dv.running
 void AsyncSystems::run() {
     start_new();
     stop_the_rest();
-    size_t commands = kCommandsPerStep;
-    for (Running& r : running_) commands = take(r, commands);
+    Room room;
+    for (Running& r : running_) take(r, room);
     std::erase_if(running_, [&](Running& r) { return ended(r); });
     // The next step begins with another one, so none waits for the others for good.
     if (running_.size() > 1) std::rotate(running_.begin(), running_.begin() + 1, running_.end());
@@ -201,26 +234,33 @@ bool AsyncSystems::listed(const Running& r) const {
 }
 
 void AsyncSystems::start_new() {
-    for (const auto& s : *w_.systems_) {
+    const auto systems = w_.systems_;
+    for (const auto& s : *systems) {
         if (!s->start || !on(*s)) continue;
-        if (std::any_of(running_.begin(), running_.end(), [&](const Running& r) { return r.system == s; })) continue;
+        // One that was removed runs until it has stopped; the next of its name comes after it.
+        if (std::any_of(running_.begin(), running_.end(), [&](const Running& r) { return r.system->name == s->name; })) continue;
         // Numbers go round; 0 and the last are taken.
         last_number_ = uint16_t(last_number_ % (kFollows - 1) + 1);
         const uint64_t ids = w_.store().next_counter(w_.device());
-        std::unique_ptr<AsyncRun> run = (*s->start)({&w_.store(), steps_, ids, last_number_});
-        if (!run) continue;
+        Running r{s, last_number_, s->start, s->author, {}, {}, {}, {}, {}, {}};
+        try {
+            r.run = (*s->start)({&w_.store(), steps_, ids, last_number_});
+        } catch (const std::exception& e) {
+            crash(*s, e.what());
+            continue;
+        }
         block_of_ids();
-        run->block().next_ids.store(block_of_ids());
-        running_.push_back({s, last_number_, s->start, std::move(run), {}, {}, {}});
+        r.run->block().next_ids.store(block_of_ids());
+        running_.push_back(std::move(r));
     }
 }
 
 void AsyncSystems::stop_the_rest() {
     for (Running& r : running_) {
-        const bool goes_on = listed(r) && on(*r.system) && r.start == r.system->start && !r.broken;
+        const bool goes_on = listed(r) && on(*r.system) && !r.replaced() && !r.broken;
         if (!goes_on && !r.stopped) {
             r.stopped = Clock::now();
-            r.run->block().stop.store(1);
+            r.run->block().stop.store(Stop::Asked);
             ring(r.run->block());
         }
         if (r.stopped && Clock::now() > *r.stopped + kGrace) r.run->end();
@@ -236,20 +276,20 @@ uint64_t AsyncSystems::block_of_ids() {
 }
 
 // Whole frames, in the author's name. What a system that is switched off hands in is dropped.
-size_t AsyncSystems::take(Running& r, size_t commands) {
+void AsyncSystems::take(Running& r, Room& room) {
     CopyBlock& b = r.run->block();
     const uint64_t handed = b.handed.load();
     uint64_t taken = b.taken.load();
-    if (r.broken || (listed(r) && !on(*r.system))) {
+    if (r.broken || !w_.author_enabled(r.author.agent) || (listed(r) && !r.system->enabled)) {
         b.taken.store(handed);
-        return commands;
+        return;
     }
-    if (taken == handed || !commands) return commands;
+    if (!payload_stored(r) || taken == handed || !room) return;
     w_.collect(w_.author_);
-    w_.author_ = r.system->author;
+    w_.author_ = r.author;
     Pushed p{r.number, w_.changes_.size(), 0, w_.ops_.size(), 0, w_.heard_.size() + w_.events_.size(), 0};
     std::vector<std::byte> frame;
-    while (taken != handed && commands && !r.broken) {
+    while (taken != handed && room && !r.broken && payload_stored(r)) {
         const uint64_t at = taken % kPushBytes, behind = kPushBytes - at;
         uint32_t size = 0;
         std::memcpy(&size, b.pushes + at, sizeof(size));
@@ -259,7 +299,7 @@ size_t AsyncSystems::take(Running& r, size_t commands) {
         if (r.broken) break;
         if (size != kFromTheStart) {
             frame.assign(b.pushes + at + sizeof(size), b.pushes + at + sizeof(size) + size);
-            commands -= std::min(commands, write_frame(r, frame));
+            room.use(write_frame(r, frame), size);
         }
         b.taken.store(taken += whole);
     }
@@ -269,7 +309,6 @@ size_t AsyncSystems::take(Running& r, size_t commands) {
     p.events_end = w_.heard_.size() + w_.events_.size();
     pushed_.push_back(p);
     w_.author_ = {};
-    return commands;
 }
 
 size_t AsyncSystems::write_frame(Running& r, const std::vector<std::byte>& frame) {
@@ -288,20 +327,15 @@ bool AsyncSystems::write(Running& r, Reader& in) {
         const TypeDesc d = sync::read_typedef(in, theirs);
         // No system has more types than this; the number comes from another process.
         if (in.failed() || theirs > UINT16_MAX) return false;
-        const TypeId same = w_.store().find_type(d.name, layout_hash(d));
+        TypeId ours = w_.store().find_type(d.name, layout_hash(d));
+        if (ours == kNoType) ours = r.run->type_for(w_, d);
+        else if (w_.store().type(ours).flags & kTypeDead) ours = kNoType;
         if (theirs >= r.types.size()) r.types.resize(size_t(theirs) + 1, kNoType);
-        r.types[theirs] = same != kNoType ? same : r.run->type_for(w_, d);
+        r.types[theirs] = ours;
+        if (ours == kNoType) say(*r.system, r.author, "the board can't have its " + d.name + ", so none of its values or events are taken");
         return true;
     }
-    case Handed::Payload: {
-        const bool last = in.u8() != 0;
-        const auto [p, n] = in.bytes();
-        if (in.failed()) return false;
-        r.payload.insert(r.payload.end(), p, p + n);
-        if (last) w_.payloads().put(r.payload.data(), r.payload.size(), w_.board_step());
-        if (last) r.payload.clear();
-        return true;
-    }
+    case Handed::Payload: return write_payload(r, in);
     case Handed::Create: {
         const Id id = in.id(), parent = in.id();
         if (in.failed() || id.device() != w_.device() || id.counter() >= w_.store().next_counter(w_.device())) return false;
@@ -332,8 +366,50 @@ bool AsyncSystems::write(Running& r, Reader& in) {
         if (!in.failed() && t != kNoType) w_.send_raw(id, t, p, n);
         return !in.failed();
     }
+    case Handed::Line: {
+        const std::string line = in.str();
+        if (!in.failed()) say(*r.system, r.author, line);
+        return !in.failed();
+    }
     }
     return false;
+}
+
+// The board's type for one of the system's. None for a layout that the board has a newer one of by now, which its author is told once.
+TypeId AsyncSystems::type_of(Running& r, TypeId theirs) {
+    if (theirs >= r.types.size() || r.types[theirs] == kNoType) return kNoType;
+    const TypeInfo& type = w_.store().type(r.types[theirs]);
+    if (type.next_version == kNoType) return r.types[theirs];
+    r.types[theirs] = kNoType;
+    say(*r.system, r.author, "its " + std::string(type.name.view()) + " has an older layout than the board's, so none of its values or events are taken");
+    return kNoType;
+}
+
+// A part of a payload, written to where all of it stays; false when there isn't that much memory.
+bool AsyncSystems::write_payload(Running& r, Reader& in) {
+    const uint64_t size = in.var();
+    const auto [p, n] = in.bytes();
+    if (in.failed()) return false;
+    if (!r.payload) {
+        r.payload = w_.payloads().new_bytes(size);
+        r.filled = 0;
+    }
+    if (!r.payload || n > r.payload->size() - r.filled) return false;
+    if (n) std::memcpy(r.payload->data() + r.filled, p, n);
+    r.filled += n;
+    if (r.filled < r.payload->size()) return true;
+    // Where no thread is to be had it's hashed in the step.
+    const auto how = size > kHashedInStep ? std::launch::async | std::launch::deferred : std::launch::deferred;
+    r.hash = std::async(how, [all = r.payload.get()] { return content_hash(all->data(), all->size()); });
+    return true;
+}
+
+// Whether what comes after a payload can be written: it's on the board, or there is none.
+bool AsyncSystems::payload_stored(Running& r) {
+    if (!r.hash.valid()) return true;
+    if (r.hash.wait_for(std::chrono::seconds(0)) == std::future_status::timeout) return false;
+    w_.payloads().put(r.hash.get(), std::move(r.payload), w_.board_step());
+    return true;
 }
 
 // The fields that were handed in, over what the board has now. A field of a component that was taken off meanwhile is dropped.
@@ -366,19 +442,24 @@ bool AsyncSystems::ended(Running& r) {
     if (b.returned.load()) r.run->end();
     if (!r.run->gone(why)) return false;
     // It may have handed in more just before; that is taken first.
-    if (b.taken.load() != b.handed.load() && !r.broken) return false;
+    if (!r.broken && (b.taken.load() != b.handed.load() || !payload_stored(r))) return false;
     // One that was asked to stop did.
-    if (!listed(r) || (r.stopped && !r.broken)) return true;
-    if (r.broken) why = "it broke the way changes are handed in";
-    else if (b.returned.load()) {
-        w_.drop_system(*r.system);
-        return true;
-    }
-    r.system->crashed = true;
-    ++w_.systems_version_;
-    if (tell) tell(r.system->name, r.system->author, why, true);
-    else w_.report("system %s crashed: %s", r.system->name.c_str(), why.c_str());
+    if (!listed(r) || r.replaced() || (r.stopped && !r.broken)) return true;
+    if (r.broken) crash(*r.system, "it broke the way changes are handed in");
+    else if (b.returned.load()) w_.drop_system(*r.system);
+    else crash(*r.system, why);
     return true;
+}
+
+void AsyncSystems::say(const World::System& s, Author author, const std::string& what, bool crashed) {
+    if (tell) tell(s.name, author, what, crashed);
+    else w_.report("system %s%s: %s", s.name.c_str(), crashed ? " crashed" : "", what.c_str());
+}
+
+void AsyncSystems::crash(World::System& s, const std::string& why) {
+    s.crashed = true;
+    ++w_.systems_version_;
+    say(s, s.author, why, true);
 }
 
 void AsyncSystems::describe(const World::System& s, World::SystemInfo& info) const {
@@ -405,59 +486,70 @@ uint16_t AsyncSystems::from(size_t i, size_t Pushed::*first, size_t Pushed::*end
 }
 
 // Everything the step changed, then what Publish changed after that, which the next step's lists begin with.
-void AsyncSystems::write_list() {
-    w_.collect(w_.author_);
-    uint64_t n = w_.published_changes_.size() - listed_changes_ + w_.published_ops_.size() - listed_ops_ + w_.changes_.size() + w_.ops_.size();
-    World::each_event(w_.heard_, [&](const RaisedEvent& e) { n += 1 + entries_after(e.bytes.size()); });
-
-    uint64_t at = steps_->end.load();
-    steps_->reached.store(at + n, std::memory_order_relaxed);
-    std::atomic_thread_fence(std::memory_order_release);
-    // More than there is room for: every copy has to copy everything.
-    const bool fits = n <= StepList::kEntries;
-    const auto list = [&](Id id, TypeId t, uint16_t from) { steps_->at(at++) = {id.v, t, from, 0}; };
-    const auto list_op = [&](const StructOp& op, uint16_t from) { list(op.id, op.op == Op::Add || op.op == Op::Remove ? op.type : kNoType, from); };
-    if (fits) {
-        const uint64_t end = at + n;
+void AsyncSystems::list_changes() {
+    const uint64_t n = w_.published_changes_.size() - listed_changes_ + w_.published_ops_.size() - listed_ops_ + w_.changes_.size() + w_.ops_.size();
+    append(steps_->changes, n, [&](uint64_t at) {
+        const auto list = [&](Id id, TypeId t, uint16_t from) { steps_->changes.at(at++) = {id.v, t, from}; };
+        const auto list_op = [&](const StructOp& op, uint16_t from) { list(op.id, op.op == Op::Add || op.op == Op::Remove ? op.type : kNoType, from); };
         for (size_t i = listed_ops_; i < w_.published_ops_.size(); ++i) list_op(w_.published_ops_[i].op, from(i, &Pushed::ops, &Pushed::ops_end));
         for (size_t i = listed_changes_; i < w_.published_changes_.size(); ++i)
             list(w_.published_changes_[i].id, w_.published_changes_[i].type, from(i, &Pushed::changes, &Pushed::changes_end));
         for (const LoggedOp& o : w_.ops_) list_op(o.op, kFollows);
         for (const Change& c : w_.changes_) list(c.id, c.type, kFollows);
-        size_t place = 0;
-        World::each_event(w_.heard_, [&](const RaisedEvent& e) {
-            steps_->at(at++) = {e.id.v, e.type, from(place, &Pushed::events, &Pushed::events_end), 1};
-            place += sizeof(World::EventHdr) + align_up(e.bytes.size(), 8);
-            const EventHead head{e.step, e.bytes.size()};
-            std::memcpy(&steps_->at(at++), &head, sizeof(head));
-            for (size_t done = 0; done < e.bytes.size(); done += sizeof(Listed))
-                std::memcpy(&steps_->at(at++), e.bytes.data() + done, std::min(sizeof(Listed), e.bytes.size() - done));
-        });
-        DV_CHECK(at == end, "the list of changes was counted wrong");
-    } else {
-        at += n;
-    }
-    steps_->end.store(at);
+    });
     listed_changes_ = w_.changes_.size();
     listed_ops_ = w_.ops_.size();
-    pushed_.clear();
 }
 
-// Whether what the last step listed is news for a system that sleeps until something changes.
-bool AsyncSystems::woken(const Running& r, uint64_t since) const {
-    const uint64_t end = steps_->end.load(), entity = r.run->block().waits_on.load();
-    // Everyone reads the list on before it has gone round, or an event for them could be lost.
-    constexpr uint64_t kHalf = StepList::kEntries / 2;
-    if (since / kHalf != end / kHalf) return true;
-    for (uint64_t i = since; i < end; ++i) {
-        const Listed& e = steps_->at(i);
-        if (e.from != r.number && e.from != kFollows && (!entity || e.id == entity)) return true;
-        if (!e.is_event) continue;
-        EventHead head;
-        std::memcpy(&head, &steps_->at(i + 1), sizeof(head));
-        i += entries_after(head.size);
+void AsyncSystems::list_events() {
+    uint64_t n = 0;
+    World::each_event(w_.heard_, [&](const RaisedEvent& e) { n += entries_of(e.bytes.size()); });
+    append(steps_->events, n, [&](uint64_t at) {
+        size_t place = 0;
+        World::each_event(w_.heard_, [&](const RaisedEvent& e) {
+            steps_->events.at(at++) = {e.id.v, e.step, e.bytes.size(), e.type, from(place, &Pushed::events, &Pushed::events_end)};
+            place += sizeof(World::EventHdr) + align_up(e.bytes.size(), 8);
+            for (size_t done = 0; done < e.bytes.size(); done += sizeof(ListedEvent))
+                std::memcpy(&steps_->events.at(at++), e.bytes.data() + done, std::min(sizeof(ListedEvent), e.bytes.size() - done));
+        });
+    });
+}
+
+// Rings for those that sleep until a pause, for room, or for something in what the step just listed.
+void AsyncSystems::wake(uint64_t changes, uint64_t events) {
+    const uint64_t changes_end = steps_->changes.end.load(), events_end = steps_->events.end.load();
+    // Everyone reads the events on before their list has gone round, or some would be lost.
+    constexpr uint64_t kEvents = decltype(StepList::events)::kEntries, kHalf = kEvents / 2;
+    const bool everyone = events / kHalf != events_end / kHalf;
+    // A step that did more than there is room for is news for everyone.
+    const bool not_listed = changes_end - changes > decltype(StepList::changes)::kEntries || events_end - events > kEvents;
+    std::vector<std::pair<CopyBlock*, uint64_t>> waiting;
+    // Most entities are on nobody's mind, which a bit for each of 64 groups of them says at once.
+    uint64_t groups = 0;
+    const auto group = [](uint64_t id) { return uint64_t(1) << (id * 0x9E3779B97F4A7C15ull >> 58); };
+    for (Running& r : running_) {
+        CopyBlock& b = r.run->block();
+        const Asleep asleep = b.asleep.load();
+        if (asleep == Asleep::No) continue;
+        if (not_listed) b.news.store(true);
+        if (asleep != Asleep::ForChange || everyone || not_listed) ring(b);
+        if (asleep != Asleep::ForChange || not_listed) continue;
+        const uint64_t entity = b.waits_on.load();
+        waiting.push_back({&b, entity});
+        groups |= entity ? group(entity) : ~uint64_t(0);
     }
-    return false;
+    const auto news = [&](const auto& e) {
+        if (e.from == kFollows || !(groups & group(e.id))) return;
+        std::erase_if(waiting, [&](const auto& w) {
+            const auto& [b, entity] = w;
+            if (e.from == b->start.number || (entity && entity != e.id)) return false;
+            b->news.store(true);
+            ring(*b);
+            return true;
+        });
+    };
+    for (uint64_t i = changes; i < changes_end && !waiting.empty(); ++i) news(steps_->changes.at(i));
+    for (uint64_t i = events; i < events_end && !waiting.empty(); i += entries_of(steps_->events.at(i).size)) news(steps_->events.at(i));
 }
 
 AsyncStart AsyncSystems::on_thread(World::SystemFn fn) const {

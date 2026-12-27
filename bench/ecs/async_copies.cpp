@@ -3,8 +3,10 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstdio>
+#include <fstream>
 #include <memory>
 #include <mutex>
+#include <string>
 #include <vector>
 
 #include "davinci/copy.hpp"
@@ -149,6 +151,48 @@ double step_us(int changed, bool listed) {
     return median(t);
 }
 
+size_t resident_mb() {
+    std::ifstream status("/proc/self/status");
+    std::string word;
+    while (status >> word && word != "VmRSS:") {}
+    size_t kb = 0;
+    status >> kb;
+    return kb >> 10;
+}
+
+// Systems that each have a copy of the whole board and sleep until an entity of their own changes.
+void many_wait(int systems, int entities) {
+    const size_t before = resident_mb();
+    auto board = World::create(0, kReserve);
+    const std::vector<Id> ids = fill(*board, entities);
+    const size_t with_board = resident_mb();
+    int changed = 0;
+    board->system("changes", [&](World& w) {
+        for (int i = 0; i < changed; ++i) w.write<Body>(ids[size_t(i)])->turn += 1;
+    });
+    for (int i = 0; i < systems; ++i)
+        board->system("waits " + std::to_string(i), [](World& w) { while (wait(w, Id(1, 1))) {} }, asynchronous);
+    const auto all_have_a_copy = [&] {
+        for (const World::SystemInfo& s : board->systems())
+            if (s.asynchronous && !s.last_pull) return false;
+        return true;
+    };
+    while (!all_have_a_copy()) board->step();
+    std::printf("\n%d systems with a copy of %d entities, all waiting: %zu MB for the board, %zu MB for each copy\n", systems, entities, with_board - before,
+                (resident_mb() - with_board) / size_t(systems));
+    std::printf("%7s  %10s  %10s\n", "changed", "step", "longest");
+    for (const int n : {0, 1000, 10000, 100000}) {
+        changed = n;
+        std::vector<double> t;
+        for (int i = 0; i < 301; ++i) {
+            const Timer s;
+            board->step();
+            t.push_back(s.us());
+        }
+        std::printf("%7d  %10.1f  %10.1f\n", n, median(t), *std::max_element(t.begin(), t.end()));
+    }
+}
+
 } // namespace
 
 int main() {
@@ -162,4 +206,5 @@ int main() {
         const double without = step_us(n, false), with = step_us(n, true);
         std::printf("%7d  %10.1f  %10.1f  %12.1f\n", n, without, with, n ? (with - without) * 1000 / n : 0);
     }
+    many_wait(10, 100000);
 }
