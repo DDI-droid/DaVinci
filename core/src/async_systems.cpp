@@ -169,7 +169,7 @@ AsyncSystems::AsyncSystems(World& w) : w_(w) {
     w.keep_step_events();
     World::System own{World::kRunning, {}};
     own.agents = true;
-    w.add_system(w.systems_->end(), std::move(own), [this](World&) { run(); });
+    w.add_system(w.systems_->end(), World::with_code(std::move(own), [this](World&) { run(); }));
 }
 
 AsyncSystems::~AsyncSystems() {
@@ -196,7 +196,7 @@ void AsyncSystems::add(const std::string& name, AsyncStart start, Author author)
     World::System s{name, author};
     s.agents = true;
     s.start = std::move(code);
-    w_.add_system(w_.find_system(World::kRunning), std::move(s), {});
+    w_.add_system(w_.find_system(World::kRunning), std::move(s));
 }
 
 void AsyncSystems::before_step() {

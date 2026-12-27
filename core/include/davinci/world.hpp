@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <deque>
 #include <functional>
@@ -157,13 +158,52 @@ struct CopyStart;
 // Makes an asynchronous system run (copy.hpp); none while it can't, and then it is asked again in the next step.
 using AsyncStart = std::function<std::unique_ptr<AsyncRun>(const CopyStart&)>;
 
+// The plain function that is the code of a system or an observer, and how many it takes of a world, an entity and a value.
+struct PlainCode {
+    void* at = nullptr;
+    uint8_t takes = 0;
+};
+
+// The plain function that `fn` is, if it is one.
+template <class... Given, class F> PlainCode plain_function(const F& fn) {
+    using Plain = void (*)(Given...);
+    constexpr bool kPlain = std::is_convertible_v<const F&, Plain>;
+#ifdef DV_AGENT_CODE
+    static_assert(kPlain, "the code of a system or an observer is a plain function, so it can't capture anything: keep the value in a component, or find the entity in the function with single<T>() or a query");
+#endif
+    if constexpr (kPlain) return {reinterpret_cast<void*>(static_cast<Plain>(fn)), sizeof...(Given)};
+    else return {};
+}
+
+// The code of a system or an observer. Agents' code hands in plain functions: a process that starts again finds those by name, but not what a lambda captured.
+template <class... Given> class Function {
+public:
+    template <class F>
+        requires(!std::is_same_v<std::remove_cvref_t<F>, Function> && std::is_invocable_v<F&, Given...>)
+    Function(F&& fn) : Function(plain_function<Given...>(fn), std::forward<F>(fn)) {}
+    // For a plain function that `run` calls.
+    template <class F> Function(PlainCode plain, F&& run) : plain_(plain), run_(std::forward<F>(run)) {}
+    void operator()(Given... given) const { run_(given...); }
+    // The plain function handed in, if it was one.
+    PlainCode plain() const { return plain_; }
+
+private:
+    PlainCode plain_;
+    std::function<void(Given...)> run_;
+};
+using SystemFn = Function<World&>;
+using EntityFn = Function<World&, Id>;
+using ObserverFn = Function<World&, Id, const void*>;
+
 namespace detail {
 // An observer's code behind the one signature the world calls it by: told a T, or only the entity.
-template <class T, class F> auto with_value(F&& fn) {
-    return [fn = std::forward<F>(fn)](World& w, Id id, const void* value) { fn(w, id, *static_cast<const T*>(value)); };
+template <class T, class F> ObserverFn with_value(F&& fn) {
+    const PlainCode plain = plain_function<World&, Id, const T&>(fn);
+    return {plain, [fn = std::forward<F>(fn)](World& w, Id id, const void* value) { fn(w, id, *static_cast<const T*>(value)); }};
 }
-template <class F> auto with_entity(F&& fn) {
-    return [fn = std::forward<F>(fn)](World& w, Id id, const void*) { fn(w, id); };
+template <class F> ObserverFn with_entity(F&& fn) {
+    const PlainCode plain = plain_function<World&, Id>(fn);
+    return {plain, [fn = std::forward<F>(fn)](World& w, Id id, const void*) { fn(w, id); }};
 }
 } // namespace detail
 
@@ -197,17 +237,17 @@ struct RaisedEvent {
 
 // A change to the store's structure a deferred world queued instead of making, for the process that owns the store; an event, for it to emit.
 struct StructChange {
-    enum class Kind : uint8_t { Create, Destroy, Set, Remove, Parent, Copy, Register, Event };
+    enum class Kind : uint8_t { Create, Destroy, Set, Remove, Parent, Copy, Twin, Register, Event, ToFront, PlaceAbove };
     Kind kind = Kind::Create;
-    // The entity; Create, Copy: the id reserved for the new one.
+    // The entity; Create, Copy, Twin: the id reserved for the new one.
     Id id;
-    // Create, Parent, Copy.
+    // Create, Parent, Copy; a Twin goes under the parent of the one it copies.
     Id parent;
-    // Copy: the element copied.
+    // Copy, Twin: the entity copied; PlaceAbove: the sibling it goes above, none for the bottom.
     Id source;
     // Set, Remove, Event; Register: the placeholder the deferred world uses until it rebinds.
     TypeId type = kNoType;
-    // Set: false adds with defaults; Event: the event's bytes are in value.
+    // Set: whether the value replaces one that is there, or only starts a new component.
     bool has_value = false;
     // Create: each component's type and value, as a Writer's u32 and bytes.
     std::vector<std::byte> value;
@@ -297,7 +337,7 @@ public:
     uint16_t device() const { return s_->device; }
     uint64_t step_number() const { return s_->step; }
     // The measured seconds since this machine's last step; 0 in its first.
-    double step_seconds() const { return 0; }
+    double step_seconds() const { return s_->step_seconds; }
     // The board's step: the node's own count; on an iPad, the latest node step it applied.
     uint64_t board_step() const { return follows_registry_ ? board_step_ : s_->step; }
     void set_board_step(uint64_t step) { board_step_ = step; }
@@ -344,12 +384,21 @@ public:
     bool deferred() const { return deferred_; }
     // The queued changes, leaving none.
     std::vector<StructChange> take_structure();
+    // An entity's place among its siblings, for the owner to change (order::to_front, order::place_above).
+    bool reorder(StructChange::Kind kind, Id id, Id above = {}) {
+        queue(kind, id).source = above;
+        return true;
+    }
     // The end of a turn of agents' code: of what it was handed to write, only what it left different stays marked as changed.
     void end_turn() { kept_.compare(); }
     bool destroy(Handle h);
     bool alive(Handle h) const { return s_->alive(h); }
     template <class T> bool set(Handle h, const T& v) { return set_raw(h, type<T>(), &v); }
-    template <class T> bool add(Handle h) { return set_raw(h, type<T>(), nullptr); }
+    // Starts from T's own defaults; one that is there keeps its value.
+    template <class T> bool add(Handle h) {
+        const T start{};
+        return add_raw(h, type<T>(), &start);
+    }
     template <class T> bool remove(Handle h) { return remove_raw(h, type<T>()); }
     template <class T> bool has(Handle h) { return s_->has(h, type<T>()); }
     template <class T> const T* get(Handle h) {
@@ -362,10 +411,11 @@ public:
     }
     template <class T> Mut<T> write(Handle h);
     // As write(), if the entity and the component are there.
-    template <class T> Mut<T> try_write(Handle) { return {}; }
+    template <class T> Mut<T> try_write(Handle h);
     // The one entity with a T; none if there are none or several.
-    template <class T> Id single() { return {}; }
+    template <class T> Id single();
     bool set_raw(Handle h, TypeId t, const void* value);
+    bool add_raw(Handle h, TypeId t, const void* start);
     bool remove_raw(Handle h, TypeId t);
     void touch(Handle h, TypeId t);
     bool set_parent(Handle h, Handle parent);
@@ -376,6 +426,7 @@ public:
     Id parent(Handle h) const { return s_->parent(h); }
     Kids kids(Handle h) const { return s_->kids(h); }
     template <class F> void children(Handle h, F&& f) const { s_->children(h, std::forward<F>(f)); }
+    // Under the parent of the one it copies.
     Id copy(Id id);
     Id copy(Id id, Id parent);
     // The copy's root takes `root`, reserved elsewhere; its descendants get fresh ids. None if `root` is taken.
@@ -383,9 +434,16 @@ public:
 
     template <class... Ts> Query<Ts...> query();
 
-    using SystemFn = std::function<void(World&)>;
+    using SystemFn = dv::SystemFn;
     // A step's four parts, in this order; a system in Observers runs once a round, before the round's changes are collected.
     enum class Phase : uint8_t { Receive, Systems, Observers, Publish };
+    // Where a system goes: last in its phase, or beside another, whose phase it joins.
+    struct Place {
+        Phase phase = Phase::Systems;
+        std::string beside;
+        bool before = false;
+        bool operator==(const Place&) const = default;
+    };
     // Last in Systems, before agents' code. A name belongs to one system at a time; one that runs once is gone after it ran.
     void system(std::string name, SystemFn fn, HowOften how_often, Author author = {});
     void system(std::string name, SystemFn fn, Author author = {}) { system(std::move(name), std::move(fn), HowOften{}, author); }
@@ -396,13 +454,14 @@ public:
     void system(std::string name, SystemFn fn, Asynchronous, Author author = {});
     // Writes what asynchronous systems handed in, after every other system of the step.
     static constexpr const char* kRunning = "dv.running";
-    // Agents' code: in Systems after all of DaVinci's own, also after one added later.
-    void agent_system(std::string name, SystemFn fn, HowOften how_often, Author author = {});
+    // Starts one of DaVinci's own from its library, also an observer, at its place there and as DaVinci adds it; false if none by this name is stopped.
+    bool system(const std::string& name);
+    // Agents' code: where `place` says, last in Systems if it doesn't, so after all of DaVinci's own, also after one added later.
+    void agent_system(std::string name, SystemFn fn, HowOften how_often, Author author, const Place& place, Id entity = {});
+    void agent_system(std::string name, SystemFn fn, HowOften how_often, Author author = {}) { agent_system(std::move(name), std::move(fn), how_often, author, Place{}); }
     void agent_system(std::string name, SystemFn fn, Author author = {}) { agent_system(std::move(name), std::move(fn), HowOften{}, author); }
     // A system of one entity, which it is given in the call and goes away with.
-    void system(Id entity, std::string name, std::function<void(World&, Id)> fn, HowOften how_often = {}, Author author = {});
-    // Whom a system belongs to, and goes away with.
-    void set_entity(const std::string& name, Id entity);
+    void system(Id entity, std::string name, EntityFn fn, HowOften how_often = {}, Author author = {});
     // Before the named system in its phase, or last in Systems when no system has that name.
     void system_before(const std::string& before, std::string name, SystemFn fn, HowOften how_often, Author author = {});
     void system_before(const std::string& before, std::string name, SystemFn fn, Author author = {}) {
@@ -415,7 +474,7 @@ public:
     }
     // New code for a system, which keeps its place, its settings and its author.
     void replace_system(const std::string& name, SystemFn fn);
-    // New code from another author, whose system it is from then on, also one of DaVinci's own.
+    // An agent's code for a system, whose system it is from then on; one of DaVinci's own stays in the library, stopped. False for a name neither has.
     bool replace_system(const std::string& name, SystemFn fn, Author author);
     void set_how_often(const std::string& name, HowOften how_often);
     // Every step for a name no system has.
@@ -424,15 +483,15 @@ public:
     uint64_t counts_from(const std::string& name) const;
     void set_counts_from(const std::string& name, uint64_t step);
     void enable_system(const std::string& name, bool on);
+    // Out of the step for good; one of DaVinci's own leaves the library too, as when what it belongs to closes.
     void remove_system(const std::string& name);
     bool has_system(const std::string& name) const;
-    // One of DaVinci's own from its library, also an observer, at its place there and as DaVinci adds it; false if none by this name is stopped.
-    bool system(const std::string&) { return false; }
-    // Out of the step: an agent's is gone, one of DaVinci's own stays in the library, also when it is added only later.
-    void stop_system(const std::string&) {}
-    void stop_observer(const std::string&) {}
-    std::vector<std::string> stopped_systems() const { return {}; }
-    std::vector<std::string> stopped_observers() const { return {}; }
+    // Out of the step: an agent's is gone, one of DaVinci's own stays in the library, stopped, also when it is added only later.
+    void stop_system(const std::string& name);
+    void stop_observer(const std::string& name);
+    // The names of DaVinci's own that were stopped, or replaced, and not started again.
+    const std::vector<std::string>& stopped_systems() const { return stopped_systems_; }
+    const std::vector<std::string>& stopped_observers() const { return stopped_observers_; }
     struct LibraryInfo {
         std::string name;
         Phase phase = Phase::Systems;
@@ -441,9 +500,9 @@ public:
         bool operator==(const LibraryInfo&) const = default;
     };
     // All of DaVinci's own systems and observers, whether they run or not, in the order a step runs them.
-    std::vector<LibraryInfo> library() const { return {}; }
-    // Runs a named system now, as its author.
-    void run_system(const std::string& name);
+    std::vector<LibraryInfo> library() const;
+    // Whether DaVinci's library holds a system by this name, running or not.
+    bool in_library(const std::string& name) const { return find_own(name) != systems_->end(); }
     // Switches everything with this author on or off, systems and observers, also what it adds later; 0 is DaVinci itself and stays on.
     void enable_author(uint16_t agent, bool on);
     bool author_enabled(uint16_t agent) const { return std::find(authors_off_.begin(), authors_off_.end(), agent) == authors_off_.end(); }
@@ -467,17 +526,24 @@ public:
     };
     // Every system in the order a step runs them.
     std::vector<SystemInfo> systems() const;
-    // Goes up whenever that list, a system's code, or the step that one's seconds count from changes.
+    // Goes up whenever a system or an observer comes, goes or changes, or the step that a system's seconds count from.
     uint64_t systems_version() const { return systems_version_; }
-    // What systems() gives in a world that runs none itself, as agents' code's.
-    void mirror_systems(std::vector<SystemInfo> systems) { mirrored_ = std::move(systems); }
+    // What a world that runs no systems itself, as agents' code's, says of the board's.
+    struct Mirrored {
+        std::vector<SystemInfo> systems;
+        std::vector<LibraryInfo> library;
+        // Agents' observers, by name.
+        std::vector<std::string> observers;
+        std::vector<uint16_t> authors_off;
+    };
+    void mirror_systems(Mirrored board);
     // Called by a running system that couldn't do its work now: it stays due and runs again in the next step.
     void still_due() { still_due_ = true; }
     // Whether the system that is running runs once.
     bool runs_once() const { return runs_once_; }
     void set_crashed(const std::string& name, bool crashed);
 
-    using ObserverFn = std::function<void(World&, Id, const void*)>;
+    using ObserverFn = dv::ObserverFn;
     // What an observer hears: an event, or that an entity got a component, that its value changed, or that it lost one.
     enum class Hears : uint8_t { Event, Added, Changed, Removed };
     struct ObserverSettings {
@@ -485,6 +551,8 @@ public:
         Id entity;
         Existing existing = Existing::Skip;
         Author author;
+        // For agents' code, so none of DaVinci's own.
+        bool agents = false;
     };
     // An observer of a type known only by its number, as agents' code's is. It is told the event, the new value or the last one; for Added, nothing.
     void observe(Hears what, TypeId t, std::string name, ObserverFn fn, ObserverSettings settings);
@@ -521,6 +589,29 @@ public:
     template <class T, class F> void on_remove(F&& fn, Author author = {}) { on_remove<T>(Id{}, {}, std::forward<F>(fn), author); }
     void remove_observer(const std::string& name);
     bool has_observer(const std::string& name) const;
+
+    // What a turn of agents' code asks of the systems and observers, for the process that runs them.
+    struct SystemAsk {
+        enum class Kind : uint8_t { Add, Start, Replace, SetHowOften, Enable, Remove, EnableAuthor, Observe, RemoveObserver };
+        Kind kind = Kind::Add;
+        std::string name;
+        // The plain function handed in.
+        void* code = nullptr;
+        Place place;
+        HowOften how_often;
+        // Enable, EnableAuthor: on or off; EnableAuthor: whom.
+        bool on = true;
+        uint16_t agent = 0;
+        // The one it belongs to, if any.
+        Id entity;
+        // Observe.
+        Hears hears = Hears::Event;
+        TypeDesc type;
+        Existing existing = Existing::Skip;
+    };
+    // What this turn asked, leaving none.
+    std::vector<SystemAsk> take_asks() { return std::exchange(asks_, {}); }
+
     template <class E> void emit(Id id, const E& e) { emit_raw(type<E>(), id, &e, sizeof(E)); }
     // An event is tagged with the board step it was sent at: now for one emitted here, else its sender's.
     void emit_raw(TypeId t, Id id, const void* data, size_t size) { emit_raw(t, id, data, size, board_step()); }
@@ -563,7 +654,13 @@ private:
         Author author;
         HowOften how_often;
         Phase phase = Phase::Systems;
+        // Among agents' code, which comes after DaVinci's own.
         bool agents = false;
+        // DaVinci's own, in its library; stopped, it keeps its place and doesn't run.
+        bool own = false;
+        bool stopped = false;
+        // How often DaVinci runs it, whatever an agent set.
+        HowOften installed;
         bool enabled = true;
         bool crashed = false;
         // Its own code said how often to run while it ran, so this run doesn't end it.
@@ -593,12 +690,14 @@ private:
         TypeId type;
         // The first structural op it hears of, counted from the world's first.
         uint64_t from;
+        // One of DaVinci's own that hears nothing until it is started again.
+        bool stopped = false;
         // Removed: it hears nothing more, and goes at the end of the step.
         bool ended = false;
     };
     using ObserverList = std::vector<std::unique_ptr<Observer>>;
     using ObserversByType = std::unordered_map<TypeId, ObserverList>;
-    enum class CmdKind : uint8_t { Create, Destroy, Set, Remove, Parent, Copy, Reshape };
+    enum class CmdKind : uint8_t { Create, Destroy, Set, Remove, Parent, Copy, Twin, Reshape };
     struct Cmd {
         CmdKind kind;
         TypeId type;
@@ -622,6 +721,8 @@ private:
     TypeId bound_or_queued(const TypeDesc& d, uint32_t key);
     TypeId queue_type(const TypeDesc& d, uint32_t key);
     const TypeDesc* queued_type(TypeId t) const;
+    // A type this world has met, as its C++ describes it.
+    TypeDesc described(TypeId t) const;
     // A value's size for a type this world can write: bound, or queued by this deferred world.
     bool sized(TypeId t, uint32_t& size) const;
     // Whether each component has a value, of a type this world can write; if not, create() sets them one by one.
@@ -629,12 +730,28 @@ private:
     StructChange& queue(StructChange::Kind kind, Id id, Id parent = {}, TypeId type = kNoType);
     bool set_in_turn(Handle h, Store::Seat seat, TypeId t, const void* value, uint32_t size);
     void create_later(Id id, Id parent, std::span<const ComponentValue> values);
-    Id copy_later(Id source, Id parent, Id root);
+    Id copy_later(Id source, Id parent, Id root, bool twin = false);
     void move_observers(TypeId from, TypeId to);
     bool reshape(TypeId from, TypeId to, const std::vector<std::byte>& defaults);
     void apply_commands();
+    SystemAsk& ask(SystemAsk::Kind kind, const std::string& name);
+    void ask_add(std::string name, void* code, HowOften how_often, Place place, Id entity = {});
+    void ask_observe(Hears what, TypeId t, const std::string& name, void* code, const ObserverSettings& settings);
+    // The one that has the name in the step, and DaVinci's own by that name, running or not.
     SystemList::const_iterator find_system(const std::string& name) const;
-    void add_system(SystemList::const_iterator at, System s, SystemFn fn);
+    SystemList::const_iterator find_own(const std::string& name) const;
+    void add_system(SystemList::const_iterator at, System s);
+    void insert(SystemList::const_iterator at, System s);
+    void add_last(System s);
+    void add_beside(const Place& place, System s);
+    static System own_system(std::string name, HowOften how_often, Author author, Phase phase = Phase::Systems);
+    static System with_code(System s, SystemFn fn);
+    template <class W, class F> static void each_observer(W& w, F&& f) {
+        for (auto& by_type : w.observers_)
+            for (auto& [t, list] : by_type)
+                for (auto& o : list)
+                    if (!o->ended) f(*o);
+    }
     void drop_system(System& s);
     System& system_named(const std::string& name) const;
     void run_phase(Phase phase);
@@ -694,9 +811,12 @@ private:
     std::shared_ptr<const SystemList> systems_ = std::make_shared<SystemList>();
     uint64_t systems_version_ = 0;
     std::vector<uint16_t> authors_off_;
-    std::vector<SystemInfo> mirrored_;
+    Mirrored mirrored_;
+    std::vector<SystemAsk> asks_;
+    std::vector<std::string> stopped_systems_, stopped_observers_;
     bool still_due_ = false;
     bool runs_once_ = false;
+    std::optional<std::chrono::steady_clock::time_point> stepped_at_;
     // By what they hear.
     std::array<ObserversByType, 4> observers_;
     // Those yet to be told what is already there.
@@ -746,7 +866,7 @@ template <class T> TypeDesc describe_default() {
 }
 
 // An entity's components and their values as text; empty for one without any.
-inline std::string describe(World&, Id) { return {}; }
+std::string describe(World& w, Id id);
 
 template <class T> TypeDesc describe_registered() {
     TypeDesc d = describe_default<T>();
@@ -769,9 +889,9 @@ template <class T> TypeId World::component(Storage storage, uint32_t flags) {
 }
 
 // One lookup: the entity's seat finds its row and its pool entry.
-template <class T> Mut<T> World::write(Handle h) {
+template <class T> Mut<T> World::try_write(Handle h) {
     const TypeId t = type<T>();
-    DV_CHECK(t < s_->meta.n, "write: entity has no unbound type");
+    if (t >= s_->meta.n) return {};
     // First, with a lookup of its own: beside the one below it slowed DaVinci's own writes.
     if (DV_UNLIKELY(deferred_)) kept_.value(h, t);
     const Store::Seat seat = s_->seat_of(h);
@@ -779,8 +899,21 @@ template <class T> Mut<T> World::write(Handle h) {
     if (std::byte* v = s_->placed(place, t, detail::kStoredSize<T>)) return Mut<T>(reinterpret_cast<T*>(v), s_, t, place >> kBlockShift, place & kRowMask);
     Pool* p = s_->meta[t].pool >= 0 ? &s_->pools[size_t(s_->meta[t].pool)] : nullptr;
     const int32_t at = p ? s_->pool_index_at(*p, seat.slot) : -1;
-    DV_CHECK(at >= 0, "write: entity has no %s", s_->type(t).name.p);
+    if (at < 0) return {};
     return Mut<T>(reinterpret_cast<T*>(s_->pool_at(*p, uint32_t(at))), s_, *p, uint32_t(at));
+}
+
+template <class T> Mut<T> World::write(Handle h) {
+    const Mut<T> value = try_write<T>(h);
+    DV_CHECK(value, "write: entity has no %s", type<T>() < s_->meta.n ? s_->type(type<T>()).name.p : "unbound type");
+    return value;
+}
+
+template <class T> Id World::single() {
+    Query<const T> all = query<const T>();
+    Id found;
+    if (all.count() == 1) all.each([&](Id id, const T&) { found = id; });
+    return found;
 }
 
 template <class... Ts> Query<Ts...> World::query() {

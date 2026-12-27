@@ -1203,21 +1203,6 @@ INDEX_CASE("query: chunks hand whole columns to bulk code and mark what they may
     CHECK(vel_changes == 0);
 }
 
-INDEX_CASE("systems: a named system can be run now, as its author") {
-    auto w = make_world(0, size_t(1) << 30, ix);
-    int runs = 0;
-    Id e = w->create();
-    w->system("bump", [&](World& wd) {
-        ++runs;
-        wd.set(e, t::Pos{1, 1});
-    }, Author{0, 9});
-    w->run_system("bump");
-    CHECK(runs == 1);
-    bool by_agent = false;
-    for (const Change& c : w->step_changes()) by_agent |= c.id == e && c.author.agent == 9;
-    CHECK(by_agent);
-}
-
 namespace {
 struct Ping {
     uint32_t n;
@@ -1390,7 +1375,7 @@ TEST_CASE("observers: a loop over 1,000 entities that changes one runs the obser
     w.step();
     const Id one = b.ids[500];
     float to = 7;
-    World::SystemFn loop;
+    std::function<void(World&)> loop;
     SUBCASE("each") {
         loop = [&](World& wd) {
             wd.query<t::Pos>().each([&](Id id, t::Pos& p) {

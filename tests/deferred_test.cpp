@@ -5,6 +5,7 @@
 #include <unordered_map>
 
 #include "davinci/framework.hpp"
+#include "davinci/lib/order.hpp"
 #include "davinci/payloads.hpp"
 #include "test_components.hpp"
 #include "test_world.hpp"
@@ -45,12 +46,15 @@ void apply_turn(World& w, const std::vector<StructChange>& changes) {
         switch (c.kind) {
         case StructChange::Kind::Create: w.create_with_id(c.id, c.parent); break;
         case StructChange::Kind::Destroy: w.destroy(c.id); break;
-        case StructChange::Kind::Set: w.set_raw(c.id, type(c.type), c.has_value ? c.value.data() : nullptr); break;
+        case StructChange::Kind::Set: c.has_value ? w.set_raw(c.id, type(c.type), c.value.data()) : w.add_raw(c.id, type(c.type), c.value.data()); break;
         case StructChange::Kind::Remove: w.remove_raw(c.id, type(c.type)); break;
         case StructChange::Kind::Parent: w.set_parent(c.id, c.parent); break;
         case StructChange::Kind::Copy: w.copy_as(c.source, c.parent, c.id); break;
+        case StructChange::Kind::Twin: w.copy_as(c.source, w.parent(c.source), c.id); break;
         case StructChange::Kind::Register: bound[c.type] = w.component(c.desc); break;
         case StructChange::Kind::Event: w.send_raw(c.id, type(c.type), c.value.data(), c.value.size()); break;
+        case StructChange::Kind::ToFront: order::to_front(w, c.id); break;
+        case StructChange::Kind::PlaceAbove: order::place_above(w, c.id, c.source); break;
         }
     }
 }

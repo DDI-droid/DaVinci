@@ -25,17 +25,23 @@ Key small_jitter(Id id) { return jitter_of(id) & ((Key(1) << kJitterBits) - 1); 
 
 Key key_at(const std::vector<Entry>& s, long i) { return i < 0 ? 0 : i >= long(s.size()) ? kMaxKey : s[size_t(i)].key; }
 
-void write_key(World& w, Index& index, Id id, Key k) {
+void write_key(World& w, Index* index, Id id, Key k) {
     Placement p = *w.get<Placement>(id);
     set_key(p, k);
     w.set(id, p);
-    index.update(w, id);
+    if (index) index->update(w, id);
 }
 
 // A key a step above lo when there is room, so keys stay short, else halfway to the top.
 std::optional<Key> above(Key lo, Id id) {
     if (kMaxKey - lo > kStep + small_jitter(id)) return lo + kStep + small_jitter(id);
     return between(lo, kMaxKey, id);
+}
+
+// A key for an entity on top of the one that has `last`; the first of a parent's children starts in the middle.
+Key on_top(Key last, Id id) {
+    if (last == 0) return kMiddle + small_jitter(id);
+    return above(last, id).value_or(kMaxKey);
 }
 
 // A key a step below hi when there is room, else halfway to the bottom.
@@ -84,7 +90,7 @@ Window grow(World& w, const std::vector<Entry>& s, long q, const MayChange& may_
     }
 }
 
-void apply(World& w, Index& index, const std::vector<Entry>& s, const Window& win, long q, Id id) {
+void apply(World& w, Index* index, const std::vector<Entry>& s, const Window& win, long q, Id id) {
     size_t i = 0;
     for (long j = win.a + 1; j < q; ++j) write_key(w, index, s[size_t(j)].id, win.keys[i++]);
     write_key(w, index, id, win.keys[i++]);
@@ -100,7 +106,7 @@ std::optional<Key> direct(const std::vector<Entry>& s, long p, Id id) {
 }
 
 // Puts id at position p, else at the nearest position the blocking siblings leave, above first, then below.
-bool settle(World& w, Index& index, const std::vector<Entry>& s, long p, Id id, const MayChange& may_change) {
+bool settle(World& w, Index* index, const std::vector<Entry>& s, long p, Id id, const MayChange& may_change) {
     if (std::optional<Key> k = direct(s, p, id)) {
         write_key(w, index, id, *k);
         return true;
@@ -134,6 +140,44 @@ std::vector<Entry> others(const Index& index, Id parent, Id id) {
         for (const Entry& e : *kids)
             if (e.id != id) s.push_back(e);
     return s;
+}
+
+// A parent's children from their Placements: by key, then new ones that have none yet, which go on top in id order.
+std::vector<Entry> in_order(World& w, Id parent) {
+    std::vector<Entry> s;
+    for (Id kid : w.kids(parent))
+        if (const Placement* p = w.has<Root>(kid) ? nullptr : w.get<Placement>(kid)) s.push_back({key_of(*p), kid});
+    std::sort(s.begin(), s.end(), [](const Entry& a, const Entry& b) { return !a.key != !b.key ? a.key != 0 : a < b; });
+    return s;
+}
+
+// The same without `id`; those that have no key get theirs, so they stay on top of what is there.
+std::vector<Entry> keyed_others(World& w, Id id) {
+    std::vector<Entry> s = in_order(w, w.parent(id));
+    std::erase_if(s, [&](const Entry& e) { return e.id == id; });
+    Key last = 0;
+    for (Entry& e : s) {
+        if (!e.key) write_key(w, nullptr, e.id, e.key = on_top(last, e.id));
+        last = e.key;
+    }
+    return s;
+}
+
+// Moves id right above `below` among its other siblings s, or to the bottom; false when `below` isn't one of them.
+bool place_among(World& w, Index* index, const std::vector<Entry>& s, Id id, Id below, const MayChange& may_change) {
+    long p = 0;
+    if (below) {
+        auto at = std::find_if(s.begin(), s.end(), [&](const Entry& e) { return e.id == below; });
+        if (at == s.end()) return false;
+        p = long(at - s.begin()) + 1;
+    }
+    return settle(w, index, s, p, id, may_change);
+}
+
+bool has_place(World& w, Id id) {
+    if (w.get<Placement>(id)) return true;
+    w.report("entity %llu has no Placement, so it has no place among its siblings", (unsigned long long)id.v);
+    return false;
 }
 
 } // namespace
@@ -234,10 +278,7 @@ void Index::rank_all() const {
 
 Key after_last(const Index& index, Id parent, Id id) {
     const std::set<Entry>* kids = index.children(parent);
-    Key last = kids && !kids->empty() ? kids->rbegin()->key : 0;
-    if (last == 0) return kMiddle + small_jitter(id);
-    std::optional<Key> k = above(last, id);
-    return k ? *k : kMaxKey;
+    return on_top(kids && !kids->empty() ? kids->rbegin()->key : 0, id);
 }
 
 std::optional<Key> between(Key lo, Key hi, Id id) {
@@ -249,15 +290,7 @@ std::optional<Key> between(Key lo, Key hi, Id id) {
 
 bool place_above(World& w, Index& index, Id id, Id below_id, const MayChange& may_change) {
     if (!w.get<Placement>(id) || !may_change(w, id)) return false;
-    Id parent = w.parent(id);
-    std::vector<Entry> s = others(index, parent, id);
-    long p = 0;
-    if (below_id) {
-        auto at = std::find_if(s.begin(), s.end(), [&](const Entry& e) { return e.id == below_id; });
-        if (at == s.end()) return false;
-        p = long(at - s.begin()) + 1;
-    }
-    return settle(w, index, s, p, id, may_change);
+    return place_among(w, &index, others(index, w.parent(id), id), id, below_id, may_change);
 }
 
 bool to_front(World& w, Index& index, Id id, const MayChange& may_change) {
@@ -267,6 +300,27 @@ bool to_front(World& w, Index& index, Id id, const MayChange& may_change) {
 }
 
 bool to_back(World& w, Index& index, Id id, const MayChange& may_change) { return place_above(w, index, id, Id{}, may_change); }
+
+bool to_front(World& w, Id id) {
+    if (w.deferred()) return w.reorder(StructChange::Kind::ToFront, id);
+    if (!has_place(w, id)) return false;
+    const std::vector<Entry> s = keyed_others(w, id);
+    return place_among(w, nullptr, s, id, s.empty() ? Id{} : s.back().id, any_may_change);
+}
+
+bool to_back(World& w, Id id) { return place_above(w, id, Id{}); }
+
+bool place_above(World& w, Id id, Id below) {
+    if (w.deferred()) return w.reorder(StructChange::Kind::PlaceAbove, id, below);
+    if (!has_place(w, id)) return false;
+    if (place_among(w, nullptr, keyed_others(w, id), id, below, any_may_change)) return true;
+    w.report("entity %llu is not placed above %llu: they aren't siblings that both have a Placement", (unsigned long long)id.v, (unsigned long long)below.v);
+    return false;
+}
+
+void children(World& w, Id parent, const std::function<void(Id)>& f) {
+    for (const Entry& e : in_order(w, parent)) f(e.id);
+}
 
 // Under each parent holding unkeyed children, they spread in id order below the first keyed sibling.
 void key_unkeyed(World& w, Index& index, const MayChange& may_change) {
@@ -290,7 +344,7 @@ void key_unkeyed(World& w, Index& index, const MayChange& may_change) {
         }
         std::vector<Key> keys;
         if (unkeyed.empty() || !spread(0, ceiling ? ceiling : kMaxKey, unkeyed.size(), keys)) continue;
-        for (size_t i = 0; i < unkeyed.size(); ++i) write_key(w, index, unkeyed[i], keys[i]);
+        for (size_t i = 0; i < unkeyed.size(); ++i) write_key(w, &index, unkeyed[i], keys[i]);
     }
 }
 

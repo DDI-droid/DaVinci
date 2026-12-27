@@ -64,6 +64,7 @@ struct FieldDesc {
     uint32_t offset = 0, size = 0, count = 1;
     Scalar kind = Scalar::Bytes;
     Delivery delivery = Delivery::Pulled;
+    bool operator==(const FieldDesc&) const = default;
 };
 
 struct TypeDesc {
@@ -74,6 +75,7 @@ struct TypeDesc {
     std::string source;
     // Value of a default-constructed element, used for fields a reshape adds; empty means zeros.
     std::vector<std::byte> defaults;
+    bool operator==(const TypeDesc&) const = default;
 };
 
 // A growing array is a heap block while small, then a reserved range (its size kept here, 0 in the heap).
@@ -381,6 +383,8 @@ struct Store {
     Arena* arena = nullptr;
     uint16_t device = 0;
     uint64_t step = 0;
+    // Measured, from this machine's last step to this one.
+    double step_seconds = 0;
     // Device numbers the node has handed out; never goes down.
     uint32_t next_device = 1;
 
