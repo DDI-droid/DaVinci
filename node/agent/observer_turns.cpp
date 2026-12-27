@@ -68,7 +68,7 @@ void ObserverTurns::loaded(const std::vector<ObserverEntry>& observers) {
 
 void ObserverTurns::watch(TypeId t) {
     if (!watched_.insert(t).second) return;
-    w_.on_raw(t, watch_name(t), [this, t](World&, Id id, const void* event) { hear(t, id, event); });
+    w_.observe(World::Hears::Event, t, watch_name(t), [this, t](World&, Id id, const void* event) { hear(t, id, event); }, {});
 }
 
 void ObserverTurns::unwatch_unheard() {

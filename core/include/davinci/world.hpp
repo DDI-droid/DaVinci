@@ -61,6 +61,10 @@ constexpr HowOften once() { return {true, 0}; }
 constexpr HowOften once_after(double seconds) { return {true, seconds}; }
 constexpr HowOften every(double seconds) { return {false, seconds}; }
 
+// Whether an observer also hears, once for each entity, what is already there when it is added.
+enum class Existing : uint8_t { Skip, Hear };
+constexpr Existing also_existing = Existing::Hear;
+
 // Write access that marks the component changed when it is written through; with a Kept, the old value is kept first.
 template <class T> class Mut {
 public:
@@ -136,6 +140,16 @@ template <class T> struct TableColumn {
 
 class World;
 class Payloads;
+
+namespace detail {
+// An observer's code behind the one signature the world calls it by: told a T, or only the entity.
+template <class T, class F> auto with_value(F&& fn) {
+    return [fn = std::forward<F>(fn)](World& w, Id id, const void* value) { fn(w, id, *static_cast<const T*>(value)); };
+}
+template <class F> auto with_entity(F&& fn) {
+    return [fn = std::forward<F>(fn)](World& w, Id id, const void*) { fn(w, id); };
+}
+} // namespace detail
 
 // A C++ type this world cannot bind gets a placeholder number of its own; reads find nothing and writes are reported.
 constexpr TypeId kUnboundBase = 0xF0000000u;
@@ -359,6 +373,10 @@ public:
     // Agents' code: in Systems after all of DaVinci's own, also after one added later.
     void agent_system(std::string name, SystemFn fn, HowOften how_often, Author author = {});
     void agent_system(std::string name, SystemFn fn, Author author = {}) { agent_system(std::move(name), std::move(fn), HowOften{}, author); }
+    // A system of one entity, which it is given in the call and goes away with.
+    void system(Id entity, std::string name, std::function<void(World&, Id)> fn, HowOften how_often = {}, Author author = {});
+    // Whom a system belongs to, and goes away with.
+    void set_entity(const std::string& name, Id entity);
     // Before the named system in its phase, or last in Systems when no system has that name.
     void system_before(const std::string& before, std::string name, SystemFn fn, HowOften how_often, Author author = {});
     void system_before(const std::string& before, std::string name, SystemFn fn, Author author = {}) {
@@ -398,6 +416,8 @@ public:
         Author author;
         // Agents' code only: it crashed or no longer loads, and stays off until it's replaced.
         bool crashed = false;
+        // The one it belongs to, if any.
+        Id entity;
         bool operator==(const SystemInfo&) const = default;
     };
     // Every system in the order a step runs them.
@@ -413,32 +433,50 @@ public:
     void set_crashed(const std::string& name, bool crashed);
 
     using ObserverFn = std::function<void(World&, Id, const void*)>;
+    // What an observer hears: an event, or that an entity got a component, that its value changed, or that it lost one.
+    enum class Hears : uint8_t { Event, Added, Changed, Removed };
+    struct ObserverSettings {
+        // The one entity it belongs to and goes away with; none: it hears every entity.
+        Id entity;
+        Existing existing = Existing::Skip;
+        Author author;
+    };
+    // An observer of a type known only by its number, as agents' code's is. It is told the event, the new value or the last one; for Added, nothing.
+    void observe(Hears what, TypeId t, std::string name, ObserverFn fn, ObserverSettings settings);
+
     // f(World&, Id, const E&) for each event of type E emitted this step.
-    template <class E, class F> void on(F&& fn, Author author = {}) {
-        on_event_[type<E>()].push_back({[fn = std::forward<F>(fn)](World& w, Id id, const void* d) { fn(w, id, *static_cast<const E*>(d)); }, author, {}});
+    template <class E, class F> void on(Id entity, std::string name, F&& fn, Author author = {}) {
+        observe(Hears::Event, type<E>(), std::move(name), detail::with_value<E>(std::forward<F>(fn)), {entity, Existing::Skip, author});
     }
-    // A named observer, which code can remove (and so replace) by name.
-    template <class E, class F> void on(const std::string& name, F&& fn, Author author = {}) {
-        on_event_[type<E>()].push_back({[fn = std::forward<F>(fn)](World& w, Id id, const void* d) { fn(w, id, *static_cast<const E*>(d)); }, author, name});
+    template <class E, class F> void on(std::string name, F&& fn, Author author = {}) { on<E>(Id{}, std::move(name), std::forward<F>(fn), author); }
+    template <class E, class F> void on(F&& fn, Author author = {}) { on<E>(Id{}, {}, std::forward<F>(fn), author); }
+    // f(World&, Id) when an entity gets a T.
+    template <class T, class F> void on_add(Id entity, std::string name, F&& fn, Existing existing = Existing::Skip, Author author = {}) {
+        observe(Hears::Added, type<T>(), std::move(name), detail::with_entity(std::forward<F>(fn)), {entity, existing, author});
     }
-    // A named observer of events of type t, for code that knows the type only by its number (the board's agent code).
-    void on_raw(TypeId t, std::string name, ObserverFn fn, Author author = {}) { on_event_[t].push_back({std::move(fn), author, std::move(name)}); }
+    template <class T, class F> void on_add(std::string name, F&& fn, Existing existing = Existing::Skip, Author author = {}) {
+        on_add<T>(Id{}, std::move(name), std::forward<F>(fn), existing, author);
+    }
+    template <class T, class F> void on_add(F&& fn, Author author = {}) { on_add<T>(Id{}, {}, std::forward<F>(fn), Existing::Skip, author); }
+    // f(World&, Id, const T&) when a T is new to its entity or its value is really different, not when code only visited it.
+    template <class T, class F> void on_set(Id entity, std::string name, F&& fn, Existing existing = Existing::Skip, Author author = {}) {
+        observe(Hears::Changed, type<T>(), std::move(name), detail::with_value<T>(std::forward<F>(fn)), {entity, existing, author});
+    }
+    template <class T, class F> void on_set(std::string name, F&& fn, Existing existing = Existing::Skip, Author author = {}) {
+        on_set<T>(Id{}, std::move(name), std::forward<F>(fn), existing, author);
+    }
+    template <class T, class F> void on_set(F&& fn, Author author = {}) { on_set<T>(Id{}, {}, std::forward<F>(fn), Existing::Skip, author); }
+    // f(World&, Id, const T&) with the last value, when an entity loses its T or is deleted.
+    template <class T, class F> void on_remove(Id entity, std::string name, F&& fn, Author author = {}) {
+        observe(Hears::Removed, type<T>(), std::move(name), detail::with_value<T>(std::forward<F>(fn)), {entity, Existing::Skip, author});
+    }
+    template <class T, class F> void on_remove(std::string name, F&& fn, Author author = {}) {
+        on_remove<T>(Id{}, std::move(name), std::forward<F>(fn), author);
+    }
+    template <class T, class F> void on_remove(F&& fn, Author author = {}) { on_remove<T>(Id{}, {}, std::forward<F>(fn), author); }
     void remove_observer(const std::string& name);
     bool has_observer(const std::string& name) const;
     template <class E> void emit(Id id, const E& e) { emit_raw(type<E>(), id, &e, sizeof(E)); }
-    // f(World&, Id) when an element gains or loses T; f(World&, Id, const T&) when T changes.
-    template <class T, class F> void on_add(F&& fn, Author author = {}) {
-        on_add_[type<T>()].push_back({[fn = std::forward<F>(fn)](World& w, Id id, const void*) { fn(w, id); }, author, {}});
-    }
-    template <class T, class F> void on_add(const std::string& name, F&& fn, Author author = {}) {
-        on_add_[type<T>()].push_back({[fn = std::forward<F>(fn)](World& w, Id id, const void*) { fn(w, id); }, author, name});
-    }
-    template <class T, class F> void on_remove(F&& fn, Author author = {}) {
-        on_remove_[type<T>()].push_back({[fn = std::forward<F>(fn)](World& w, Id id, const void*) { fn(w, id); }, author, {}});
-    }
-    template <class T, class F> void on_set(F&& fn, Author author = {}) {
-        on_set_[type<T>()].push_back({[fn = std::forward<F>(fn)](World& w, Id id, const void* d) { fn(w, id, *static_cast<const T*>(d)); }, author, {}});
-    }
     // An event is tagged with the board step it was sent at: now for one emitted here, else its sender's.
     void emit_raw(TypeId t, Id id, const void* data, size_t size) { emit_raw(t, id, data, size, board_step()); }
     void emit_raw(TypeId t, Id id, const void* data, size_t size, uint64_t step);

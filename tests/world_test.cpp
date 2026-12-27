@@ -1336,9 +1336,9 @@ TEST_CASE("observer rounds: an observer registered by type number hears its type
     auto w = test_world(0, size_t(1) << 30);
     Id e = w->create();
     std::vector<float> heard;
-    w->on_raw(w->type<t::Hit>(), "raw hits", [&](World&, Id id, const void* d) {
+    w->observe(World::Hears::Event, w->type<t::Hit>(), "raw hits", [&](World&, Id id, const void* d) {
         if (id == e) heard.push_back(static_cast<const t::Hit*>(d)->force);
-    });
+    }, {});
     CHECK(w->has_observer("raw hits"));
     w->emit(e, t::Hit{4});
     w->step();
@@ -1348,6 +1348,391 @@ TEST_CASE("observer rounds: an observer registered by type number hears its type
     w->emit(e, t::Hit{5});
     w->step();
     CHECK(heard == std::vector<float>{4});
+}
+
+namespace {
+// Each entity an observer was told of, with the x of its Pos.
+using Heard = std::vector<std::pair<Id, float>>;
+
+// Entities whose Pos was there before the test's first step, each with its number as x.
+struct Placed {
+    std::unique_ptr<World> w = test_world(0, size_t(1) << 30);
+    std::vector<Id> ids;
+    Heard heard;
+
+    explicit Placed(int n) {
+        for (int i = 0; i < n; ++i) ids.push_back(place(float(i)));
+        w->step();
+    }
+    Id place(float x) {
+        const Id id = w->create();
+        w->set(id, t::Pos{x, 0});
+        return id;
+    }
+    auto note() {
+        return [this](World&, Id id, const t::Pos& p) { heard.push_back({id, p.x}); };
+    }
+    // What was heard in one more step.
+    Heard step() {
+        heard.clear();
+        w->step();
+        return heard;
+    }
+};
+} // namespace
+
+TEST_CASE("observers: a loop over 1,000 entities that changes one runs the observer once, and one that changes none doesn't run it") {
+    Placed b(1000);
+    World& w = *b.w;
+    for (const Id id : b.ids) w.set(id, t::Selected{1});
+    w.step();
+    const Id one = b.ids[500];
+    float to = 7;
+    World::SystemFn loop;
+    SUBCASE("each") {
+        loop = [&](World& wd) {
+            wd.query<t::Pos>().each([&](Id id, t::Pos& p) {
+                if (id == one) p.x = to;
+            });
+        };
+    }
+    SUBCASE("each, over a rare component too") {
+        loop = [&](World& wd) {
+            wd.query<t::Pos, const t::Selected>().each([&](Id id, t::Pos& p, const t::Selected&) {
+                if (id == one) p.x = to;
+            });
+        };
+    }
+    SUBCASE("each_chunk") {
+        loop = [&](World& wd) {
+            wd.query<t::Pos>().each_chunk([&](size_t n, const Id* ids, t::Pos* p) {
+                for (size_t i = 0; i < n; ++i)
+                    if (ids[i] == one) p[i].x = to;
+            });
+        };
+    }
+    SUBCASE("each_tracked, writing to all") {
+        loop = [&](World& wd) {
+            wd.query<t::Pos>().each_tracked([&](Id id, Mut<t::Pos> p) { p->x = id == one ? to : p.get().x; });
+        };
+    }
+    SUBCASE("a set of all") {
+        loop = [&](World& wd) {
+            for (const Id id : b.ids) wd.set(id, t::Pos{id == one ? to : wd.get<t::Pos>(id)->x, 0});
+        };
+    }
+    w.system("loop", loop);
+    w.on_set<t::Pos>("moved", b.note());
+    int marked = 0;
+    w.system(World::Phase::Publish, "marked", [&](World& wd) {
+        marked = 0;
+        for (const Change& c : wd.step_changes()) marked += c.type == wd.type<t::Pos>();
+    });
+    CHECK(b.step() == Heard{{one, 7}});
+    CHECK(b.step().empty());
+    to = 8;
+    CHECK(b.step() == Heard{{one, 8}});
+    // DaVinci's own loops still mark every row they visit, for saving and sending.
+    CHECK(marked == 1000);
+}
+
+TEST_CASE("observers: what changes twice in one round is heard once, with the newest value, and what is back at its old value isn't heard") {
+    Placed b(3);
+    World& w = *b.w;
+    w.on_set<t::Pos>("moved", b.note());
+    w.system("first", [&](World& wd) {
+        wd.write<t::Pos>(b.ids[0])->x = 5;
+        wd.write<t::Pos>(b.ids[1])->x = 5;
+    }, {}, Author{0, 7});
+    w.system("second", [&](World& wd) {
+        wd.write<t::Pos>(b.ids[0])->x = 6;
+        wd.write<t::Pos>(b.ids[1])->x = 1;
+    }, {}, Author{0, 8});
+    CHECK(b.step() == Heard{{b.ids[0], 6}});
+    CHECK(b.step().empty());
+}
+
+TEST_CASE("observers: a value that is new to its entity is heard, whatever was there before it; one that only moved to another row isn't") {
+    Placed b(3);
+    World& w = *b.w;
+    w.on_set<t::Pos>("moved", b.note());
+    w.remove<t::Pos>(b.ids[1]);
+    CHECK(b.step().empty());
+    w.set(b.ids[1], t::Pos{1, 0});
+    CHECK(b.step() == Heard{{b.ids[1], 1}});
+    w.destroy(b.ids[0]);
+    CHECK(b.step().empty());
+    w.query<t::Pos>().each([](Id, t::Pos&) {});
+    CHECK(b.step().empty());
+    const Id fresh = b.place(0);
+    CHECK(b.step() == Heard{{fresh, 0}});
+    // Deleted and back under its own id, as undo does it.
+    w.destroy(b.ids[2]);
+    REQUIRE(w.create_with_id(b.ids[2]));
+    w.set(b.ids[2], t::Pos{2, 0});
+    CHECK(b.step() == Heard{{b.ids[2], 2}});
+}
+
+TEST_CASE("observers: what an observer changes is heard in the next round, until the value stays the same") {
+    Placed b(2);
+    World& w = *b.w;
+    w.on_set<t::Pos>("counts to 3", [&](World& wd, Id id, const t::Pos& p) {
+        b.heard.push_back({id, p.x});
+        wd.write<t::Pos>(id)->x = std::min(p.x + 1, 3.f);
+    });
+    const Id e = b.ids[0];
+    w.write<t::Pos>(e)->x = 1;
+    CHECK(b.step() == Heard{{e, 1}, {e, 2}, {e, 3}});
+    CHECK(b.step().empty());
+}
+
+TEST_CASE("observers: what one makes is heard once beside another author's, and what goes on without end stops after 64 rounds") {
+    Placed b(1);
+    World& w = *b.w;
+    w.on_set<t::Pos>("makes one", [&](World&, Id id, const t::Pos& p) {
+        b.heard.push_back({id, p.x});
+        if (p.x == 5) b.place(6);
+    }, Existing::Skip, Author{0, 7});
+    w.on_set<t::Pos>("another author's", [](World&, Id, const t::Pos&) {}, Existing::Skip, Author{0, 8});
+    w.write<t::Pos>(b.ids[0])->x = 5;
+    CHECK(b.step().size() == 2);
+    CHECK(b.heard.back().second == 6);
+    w.query<t::Pos>().each([](Id, t::Pos&) {});
+    CHECK(b.step().empty());
+
+    int added = 0;
+    w.on_add<t::Vel>("goes on", [&](World& wd, Id) {
+        ++added;
+        wd.add<t::Vel>(wd.create());
+    }, Existing::Skip, Author{0, 7});
+    w.on_add<t::Vel>("another author's 2", [](World&, Id) {}, Existing::Skip, Author{0, 8});
+    w.add<t::Vel>(b.ids[0]);
+    w.step();
+    CHECK(added == 64);
+}
+
+TEST_CASE("observers: one added late hears what is already there only when asked to, each entity once, and after that what happens") {
+    Placed b(10);
+    World& w = *b.w;
+    std::vector<Id> added;
+    const auto note_added = [&](World&, Id id) { added.push_back(id); };
+    Existing existing = Existing::Skip;
+    SUBCASE("not asked") {}
+    SUBCASE("asked") { existing = also_existing; }
+    SUBCASE("asked, beside observers that were there before") {
+        existing = also_existing;
+        w.on_set<t::Pos>("before", [](World&, Id, const t::Pos&) {});
+        w.on_add<t::Pos>("before 2", [](World&, Id) {});
+    }
+    // In the step it comes in, one entity is new, one has changed and all were visited.
+    Id fresh;
+    w.system("busy", [&](World& wd) {
+        fresh = b.place(10);
+        wd.query<t::Pos>().each([&](Id id, t::Pos& p) {
+            if (id == b.ids[3]) p.x = 33;
+        });
+    }, once());
+    w.system("adds", [&](World& wd) {
+        wd.on_set<t::Pos>("late", b.note(), existing);
+        wd.on_add<t::Pos>("late 2", note_added, existing);
+    }, once());
+    Heard all{{b.ids[3], 33}, {fresh, 10}};
+    std::set<Id> everyone{b.ids.begin(), b.ids.end()};
+    everyone.insert(fresh);
+    for (int i = 0; i < 10; ++i)
+        if (i != 3) all.push_back({b.ids[size_t(i)], float(i)});
+    std::sort(all.begin(), all.end());
+    Heard heard = b.step();
+    std::sort(heard.begin(), heard.end());
+    CHECK(heard == (existing == also_existing ? all : Heard{}));
+    CHECK(added.size() == (existing == also_existing ? 11 : 0));
+    CHECK(std::set<Id>(added.begin(), added.end()) == (existing == also_existing ? everyone : std::set<Id>{}));
+
+    added.clear();
+    CHECK(b.step().empty());
+    w.write<t::Pos>(b.ids[2])->x = 22;
+    const Id next = b.place(5);
+    CHECK(b.step() == Heard{{b.ids[2], 22}, {next, 5}});
+    CHECK(added == std::vector<Id>{next});
+}
+
+TEST_CASE("observers: one whose author is switched off hears what is already there once the author is on again") {
+    Placed b(3);
+    World& w = *b.w;
+    w.enable_author(7, false);
+    w.on_set<t::Pos>("late", b.note(), also_existing, Author{0, 7});
+    CHECK(b.step().empty());
+    w.enable_author(7, true);
+    CHECK(b.step().size() == 3);
+    CHECK(b.step().empty());
+}
+
+TEST_CASE("observers: one on removed gets the last value, however the component went") {
+    Placed b(4);
+    World& w = *b.w;
+    std::vector<uint32_t> deselected;
+    int thawed = 0;
+    w.set(b.ids[1], t::Selected{4});
+    w.add<t::Frozen>(b.ids[1]);
+    w.on_remove<t::Pos>("gone", b.note());
+    w.on_remove<t::Selected>("deselected", [&](World&, Id, const t::Selected& s) { deselected.push_back(s.by); });
+    w.on_remove<t::Frozen>("thawed", [&](World&, Id, const t::Frozen&) { ++thawed; });
+    w.remove<t::Pos>(b.ids[0]);
+    CHECK(b.step() == Heard{{b.ids[0], 0}});
+    w.destroy(b.ids[1]);
+    CHECK(b.step() == Heard{{b.ids[1], 1}});
+    CHECK(deselected == std::vector<uint32_t>{4});
+    CHECK(thawed == 1);
+
+    // Changed, or made, in the step it goes.
+    w.write<t::Pos>(b.ids[2])->x = 20;
+    w.remove<t::Pos>(b.ids[2]);
+    const Id brief = b.place(30);
+    w.destroy(brief);
+    CHECK(b.step() == Heard{{b.ids[2], 20}, {brief, 30}});
+
+    // Twice in a step, from inside a loop.
+    w.system("leave", [&](World& wd) {
+        wd.query<const t::Pos>().each([&](Id id, const t::Pos&) {
+            wd.remove<t::Pos>(id);
+            wd.set(id, t::Pos{40, 0});
+            wd.destroy(id);
+        });
+    }, once());
+    CHECK(b.step() == Heard{{b.ids[3], 3}, {b.ids[3], 40}});
+    CHECK(b.step().empty());
+}
+
+TEST_CASE("observers: added and removed are heard in the order they happened") {
+    auto w = test_world(0, size_t(1) << 30);
+    std::vector<std::string> order;
+    w->on_add<t::Pos>("added", [&](World&, Id) { order.push_back("added"); });
+    w->on_remove<t::Pos>("removed", [&](World&, Id, const t::Pos& p) { order.push_back("removed " + std::to_string(int(p.x))); });
+    const Id e = w->create();
+    w->set(e, t::Pos{1, 0});
+    w->remove<t::Pos>(e);
+    w->set(e, t::Pos{2, 0});
+    w->step();
+    CHECK(order == std::vector<std::string>{"added", "removed 1", "added"});
+}
+
+TEST_CASE("observers: one of an entity hears only that entity and goes away with it") {
+    Placed b(2);
+    World& w = *b.w;
+    const Id button = b.ids[0], other = b.ids[1];
+    std::vector<std::string> order;
+    const auto note = [&](const std::string& what, Id id) { order.push_back(what + (id == button ? "" : " of another")); };
+    w.on<t::Hit>(button, "hit", [&](World&, Id id, const t::Hit&) { note("hit", id); });
+    w.on_add<t::Vel>(button, "added", [&](World&, Id id) { note("added", id); });
+    w.on_set<t::Pos>(button, "moved", [&](World&, Id id, const t::Pos& p) { note("moved to " + std::to_string(int(p.x)), id); }, also_existing);
+    w.on_remove<t::Pos>(button, "removed", [&](World&, Id id, const t::Pos& p) { note("removed at " + std::to_string(int(p.x)), id); });
+    w.step();
+    CHECK(order == std::vector<std::string>{"moved to 0"});
+
+    order.clear();
+    for (const Id id : {other, button}) {
+        w.emit(id, t::Hit{1});
+        w.add<t::Vel>(id);
+        w.write<t::Pos>(id)->x = 5;
+    }
+    w.step();
+    CHECK(order == std::vector<std::string>{"added", "moved to 5", "hit"});
+
+    // The button is deleted while its observers wait for their round.
+    order.clear();
+    w.system("deletes", [&](World& wd) {
+        wd.emit(button, t::Hit{2});
+        wd.write<t::Pos>(button)->x = 6;
+        wd.destroy(button);
+    }, once());
+    w.step();
+    CHECK(order == std::vector<std::string>{"removed at 6"});
+    for (const char* name : {"hit", "added", "moved", "removed"}) CHECK_FALSE(w.has_observer(name));
+    order.clear();
+    w.emit(button, t::Hit{3});
+    w.step();
+    CHECK(order.empty());
+}
+
+TEST_CASE("systems: one of an entity is given it in the call and goes away with it") {
+    Placed b(2);
+    World& w = *b.w;
+    const Id ball = b.ids[0];
+    std::vector<Id> ran;
+    const auto note = [&](World&, Id id) { ran.push_back(id); };
+    Id going;
+    w.system("deletes", [&](World& wd) {
+        if (going) wd.destroy(going);
+    });
+    w.system(ball, "spin", note);
+    w.system(ball, "in an hour", note, once_after(3600));
+    w.step();
+    CHECK(ran == std::vector<Id>{ball});
+    CHECK(w.systems().at(1).entity == ball);
+    CHECK(w.systems().at(0).entity == Id{});
+
+    ran.clear();
+    going = ball;
+    w.step();
+    CHECK(ran.empty());
+    CHECK_FALSE(w.has_system("spin"));
+    CHECK_FALSE(w.has_system("in an hour"));
+    going = {};
+    w.system(b.ids[1], "spin", note);
+    w.step();
+    CHECK(ran == std::vector<Id>{b.ids[1]});
+}
+
+TEST_CASE("observers: one that is removed while they run hears nothing more, also when it removes itself") {
+    Placed b(1);
+    World& w = *b.w;
+    std::vector<std::string> order;
+    w.on<t::Hit>("first", [&](World& wd, Id, const t::Hit&) {
+        order.push_back("first");
+        wd.remove_observer("first");
+        wd.remove_observer("second");
+    });
+    w.on<t::Hit>("second", [&](World&, Id, const t::Hit&) { order.push_back("second"); });
+    w.on<t::Hit>("third", [&](World&, Id, const t::Hit&) { order.push_back("third"); });
+    w.emit(b.ids[0], t::Hit{1});
+    w.emit(b.ids[0], t::Hit{2});
+    w.step();
+    CHECK(order == std::vector<std::string>{"first", "third", "third"});
+    CHECK_FALSE(w.has_observer("first"));
+    CHECK(w.has_observer("third"));
+
+    // Its name is free, and what came before the new one isn't heard.
+    w.on_set<t::Pos>("first", b.note());
+    CHECK(b.step().empty());
+    w.remove_observer("first");
+    w.write<t::Pos>(b.ids[0])->x = 5;
+    CHECK(b.step().empty());
+    w.on_set<t::Pos>("first", b.note());
+    CHECK(b.step().empty());
+    w.write<t::Pos>(b.ids[0])->x = 6;
+    CHECK(b.step() == Heard{{b.ids[0], 6}});
+}
+
+TEST_CASE("observers: those of a component this world can't bind yet hear its changes and removals once it can") {
+    auto w = World::create(0, size_t(1) << 30);
+    w->follow_registry(true);
+    w->store().wire_mapped = true;
+    w->on_error = [](const std::string&) {};
+    std::vector<uint32_t> set, removed;
+    w->on_set<Ping>("set", [&](World&, Id, const Ping& p) { set.push_back(p.n); });
+    w->on_remove<Ping>("removed", [&](World&, Id, const Ping& p) { removed.push_back(p.n); });
+    w->step();
+    w->store().map_wire(w->store().register_type(describe<Ping>()), 40);
+    w->rebind_types();
+    const Id e = w->create();
+    w->set(e, Ping{3});
+    w->step();
+    w->query<Ping>().each([](Id, Ping&) {});
+    w->step();
+    w->remove<Ping>(e);
+    w->step();
+    CHECK(set == std::vector<uint32_t>{3});
+    CHECK(removed == std::vector<uint32_t>{3});
 }
 
 namespace {

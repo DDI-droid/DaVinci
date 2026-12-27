@@ -503,6 +503,12 @@ void World::agent_system(std::string name, SystemFn fn, HowOften how_often, Auth
     add_system(systems_->end(), {std::move(name), author, how_often, Phase::Systems, true}, std::move(fn));
 }
 
+void World::system(Id entity, std::string name, std::function<void(World&, Id)> fn, HowOften how_often, Author author) {
+    system(std::move(name), [entity, fn = std::move(fn)](World& w) { fn(w, entity); }, how_often, author);
+}
+
+void World::set_entity(const std::string&, Id) {}
+
 void World::system_before(const std::string& before, std::string name, SystemFn fn, HowOften how_often, Author author) {
     const auto at = find_system(before);
     if (at == systems_->end()) return system(std::move(name), std::move(fn), how_often, author);
@@ -609,6 +615,11 @@ void World::run_system(const std::string& name) {
     const Author prev = author_;
     run_one(*s);
     write_as(prev);
+}
+
+void World::observe(Hears what, TypeId t, std::string name, ObserverFn fn, ObserverSettings settings) {
+    auto& map = what == Hears::Event ? on_event_ : what == Hears::Added ? on_add_ : what == Hears::Changed ? on_set_ : on_remove_;
+    map[t].push_back({std::move(fn), settings.author, std::move(name)});
 }
 
 void World::remove_observer(const std::string& name) {
@@ -761,6 +772,7 @@ void World::dispatch_observers() {
         seen_changes_ = changes_.size();
         return;
     }
+    alignas(std::max_align_t) static constexpr std::byte kNoValue[256] = {};
     size_t& ci = seen_changes_;
     size_t& oi = seen_ops_;
     for (int round = 0; round < 64; ++round) {
@@ -769,11 +781,11 @@ void World::dispatch_observers() {
             for (; oi < ops_.size(); ++oi) {
                 StructOp op = ops_[oi].op;
                 if (op.op == Op::Add) run_observers(on_add_, op.type, op.id, nullptr);
-                else if (op.op == Op::Remove) run_observers(on_remove_, op.type, op.id, nullptr);
+                else if (op.op == Op::Remove) run_observers(on_remove_, op.type, op.id, kNoValue);
                 else if ((op.op == Op::Create || op.op == Op::Destroy) && op.type < s_->tables.n) {
                     auto& map = op.op == Op::Create ? on_add_ : on_remove_;
                     if (map.empty()) continue;
-                    for (uint32_t i = 0; i < s_->tables[op.type].ntypes; ++i) run_observers(map, s_->tables[op.type].types[i], op.id, nullptr);
+                    for (uint32_t i = 0; i < s_->tables[op.type].ntypes; ++i) run_observers(map, s_->tables[op.type].types[i], op.id, kNoValue);
                 }
             }
         oi = ops_.size();
