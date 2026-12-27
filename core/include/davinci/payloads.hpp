@@ -1,6 +1,7 @@
 #pragma once
 #include <algorithm>
 #include <atomic>
+#include <deque>
 #include <memory>
 #include <span>
 #include <unordered_map>
@@ -71,6 +72,8 @@ private:
     PayloadBytes(Arena* arena, size_t size) : arena_(arena), size_(size) {}
     static const PayloadBytes* make(Arena* arena, const void* data, size_t n);
     static void let_go(const PayloadBytes* b);
+    // Takes one holder off; true when none is left, and the bytes are the caller's to free.
+    bool was_last() const;
 
     // Null when they stand on the heap.
     Arena* arena_;
@@ -86,11 +89,12 @@ public:
     Payloads(const Payloads&) = delete;
     Payloads& operator=(const Payloads&) = delete;
 
+    // Bytes agents' code puts stay where get finds them only until its turn ends; from then on the board has them, at another place.
     Hash128 put(const void* data, size_t n, uint64_t step = 0);
     // Hears each put of a payload new here; loads through fetch or held are not puts.
     std::function<void(Hash128, const void* data, size_t n)> on_put;
     const PayloadBytes* get(Hash128 h) const;
-    // The same bytes as get, for other threads too; let go of before the world goes.
+    // The bytes get finds, for other threads too, and in agents' code a copy of them; let go of before the world goes.
     std::shared_ptr<const PayloadBytes> share(Hash128 h) const;
     // Like get, but loads from `backing` (such as the board's payload files) when the payload is not in memory.
     const PayloadBytes* fetch(Hash128 h, uint64_t step = 0);
@@ -117,8 +121,11 @@ public:
 
     // Counts every reference the world holds now, then keeps the counts in step with its changes.
     void track(World& w);
-    // Frees unpinned payloads nothing has referred to for `grace` steps; visits only those without references.
+    // Unpinned payloads that nothing referred to for `grace` steps go, some now and some each step after; returns how many went now.
     size_t sweep(uint64_t step, uint64_t grace);
+    // What a step frees, counting kFreeCharge for each payload besides its bytes; as much again for every kBehindSteps it stays behind.
+    static constexpr size_t kFreeBytes = Arena::kHuge, kFreeCharge = 4096;
+    static constexpr uint64_t kBehindSteps = 60;
     // Buckets each table's resize moves on per step besides those its changes move.
     static constexpr uint64_t kSettleBuckets = 64;
 
@@ -133,14 +140,23 @@ private:
     // Stores the bytes unless held already; true if they are new here.
     bool keep(Hash128 h, const void* data, size_t n, uint64_t step);
     void ref(Hash128 h, int delta, uint64_t step);
+    // For a sweep to come to, unless it waits for one already.
+    void list(Hash128 h, Entry& e);
+    size_t free_due();
     void refresh(Store& s, Id id, TypeId t, uint64_t step);
     void observe(World& w, std::span<const Change> changes, std::span<const LoggedOp> ops);
     void settle();
 
-    // Resized a few buckets per change, as the two below, so no step pays for a whole rehash.
+    // Resized a few buckets per change, as the one below, so no step pays for a whole rehash.
     Table* table_ = nullptr;
     SteadyMap<uint64_t, std::vector<std::pair<TypeId, Hash128>>> held_;
-    SteadySet<Hash128, Hash128Hash> unreferenced_;
+    // Payloads nothing referred to when they were listed, and the step they were last touched then.
+    std::deque<std::pair<Hash128, uint64_t>> unreferenced_;
+    // The last sweep frees those touched no later than step `due_`, among the first `to_visit_` listed.
+    uint64_t due_ = 0;
+    size_t to_visit_ = 0;
+    // Steps in a row that ended with something left to free.
+    uint64_t behind_ = 0;
     std::vector<uint8_t> has_hash_fields_;
     World* tracked_ = nullptr;
     // The deferred world of agents' code, when these are its payloads.
