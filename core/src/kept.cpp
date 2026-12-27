@@ -112,4 +112,27 @@ void Kept::compare() {
     handed_.clear();
 }
 
+const std::byte* Told::news(const TypeInfo& type, Id id, uint32_t slot, const void* value) {
+    if (same(type, id, slot, value)) return nullptr;
+    const size_t at = slot >> kRunBits, in_run = slot & kRunMask;
+    if (at >= runs_.size()) runs_.resize(at + 1);
+    std::unique_ptr<Run>& run = runs_[at];
+    if (!run) run = std::make_unique<Run>(Run{{}, std::make_unique_for_overwrite<std::byte[]>(size_t(kRunSlots) * type.size)});
+    run->ids[in_run] = id;
+    std::byte* told = run->values.get() + in_run * type.size;
+    std::memcpy(told, value, type.size);
+    return told;
+}
+
+bool Told::same(const TypeInfo& type, Id id, uint32_t slot, const void* value) const {
+    const size_t at = slot >> kRunBits, in_run = slot & kRunMask;
+    if (at >= runs_.size() || !runs_[at] || runs_[at]->ids[in_run] != id) return false;
+    return same_value(type, runs_[at]->values.get() + in_run * type.size, value);
+}
+
+void Told::forget(uint32_t slot, uint64_t op) {
+    const size_t at = slot >> kRunBits;
+    if (op >= from_ && at < runs_.size() && runs_[at]) runs_[at]->ids[slot & kRunMask] = {};
+}
+
 } // namespace dv

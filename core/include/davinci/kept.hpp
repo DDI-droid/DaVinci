@@ -40,4 +40,24 @@ private:
     std::vector<std::pair<TypeId, uint32_t>> handed_;
 };
 
+// The value of one type that observers were last told of each entity, by its slot, which it keeps while it lives.
+class Told {
+public:
+    // It starts with the values that were there before the structural op of this number.
+    explicit Told(uint64_t from) : from_(from) {}
+    // Takes a value that isn't the one last told and gives its copy here, else null.
+    const std::byte* news(const TypeInfo& type, Id id, uint32_t slot, const void* value);
+    bool same(const TypeInfo& type, Id id, uint32_t slot, const void* value) const;
+    // With this structural op the entity got the component anew, so its value is news, whatever it had before.
+    void forget(uint32_t slot, uint64_t op);
+
+private:
+    struct Run {
+        std::array<Id, kRunSlots> ids;
+        std::unique_ptr<std::byte[]> values;
+    };
+    uint64_t from_;
+    std::vector<std::unique_ptr<Run>> runs_;
+};
+
 } // namespace dv

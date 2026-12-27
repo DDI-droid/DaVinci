@@ -180,13 +180,16 @@ void World::rebind_types() {
 }
 
 void World::move_observers(TypeId from, TypeId to) {
-    for (auto* map : {&on_event_, &on_add_, &on_remove_, &on_set_}) {
-        auto it = map->find(from);
-        if (it == map->end()) continue;
-        std::deque<Observer> moving = std::move(it->second);
-        map->erase(it);
-        std::deque<Observer>& dst = (*map)[to];
-        for (Observer& o : moving) dst.push_back(std::move(o));
+    for (ObserversByType& by_type : observers_) {
+        const auto moving = by_type.find(from);
+        if (moving == by_type.end()) continue;
+        ObserverList list = std::move(moving->second);
+        by_type.erase(moving);
+        for (auto& o : list) {
+            o->type = to;
+            prepare(o->hears, to);
+            by_type[to].push_back(std::move(o));
+        }
     }
 }
 
@@ -504,10 +507,15 @@ void World::agent_system(std::string name, SystemFn fn, HowOften how_often, Auth
 }
 
 void World::system(Id entity, std::string name, std::function<void(World&, Id)> fn, HowOften how_often, Author author) {
-    system(std::move(name), [entity, fn = std::move(fn)](World& w) { fn(w, entity); }, how_often, author);
+    system(name, [entity, fn = std::move(fn)](World& w) { fn(w, entity); }, how_often, author);
+    set_entity(name, entity);
 }
 
-void World::set_entity(const std::string&, Id) {}
+void World::set_entity(const std::string& name, Id entity) {
+    system_named(name).entity = entity;
+    to_tidy_ = true;
+    ++systems_version_;
+}
 
 void World::system_before(const std::string& before, std::string name, SystemFn fn, HowOften how_often, Author author) {
     const auto at = find_system(before);
@@ -603,7 +611,7 @@ std::vector<World::SystemInfo> World::systems() const {
     if (deferred_) return mirrored_;
     std::vector<SystemInfo> out;
     out.reserve(systems_->size());
-    for (const auto& s : *systems_) out.push_back({s->name, s->phase, s->how_often, s->enabled, author_enabled(s->author.agent), s->author, s->crashed});
+    for (const auto& s : *systems_) out.push_back({s->name, s->phase, s->how_often, s->enabled, author_enabled(s->author.agent), s->author, s->crashed, s->entity});
     std::stable_sort(out.begin(), out.end(), [](const SystemInfo& a, const SystemInfo& b) { return a.phase < b.phase; });
     return out;
 }
@@ -618,25 +626,27 @@ void World::run_system(const std::string& name) {
 }
 
 void World::observe(Hears what, TypeId t, std::string name, ObserverFn fn, ObserverSettings settings) {
-    auto& map = what == Hears::Event ? on_event_ : what == Hears::Added ? on_add_ : what == Hears::Changed ? on_set_ : on_remove_;
-    map[t].push_back({std::move(fn), settings.author, std::move(name)});
+    // What was written so far came before it. In a deferred world that is for the owning process to collect.
+    if (!deferred_ && what != Hears::Event) collect(author_);
+    prepare(what, t);
+    ObserverList& list = observers_[size_t(what)][t];
+    list.push_back(std::make_unique<Observer>(Observer{std::move(name), std::move(fn), settings, what, t, next_op()}));
+    if (settings.existing == Existing::Hear) waiting_.push_back(list.back().get());
+    if (settings.entity) to_tidy_ = true;
 }
 
 void World::remove_observer(const std::string& name) {
-    for (auto* map : {&on_event_, &on_add_, &on_remove_, &on_set_})
-        for (auto& [t, list] : *map)
-            for (Observer& o : list)
-                if (o.name == name) {
-                    o.fn = nullptr;
-                    o.name.clear();
-                }
+    for (ObserversByType& by_type : observers_)
+        for (auto& [t, list] : by_type)
+            for (auto& o : list)
+                if (o->name == name) o->ended = to_tidy_ = true;
 }
 
 bool World::has_observer(const std::string& name) const {
-    for (auto* map : {&on_event_, &on_add_, &on_remove_, &on_set_})
-        for (auto& [t, list] : *map)
-            for (const Observer& o : list)
-                if (o.fn && o.name == name) return true;
+    for (const ObserversByType& by_type : observers_)
+        for (const auto& [t, list] : by_type)
+            for (const auto& o : list)
+                if (!o->ended && o->name == name) return true;
     return false;
 }
 
@@ -669,13 +679,24 @@ void World::emit_raw(TypeId t, Id id, const void* data, size_t size, uint64_t st
 void World::collect(Author author) {
     if (author.device == kLocalDevice) author.device = s_->device;
     s_->drain_changes([&](Id id, TypeId t, const void*) { changes_.push_back({id, t, author}); });
-    s_->drain_log([&](const StructOp& op) { ops_.push_back({op, author}); });
+    if (s_->last_values.n) take_last_values();
+    s_->drain_log([&](const StructOp& op) {
+        ops_.push_back({op, author});
+        to_tidy_ |= op.op == Op::Destroy;
+    });
     if (!s_->orphans.n) return;
     if (t_parent_gone_ == kNoType) t_parent_gone_ = s_->find_type(Reflect<ParentGone>::name);
     s_->drain_orphans([&](const Orphan& o) {
         ParentGone e{o.parent};
         if (t_parent_gone_ != kNoType) emit_raw(t_parent_gone_, o.child, &e, sizeof(e));
     });
+}
+
+void World::take_last_values() {
+    for (const LastValue& last : s_->last_values) {
+        const std::byte* bytes = s_->last_bytes.data + last.at;
+        last_values_[{next_op() + last.op, last.type}].assign(bytes, bytes + s_->type(last.type).size);
+    }
 }
 
 // Collects only when the author changes, so each change keeps its own.
@@ -688,6 +709,7 @@ void World::write_as(Author author) {
 // A system whose work wasn't done stays due; one that ran once goes.
 void World::run_one(System& s) {
     if (s.crashed || !author_enabled(s.author.agent)) return;
+    if (s.entity && !s_->alive(s.entity)) return drop_system(s);
     write_as(s.author);
     s.set_again = still_due_ = false;
     runs_once_ = s.how_often.once;
@@ -724,6 +746,9 @@ void World::step() {
     collect(own);
     dispatch_observers();
     author_ = own;
+    last_values_.clear();
+    if (to_tidy_) tidy();
+    ops_before_ += ops_.size();
     published_changes_.clear();
     published_ops_.clear();
     published_changes_.swap(changes_);
@@ -737,20 +762,155 @@ void World::step() {
     ++s_->step;
 }
 
-void World::run_list(std::deque<Observer>& list, Id id, const void* data) {
-    for (size_t i = 0, n = list.size(); i < n; ++i) {
-        const Observer& o = list[i];
-        if (!o.fn || !author_enabled(o.author.agent)) continue;
-        write_as(o.author);
-        ObserverFn fn = o.fn;
-        fn(*this, id, data);
-        flush();
+namespace {
+std::vector<Id> entities_with(const Store& s, TypeId t) {
+    std::vector<Id> out;
+    if (s.meta[t].pool >= 0) {
+        const Pool& p = s.pools[size_t(s.meta[t].pool)];
+        out.assign(p.owner, p.owner + p.count);
+        return out;
+    }
+    for (uint32_t i = 1; i < s.tables.n; ++i)
+        if (s.table_has(i, t)) out.insert(out.end(), s.tables[i].ids, s.tables[i].ids + s.tables[i].rows);
+    return out;
+}
+} // namespace
+
+void World::prepare(Hears what, TypeId t) {
+    if (deferred_ || t >= s_->meta.n) return;
+    if (what == Hears::Removed) s_->keep_last(t, true);
+    if (what != Hears::Changed || told_.contains(t)) return;
+    Told& told = told_.emplace(t, next_op()).first->second;
+    for (const Id id : entities_with(*s_, t)) {
+        const Store::Seat seat = s_->seat_of(id);
+        told.news(s_->type(t), id, seat.slot, s_->get(seat, t));
     }
 }
 
-void World::run_observers(std::unordered_map<TypeId, std::deque<Observer>>& map, TypeId t, Id id, const void* data) {
-    auto it = map.find(t);
-    if (it != map.end()) run_list(it->second, id, data);
+void World::tidy() {
+    to_tidy_ = false;
+    const auto gone = [&](Id entity) { return entity && !s_->alive(entity); };
+    const auto over = [&](const auto& o) { return o->ended || gone(o->settings.entity); };
+    std::erase_if(waiting_, over);
+    for (ObserversByType& by_type : observers_)
+        for (auto& [t, list] : by_type) std::erase_if(list, over);
+    const auto unheard = [](const auto& of_type) { return of_type.second.empty(); };
+    for (const auto& [t, list] : observers_[size_t(Hears::Removed)])
+        if (list.empty() && !unbound(t)) s_->keep_last(t, false);
+    for (ObserversByType& by_type : observers_) std::erase_if(by_type, unheard);
+    std::erase_if(told_, [&](const auto& of_type) { return !observers_[size_t(Hears::Changed)].contains(of_type.first); });
+    const std::shared_ptr<const SystemList> all = systems_;
+    for (const auto& s : *all)
+        if (gone(s->entity)) drop_system(*s);
+}
+
+// One of an entity hears that entity only, and once it is gone, only what went with it.
+void World::tell(Observer& o, Id id, const void* value) {
+    if (o.ended || !author_enabled(o.settings.author.agent)) return;
+    if (const Id own = o.settings.entity; own && (own != id || (o.hears != Hears::Removed && !s_->alive(own)))) return;
+    if (o.hears == Hears::Changed && !s_->has(id, o.type)) return;
+    write_as(o.settings.author);
+    o.fn(*this, id, value);
+    flush();
+}
+
+// An observer added meanwhile hears what comes after it.
+void World::tell(ObserverList& list, Id id, const void* value, uint64_t op) {
+    for (size_t i = 0, n = list.size(); i < n; ++i)
+        if (list[i]->from <= op) tell(*list[i], id, value);
+}
+
+void World::tell(Hears what, TypeId t, Id id, const void* value, uint64_t op) {
+    const auto of_type = observers_[size_t(what)].find(t);
+    if (of_type != observers_[size_t(what)].end()) tell(of_type->second, id, value, op);
+}
+
+void World::tell_added(TypeId t, Id id, uint64_t op) {
+    if (const auto told = told_.find(t); told != told_.end()) told->second.forget(s_->slot_of(id), op);
+    tell(Hears::Added, t, id, nullptr, op);
+}
+
+// A tag held nothing; of anything else a value was kept if some observer was there to hear it.
+void World::tell_removed(TypeId t, Id id, uint64_t op) {
+    const auto last = last_values_.extract({op, t});
+    if (last.empty() && s_->type(t).size) return;
+    tell(Hears::Removed, t, id, last.empty() ? s_->tag_dummy : last.mapped().data(), op);
+}
+
+// Each entity once: what is new or different in this round comes the usual way.
+void World::hear_existing() {
+    std::vector<Observer*> waiting;
+    waiting.swap(waiting_);
+    for (Observer* o : waiting) {
+        if (unbound(o->type) || !author_enabled(o->settings.author.agent)) {
+            waiting_.push_back(o);
+            continue;
+        }
+        collect(author_);
+        o->from = next_op();
+        for (const Id id : o->settings.entity ? std::vector{o->settings.entity} : entities_with(*s_, o->type)) {
+            const Store::Seat seat = s_->seat_of(id);
+            const void* value = s_->get(seat, o->type);
+            if (!value || (o->hears == Hears::Changed && !told_.at(o->type).same(s_->type(o->type), id, seat.slot, value))) continue;
+            tell(*o, id, value);
+        }
+    }
+}
+
+// Components that entities got and lost, in order, up to a place in the step's ops.
+void World::hear_structure(size_t end) {
+    const bool heard = !told_.empty() || !observers_[size_t(Hears::Added)].empty() || !observers_[size_t(Hears::Removed)].empty();
+    if (!heard) seen_ops_ = end;
+    for (; seen_ops_ < end; ++seen_ops_) {
+        const auto [op, type, id, other] = ops_[seen_ops_].op;
+        const uint64_t number = ops_before_ + seen_ops_;
+        if (op == Op::Add) tell_added(type, id, number);
+        if (op == Op::Remove) tell_removed(type, id, number);
+        if (op != Op::Create && op != Op::Destroy) continue;
+        const std::span<const TypeId> types{s_->tables[type].types, s_->tables[type].ntypes};
+        for (const TypeId t : types) op == Op::Create ? tell_added(t, id, number) : tell_removed(t, id, number);
+    }
+}
+
+// Changes come type by type. Of a value that was only visited, or is back at what it was, nobody is told.
+void World::hear_changes(size_t end) {
+    if (told_.empty()) seen_changes_ = end;
+    TypeId type = kNoType;
+    Told* told = nullptr;
+    ObserverList* list = nullptr;
+    for (; seen_changes_ < end; ++seen_changes_) {
+        const Change c = changes_[seen_changes_];
+        if (c.type != type) {
+            type = c.type;
+            const auto of_type = told_.find(type);
+            told = of_type == told_.end() ? nullptr : &of_type->second;
+            list = told ? &observers_[size_t(Hears::Changed)].at(type) : nullptr;
+        }
+        if (!told) continue;
+        const Store::Seat seat = s_->seat_of(c.id);
+        const void* value = s_->get(seat, type);
+        if (!value) continue;
+        if (const std::byte* news = told->news(s_->type(type), c.id, seat.slot, value)) tell(*list, c.id, news);
+    }
+}
+
+void World::hear_events() {
+    events_work_.clear();
+    events_work_.swap(events_);
+    TypeId type = kNoType;
+    ObserverList* list = nullptr;
+    each_event(events_work_, [&](const RaisedEvent& e) {
+        if (e.type != type) {
+            type = e.type;
+            const auto of_type = observers_[size_t(Hears::Event)].find(type);
+            list = of_type == observers_[size_t(Hears::Event)].end() ? nullptr : &of_type->second;
+        }
+        if (!list) return;
+        event_step_ = e.step;
+        tell(*list, e.id, e.bytes.data());
+        event_step_ = kNoEventStep;
+    });
+    keep_for_publish(events_work_);
 }
 
 // Heard events stay until the next Publish ends, also those dispatched outside a step.
@@ -766,66 +926,22 @@ void World::keep_for_publish(std::vector<std::byte>& heard) {
 // Cursors persist until step() clears the lists, so observers see each change and op once.
 void World::dispatch_observers() {
     const bool rounds = std::any_of(systems_->begin(), systems_->end(), [](const auto& s) { return s->phase == Phase::Observers; });
-    if (on_add_.empty() && on_remove_.empty() && on_set_.empty() && on_event_.empty() && !rounds) {
+    if (!rounds && std::all_of(observers_.begin(), observers_.end(), [](const ObserversByType& by_type) { return by_type.empty(); })) {
         keep_for_publish(events_);
         seen_ops_ = ops_.size();
         seen_changes_ = changes_.size();
         return;
     }
-    alignas(std::max_align_t) static constexpr std::byte kNoValue[256] = {};
-    size_t& ci = seen_changes_;
-    size_t& oi = seen_ops_;
+    // What observers cause is heard in the next round, also when a change of author has it collected in this one.
     for (int round = 0; round < 64; ++round) {
-        size_t before = changes_.size() + ops_.size();
-        if (!on_add_.empty() || !on_remove_.empty())
-            for (; oi < ops_.size(); ++oi) {
-                StructOp op = ops_[oi].op;
-                if (op.op == Op::Add) run_observers(on_add_, op.type, op.id, nullptr);
-                else if (op.op == Op::Remove) run_observers(on_remove_, op.type, op.id, kNoValue);
-                else if ((op.op == Op::Create || op.op == Op::Destroy) && op.type < s_->tables.n) {
-                    auto& map = op.op == Op::Create ? on_add_ : on_remove_;
-                    if (map.empty()) continue;
-                    for (uint32_t i = 0; i < s_->tables[op.type].ntypes; ++i) run_observers(map, s_->tables[op.type].types[i], op.id, kNoValue);
-                }
-            }
-        oi = ops_.size();
-        if (!on_set_.empty())
-            for (; ci < changes_.size(); ++ci) {
-                Change c = changes_[ci];
-                auto it = on_set_.find(c.type);
-                if (it == on_set_.end()) continue;
-                std::deque<Observer>& list = it->second;
-                for (size_t i = 0, n = list.size(); i < n; ++i) {
-                    const void* d = s_->get(c.id, c.type);
-                    if (!d) break;
-                    const Observer& o = list[i];
-                    if (!o.fn || !author_enabled(o.author.agent)) continue;
-                    write_as(o.author);
-                    ObserverFn fn = o.fn;
-                    fn(*this, c.id, d);
-                    flush();
-                }
-            }
-        ci = changes_.size();
-        events_work_.clear();
-        events_work_.swap(events_);
-        TypeId last_type = kNoType;
-        std::deque<Observer>* list = nullptr;
-        each_event(events_work_, [&](const RaisedEvent& e) {
-            if (e.type != last_type) {
-                auto it = on_event_.find(e.type);
-                list = it == on_event_.end() ? nullptr : &it->second;
-                last_type = e.type;
-            }
-            if (!list) return;
-            event_step_ = e.step;
-            run_list(*list, e.id, e.bytes.data());
-            event_step_ = kNoEventStep;
-        });
-        keep_for_publish(events_work_);
+        const size_t ops = ops_.size(), changes = changes_.size();
+        if (!waiting_.empty()) hear_existing();
+        hear_structure(ops);
+        hear_changes(changes);
+        hear_events();
         run_phase(Phase::Observers);
         collect(author_);
-        if (changes_.size() + ops_.size() == before && events_.empty()) break;
+        if (ops_.size() == ops && changes_.size() == changes && events_.empty()) break;
     }
 }
 
