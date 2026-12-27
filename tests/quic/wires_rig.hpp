@@ -85,6 +85,17 @@ inline QuicLinkStats stats_to(const Machine& m, Id machine, Id peer) {
     return *stats;
 }
 
+// From here on a world sends no state between this machine and the main node, while events go as ever; until it does again.
+inline void hold_state(World& w, Id machine) { w.set(machine, dv::SyncRate{0.01f}); }
+inline void send_state(World& w, Id machine) { w.remove<dv::SyncRate>(machine); }
+
+// Without the main node's hash checks, which would bring over what hold_state holds back.
+inline dv::sync::Timing unchecked() {
+    dv::sync::Timing timing;
+    timing.summary_every = 1000000;
+    return timing;
+}
+
 // The events a machine's network still holds for its peer, sent or not.
 inline uint64_t undelivered(const Machine& m, Id machine, Id peer) {
     const QuicLinkStats stats = stats_to(m, machine, peer);
