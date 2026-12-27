@@ -2,10 +2,12 @@
 
 #include "index_cases.hpp"
 
+#include <chrono>
 #include <csignal>
 #include <map>
 #include <random>
 #include <set>
+#include <thread>
 
 #if defined(__linux__)
 #include <sys/mman.h>
@@ -2199,4 +2201,233 @@ TEST_CASE("how often: a system that says it is still due runs again in the next 
     CHECK(c.ran["clock"] == std::vector<int>{65, 125});
     CHECK(c.ran["first"] == std::vector<int>{3});
     CHECK_FALSE(c.w->has_system("first"));
+}
+
+// Starts with values of its own, not with zeros.
+namespace defaults_test {
+struct Ball {
+    float r = 5;
+    uint32_t n = 3;
+};
+struct Mark {
+    uint32_t by = 7;
+};
+} // namespace defaults_test
+DV_FIELDS(defaults_test::Ball, r, n)
+DV_FIELDS(defaults_test::Mark, by)
+DV_SPARSE(defaults_test::Mark)
+
+INDEX_CASE("add: a component starts from its type's own defaults, in a table and sparse, and one that is there keeps its value") {
+    auto w = make_world(0, size_t(1) << 30, ix);
+    const Id e = w->create();
+    w->add<defaults_test::Ball>(e);
+    w->add<defaults_test::Mark>(e);
+    w->add<t::Pos>(e);
+    CHECK(w->get<defaults_test::Ball>(e)->r == 5);
+    CHECK(w->get<defaults_test::Ball>(e)->n == 3);
+    CHECK(w->get<defaults_test::Mark>(e)->by == 7);
+    CHECK(w->get<t::Pos>(e)->x == 0);
+    w->write<defaults_test::Ball>(e)->r = 1;
+    w->add<defaults_test::Ball>(e);
+    CHECK(w->get<defaults_test::Ball>(e)->r == 1);
+}
+
+INDEX_CASE("try_write: writes a component that is there and marks it; without the component, or the entity, there is nothing to write") {
+    auto w = make_world(0, size_t(1) << 30, ix);
+    const Id e = w->create();
+    w->set(e, t::Pos{1, 1});
+    w->set(e, t::Selected{1});
+    w->step();
+    if (auto p = w->try_write<t::Pos>(e)) p->x = 5;
+    if (auto s = w->try_write<t::Selected>(e)) s->by = 6;
+    CHECK(w->get<t::Pos>(e)->x == 5);
+    CHECK(w->get<t::Selected>(e)->by == 6);
+    CHECK(w->step_changes().size() == 2);
+    CHECK_FALSE(bool(w->try_write<t::Vel>(e)));
+    CHECK_FALSE(bool(w->try_write<t::Vel>(Id{})));
+    w->destroy(e);
+    CHECK_FALSE(bool(w->try_write<t::Pos>(e)));
+    CHECK_FALSE(bool(w->try_write<t::Selected>(e)));
+}
+
+INDEX_CASE("single: the one entity with a component; none if there are none or several") {
+    auto w = make_world(0, size_t(1) << 30, ix);
+    const Id e = w->create(), other = w->create();
+    CHECK_FALSE(w->single<t::Selected>());
+    w->set(e, t::Selected{1});
+    w->set(e, t::Pos{});
+    CHECK(w->single<t::Selected>() == e);
+    CHECK(w->single<t::Pos>() == e);
+    w->set(other, t::Selected{2});
+    w->set(other, t::Pos{});
+    CHECK_FALSE(w->single<t::Selected>());
+    CHECK_FALSE(w->single<t::Pos>());
+    w->destroy(e);
+    CHECK(w->single<t::Selected>() == other);
+    CHECK(w->single<t::Pos>() == other);
+}
+
+TEST_CASE("step_seconds: the measured time from one step to the next, the same for every system of a step") {
+    auto w = test_world(0, size_t(1) << 30);
+    std::vector<double> first, last;
+    w->system(Phase::Receive, "first", [&](World& wd) { first.push_back(wd.step_seconds()); });
+    w->system(Phase::Publish, "last", [&](World& wd) { last.push_back(wd.step_seconds()); });
+    const auto began = std::chrono::steady_clock::now();
+    w->step();
+    std::this_thread::sleep_for(std::chrono::milliseconds(30));
+    w->step();
+    w->step();
+    const double all = std::chrono::duration<double>(std::chrono::steady_clock::now() - began).count();
+    CHECK(first == last);
+    REQUIRE(first.size() == 3);
+    CHECK(first[0] == 0);
+    CHECK(first[1] >= 0.03);
+    CHECK(first[2] > 0);
+    CHECK(first[1] + first[2] <= all);
+}
+
+TEST_CASE("describe: an entity's components and values as text") {
+    auto w = test_world(0, size_t(1) << 30);
+    register_framework(*w);
+    const Id e = w->create(), target = w->create();
+    CHECK(describe(*w, e).empty());
+    w->set(e, t::Vel{0, 2.5f});
+    w->set(e, t::Link{target, {}});
+    w->add<t::Frozen>(e);
+    w->set(e, t::Selected{4});
+    Placement p;
+    p.pos = {100, 50, 0};
+    w->set(e, p);
+    const std::string text = describe(*w, e);
+    const auto says = [&](const std::string& what) { return text.find(what) != std::string::npos; };
+    INFO(text);
+    CHECK(says("Vel{x 0, y 2.5}"));
+    CHECK(says("Selected{by 4}"));
+    CHECK(says("Frozen"));
+    CHECK(says("Placement{pos 100 50 0, rot 0 0 0 1, scale 1 1 1, layer 0"));
+    CHECK(says("Link{target " + std::to_string(target.v)));
+    w->destroy(e);
+    CHECK(describe(*w, e).find("{") == std::string::npos);
+}
+
+TEST_CASE("copy: an entity made in the same loop keeps its parent when it is copied there") {
+    auto w = test_world(0, size_t(1) << 30);
+    const Id parent = w->create();
+    w->set(parent, t::Pos{1, 1});
+    Id twin, moved;
+    w->query<const t::Pos>().each([&](Id id, const t::Pos&) {
+        const Id made = w->create(id);
+        twin = w->copy(made);
+        w->set_parent(made, Id{});
+        moved = w->copy(made);
+    });
+    REQUIRE(w->alive(twin));
+    CHECK(w->parent(twin) == parent);
+    CHECK_FALSE(w->parent(moved));
+}
+
+namespace {
+Names library_of(const World& w, bool running) {
+    Names out;
+    for (const World::LibraryInfo& s : w.library())
+        if (s.runs == running) out.push_back(s.name);
+    return out;
+}
+} // namespace
+
+TEST_CASE("library: a system of DaVinci's that was stopped stays in it, and starts at its place there as DaVinci adds it") {
+    Ran b;
+    World& w = *b.w;
+    w.system("first", b.note("first"));
+    w.system("ink", b.note("ink"));
+    w.system("last", b.note("last"));
+    w.agent_system("agent's", b.note("agent's"), Author{0, 7});
+    CHECK(library_of(w, true) == Names{"first", "ink", "last"});
+    w.set_how_often("ink", every(9));
+    w.enable_system("ink", false);
+    w.stop_system("ink");
+    CHECK_FALSE(w.has_system("ink"));
+    CHECK(w.systems().size() == 3);
+    CHECK(library_of(w, false) == Names{"ink"});
+    CHECK(b.step() == Names{"first", "last", "agent's"});
+    // DaVinci's own code can add it again meanwhile, and goes on placing systems beside it.
+    w.system("ink", b.note("newer ink"));
+    w.system_after("ink", "beside ink", b.note("beside ink"));
+    CHECK(b.step() == Names{"first", "beside ink", "last", "agent's"});
+
+    CHECK(w.system("ink"));
+    CHECK(b.step() == Names{"first", "newer ink", "beside ink", "last", "agent's"});
+    CHECK(library_of(w, false).empty());
+    CHECK_FALSE(w.system("ink"));
+    CHECK_FALSE(w.system("nobody"));
+    w.stop_system("agent's");
+    CHECK_FALSE(w.system("agent's"));
+    w.remove_system("ink");
+    CHECK(library_of(w, true) == Names{"first", "beside ink", "last"});
+    CHECK_FALSE(w.system("ink"));
+}
+
+TEST_CASE("library: one that an agent replaced is in it stopped, and nothing of it comes back when the agent's goes") {
+    Ran b;
+    World& w = *b.w;
+    w.system("first", b.note("first"));
+    w.system("ink", b.note("ink"), every(9));
+    w.system("last", b.note("last"));
+    CHECK(w.replace_system("ink", b.note("agent's ink"), Author{0, 7}));
+    CHECK(w.how_often("ink") == every(9));
+    CHECK(library_of(w, false) == Names{"ink"});
+    CHECK_FALSE(w.system("ink"));
+    w.set_how_often("ink", HowOften{});
+    CHECK(b.step() == Names{"first", "agent's ink", "last"});
+    // DaVinci's code can take its own away and add it again, and the agent's goes on.
+    w.remove_system("ink");
+    w.system_after("first", "ink", b.note("ink"));
+    CHECK(b.step() == Names{"first", "agent's ink", "last"});
+    w.stop_system("ink");
+    CHECK(b.step() == Names{"first", "last"});
+    CHECK(library_of(w, false) == Names{"ink"});
+    CHECK(w.system("ink"));
+    CHECK(b.step() == Names{"first", "ink", "last"});
+    CHECK_FALSE(w.replace_system("nobody", b.note("nobody"), Author{0, 7}));
+}
+
+TEST_CASE("library: a name that is stopped before DaVinci adds it is there stopped, and an agent's system keeps a name DaVinci adds later") {
+    Ran b;
+    World& w = *b.w;
+    w.stop_system("late");
+    w.system("late", b.note("late"));
+    w.agent_system("new", b.note("agent's new"), Author{0, 7});
+    w.system("new", b.note("new"));
+    CHECK(b.step() == Names{"agent's new"});
+    CHECK(library_of(w, false) == Names{"late", "new"});
+    CHECK(w.stopped_systems() == std::vector<std::string>{"late"});
+    CHECK(w.system("late"));
+    CHECK(w.stopped_systems().empty());
+    CHECK(b.step() == Names{"late", "agent's new"});
+}
+
+TEST_CASE("library: an observer of DaVinci's is stopped and started by name too, also beside a system of the same name") {
+    Ran b;
+    World& w = *b.w;
+    const Id e = w.create();
+    const auto step = [&] {
+        w.emit(e, t::Hit{1});
+        return b.step();
+    };
+    w.system("pairing", b.note("system"));
+    w.on<t::Hit>("pairing", [&](World&, Id, const t::Hit&) { b.order.push_back("observer"); });
+    CHECK(step() == Names{"system", "observer"});
+    w.stop_observer("pairing");
+    CHECK_FALSE(w.has_observer("pairing"));
+    CHECK(w.has_system("pairing"));
+    CHECK(step() == Names{"system"});
+    CHECK(w.stopped_observers() == std::vector<std::string>{"pairing"});
+    // Added again while it is stopped, it is there once.
+    w.on<t::Hit>("pairing", [&](World&, Id, const t::Hit&) { b.order.push_back("newer observer"); });
+    CHECK(step() == Names{"system"});
+    CHECK((w.library() == std::vector<World::LibraryInfo>{{"pairing", Phase::Systems, false, true}, {"pairing", Phase::Observers, true, false}}));
+    w.stop_system("pairing");
+    CHECK(w.system("pairing"));
+    CHECK(step() == Names{"system", "newer observer"});
+    CHECK_FALSE(w.system("pairing"));
 }

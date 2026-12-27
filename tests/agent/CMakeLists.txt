@@ -15,13 +15,16 @@ add_executable(dv_code_process_tests
   ../compiler/snippets.cpp
   ../quic/support.cpp
   agent_writes_test.cpp
+  answers_test.cpp
   app_test.cpp
   async_test.cpp
+  calls_test.cpp
   cli_test.cpp
   commands_test.cpp
   compiled_code_test.cpp
   create_test.cpp
   host_test.cpp
+  library_test.cpp
   node_process_test.cpp
   node_test.cpp
   observers_test.cpp

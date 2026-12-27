@@ -1,0 +1,380 @@
+#include <doctest/doctest.h>
+
+#include <algorithm>
+
+#include "agent_code.hpp"
+#include "davinci/lib/machines.hpp"
+#include "davinci/lib/order.hpp"
+
+using namespace dv;
+using namespace dv::code_process;
+using namespace agent_board;
+
+namespace calls_test {
+struct Knock {
+    int32_t n = 0;
+};
+} // namespace calls_test
+DV_FIELDS(calls_test::Knock, n)
+
+namespace {
+
+using calls_test::Knock;
+using Names = std::vector<std::string>;
+
+// A function of an agent's that adds to the entity's StepRate each time it runs.
+std::string adds(const std::string& name, Id e, const std::string& by = "1") {
+    return name + "(dv::World& w) { w.write<dv::StepRate>(" + id_of(e) + ")->hz += " + by + "; }\n";
+}
+
+// Code that runs once, now.
+std::string now(const std::string& body) { return "dv::code_process::once([](dv::World& w) { " + body + " });\n"; }
+
+// The systems in Systems that aren't DaVinci's, in the order they run.
+Names agents_order(World& w) {
+    Names out;
+    for (const World::SystemInfo& s : w.systems())
+        if (s.phase == World::Phase::Systems && !s.name.starts_with("dv.")) out.push_back(s.name);
+    return out;
+}
+
+} // namespace
+
+TEST_CASE("agent calls: a system added in a turn runs its function, static function or lambda, also in a fresh code process and after a restart") {
+    AgentBoard b;
+    REQUIRE(b.attach());
+    const Id named = counter(b), hidden = counter(b), lambda = counter(b);
+    compile_as(b, 7, kHeaders + adds("void named", named) + adds("static void hidden", hidden) +
+                         "void add_all(dv::World& w) {\n"
+                         "    w.system(\"named\", named);\n"
+                         "    w.system(\"hidden\", hidden);\n"
+                         "    w.system(\"lambda\", [](dv::World& w) { w.write<dv::StepRate>(" + id_of(lambda) + ")->hz += 1; });\n"
+                         "}\n"
+                         "dv::code_process::once(add_all);\n");
+    const auto run_on = [&] {
+        const float was[] = {b.count(named), b.count(hidden), b.count(lambda)};
+        steps(b, 10);
+        CHECK(b.count(named) == was[0] + 10);
+        CHECK(b.count(hidden) == was[1] + 10);
+        CHECK(b.count(lambda) == was[2] + 10);
+    };
+    run_on();
+    CHECK(info_of(*b.world, "named").author.agent == 7);
+    // One snippet later a function is still the same one.
+    compile_as(b, 8, kHeaders + now("w.system(\"named again\", named);"));
+    reload(b);
+    const float was = b.count(named);
+    steps(b, 5);
+    CHECK(b.count(named) == was + 10);
+    compile_as(b, 8, kHeaders + now("w.remove_system(\"named again\");"));
+    run_on();
+    reopen(b);
+    run_on();
+    CHECK(b.notices("no longer loads") == 0);
+}
+
+TEST_CASE("agent calls: system_before and system_after place a system from a turn, and a restart puts it back in its place") {
+    AgentBoard b;
+    REQUIRE(b.attach());
+    compile_as(b, 7, kHeaders + adds("void f", b.counted, "0") +
+                         now("w.system(\"last\", f); w.system_before(\"test.before\", \"second\", f); w.system_before(\"second\", \"first\", f);"
+                             "w.system_after(\"test.before\", \"fourth\", f); w.system_after(\"test.before\", \"third\", f, dv::every(9));"
+                             "w.system(dv::World::Phase::Publish, \"publishes\", f);"));
+    b.step();
+    const Names order{"first", "second", "test.before", "third", "fourth", "last"};
+    CHECK(agents_order(*b.world) == order);
+    CHECK(info_of(*b.world, "third").how_often == every(9));
+    CHECK(info_of(*b.world, "publishes").phase == World::Phase::Publish);
+    reopen(b);
+    CHECK(agents_order(*b.world) == order);
+    CHECK(info_of(*b.world, "publishes").phase == World::Phase::Publish);
+}
+
+TEST_CASE("agent calls: a turn replaces, slows down, switches off and removes systems, and switches an agent off") {
+    AgentBoard b;
+    World& w = *b.world;
+    REQUIRE(b.attach());
+    const Id once_a_step = counter(b), ten = counter(b);
+    compile_as(b, 7, kHeaders + adds("void one", once_a_step) + adds("void ten", ten, "10") + "dv::code_process::system(\"a\", one);\n" +
+                         "dv::code_process::system(\"b\", one);\n");
+    compile_as(b, 7, kHeaders + now("w.replace_system(\"a\", ten);"));
+    float was = b.count(ten);
+    steps(b, 3);
+    CHECK(b.count(ten) == was + 30);
+
+    compile_as(b, 7, kHeaders + now("w.set_how_often(\"a\", dv::every(5)); w.enable_system(\"b\", false);"));
+    CHECK(info_of(w, "a").how_often == every(5));
+    CHECK_FALSE(info_of(w, "b").on);
+    compile_as(b, 7, kHeaders + now("w.enable_system(\"b\", true); w.remove_system(\"a\");"));
+    CHECK_FALSE(w.has_system("a"));
+    CHECK(info_of(w, "b").on);
+
+    compile_as(b, 8, kHeaders + now("w.enable_author(7, false);"));
+    CHECK_FALSE(w.author_enabled(7));
+    was = b.count(once_a_step);
+    steps(b, 3);
+    CHECK(b.count(once_a_step) == was);
+    compile_as(b, 8, kHeaders + now("w.enable_author(7, true);"));
+    CHECK(w.author_enabled(7));
+
+    // Removed for good, also when the board opens again.
+    reopen(b);
+    CHECK_FALSE(w.has_system("a"));
+    CHECK(w.has_system("b"));
+}
+
+TEST_CASE("agent calls: a system can change and remove itself, and read what the board runs") {
+    AgentBoard b;
+    World& w = *b.world;
+    REQUIRE(b.attach());
+    compile_as(b, 7, kHeaders + adds("void f", b.counted) +
+                         "void goes(dv::World& w) { w.remove_system(\"goes\"); }\n"
+                         "void slows(dv::World& w) { if (w.how_often(\"slows\") == dv::HowOften{}) w.set_how_often(\"slows\", dv::every(7)); }\n"
+                         "void adds_f(dv::World& w) { if (!w.has_system(\"f\") && w.has_system(\"test.before\") && w.author_enabled(7)) w.system(\"f\", f); }\n"
+                         "dv::code_process::system(\"goes\", goes);\n"
+                         "dv::code_process::system(\"slows\", slows);\n"
+                         "dv::code_process::system(\"adds f\", adds_f);\n");
+    steps(b, 5);
+    CHECK_FALSE(w.has_system("goes"));
+    CHECK(info_of(w, "slows").how_often == every(7));
+    CHECK(w.has_system("f"));
+    CHECK(b.count() >= 3);
+    CHECK(b.notices("already runs") == 0);
+}
+
+TEST_CASE("agent calls: what a turn can't change is refused as at a snippet's top level, its author is told, and the code process goes on") {
+    AgentBoard b;
+    World& w = *b.world;
+    const save::Saver saver(w, b.dir.path + "/saved", 1);
+    w.payloads();
+    REQUIRE(b.attach());
+    const std::string f = adds("void f", b.counted);
+    compile_as(b, 7, kHeaders + f + now("w.system(\"test.before\", f); w.replace_system(\"nobody\", f); w.enable_system(\"nobody\", false);"
+                                        "w.set_how_often(\"nobody\", dv::every(1)); w.remove_system(\"nobody\"); w.enable_author(0, false);"));
+    CHECK(b.notices("for agent 7: a system named test.before already runs on the board: it is DaVinci's own") == 1);
+    CHECK(b.code_process_controller->host().starts() == 1);
+    for (const char* fixed : {"dv.code_process", "dv.code_process.observers", "dv.payloads", "dv.text.changed", "dv.derive", "dv.save"}) {
+        INFO(fixed);
+        REQUIRE(w.has_system(fixed));
+        const std::string name = "\"" + std::string(fixed) + "\"";
+        compile_as(b, 7, kHeaders + now("w.replace_system(" + name + ", f); w.enable_system(" + name + ", false); w.set_how_often(" + name +
+                                        ", dv::every(1)); w.remove_system(" + name + ");"));
+        const World::SystemInfo now_is = info_of(w, fixed);
+        CHECK(now_is.on);
+        CHECK(now_is.how_often == HowOften{});
+        CHECK(now_is.author.agent == 0);
+        CHECK(b.notices("for agent 7: agents' code can't change system " + std::string(fixed)) == 4);
+    }
+    compile_as(b, 7, kHeaders + now("w.enable_system(\"nobody\", false);") + now("w.enable_author(0, false);"));
+    CHECK(b.notices("for agent 7: there is no system named nobody") == 1);
+    CHECK(b.code_process_controller->host().starts() == 1);
+}
+
+TEST_CASE("agent calls: an event emitted in a turn is heard, as one that is sent") {
+    AgentBoard b;
+    std::vector<int32_t> heard;
+    b.world->on<Knock>([&](World&, Id, const Knock& k) { heard.push_back(k.n); });
+    REQUIRE(b.attach());
+    compile_as(b, 7, std::string(kHeaders) + "namespace calls_test { struct Knock { int n; }; }\n" +
+                         now("w.send(" + id_of(b.counted) + ", calls_test::Knock{1}); w.emit(" + id_of(b.counted) + ", calls_test::Knock{2});"));
+    steps(b, 2);
+    CHECK(heard == std::vector<int32_t>{1, 2});
+}
+
+TEST_CASE("agent calls: a lambda that captures is refused when it is compiled, with what to do instead, at the top level and in a turn") {
+    AgentBoard b;
+    REQUIRE(b.attach());
+    const std::string lambda = "[n](dv::World& w) { w.write<dv::StepRate>(" + id_of(b.counted) + ")->hz += n; }";
+    const Names calls = {
+        "dv::code_process::system(\"x\", " + lambda + ");",
+        "dv::code_process::once(" + lambda + ");",
+        "dv::code_process::replace_system(\"x\", " + lambda + ");",
+        "w.system(\"x\", " + lambda + ");",
+        "w.system_after(\"test.before\", \"x\", " + lambda + ", dv::every(1));",
+        "w.replace_system(\"x\", " + lambda + ");",
+    };
+    for (const std::string& call : calls) {
+        INFO(call);
+        const CompileResult r = b.compile(kHeaders + ("void add(dv::World& w) { float n = 2; " + call + " }\n"));
+        CHECK_FALSE(r.ok);
+        CHECK(r.diagnostics.find("a system is a plain function") != std::string::npos);
+        CHECK(r.diagnostics.find("keep the value in a component") != std::string::npos);
+    }
+    REQUIRE(b.attach());
+    compile_as(b, 7, system_snippet("x", b.counted, "r->hz += 1;"));
+    b.step();
+    CHECK(b.count() >= 1);
+}
+
+namespace {
+
+// Agents' code that says what isn't as it should be.
+const std::string kCheck = "void check(const char* what, bool right) { if (!right) dv::code_process::print(std::string(\"wrong: \") + what + \"\\n\"); }\n";
+
+} // namespace
+
+TEST_CASE("agent calls: every call of the ECS page works on the World a turn is given") {
+    AgentBoard b;
+    b.world->set(b.root, Placement{});
+    REQUIRE(b.attach());
+    const std::string types = "struct Velocity { float x, y; };\nstruct Ball { float r = 5; int n = 3; };\nstruct Tap { int n; };\n"
+                              "struct Made { dv::Id ball, box, twin, gone; };\n";
+    const std::string source = std::string(kHeaders) + "#include \"davinci/lib/order.hpp\"\n" + types + kCheck +
+        "dv::Id board = " + id_of(b.root) + ", notes = " + id_of(b.counted) + ";\n" + R"cpp(
+void bounce(dv::World& w) { if (auto v = w.try_write<Velocity>(w.get<Made>(notes)->ball)) v->x += 1; }
+void shadow(dv::World&) {}
+void pop(dv::World& w, dv::Id id, const Tap& t) { if (auto v = w.try_write<Velocity>(id)) v->y += t.n; }
+dv::code_process::on<Tap>("pop", pop);
+
+dv::code_process::once([](dv::World& w) {
+    Made m;
+    m.ball = w.create(board);
+    w.set(m.ball, dv::Placement{});
+    w.set(m.ball, Velocity{0, 2});
+    m.twin = w.copy(m.ball);
+    m.box = w.create(board);
+    w.add<Ball>(m.box);
+    m.gone = w.create(board);
+    w.set(m.gone, Velocity{});
+    w.set(notes, m);
+    // What a turn makes is there to read from the next turn on.
+    check("alive in its own turn", !w.alive(m.ball) && !w.get<Made>(notes));
+});
+)cpp";
+    CHECK(compile_as(b, 7, source).output == "");
+    CHECK(compile_as(b, 7, std::string(kHeaders) + R"cpp(
+dv::code_process::once([](dv::World& w) {
+    const Made m = *w.get<Made>(notes);
+    check("create, set, get", w.alive(m.ball) && w.parent(m.ball) == board && w.get<Velocity>(m.ball)->y == 2);
+    check("copy keeps the parent", w.parent(m.twin) == board && w.get<Velocity>(m.twin)->y == 2);
+    check("add starts from the type's defaults", w.get<Ball>(m.box)->r == 5 && w.get<Ball>(m.box)->n == 3);
+    check("has", w.has<Velocity>(m.ball) && !w.has<Velocity>(m.box));
+    check("single", w.single<Ball>() == m.box && !w.single<Velocity>() && !w.single<Tap>());
+    check("try_write", !w.try_write<Velocity>(m.box) && !w.try_write<Velocity>(dv::Id()));
+    int seen = 0;
+    w.query<Velocity, const dv::Placement>().each([&](dv::Id, Velocity& v, const dv::Placement&) { v.y = 7; ++seen; });
+    check("query", seen == 2);
+    const std::string text = describe(w, m.ball);
+    check("describe", text.find("Placement{pos 0 0 0") != std::string::npos && text.find("Velocity{x 0, y 7}") != std::string::npos);
+    w.set_parent(m.ball, m.box);
+    w.remove<Velocity>(m.twin);
+    w.destroy(m.gone);
+    w.system("bounce", bounce);
+    w.system_after("bounce", "shadow", shadow);
+    w.send(m.ball, Tap{100});
+});
+)cpp").output == "");
+    b.step();
+    CHECK(info_of(*b.world, "bounce").author.agent == 7);
+    CHECK(info_of(*b.world, "shadow").author.agent == 7);
+    CHECK(compile_as(b, 7, std::string(kHeaders) + R"cpp(
+dv::code_process::once([](dv::World& w) {
+    const Made m = *w.get<Made>(notes);
+    check("set_parent", w.parent(m.ball) == m.box);
+    check("remove", !w.has<Velocity>(m.twin));
+    check("destroy", !w.alive(m.gone) && describe(w, m.gone).find("{") == std::string::npos);
+    check("send", w.get<Velocity>(m.ball)->y == 107);
+    check("system", w.get<Velocity>(m.ball)->x >= 1);
+    check("step_seconds", w.step_seconds() > 0);
+    w.enable_system("bounce", false);
+    w.remove_system("shadow");
+});
+)cpp").output == "");
+    CHECK_FALSE(info_of(*b.world, "bounce").on);
+    CHECK_FALSE(b.world->has_system("shadow"));
+    CHECK(b.code_process_controller->host().starts() == 1);
+}
+
+TEST_CASE("agent calls: a ball that is erased while a game moves it doesn't stop the game") {
+    AgentBoard b;
+    REQUIRE(b.attach());
+    const Id ball = counter(b), score = counter(b);
+    compile_as(b, 7, kHeaders + ("void game(dv::World& w) { if (auto p = w.try_write<dv::StepRate>(" + id_of(ball) + ")) p->hz += 1; w.write<dv::StepRate>(" + id_of(score) +
+                                 ")->hz += 1; }\ndv::code_process::system(\"game\", game);\n"));
+    steps(b, 5);
+    CHECK(b.count(ball) >= 5);
+    b.world->destroy(ball);
+    const float was = b.count(score);
+    steps(b, 5);
+    CHECK(b.count(score) == was + 5);
+    CHECK(b.code_process_controller->host().starts() == 1);
+}
+
+TEST_CASE("agent calls: step_seconds is the board's measured time since its last step, in every turn of the step") {
+    AgentBoard b;
+    REQUIRE(b.attach());
+    compile_as(b, 7, call_snippet("system", "time", b.counted, "r->hz = float(w.step_seconds());"));
+    std::this_thread::sleep_for(std::chrono::milliseconds(60));
+    b.step();
+    CHECK(b.count() >= 0.06f);
+    CHECK(b.count() == float(b.world->step_seconds()));
+}
+
+TEST_CASE("agent calls: with two iPads' boards there is no single one") {
+    AgentBoard b;
+    World& w = *b.world;
+    REQUIRE(b.attach());
+    const auto single = [&] {
+        compile_as(b, 7, std::string(kHeaders) + "#include \"davinci/lib/machines.hpp\"\n" +
+                             now("w.write<dv::StepRate>(" + id_of(b.counted) + ")->hz = float(w.single<dv::machines::Board>().v);"));
+        return b.count();
+    };
+    const Id first = w.create();
+    w.add<machines::Board>(first);
+    CHECK(single() == float(first.v));
+    const Id second = w.create();
+    w.add<machines::Board>(second);
+    CHECK(single() == 0);
+}
+
+TEST_CASE("agent calls: to_front, to_back and place_above order an entity among its siblings, also in the turn that makes it; children gives them in order") {
+    AgentBoard b;
+    World& w = *b.world;
+    REQUIRE(b.attach());
+    const Id list = w.create(b.root);
+    w.set(list, Placement{});
+    std::vector<Id> cards;
+    for (int i = 0; i < 4; ++i) {
+        cards.push_back(w.create(list));
+        w.set(cards.back(), Placement{});
+        b.step();
+    }
+    const auto order = [&] {
+        std::vector<Id> out;
+        for (const order::Entry& e : *b.library->order().children(list)) out.push_back(e.id);
+        return out;
+    };
+    const auto card = [&](int i) { return id_of(cards[size_t(i)]); };
+    const std::string headers = std::string(kHeaders) + "#include \"davinci/lib/order.hpp\"\n";
+    REQUIRE(order() == cards);
+    compile_as(b, 7, headers + now("dv::order::to_front(w, " + card(0) + "); dv::order::to_back(w, " + card(3) + ");"));
+    b.step();
+    CHECK(order() == std::vector<Id>{cards[3], cards[1], cards[2], cards[0]});
+    compile_as(b, 7, headers + now("dv::order::place_above(w, " + card(0) + ", " + card(1) + ");"));
+    b.step();
+    CHECK(order() == std::vector<Id>{cards[3], cards[1], cards[0], cards[2]});
+
+    const std::string seen = compile_as(b, 7, headers + now("dv::order::children(w, " + id_of(list) + ", [](dv::Id row) { dv::code_process::print(std::to_string(row.v) + \" \"); });")).output;
+    std::string expected;
+    for (const Id id : order()) expected += std::to_string(id.v) + " ";
+    CHECK(seen == expected);
+
+    // New ones go on top in the order they are made, and move from there.
+    compile_as(b, 7, headers + "dv::Id card(dv::World& w) { dv::Id e = w.create(" + id_of(list) + "); w.set(e, dv::Placement{}); return e; }\n" +
+                         now("dv::Id x = card(w), y = card(w), z = card(w); dv::order::to_back(w, z); dv::order::place_above(w, x, y);"));
+    b.step();
+    const std::vector<Id> all = order();
+    REQUIRE(all.size() == 7);
+    std::vector<Id> made;
+    for (const Id id : all)
+        if (std::find(cards.begin(), cards.end(), id) == cards.end()) made.push_back(id);
+    std::vector<Id> by_age = made;
+    std::sort(by_age.begin(), by_age.end());
+    CHECK(made == std::vector<Id>{by_age[2], by_age[1], by_age[0]});
+    CHECK(all.front() == by_age[2]);
+    CHECK(all.back() == by_age[0]);
+
+    // One that has no place is told.
+    const Id bare = w.create(list);
+    CHECK(compile_as(b, 7, headers + now("dv::order::to_front(w, " + id_of(bare) + ");")).output.find("has no Placement") != std::string::npos);
+}
