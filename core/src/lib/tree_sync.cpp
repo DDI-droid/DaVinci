@@ -367,13 +367,14 @@ bool TreeSync::in_tree(const Peer& p, Id id) const { return p.machine && s_.aliv
 
 const LiveSync* TreeSync::live_policy(Id id) { return s_.alive(id) ? w_.get<LiveSync>(id) : nullptr; }
 
-// Whether a component of this entity goes to the other side: a synced one, or one LiveSync on the entity asks for.
-bool TreeSync::crosses(Id id, TypeId t) {
-    if (t >= s_.type_count()) return false;
-    if (!(s_.type(t).flags & kTypeAskedSync)) return synced(s_, t);
-    const LiveSync* ls = live_policy(id);
+// Whether LiveSync on the entity asks its machine for a component that crosses only then.
+bool TreeSync::asked(Id id, TypeId t) {
+    const LiveSync* ls = s_.type(t).flags & kTypeAskedSync ? live_policy(id) : nullptr;
     return ls && live_type(s_, lists_.get(w_, ls->types), t);
 }
+
+// What is asked for goes one way: what the main node does to its copy is nothing the machine hears of.
+bool TreeSync::sends(Id id, TypeId t) { return t < s_.type_count() && (synced(s_, t) || (!config_.main && asked(id, t))); }
 
 uint64_t TreeSync::gap(const Peer& p) {
     const SyncRate* rate = p.machine && s_.alive(p.machine) ? w_.get<SyncRate>(p.machine) : nullptr;
@@ -1785,9 +1786,9 @@ void TreeSync::stamp_one(Id id, TypeId t, uint64_t now) {
     w_.set(id, m);
 }
 
-// A value in its latest layout; one that crosses only while asked for is not taken once nothing asks. Bytes it names that are gone from here, as with a machine's earlier world, are asked for.
+// A value in its latest layout; one that crosses only while asked for is taken by the main node alone, while something asks. Bytes it names that are gone from here, as with a machine's earlier world, are asked for.
 void TreeSync::put_value(Id id, TypeId t, const std::vector<std::byte>& value) {
-    if (!crosses(id, t)) return;
+    if (!synced(s_, t) && !(config_.main && asked(id, t))) return;
     std::vector<std::byte> buf;
     const void* data = value.data();
     const TypeId to = upgrade(s_, t, data, buf);
@@ -2253,12 +2254,12 @@ void TreeSync::note(Peer& p, std::span<const Change> changes, std::span<const Lo
         // An element made here is new to the other side, even one made before sync knew its machine and counted the tree as held.
         if (op == Op::Create) p.held.set(id, false);
         if (op == Op::Create || op == Op::Destroy || op == Op::Parent) p.structure.insert(id.v);
-        else if (crosses(id, o.op.type)) p.values.mark(id, o.op.type, now);
+        else if (sends(id, o.op.type)) p.values.mark(id, o.op.type, now);
     }
     for (const Change& c : changes) {
         if (!in_tree(p, c.id) && !p.held.has(c.id)) continue;
         p.sums.mark(c.id);
-        if (c.author == from || !crosses(c.id, c.type)) continue;
+        if (c.author == from || !sends(c.id, c.type)) continue;
         const LiveSync* ls = live_policy(c.id);
         if (ls && live_type(s_, lists_.get(w_, ls->types), c.type)) {
             p.live.mark(c.id, c.type, now);
@@ -2324,12 +2325,12 @@ void TreeSync::note_own(std::span<const Change> changes, std::span<const LoggedO
                     k->second.gone = false;
                 }
             }
-        } else if (in_tree(p, id) && crosses(id, o.op.type)) {
+        } else if (in_tree(p, id) && sends(id, o.op.type)) {
             value(id, o.op.type);
         }
     }
     for (const Change& c : changes)
-        if (!(c.author == from) && crosses(c.id, c.type) && in_tree(p, c.id)) value(c.id, c.type);
+        if (!(c.author == from) && sends(c.id, c.type) && in_tree(p, c.id)) value(c.id, c.type);
 }
 
 void TreeSync::prune_own(uint64_t applied) {
@@ -2529,7 +2530,7 @@ void TreeSync::write_create(Peer& p, Id id, FrameWriter& f, std::unordered_set<u
 void TreeSync::write_values(Peer& p, Id id, const std::vector<TypeId>& types, FrameWriter& f) {
     if (!p.held.has(id) || !in_tree(p, id)) return;
     for (TypeId t : types) {
-        if (!crosses(id, t)) continue;
+        if (!sends(id, t)) continue;
         const TypeId wire = s_.to_wire(t);
         if (wire == kNoType) continue;
         if (const void* v = s_.get(id, t)) {
