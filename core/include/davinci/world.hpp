@@ -16,6 +16,7 @@
 #include <unordered_map>
 #include <vector>
 
+#include "davinci/kept.hpp"
 #include "davinci/store.hpp"
 
 #if defined(__APPLE__)
@@ -50,14 +51,14 @@ template <class T> struct ComponentTraits {
 // Device-local types kept with the world on disk, such as what a device's saved world holds of its own writes.
 #define DV_SPARSE_LOCAL_SAVED(T)                                       namespace dv {                                                     template <> struct ComponentTraits<T> {                                static constexpr Storage storage = Storage::Sparse;                static constexpr uint32_t flags = kTypeNoSync;                 };                                                                 }
 
-// Write access that marks the component changed when it is written through.
+// Write access that marks the component changed when it is written through; with a Kept, the old value is kept first.
 template <class T> class Mut {
 public:
     // The value in a row of a block, or at an index in a pool.
-    Mut(T* p, Store* s, TypeId type, uint32_t block, uint32_t row)
-        : p_(p), dirty_(s->meta.data[type].blocks[block].dirty), store_(s), type_(type), at_(row), block_(block) {}
-    Mut(T* p, Store* s, const Pool& pool, uint32_t index)
-        : p_(p), dirty_(pool.dirty), store_(s), type_(pool.type), at_(index), block_(index >> kRowBits) {}
+    Mut(T* p, Store* s, TypeId type, uint32_t block, uint32_t row, Kept* kept = nullptr)
+        : p_(p), dirty_(s->meta.data[type].blocks[block].dirty), store_(s), kept_(kept), type_(type), at_(row), block_(block) {}
+    Mut(T* p, Store* s, const Pool& pool, uint32_t index, Kept* kept = nullptr)
+        : p_(p), dirty_(pool.dirty), store_(s), kept_(kept), type_(pool.type), at_(index), block_(index >> kRowBits) {}
     T* operator->() const {
         touch();
         return p_;
@@ -70,12 +71,14 @@ public:
 
 private:
     void touch() const {
+        if (DV_UNLIKELY(kept_ != nullptr)) kept_->row(type_, block_, at_ & kRowMask);
         set_bit(dirty_, at_);
         store_->mark_block(block_, type_);
     }
     T* p_;
     uint64_t* dirty_;
     Store* store_;
+    Kept* kept_;
     TypeId type_;
     uint32_t at_, block_;
 };
@@ -106,9 +109,9 @@ template <class T> struct TableColumn {
 
     DV_INLINE T& at(uint32_t row) const { return values[kTag ? 0 : row]; }
     // A value as each_tracked hands it out, in a row of a block and that block's first row in the table.
-    DV_INLINE decltype(auto) tracked(uint32_t first, uint32_t block, uint32_t row) const {
+    DV_INLINE decltype(auto) tracked(uint32_t first, uint32_t block, uint32_t row, Kept* kept) const {
         if constexpr (std::is_const_v<T>) return at(first + row);
-        else return Mut<T>(&at(first + row), store, type, block, row);
+        else return Mut<T>(&at(first + row), store, type, block, row, kept);
     }
     void mark(uint32_t rows) const {
         if constexpr (kWrites<T>) store->mark_rows(*table, type, rows);
@@ -188,6 +191,11 @@ protected:
     QueryBase(World* w, std::vector<TypeId> table_req, std::vector<TypeId> sparse_req);
     void refresh();
     bool matches(uint32_t table) const;
+    bool tables_only() const { return sparse_req_.empty() && sparse_excl_.empty(); }
+    // f(seat) for each entity that matches, in a query with sparse components or exclusions.
+    template <class F> void each_match(F&& f);
+    // Keeps the values of the types that a loop may write, of n, in every entity that matches.
+    void keep_matches(Kept& kept, const TypeId* types, const bool* written, size_t n);
 
     World* w_;
     std::vector<TypeId> table_req_, sparse_req_, table_excl_, sparse_excl_;
@@ -202,18 +210,19 @@ public:
 
     template <class X> Query& without();
 
-    // f(Id, Ts&...). Non-const components are marked changed for every element visited.
+    // f(Id, Ts&...). Non-const components are marked changed for every entity visited; in agents' code, for those it left different.
     template <class F> void each(F&& f);
     // f(Id, Mut<T> or const T&...). Only components written through Mut are marked changed.
     template <class F> void each_tracked(F&& f);
-    // f(n, ids, T*...) once per run of rows, for bulk operations over whole columns; non-const columns are marked changed.
+    // f(n, ids, T*...) once per run of rows, for bulk operations over whole columns; non-const columns are marked as each() marks them.
     template <class F> void each_chunk(F&& f);
 
 private:
     friend class World;
     Query(World* w, std::vector<TypeId> table_req, std::vector<TypeId> sparse_req, std::array<TypeId, N> ids, std::array<bool, N> sparse)
         : QueryBase(w, std::move(table_req), std::move(sparse_req)), ids_(ids), sparse_(sparse) {}
-    bool tables_only() const { return sparse_req_.empty() && sparse_excl_.empty(); }
+    // In agents' code, before a loop's first row; out of line, so that the loops stay as they are and compile fast.
+    void keep();
     // f(table, rows, detail::TableColumn<Ts>...) for each matching table that has rows.
     template <class F> void each_table(F&& f);
     template <bool Tracked, class F> void run_sparse(F&& f);
@@ -284,7 +293,7 @@ public:
     // The queued changes, leaving none.
     std::vector<StructChange> take_structure();
     // The end of a turn of agents' code: of what it was handed to write, only what it left different stays marked as changed.
-    void end_turn() {}
+    void end_turn() { kept_.compare(); }
     bool destroy(Handle h);
     bool alive(Handle h) const { return s_->alive(h); }
     template <class T> bool set(Handle h, const T& v) { return set_raw(h, type<T>(), &v); }
@@ -440,6 +449,7 @@ private:
     // A value's size for a type this world can write: bound, or queued by this deferred world.
     bool sized(TypeId t, uint32_t& size) const;
     StructChange& queue(StructChange::Kind kind, Id id, Id parent = {}, TypeId type = kNoType);
+    bool set_in_turn(Handle h, Store::Seat seat, TypeId t, const void* value, uint32_t size);
     void create_later(Id id, Id parent);
     Id copy_later(Id source, Id parent, Id root);
     void move_observers(TypeId from, TypeId to);
@@ -463,6 +473,8 @@ private:
     }
     void run_observers(std::unordered_map<TypeId, std::deque<Observer>>& map, TypeId t, Id id, const void* data);
     void run_list(std::deque<Observer>& list, Id id, const void* data);
+    // Where agents' code keeps what it is handed to write; none in the process that owns the store.
+    Kept* kept() { return deferred_ ? &kept_ : nullptr; }
 
     Store* s_;
     Arena* owned_arena_ = nullptr;
@@ -483,6 +495,7 @@ private:
     std::vector<Cmd> cmds_;
     std::vector<std::byte> cmd_data_;
     bool deferred_ = false;
+    Kept kept_{s_};
     std::vector<StructChange> structure_;
     // Each queued type's placeholder and its Register in structure_.
     std::vector<std::pair<TypeId, size_t>> queued_types_;
@@ -530,6 +543,8 @@ template <class T> TypeId World::component(Storage storage, uint32_t flags) {
 template <class T> Mut<T> World::write(Handle h) {
     const TypeId t = type<T>();
     DV_CHECK(t < s_->meta.n, "write: entity has no unbound type");
+    // First, with a lookup of its own: beside the one below it slowed DaVinci's own writes.
+    if (DV_UNLIKELY(deferred_)) kept_.value(h, t);
     const Store::Seat seat = s_->seat_of(h);
     const uint32_t place = *seat.place;
     if (std::byte* v = s_->placed(place, t, detail::kStoredSize<T>)) return Mut<T>(reinterpret_cast<T*>(v), s_, t, place >> kBlockShift, place & kRowMask);
@@ -580,7 +595,15 @@ template <class... Ts> template <class F> void Query<Ts...>::each_table(F&& f) {
     }
 }
 
+template <class... Ts> void Query<Ts...>::keep() {
+    if constexpr ((detail::kWrites<Ts> || ...)) {
+        static constexpr std::array<bool, N> written{detail::kWrites<Ts>...};
+        if (Kept* kept = w_->kept()) keep_matches(*kept, ids_.data(), written.data(), N);
+    }
+}
+
 template <class... Ts> template <class F> void Query<Ts...>::each(F&& f) {
+    keep();
     if (!tables_only()) return run_sparse<false>(f);
     each_table([&](const Table& tb, uint32_t rows, detail::TableColumn<Ts>... cols) {
         const Id* ids = tb.ids;
@@ -595,17 +618,19 @@ template <class... Ts> template <class F> void Query<Ts...>::each(F&& f) {
 
 template <class... Ts> template <class F> void Query<Ts...>::each_tracked(F&& f) {
     if (!tables_only()) return run_sparse<true>(f);
+    Kept* const kept = w_->kept();
     each_table([&](const Table& tb, uint32_t rows, detail::TableColumn<Ts>... cols) {
         const Id* ids = tb.ids;
         each_block(tb, rows, [&](uint32_t first, uint32_t place, uint32_t n) {
             const uint32_t block = place >> kBlockShift;
-            for (uint32_t row = 0; row < n; ++row) f(Handle(ids[first + row]), cols.tracked(first, block, row)...);
+            for (uint32_t row = 0; row < n; ++row) f(Handle(ids[first + row]), cols.tracked(first, block, row, kept)...);
         });
     });
 }
 
 template <class... Ts> template <class F> void Query<Ts...>::each_chunk(F&& f) {
     DV_CHECK(tables_only(), "each_chunk: every component must be stored in tables");
+    keep();
     each_table([&](const Table& tb, uint32_t rows, detail::TableColumn<Ts>... cols) {
         const detail::AtEnd marks([&] { (cols.mark(rows), ...); });
         f(size_t(rows), static_cast<const Id*>(tb.ids), cols.values...);
@@ -626,6 +651,7 @@ template <class... Ts> template <bool Tracked, class F> void Query<Ts...>::run_s
     } guard(w_);
     constexpr std::array<uint32_t, N> sizes{detail::kStoredSize<std::remove_const_t<Ts>>...};
     std::array<Pool*, N> pools{};
+    Kept* const kept = w_->kept();
     // The values of each type in tables, in the block that is walked.
     std::array<std::byte*, N> values{};
     for (size_t k = 0; k < N; ++k)
@@ -655,7 +681,7 @@ template <class... Ts> template <bool Tracked, class F> void Query<Ts...>::run_s
                     using T = std::tuple_element_t<K, std::tuple<Ts...>>;
                     T* value = reinterpret_cast<T*>(ptr[K]);
                     if constexpr (std::is_const_v<T>) return static_cast<T&>(*value);
-                    else return sparse_[K] ? Mut<T>(value, &s, *pools[K], at[K]) : Mut<T>(value, &s, ids_[K], block, at[K]);
+                    else return sparse_[K] ? Mut<T>(value, &s, *pools[K], at[K], kept) : Mut<T>(value, &s, ids_[K], block, at[K], kept);
                 };
                 f(e, arg(std::integral_constant<size_t, I>{})...);
             } else {

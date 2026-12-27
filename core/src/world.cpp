@@ -254,6 +254,7 @@ void World::create_later(Id id, Id parent) {
 void World::set_deferred(bool on) {
     DV_CHECK(!iterating_, "set_deferred: not while a query iterates");
     flush();
+    end_turn();
     deferred_ = on;
 }
 
@@ -286,25 +287,32 @@ bool World::set_raw(Handle h, TypeId t, const void* value) {
         return false;
     }
     const Store::Seat seat = s_->seat_of(h);
-    if (!deferred_ && !iterating_) {
+    if (deferred_) return set_in_turn(h, seat, t, value, size);
+    if (!iterating_) {
         if (!*seat.place) return false;
         s_->add(h, seat, t, value);
         return true;
     }
-    if ((deferred_ || cmds_.empty()) && s_->get(seat, t)) {
+    if (cmds_.empty() && s_->get(seat, t)) {
         s_->add(h, seat, t, value);
         return true;
     }
     const auto* bytes = static_cast<const std::byte*>(value);
-    if (deferred_) {
-        StructChange& c = queue(StructChange::Kind::Set, h.id, {}, t);
-        c.has_value = value != nullptr;
-        if (value) c.value.assign(bytes, bytes + size);
-        return true;
-    }
     Cmd c{CmdKind::Set, t, h.id, {}, {}, uint32_t(cmd_data_.size()), size, value != nullptr};
     if (value && size) cmd_data_.insert(cmd_data_.end(), bytes, bytes + size);
     cmds_.push_back(c);
+    return true;
+}
+
+// Agents' code: a value the entity has is written in place, if it is different; a new component is queued.
+bool World::set_in_turn(Handle h, Store::Seat seat, TypeId t, const void* value, uint32_t size) {
+    if (const void* now = s_->get(seat, t)) {
+        if (value && !same_value(s_->type(t), now, value)) s_->add(h, seat, t, value);
+        return true;
+    }
+    StructChange& c = queue(StructChange::Kind::Set, h.id, {}, t);
+    c.has_value = value != nullptr;
+    if (const auto* bytes = static_cast<const std::byte*>(value)) c.value.assign(bytes, bytes + size);
     return true;
 }
 
@@ -697,23 +705,51 @@ bool QueryBase::matches(uint32_t ti) const {
     return true;
 }
 
-size_t QueryBase::count() {
+template <class F> void QueryBase::each_match(F&& f) {
     refresh();
-    Store& s = *w_->s_;
-    size_t n = 0;
-    auto ok_sparse = [&](Id e) {
+    const Store& s = *w_->s_;
+    auto pool = [&](TypeId t) -> const Pool& { return s.pools[size_t(s.meta[t].pool)]; };
+    auto visit = [&](Id e) {
+        const Store::Seat seat = s.seat_of(e);
         for (TypeId t : sparse_req_)
-            if (!s.pool_get(s.pools[s.meta[t].pool], e)) return false;
+            if (s.pool_index_at(pool(t), seat.slot) < 0) return;
         for (TypeId t : sparse_excl_)
-            if (s.pool_get(s.pools[s.meta[t].pool], e)) return false;
-        return true;
+            if (s.pool_index_at(pool(t), seat.slot) >= 0) return;
+        f(seat);
     };
-    for (uint32_t ti : matched_) {
-        Table& tb = s.tables[ti];
-        if (sparse_req_.empty() && sparse_excl_.empty()) n += tb.rows;
-        else
-            for (uint32_t r = 0; r < tb.rows; ++r) n += ok_sparse(tb.ids[r]);
+    if (!table_req_.empty() || sparse_req_.empty()) {
+        for (uint32_t ti : matched_)
+            for (uint32_t row = 0; row < s.tables[ti].rows; ++row) visit(s.tables[ti].ids[row]);
+        return;
     }
+    // Only sparse components: the smallest pool's owners.
+    const Pool& smallest = pool(*std::ranges::min_element(sparse_req_, {}, [&](TypeId t) { return pool(t).count; }));
+    for (uint32_t i = 0; i < smallest.count; ++i)
+        if (matches(s.loc_of(*s.seat_of(smallest.owner[i]).place).table)) visit(smallest.owner[i]);
+}
+
+void QueryBase::keep_matches(Kept& kept, const TypeId* types, const bool* written, size_t n) {
+    if (!tables_only()) {
+        each_match([&](Store::Seat seat) {
+            for (size_t k = 0; k < n; ++k)
+                if (written[k]) kept.value(seat, types[k]);
+        });
+        return;
+    }
+    refresh();
+    for (uint32_t ti : matched_)
+        for (size_t k = 0; k < n; ++k)
+            if (written[k]) kept.rows(w_->s_->tables[ti], types[k]);
+}
+
+size_t QueryBase::count() {
+    size_t n = 0;
+    if (!tables_only()) {
+        each_match([&](Store::Seat) { ++n; });
+        return n;
+    }
+    refresh();
+    for (uint32_t ti : matched_) n += w_->s_->tables[ti].rows;
     return n;
 }
 

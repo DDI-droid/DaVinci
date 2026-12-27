@@ -34,6 +34,11 @@ struct FieldInfo {
     Delivery delivery = Delivery::Pulled;
 };
 
+// A run of a value's bytes that belong to no field, such as what the compiler leaves between two of them.
+struct Gap {
+    uint32_t offset = 0, size = 0;
+};
+
 struct TypeInfo {
     Str name;
     Str source;
@@ -42,6 +47,8 @@ struct TypeInfo {
     int32_t pool = -1;
     uint64_t layout_hash = 0;
     Vec<FieldInfo> fields;
+    // In order; none for a type that names no fields.
+    Vec<Gap> gaps;
     Vec<std::byte> defaults;
     TypeId next_version = kNoType;
     // The registry revision of the last change to this entry that is not a new layout.
@@ -515,6 +522,14 @@ struct Store {
     void* add(Id id, Seat seat, TypeId t, const void* value);
     void remove(Id id, TypeId t) { remove(id, seat_of(id), t); }
     void remove(Id id, Seat seat, TypeId t);
+
+    // A type's values and marks in a block of rows, or in 1,024 members of its pool.
+    TypeBlock values_in(TypeId t, uint32_t block) const {
+        const TypeMeta& m = meta.data[t];
+        if (m.pool < 0) return m.blocks[block];
+        const Pool& p = pools[size_t(m.pool)];
+        return {pool_at(p, block << kRowBits), p.dirty + (size_t(block) << kRowBits) / 64};
+    }
 
     // Every write marks three things: the value, its block and its type.
     void mark(Id id, TypeId t);
