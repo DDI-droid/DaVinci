@@ -38,7 +38,8 @@ std::map<std::string, Hardware> plugged_in() {
     for (const auto& entry : std::filesystem::directory_iterator(kInputClass, none)) {
         const std::filesystem::path device = entry.path() / "device";
         const std::string file = entry.path().filename().string(), port = line_in(device / "phys");
-        if (!file.starts_with("event") || port == input::kVirtualPort) continue;
+        // Linux takes the file away before the entry here.
+        if (!file.starts_with("event") || port == input::kVirtualPort || !std::filesystem::exists(kInputDir + file, none)) continue;
         const unsigned long has = hex_in(device / "capabilities/ev");
         if (!(has & (kKeys | kMotion | kAxes)) || (has & kAxes && hex_in(device / "properties") & kTouched)) continue;
         Hardware hardware;

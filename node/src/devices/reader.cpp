@@ -127,7 +127,7 @@ bool Reader::match() {
         hand_over(part, done);
         at = readings_.erase(at);
     }
-    bool settled = parts.empty() || ::inotify_add_watch(changes_.get(), kInputDir, IN_CREATE | IN_ATTRIB) >= 0;
+    bool settled = parts.empty() || ::inotify_add_watch(changes_.get(), kInputDir, IN_CREATE | IN_ATTRIB | IN_DELETE) >= 0;
     const std::map<std::string, Hardware> here = plugged_in();
     for (const auto& [part, hardware] : parts) {
         Reading& reading = readings_[part];
