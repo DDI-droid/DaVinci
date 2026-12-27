@@ -225,10 +225,10 @@ TEST_CASE("code that crashes or runs for 0.1 s ends only its own turn") {
         {"dangling gather", "outside"},
         {"no stride", "stride"},
         {"late component", "top level"},
-        {"crowd", "point_pairs needs more than 4194304 pairs: too many lie in one place"},
+        {"crowd", "point_pairs needs more than 2097152 pairs: too many lie in one place"},
         {"crowded cell", "point_pairs needs more than 16777216 tests: too many lie in one place"},
         {"crowded grid", "Grid needs more than 16777216 tests: too many lie in one place"},
-        {"boxes everywhere", "Grid needs more than 4194304 cells: its boxes are too large for them"},
+        {"boxes everywhere", "Grid needs more than 2097152 cells: its boxes are too large for them"},
     };
     for (const auto& [name, why] : broken) SUBCASE(name.c_str()) {
         const double memory = most_memory();
