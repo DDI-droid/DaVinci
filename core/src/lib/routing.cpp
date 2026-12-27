@@ -28,9 +28,13 @@ Input with_phase(Input in, Phase phase) {
 
 template <class T> void erase_value(std::vector<T>& v, const T& x) { v.erase(std::remove(v.begin(), v.end(), x), v.end()); }
 
+bool wants_raw(World& w, Id entity) {
+    const HandlesGestures* handles = w.get<HandlesGestures>(entity);
+    return handles && handles->gestures == HandlesGestures::All;
+}
+
 bool handles_pointer(World& w, Id element, Source source, const RouterSettings& settings) {
-    const HandlesGestures* handles = w.get<HandlesGestures>(element);
-    if (handles && handles->gestures == HandlesGestures::All) return true;
+    if (wants_raw(w, element)) return true;
     const Gestures* gestures = w.get<Gestures>(element);
     if (gestures && gestures->kinds) return true;
     if (w.has<Inkable>(element) && draws_with(settings, source)) return true;
@@ -364,10 +368,8 @@ std::vector<Id> Router::ancestry(Id from) {
 
 // The first element on the path that requests raw input and that this iPad may change.
 Id Router::raw_consumer(const std::vector<Id>& path) {
-    for (Id e : path) {
-        const HandlesGestures* handles = w_.get<HandlesGestures>(e);
-        if (handles && handles->gestures == HandlesGestures::All && (!may_change || may_change(w_, e))) return e;
-    }
+    for (Id e : path)
+        if (wants_raw(w_, e) && (!may_change || may_change(w_, e))) return e;
     return {};
 }
 
@@ -415,8 +417,9 @@ Id Router::binding_target(const Input& in, std::vector<Hit>& hits, std::vector<I
 
 bool Router::loaded_at(const Input& in) { return !loaded || loaded(Box2::around(in.at, board_units(settings_.hit_radius))); }
 
-// A hover's end can come after the touch that followed it, so only the newest pointer's end means the Pencil left.
+// Every sample goes to the Pencil's entity if it asks, and the newest says where it is; a hover's end that comes after the touch that followed it does not.
 void Router::from_pencil(const Input& in) {
+    if (wants_raw(w_, in.source)) deliver_to(in.source, in);
     if (in.kind != Kind::Pointer || (leaves(in) && in.pointer != pencil_.pointer)) return;
     if (in.phase == Phase::Down) pencil_down_on_ = under(in);
     pencil_ = in;
