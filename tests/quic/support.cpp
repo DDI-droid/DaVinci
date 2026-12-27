@@ -171,6 +171,14 @@ QuicConfig make_config(const Identity& identity, std::vector<std::string> listen
     return config;
 }
 
+void as_shipped(QuicConfig& config) {
+    const QuicConfig shipped;
+    config.handshake_timeout_ms = shipped.handshake_timeout_ms;
+    config.idle_timeout_ms = shipped.idle_timeout_ms;
+    config.reconnect_min_ms = shipped.reconnect_min_ms;
+    config.reconnect_max_ms = shipped.reconnect_max_ms;
+}
+
 std::uint64_t now_ns() {
     return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
 }

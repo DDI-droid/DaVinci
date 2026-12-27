@@ -18,15 +18,6 @@ using dv::save::Saver;
 
 constexpr uint64_t kBoard = 0xA11CE, kOther = 0xB0B;
 
-// The network's times as the app and the node have them, not the tests' shorter ones.
-void as_shipped(QuicConfig& config) {
-    const QuicConfig shipped;
-    config.handshake_timeout_ms = shipped.handshake_timeout_ms;
-    config.idle_timeout_ms = shipped.idle_timeout_ms;
-    config.reconnect_min_ms = shipped.reconnect_min_ms;
-    config.reconnect_max_ms = shipped.reconnect_max_ms;
-}
-
 // The main node with this board open; the key is the same whichever board it is.
 Machine main_with(uint64_t board, const std::string& address = {}, std::unique_ptr<World> world = {}) {
     Start options;
