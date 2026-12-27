@@ -227,29 +227,29 @@ TEST_CASE("real changes: a box follows the finger while an agent's loop over 1,0
 
 TEST_CASE("real changes: what agents' code wrote before the code process crashed stays, and the main node, the iPad and the saved board agree on it") {
     Boxes b(3 * int(kBlockRows));
-    // The table of the boxes, and of the board they lie on, in the order a loop meets them.
+    // Two boxes lie in a table of their own, which a loop meets after the others'.
+    const Id written = b.ids[0], untouched = b.ids[1];
+    for (Id e : {written, untouched}) b.w().set(e, agent_test::Counter{1});
     Store& s = b.w().store();
-    const Table& table = s.tables[s.loc(b.ids[0])->table];
+    const Table& table = s.tables[s.loc(b.ids.back())->table];
     REQUIRE(table.rows > 2 * kBlockRows);
     const Id boom = table.ids[kBlockRows + 500], last = table.ids[table.rows - 1];
-    Ids handed(table.ids, table.ids + 2 * kBlockRows), changed;
-    handed.insert(last);
-    const auto boxes_of = [&](const Ids& from) {
-        Ids out;
-        for (Id e : b.ids)
-            if (from.count(e)) out.insert(e);
-        return out;
-    };
+    b.forest.run(2);
+    const Ids boxes(b.ids.begin(), b.ids.end());
+    Ids handed = boxes, changed;
+    handed.erase(untouched);
     record_changes<Placement>(b.w(), changed);
 
     const size_t starts = b.code->host().starts();
-    b.add_system("crashes", "    w.write<dv::Placement>(" + id_of(last) + ")->pos.z = 7;\n" + each("dv::Placement", "v.pos.y = 7; " + if_is(boom) + "std::abort();"));
+    b.add_system("crashes", "    w.write<dv::Placement>(" + id_of(written) + ")->pos.z = 7;\n" + each("dv::Placement", "v.pos.y = 7; " + if_is(boom) + "std::abort();"));
     REQUIRE(b.until([&] { return b.code->host().starts() > starts && b.code->host().attached(); }));
     CHECK(b.at(b.w(), boom).y == 7);
     CHECK(b.at(b.w(), last).y == 0);
-    CHECK(b.at(b.w(), last).z == 7);
-    // Of the blocks the loop had been handed every box counts, of the others only the one written by id.
-    CHECK(boxes_of(changed) == boxes_of(handed));
+    CHECK(b.at(b.w(), written).y == 0);
+    CHECK(b.at(b.w(), written).z == 7);
+    // Of the table the loop had been handed every box counts, of the other only the one written by id.
+    std::erase_if(changed, [&](Id e) { return !boxes.count(e); });
+    CHECK(changed == handed);
 
     const auto same = [&](World& other) {
         return std::all_of(b.ids.begin(), b.ids.end(), [&](Id e) {
