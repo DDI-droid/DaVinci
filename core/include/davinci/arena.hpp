@@ -76,6 +76,11 @@ private:
     static constexpr size_t kHeader = 16;
     static constexpr size_t kMinBlock = 32;
     static constexpr size_t kReleaseMin = kHuge;
+    // Whole pages that went back to the system and were not written since.
+    struct Gone {
+        uintptr_t from = 0, to = 0;
+        size_t size() const { return to - from; }
+    };
     static constexpr int kRangeMinLog2 = kHugeLog2;
     static constexpr int kRangeClasses = 48 - kRangeMinLog2;
 
@@ -86,9 +91,11 @@ private:
     void free_locked(void* p);
     Block* find_free(size_t need);
     Block* grow(size_t need);
-    void insert(Block* b);
-    void remove(Block* b);
-    void split(Block* b, size_t need);
+    // A free block of kReleaseMin or more keeps which of its pages are gone.
+    void insert(Block* b, Gone gone);
+    Gone remove(Block* b);
+    void split(Block* b, size_t need, Gone gone);
+    Gone give_back(Block* b, Gone gone);
     void release(uintptr_t from, uintptr_t to);
     bool fresh(uintptr_t from, uintptr_t to);
     static void map_insert(size_t size, int& fl, int& sl);
