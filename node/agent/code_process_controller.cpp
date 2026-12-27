@@ -57,6 +57,7 @@ void CodeProcessController::poll() {
     host_.wake();
     host_.poll();
     observers_.follow_types(components_.take_changed());
+    drawing_failures_.tell_new(w_, host_);
     cli_->poll();
     show_systems();
 }

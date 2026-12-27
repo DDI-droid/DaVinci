@@ -6,6 +6,7 @@
 #include <vector>
 
 #include "agent/cli_server.hpp"
+#include "agent/drawing_failures.hpp"
 #include "agent/host.hpp"
 #include "agent/observer_turns.hpp"
 #include "agent/session_record.hpp"
@@ -41,6 +42,7 @@ private:
     Telling telling_;
     SystemTurns systems_;
     ObserverTurns observers_;
+    DrawingFailures drawing_failures_;
     std::unique_ptr<CliServer> cli_;
     // World::systems_version() as the session last kept the list, and as which code process was last shown it, with what it was shown.
     std::optional<uint64_t> kept_;
