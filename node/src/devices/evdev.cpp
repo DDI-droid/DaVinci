@@ -151,14 +151,22 @@ std::optional<Evdev> Evdev::open(const std::string& path, std::string& why) {
 
 bool Evdev::read(std::vector<Input>& done) {
     std::array<input_event, kEventsAtOnce> events;
+    bool missed = false;
     for (;;) {
         const ssize_t got = ::read(fd_.get(), events.data(), sizeof(events));
-        if (got < 0 && errno == EAGAIN) return true;
+        if (got < 0 && errno == EAGAIN) {
+            if (missed) catch_up(done);
+            return true;
+        }
         if (got <= 0) {
             let_go(done);
             return false;
         }
-        for (const input_event& e : std::span(events).first(size_t(got) / sizeof(input_event))) take(e, done);
+        for (const input_event& e : std::span(events).first(size_t(got) / sizeof(input_event))) {
+            // All that follows a gap is older than what catch_up() then finds.
+            missed = missed || (e.type == EV_SYN && e.code == SYN_DROPPED);
+            if (!missed) take(e, done);
+        }
     }
 }
 
@@ -170,11 +178,6 @@ void Evdev::let_go(std::vector<Input>& done) {
 
 void Evdev::take(const input_event& e, std::vector<Input>& done) {
     const uint64_t time = in_ns(e.input_event_sec, e.input_event_usec * 1000);
-    if (e.type == EV_SYN && e.code == SYN_DROPPED) missed_ = true;
-    if (missed_) {
-        if (e.type == EV_SYN && e.code == SYN_REPORT) catch_up(time, done);
-        return;
-    }
     if (e.type == EV_KEY && e.value != kRepeat) press(e.code, e.value != 0, time, done);
     if (e.type == EV_ABS) move(e.code, e.value, time, done);
     if (e.type != EV_REL) return;
@@ -189,9 +192,9 @@ void Evdev::take(const input_event& e, std::vector<Input>& done) {
     if (e.code == REL_HWHEEL) moved(Kind::Scroll, {by, 0});
 }
 
-// After a gap in the kernel's events, does what brings the keys and axes to where they are now.
-void Evdev::catch_up(uint64_t time, std::vector<Input>& done) {
-    missed_ = false;
+// Does what brings the keys and axes to where they are now, after the kernel had no room for all their events.
+void Evdev::catch_up(std::vector<Input>& done) {
+    const uint64_t time = now();
     Codes<KEY_MAX> down;
     ::ioctl(fd_.get(), EVIOCGKEY(sizeof(down.bits)), down.bits.data());
     for (uint16_t code = 0; code < KEY_MAX; ++code) press(code, down[code], time, done);

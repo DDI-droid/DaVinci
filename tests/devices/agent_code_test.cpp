@@ -42,7 +42,7 @@ dv::code_process::once([](dv::World& w) {
         dv::code_process::print(state.plugged_in && !state.why[0] ? "plugged in" : std::string("not read: ") + state.why);
     });
     w.query<const Presses>().each([](dv::Id, const Presses& presses) {
-        dv::code_process::print("down " + std::to_string(presses.down) + " up " + std::to_string(presses.up));
+        dv::code_process::print("; down " + std::to_string(presses.down) + " up " + std::to_string(presses.up));
     });
 });
 )cpp";

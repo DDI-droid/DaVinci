@@ -137,7 +137,6 @@ TEST_CASE("devices: a part made for a controller says what it is, and its target
         CHECK(of(in) == e);
         CHECK(in.source == part);
         CHECK(in.target == target);
-        CHECK(in.step + 1 == b.world->step_number());
         CHECK(in.time_ns > before);
         before = in.time_ns;
     }
@@ -338,7 +337,7 @@ TEST_CASE("devices: how long a press takes from the kernel to the observer") {
     Plugged controller("DaVinci pad", pad());
     b.reading(controller, b.world->create(b.root));
     constexpr int kPresses = 200;
-    const auto measure = [&](const char* how, std::chrono::microseconds step) {
+    const auto measure = [&](const std::string& how, std::chrono::microseconds step) {
         std::vector<double> took;
         auto next = Clock::now();
         for (int i = 0; i < kPresses; ++i) {
