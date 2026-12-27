@@ -345,7 +345,7 @@ bool Picture::encode(const Shot& shot) {
     std::lock_guard g(mu_);
     // Someone who came meanwhile cannot use a picture that builds on others; the next one is for them.
     const bool usable = !begins_ || picture->after == 0;
-    surface::Head head{usable && begins_, true, shot.step, shot.surface};
+    surface::Head head{usable && begins_, true, true, shot.step, shot.surface};
     head.surface.alpha = alpha_;
     std::vector<uint32_t> squares = squares_.owed();
     if (!put(surface::write_video(head, {pictures_, picture->after, squares, picture->hevc}), shot.step, head.begins, pictures_, squares)) {
@@ -392,7 +392,7 @@ bool Picture::put_squares(const Shot& shot, std::span<const surface::Square> squ
     std::lock_guard g(mu_);
     Squares after = squares_;
     for (uint32_t i : indices) after.sent_exactly(i);
-    surface::Head head{begins_, after.whole(), shot.step, shot.surface};
+    surface::Head head{begins_, after.whole(), true, shot.step, shot.surface};
     head.surface.alpha = alpha_;
     if (!put(surface::write_squares(head, squares), shot.step, head.begins, 0, std::move(indices))) return false;
     squares_ = std::move(after);
