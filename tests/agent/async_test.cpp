@@ -32,7 +32,7 @@ struct Board {
 
     Board() {
         world->set(id, Counter{});
-        on_async_crash(*world, [this](Author a, const std::string& text) { told.push_back({a, text}); });
+        on_async_crash(*world, [this](const std::string& system, Author a, const std::string& why) { told.push_back({a, system + ": " + why}); });
     }
     void add(const std::string& name, const std::string& what) { async_system(*world, name, in_own_process(*shared, DV_TEST_ASYNC_SYSTEM, what), kAgent); }
     uint64_t value() const { return world->get<Counter>(id)->value; }
@@ -81,7 +81,7 @@ TEST_CASE("agent system: an asynchronous one that is killed in the middle ends a
     kill(victim, SIGKILL);
     REQUIRE(b.step_until([&] { return !b.told.empty() && !b.world->has_system("maker"); }));
     CHECK(b.told[0].first == kAgent);
-    CHECK(b.told[0].second == "system victim crashed: killed by signal 9 (Killed)");
+    CHECK(b.told[0].second == "victim: killed by signal 9 (Killed)");
     CHECK(b.info("victim").crashed);
     CHECK_FALSE(runs(victim));
     CHECK(b.under(b.id).size() == 1);
@@ -96,10 +96,10 @@ TEST_CASE("agent system: an asynchronous one can't write to the board, and what 
     b.world->set(b.id, Counter{test_place().address});
     b.add("writer", "writes to the board");
     REQUIRE(b.step_until([&] { return b.told.size() == 1; }));
-    CHECK(b.told[0].second.find("system writer crashed: ") == 0);
+    CHECK(b.told[0].second.find("writer: killed by signal ") == 0);
     b.add("thrower", "throws");
     REQUIRE(b.step_until([&] { return b.told.size() == 2; }));
-    CHECK(b.told[1].second == "system thrower crashed: it threw: no such model");
+    CHECK(b.told[1].second == "thrower: it threw: no such model");
     b.world->step();
     CHECK(b.value() == test_place().address);
 }
