@@ -34,6 +34,7 @@ add_executable(dv_tests
   packs_test.cpp
   payloads_test.cpp
   pencil_test.cpp
+  plan_test.cpp
   review_test.cpp
   save_test.cpp
   smoothing_test.cpp

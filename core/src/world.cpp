@@ -94,7 +94,10 @@ void World::report(const char* fmt, ...) {
 TypeId World::resolve(uint32_t key, TypeDesc (*describe_fn)()) {
     TypeDesc d = describe_fn();
     TypeId t = s_->find_type(d.name);
-    if (t == kNoType || s_->type(t).layout_hash != layout_hash(d)) t = deferred_ ? queue_type(d, key) : component(d);
+    const bool found = t != kNoType && s_->type(t).layout_hash == layout_hash(d);
+    // Only the step's own thread notes and registers types, so beside other systems one that isn't found is one that no entity has.
+    if (together_) return found ? t : placeholder(key);
+    if (!found) t = deferred_ ? queue_type(d, key) : component(d);
     remember(key, describe_fn, t);
     return type_cache_[key];
 }
@@ -142,6 +145,7 @@ void World::remember(uint32_t key, TypeDesc (*describe_fn)(), TypeId t) {
     if (key >= describers_.size()) describers_.resize(key + 1, nullptr);
     const TypeId now = t == kNoType ? placeholder(key) : t;
     if (type_cache_[key] != now) list_cache_.clear();
+    if (type_cache_[key] != kNoType && type_cache_[key] != now) ++code_version_;
     type_cache_[key] = now;
     describers_[key] = describe_fn;
 }
@@ -189,7 +193,9 @@ void World::rebind_types() {
         if (!unbound(was) || !describers_[key]) continue;
         type_cache_[key] = kNoType;
         TypeId now = resolve(key, describers_[key]);
-        if (now != was) move_observers(was, now);
+        if (now == was) continue;
+        move_observers(was, now);
+        ++code_version_;
     }
 }
 
@@ -243,6 +249,7 @@ bool World::reshape(TypeId from, TypeId to, const std::vector<std::byte>& defaul
         forget_lists();
         for (uint32_t key = 0; key < describers_.size(); ++key)
             if (type_cache_[key] == to) type_cache_[key] = placeholder(key);
+        ++code_version_;
         return false;
     }
     for (size_t i = 0; i < ids.size(); ++i) {
@@ -598,14 +605,17 @@ World::System World::own_system(std::string name, HowOften how_often, Author aut
     return s;
 }
 
-World::System World::with_code(System s, SystemFn fn) {
-    s.code = std::make_shared<const SystemFn>(std::move(fn));
+World::System World::with_code(System s, SystemCode fn) {
+    s.queries = fn.queries ? fn.queries() : nullptr;
+    s.code = std::move(fn.alone);
     return s;
 }
 
-void World::set_code(System& s, SystemFn fn) {
-    if (s.start) s.start = std::make_shared<const AsyncStart>(beside_->on_thread(std::move(fn)));
-    else s.code = std::make_shared<const SystemFn>(std::move(fn));
+void World::set_code(System& s, SystemCode fn) {
+    DV_CHECK(!s.start || fn.alone, "system %s is asynchronous, so its code takes the World and no queries", s.name.c_str());
+    if (s.start) s.start = std::make_shared<const AsyncStart>(beside_->on_thread(*fn.alone));
+    else s = with_code(std::move(s), std::move(fn));
+    ++code_version_;
 }
 
 World::SystemList::const_iterator World::find_system(const std::string& name) const {
@@ -656,7 +666,9 @@ void World::add_system(SystemList::const_iterator at, System s) {
         if (const auto mine = find_own(s.name); mine != systems_->end() && (*mine)->stopped) {
             (*mine)->installed = s.installed;
             (*mine)->code = std::move(s.code);
+            (*mine)->queries = std::move(s.queries);
             (*mine)->start = std::move(s.start);
+            ++code_version_;
             return;
         }
         s.stopped = contains(stopped_systems_, s.name) || (taken != systems_->end() && !(*taken)->own);
@@ -683,16 +695,16 @@ void World::add_beside(const Place& place, System s) {
     add_system(place.before || (*at)->name == kRunning ? at : std::next(at), std::move(s));
 }
 
-void World::system(std::string name, SystemFn fn, HowOften how_often, Author author) {
+void World::system(std::string name, SystemCode fn, HowOften how_often, Author author) {
     system(Phase::Systems, std::move(name), std::move(fn), how_often, author);
 }
 
-void World::system(Phase phase, std::string name, SystemFn fn, HowOften how_often, Author author) {
+void World::system(Phase phase, std::string name, SystemCode fn, HowOften how_often, Author author) {
     if (deferred_) return ask_add(std::move(name), fn.plain().at, how_often, {phase});
     add_last(with_code(own_system(std::move(name), how_often, author, phase), std::move(fn)));
 }
 
-void World::agent_system(std::string name, SystemFn fn, HowOften how_often, Author author, const Place& place, Id entity) {
+void World::agent_system(std::string name, SystemCode fn, HowOften how_often, Author author, const Place& place, Id entity) {
     if (deferred_) return ask_add(std::move(name), fn.plain().at, how_often, place, entity);
     System s = with_code({std::move(name), author, how_often, place.phase}, std::move(fn));
     s.entity = entity;
@@ -707,12 +719,12 @@ void World::system(Id entity, std::string name, EntityFn fn, HowOften how_often,
     add_last(std::move(s));
 }
 
-void World::system_before(const std::string& before, std::string name, SystemFn fn, HowOften how_often, Author author) {
+void World::system_before(const std::string& before, std::string name, SystemCode fn, HowOften how_often, Author author) {
     if (deferred_) return ask_add(std::move(name), fn.plain().at, how_often, {Phase::Systems, before, true});
     add_beside({Phase::Systems, before, true}, with_code(own_system(std::move(name), how_often, author), std::move(fn)));
 }
 
-void World::system_after(const std::string& after, std::string name, SystemFn fn, HowOften how_often, Author author) {
+void World::system_after(const std::string& after, std::string name, SystemCode fn, HowOften how_often, Author author) {
     if (deferred_) return ask_add(std::move(name), fn.plain().at, how_often, {Phase::Systems, after, false});
     add_beside({Phase::Systems, after, false}, with_code(own_system(std::move(name), how_often, author), std::move(fn)));
 }
@@ -746,7 +758,7 @@ bool World::system(const std::string& name) {
     return started;
 }
 
-void World::replace_system(const std::string& name, SystemFn fn) {
+void World::replace_system(const std::string& name, SystemCode fn) {
     if (deferred_) {
         ask(SystemAsk::Kind::Replace, name).code = fn.plain().at;
         return;
@@ -771,7 +783,7 @@ World::System& World::hand_over(SystemList::const_iterator at, Author author) {
     return s;
 }
 
-bool World::replace_system(const std::string& name, SystemFn fn, Author author) {
+bool World::replace_system(const std::string& name, SystemCode fn, Author author) {
     if (deferred_) {
         replace_system(name, std::move(fn));
         return true;
@@ -1037,17 +1049,27 @@ void World::write_as(Author author) {
     author_ = author;
 }
 
-// A system whose work wasn't done stays due; one that ran once goes.
+bool World::may_run(System& s) {
+    if (s.crashed || !author_enabled(s.author.agent)) return false;
+    if (!s.entity || s_->alive(s.entity)) return true;
+    drop_system(s);
+    return false;
+}
+
+// A system whose work wasn't done stays due.
 void World::run_one(System& s) {
-    if (s.crashed || !author_enabled(s.author.agent)) return;
-    if (s.entity && !s_->alive(s.entity)) return drop_system(s);
+    if (!may_run(s)) return;
+    if (s.queries) return run_group({&s});
     write_as(s.author);
     s.set_again = still_due_ = false;
     runs_once_ = s.how_often.once;
     const std::shared_ptr<const SystemFn> code = s.code;
     (*code)(*this);
     flush();
-    if (still_due_ || s.set_again) return;
+    if (!still_due_ && !s.set_again) has_run(s);
+}
+
+void World::has_run(System& s) {
     s.since = step_number();
     if (s.how_often.seconds > 0) ++systems_version_;
     if (s.how_often.once) drop_system(s);
@@ -1063,8 +1085,22 @@ void World::run_phase(Phase phase) {
         if (!rate) rate = steps_per_second(*this);
         return double(step_number() - s.since) >= std::round(s.how_often.seconds * rate);
     };
-    for (const auto& s : *run)
-        if (s->phase == phase && s->enabled && !s->stopped && !s->start && due(*s)) run_one(*s);
+    for (size_t at = 0; at < run->size();) {
+        System& s = *(*run)[at];
+        const bool runs = s.phase == phase && s.enabled && !s.stopped && !s.start;
+        if (s.phase != phase || !s.queries) {
+            ++at;
+            if (runs && due(s)) run_one(s);
+            continue;
+        }
+        const Stretch& together = planned(run, at);
+        for (const std::vector<System*>& group : together.groups) {
+            group_.clear();
+            std::ranges::copy_if(group, std::back_inserter(group_), [&](System* one) { return one->enabled && !one->stopped && due(*one) && may_run(*one); });
+            if (!group_.empty()) run_group(group_);
+        }
+        at = together.end;
+    }
     write_as(own);
 }
 
