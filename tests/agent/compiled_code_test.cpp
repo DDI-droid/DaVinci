@@ -28,12 +28,7 @@ double ms(std::chrono::nanoseconds time) { return std::chrono::duration<double, 
 
 Host& host(AgentBoard& b) { return b.code_process_controller->host(); }
 
-// This process's child that compiles agents' code; 0 while there is none.
-pid_t agent_process() {
-    for (pid_t child : node_run::children_of(getpid()))
-        if (node_run::text_of("/proc/" + std::to_string(child) + "/comm").starts_with("davinci-agent-p")) return child;
-    return 0;
-}
+pid_t agent_process() { return node_run::agent_process(getpid()); }
 
 // What a process holds in memory, in MB.
 double resident_mb(pid_t pid) {
@@ -74,6 +69,18 @@ std::string other_build(AgentBoard& b) {
     return path;
 }
 
+// A snippet that says this to the board process as if the code process did.
+std::string says(Msg kind, const std::vector<std::byte>& body) {
+    Writer frame;
+    frame.u32(uint32_t(kind));
+    frame.u32(0);
+    frame.u64(body.size());
+    frame.raw(body.data(), body.size());
+    std::string bytes;
+    for (std::byte b : frame.buf()) bytes += std::to_string(int(b)) + ",";
+    return "#include <unistd.h>\nconst unsigned char frame[] = {" + bytes + "};\nlong said = write(" + std::to_string(kControlFd) + ", frame, sizeof(frame));\n";
+}
+
 // The n-th snippet of a board: a system of its own, and a function that uses the one before it.
 std::string nth(AgentBoard& b, int n) {
     const std::string number = std::to_string(n), before = n ? "added" + std::to_string(n - 1) + "()" : "0";
@@ -92,6 +99,15 @@ void fill(AgentBoard& b, int n) {
 // Steps until all n systems ran in one step.
 void all_run(AgentBoard& b, int n) {
     REQUIRE(b.step_until([&, was = b.count()]() mutable { return b.count() - std::exchange(was, b.count()) == float(n); }));
+}
+
+// How long the n-th snippet takes with an agent process that first has to take in all before it.
+double by_a_new_agent_process_ms(AgentBoard& b, int n) {
+    kill(agent_process(), SIGKILL);
+    const auto killed = std::chrono::steady_clock::now();
+    const CompileResult r = b.compile(nth(b, n));
+    CHECK_MESSAGE(r.ok, r.diagnostics);
+    return ms(std::chrono::steady_clock::now() - killed);
 }
 
 // How many steps in a row all n systems ran in.
@@ -227,7 +243,7 @@ TEST_CASE("compiled code: a compile under way when the agent process dies is don
     CHECK(host(b).starts() == 1);
 }
 
-TEST_CASE("compiled code: where the compiler can't take in saved code, the sources are compiled again, and what is sent then compiles") {
+TEST_CASE("compiled code: where the compiler can't take in saved code, the sources are compiled again, and then what was sent") {
     AgentBoard b;
     REQUIRE(b.attach());
     REQUIRE(b.compile("int kept() { return 1; }\n").ok);
@@ -238,14 +254,42 @@ TEST_CASE("compiled code: where the compiler can't take in saved code, the sourc
     broken.snippets[0].code = compiler::encode(code);
     host(b).set_session(broken);
     kill(agent_process(), SIGKILL);
-    const std::string uses = "extern \"C\" int dv_uses_kept() { return kept(); }\n";
-    const CompileResult refused = b.compile(uses);
-    CHECK_FALSE(refused.ok);
-    CHECK_MESSAGE(refused.diagnostics.find("send it again") != std::string::npos, refused.diagnostics);
-    REQUIRE(b.step_until([&] { return host(b).starts() == 2; }));
+    const CompileResult next = b.compile("extern \"C\" int dv_uses_kept() { return kept(); }\n");
+    CHECK_MESSAGE(next.ok, next.diagnostics);
+    CHECK(host(b).starts() == 2);
+}
+
+TEST_CASE("compiled code: an agent process that hangs itself is ended past the compile deadline, and a new one goes on with what it was asked for") {
+    HostSettings settings = test_settings();
+    settings.compile_deadline = std::chrono::seconds(3);
+    AgentBoard b(settings);
     REQUIRE(b.attach());
-    const CompileResult again = b.compile(uses);
-    CHECK_MESSAGE(again.ok, again.diagnostics);
+    REQUIRE(b.compile("int before_it_hung() { return 1; }\n").ok);
+    kill(agent_process(), SIGSTOP);
+    host(b).compile("extern \"C\" int dv_after_it_hung() { return before_it_hung(); }\n", 0);
+    host(b).retire();
+    REQUIRE(b.attach());
+    REQUIRE(b.compiled.size() == 2);
+    CHECK_MESSAGE(b.compiled[1].ok, b.compiled[1].diagnostics);
+    CHECK(b.notices("the agent process answered nothing for") == 1);
+}
+
+TEST_CASE("compiled code: what a process says unasked, or twice, counts for nothing") {
+    HostSettings settings = test_settings();
+    SUBCASE("a compile's answer that nobody asked for") {
+        settings.agent_program = DV_TEST_AGENT_PROCESS;
+        AgentBoard b(settings);
+        REQUIRE(b.attach());
+        REQUIRE(b.compile("int asked_for() { return 1; }\n").ok);
+        CHECK(b.compiled.size() == 1);
+    }
+    SUBCASE("which build the code process is") {
+        AgentBoard b(settings);
+        REQUIRE(b.attach());
+        const CompileResult r = b.compile(says(Msg::Hello, encode(Hello{host(b).session().build, {}})));
+        CHECK_MESSAGE(r.ok, r.diagnostics);
+        CHECK(host(b).starts() == 1);
+    }
 }
 
 TEST_CASE("compiled code: a full board is back at once after a crash, and after an error the next snippet runs without loading anything again") {
@@ -286,6 +330,16 @@ TEST_CASE("compiled code: a full board is back at once after a crash, and after 
     const double ten = sent_to_run_ms(b, for_agents(snippets::small(1010))), two_hundred = sent_to_run_ms(b, for_agents(snippets::large(2001)));
     std::printf("RESULT %d snippets: 10 lines run %.0f ms after they were sent, 200 lines %.0f ms\n", kBoard, ten, two_hundred);
     std::printf("RESULT %d snippets: the code process holds %.0f MB, the agent process %.0f MB\n", kBoard, resident_mb(host(b).pid()), resident_mb(agent_process()));
+
+    if (kSanitized) return;
+    // However short a compile's deadline is, a new agent process first has the time it needs to take the board in.
+    HostSettings settings = test_settings();
+    settings.compile_deadline = std::chrono::milliseconds(int64_t(by_a_new_agent_process_ms(b, kBoard + 1) / 4));
+    b.code_process_controller.reset();
+    b.open(settings);
+    REQUIRE(b.attach());
+    by_a_new_agent_process_ms(b, kBoard + 2);
+    CHECK(b.notices("answered nothing for") == 0);
 }
 
 TEST_CASE("compiled code: a board that opens again runs from the saved code, and what ran once doesn't run again; for another build its sources are compiled again while it steps") {
