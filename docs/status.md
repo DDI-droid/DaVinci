@@ -6,7 +6,7 @@ Short current summary. The design doc has the detail: https://claude.ai/artifact
 
 **Agent code (provisional in the doc)**
 - Each named agent system is one ordered board turn; an observer round with agent observers is another turn.
-- The board saves ordered Clang-REPL snippets in a hidden, unsynced session payload and recompiles them on load.
+- The board saves agents' snippets, source and compiled code, in a hidden, unsynced session payload. A code process that starts loads the compiled code; only another build of DaVinci compiles the sources again.
 - `once(fn)` is a system that runs once: it runs in the step its snippet arrives in, is removed, and does not repeat after a session reload.
 - Q13: confirm the node-configured turn deadline that kills an overdue code process.
 
@@ -46,7 +46,7 @@ Short current summary. The design doc has the detail: https://claude.ai/artifact
 | M5 Board streaming / M8 node-rendered elements | Not started; cell streaming and surfaces to the iPad are still ahead. |
 | M6 Renderer | GPU scene is on main; R3 and P5 are the remaining decisions above. |
 | Input and devices | I3, D1a and D1b are merged. D1c (PR #24) is merged: Viewer removed, views and screens moved, and the iPad owns its screen part. I4 (sources and bindings, the pipe) is next; then I2 (node Linux devices from InputDevice elements). |
-| M9 Agent code | Implementation is on main: one code process per board, Clang-REPL, CLI and crash restart. Process groups are deferred. |
+| M9 Agent code | Implementation is on main: per board, one agent process that compiles with Clang-REPL and one code process that runs what is compiled; CLI and crash restart. Process groups are deferred. |
 | M10 DaVinciProcess | Supervisor, compositor, runtime gamepad hotplug and the Vulkan hook are on main. |
 | iPad app | I1 done; I2 (Metal), I3 (input) and I4 (sync client) are partly done; I5 (stream surfaces) and I6 (agent code on iPad) are not started. |
 | M11 Python connector | Not started. |

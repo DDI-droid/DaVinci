@@ -1,6 +1,6 @@
 name: compiler
 
-# Agents' C++ compiled in one process and run in another (node/compiler), beside the lld that ci.yml's jobs don't have.
+# Agents' C++ compiled in one process and run in another (node/compiler), on its own and at its speed.
 on:
   push: {}
   workflow_dispatch: {}
@@ -79,12 +79,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - arch: x64
-            runner: ubuntu-24.04
-            lld: 822b7b98ac46dcb52e933f8214845d08ea4571bb6f39565daf1440eb2e0580d7  linux-64/lld-18.1.8-hef48ded_1.conda
-          - arch: arm64
-            runner: ubuntu-24.04-arm
-            lld: d767c83b7468c2e321141b4d4138c3ffc98eb26c9212647d326cc6d921eaeecb  linux-aarch64/lld-18.1.8-hd253d04_1.conda
+          - {arch: x64, runner: ubuntu-24.04}
+          - {arch: arm64, runner: ubuntu-24.04-arm}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
     env:
@@ -94,12 +90,11 @@ jobs:
       - uses: actions/checkout@v4
         with:
           submodules: recursive
-      - name: The old base, with lld and without OpenSSL, which nothing here uses
+      - name: The old base, without OpenSSL, which nothing here uses
         run: |
           sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
           sudo apt-get update -qq -o Acquire::Retries=3
           sudo apt-get install -y -qq ninja-build
-          echo '${{ matrix.lld }}' >> .github/any-linux/packages-${{ matrix.arch }}.txt
           mkdir -p "$OPENSSL/lib" && touch "$OPENSSL/lib/libcrypto.a" "$OPENSSL/LICENSE.txt"
           bash .github/any-linux/base.sh ${{ matrix.arch }} "$BASE" "$OPENSSL"
       - name: Configure
@@ -108,16 +103,9 @@ jobs:
           -DCMAKE_BUILD_TYPE=RelWithDebInfo -DDV_WERROR=ON -DDV_BUILD_BENCH=OFF -DDV_BUILD_CODE_PROCESS=ON
       - name: Build
         run: |
-          cmake --build build --target dv_compiler_tests dv_clang
+          cmake --build build --target dv_compiler_tests
           mkdir -p build/tests/compiler/lib
           cp -L "$BASE"/lib/libstdc++.so.6 "$BASE"/lib/libgcc_s.so.1 build/tests/compiler/lib
-      - name: How large the compiler is with lld, beside today's engine without it
-        run: |
-          mkdir sizes
-          strip -o sizes/with-lld build/tests/compiler/dv_compiler_tests
-          strip --strip-unneeded -o sizes/today build/node/agent/libdv_clang.so
-          gzip -k sizes/*
-          ls -l sizes
       - name: Tests on glibc 2.28, and on a newer one with the same headers
         run: |
           status=0

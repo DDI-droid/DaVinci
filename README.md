@@ -19,13 +19,13 @@ The design lives in the doc "DaVinci & DaVinci iOS — Design v1"; the build pla
 ## Build (Linux)
 
 ```
-sudo apt install libssl-dev
+sudo apt install libssl-dev llvm-18-dev libclang-18-dev libclang-cpp18-dev libclang-common-18-dev liblld-18-dev zlib1g-dev libzstd-dev
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DDV_BUILD_QUIC=ON
 cmake --build build
 ./build/tests/dv_tests
 ```
 
-Third-party sources (xxHash, doctest) are fetched at configure time at pinned versions.
+Without LLVM, Clang and lld 18 the node builds and runs without agents' code. Third-party sources (xxHash, doctest) are fetched at configure time at pinned versions.
 
 ## Run the main node
 
@@ -40,7 +40,7 @@ tar xzf davinci-node-linux-x64.tar.gz
 They need:
 
 - glibc 2.28 or newer, so not Alpine.
-- Linux 5.3 or newer, the first with `pidfd_open`, which the node watches its code process with (`node/agent/host.cpp`).
+- Linux 5.3 or newer, the first with `pidfd_open`, which the node watches the processes it starts with (`node/agent/child_process.cpp`).
 - The C++ library every distribution installs with its package manager, from GCC 8 or newer. Only the shader compiler, Slang, uses it.
 
 Ubuntu 20.04, Debian 11, Fedora, Arch, openSUSE Leap 15.3, RHEL 9 and its relatives, WSL 2, and anything newer have all three.
@@ -68,6 +68,8 @@ A device that is taken off loses its connection within a second and needs a new 
 `davinci-node` runs as two processes: the node process, and the board process it starts, which holds the board. If the board process crashes, the node
 process starts it again from its save, and the iPad connects again by itself. Ctrl-C saves the board and stops both, and so does closing the terminal,
 unless you start `davinci-node` with `nohup`.
+
+For agents' code the board process starts two more: the agent process compiles it, and the code process runs it. If either crashes, the board goes on and a new one starts.
 
 The link carries the address this machine reaches the internet from. For an iPad that comes another way, `--address` names another IPv4 address of this machine.
 On Tailscale, which the iPad then needs too:

@@ -60,6 +60,7 @@ gather_licenses() {
     mkdir -p "$licenses"
     cp "$HERE/packages-$ARCH.txt" "$licenses/conda-forge-packages.txt"
     cp "$BASE"/packages/llvmdev-*/info/licenses/llvm/LICENSE.TXT "$licenses/llvm-and-clang-LICENSE.txt"
+    cp "$(find "$BASE"/packages/lld-*/info/licenses -type f)" "$licenses/lld-LICENSE.txt"
     cp "$BASE"/packages/zlib-*/info/licenses/LICENSE "$licenses/zlib-LICENSE"
     cp "$BASE"/packages/zstd-static-*/info/licenses/LICENSE "$licenses/zstd-LICENSE"
     cp "$OPENSSL/LICENSE.txt" "$licenses/openssl-LICENSE.txt"
