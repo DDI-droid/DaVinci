@@ -36,6 +36,7 @@ private:
 
     World& w_;
     SessionRecord record_;
+    AgentComponents components_;
     Host host_;
     Telling telling_;
     SystemTurns systems_;

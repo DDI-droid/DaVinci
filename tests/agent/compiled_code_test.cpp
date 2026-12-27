@@ -368,7 +368,8 @@ TEST_CASE("compiled code: a board that opens again runs from the saved code, and
     SUBCASE("the same build") {}
     SUBCASE("another build") {
         settings.program = other_build(b);
-        compiles = 4;
+        // What ran once has finished, and nothing uses it.
+        compiles = 3;
     }
     b.code_process_controller.reset();
     b.compiled.clear();

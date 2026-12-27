@@ -6,7 +6,7 @@
 namespace dv::code_process {
 
 CodeProcessController::CodeProcessController(SharedWorld& shared, World& w, Id board, HostSettings settings)
-    : w_(w), record_(w, board), host_(shared, std::move(settings)), telling_(w, host_), systems_(w, host_, telling_), observers_(w, host_, telling_) {
+    : w_(w), record_(w, board), components_(w), host_(shared, std::move(settings)), telling_(w, host_), systems_(w, host_, telling_), observers_(w, host_, telling_) {
     std::optional<SessionState> saved = record_.read();
     // A saved session this node cannot read stays as it is, for whoever can; this run's session is not saved over it.
     if (saved) host_.set_session(std::move(*saved));
@@ -14,6 +14,7 @@ CodeProcessController::CodeProcessController(SharedWorld& shared, World& w, Id b
         std::fputs("agent session: the saved one cannot be read; it is kept, and this run's is not saved\n", stderr);
         host_.notice("the saved agent session cannot be read; it is kept as it is, and this run's session is not saved");
     }
+    host_.set_components(&components_);
     host_.on_session = [this, saving = saved.has_value()](const SessionState& s, SessionPart part) {
         if (saving) record_.write(s, part);
     };

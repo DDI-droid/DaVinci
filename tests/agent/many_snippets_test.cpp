@@ -52,6 +52,12 @@ std::string piece(AgentBoard& b, int n) {
            "dv::code_process::once([](dv::World& w) { w.write<dv::StepRate>(" + id_of(b.other) + ")->hz += float(words" + i + "(\"a\") - " + i + "); });\n";
 }
 
+// A snippet's namespace, as the names in its library contain it.
+std::string space(uint32_t number) {
+    const std::string own = "s" + std::to_string(number), each = std::to_string(own.size()) + own;
+    return "4__dv" + each + each;
+}
+
 void start_again(AgentBoard& b) {
     const size_t starts = host(b).starts();
     kill(host(b).pid(), SIGKILL);
@@ -84,12 +90,21 @@ TEST_CASE("compiled code: run-once code that has finished and code that was repl
     CHECK(b.count(b.other) == 6);
     CHECK(b.notices("no longer") == 0);
 
-    // Later code can use all of the first piece again, which then stays.
+    // Later code can keep a component that the first piece defines, for which that isn't loaded.
+    const Id noted = b.world->create(b.root);
+    b.world->set(noted, StepRate{0});
+    ok(b.compile(system_snippet("keeps a note", noted, "if (const Note1* n = w.get<Note1>(" + id_of(noted) + ")) r->hz = n->at; else w.set(" + id_of(noted) + ", Note1{7});")));
+    for (int i = 0; i < 2; ++i) b.step();
+    CHECK(b.count(noted) == 7);
+    start_again(b);
+    CHECK(loads.back() == 4);
+
+    // It can use all of the first piece again, which then stays.
     ok(b.compile(system_snippet("uses the first", b.other, "r->hz = float(words1(\"a\")) + Note1{}.at;")));
     b.step();
     CHECK(b.count(b.other) == 5);
     start_again(b);
-    CHECK(loads.back() == 5);
+    CHECK(loads.back() == 6);
     b.step();
     CHECK(b.count(b.other) == 5);
 }
@@ -107,8 +122,13 @@ TEST_CASE("compiled code: a board with 1,000 finished snippets opens and compile
     compiler::Code code;
     REQUIRE(compiler::decode(finished.code, code));
     REQUIRE_FALSE(finished.behaviors.empty());
+    const std::vector<std::string> names = code.names;
+    const std::string own = space(code.number);
     for (uint32_t i = 0; i < kMany; ++i) {
         code.id = code.number = 100 + i;
+        code.names = names;
+        for (std::string& name : code.names)
+            if (const size_t at = name.find(own); at != std::string::npos) name.replace(at, own.size(), space(code.number));
         KeptSnippet& k = s.snippets.emplace_back(finished);
         k.id = code.id;
         k.code = compiler::encode(code);
@@ -131,7 +151,7 @@ TEST_CASE("compiled code: a board with 1,000 finished snippets opens and compile
 }
 
 // Printed, not checked: run with --no-skip --test-case="speed: *". Each size is a board of its own, whose snippets are all compiled for real.
-TEST_CASE("speed: boards of 100, 300 and 1,000 run-once snippets, and as many systems that use a component" * doctest::skip()) {
+TEST_CASE("speed: boards of 100, 300 and 1,000 run-once snippets" * doctest::skip()) {
     for (int n : {100, 300, 1000}) {
         AgentBoard b;
         REQUIRE(b.attach());
@@ -166,6 +186,27 @@ TEST_CASE("speed: boards of 100, 300 and 1,000 run-once snippets, and as many sy
         std::printf("RESULT %d run-once snippets: the board opens in %.0f ms, one more runs %.0f ms later; the code process holds %.0f MB, the agent process %.0f MB; "
                     "%.1f MB of code were saved, now %.1f MB\n",
                     n, attached, first, resident_mb(host(b).pid()), resident_mb(child_named("davinci-agent-p")), double(bytes) / 1e6, double(kept) / 1e6);
+        std::fflush(stdout);
+    }
+}
+
+TEST_CASE("speed: a component that 10, 30 and 100 systems use gets a field" * doctest::skip()) {
+    for (int n : {10, 30, 100}) {
+        AgentBoard b;
+        REQUIRE(b.attach());
+        ok(b.compile(std::string(kHeaders) + "struct Speed { float x = 1; };\ndv::code_process::once([](dv::World& w) { w.set(" + id_of(b.counted) + ", Speed{2}); });\n"));
+        for (int i = 0; i < n; ++i)
+            ok(b.compile(system_snippet("uses " + std::to_string(i), b.counted, "if (w.get<Speed>(" + id_of(b.counted) + ")) r->hz += sizeof(Speed);")));
+        std::vector<double> steps;
+        const auto from = Steady::now();
+        const uint64_t id = host(b).compile("struct Speed { float x = 1; float y = 5; };\n", 0);
+        for (auto began = Steady::now(); b.compiled.back().id != id; began = Steady::now()) {
+            b.step();
+            steps.push_back(ms(Steady::now() - began));
+        }
+        ok(b.compiled.back());
+        std::printf("RESULT a component that %d systems use gets a field: all of it runs after %.0f ms, and the longest step on the way took %.1f ms\n", n, ms(Steady::now() - from),
+                    *std::max_element(steps.begin(), steps.end()));
         std::fflush(stdout);
     }
 }

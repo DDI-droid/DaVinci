@@ -10,6 +10,24 @@ namespace dv::code_process {
 
 namespace {
 
+void put_snippet(Writer& w, const SessionState& s, const KeptSnippet& k) {
+    w.str(s.build);
+    w.str(k.source);
+    w.u16(k.agent);
+    w.bytes(k.code.data(), k.code.size());
+    w.u32(k.id);
+    w.var(k.needs.size());
+    for (uint32_t id : k.needs) w.u32(id);
+    for (const auto* behaviors : {&k.behaviors, &k.functions}) {
+        w.var(behaviors->size());
+        for (uint64_t behavior : *behaviors) w.u64(behavior);
+    }
+    w.u8(k.rests);
+}
+
+// Never more than the bytes left could hold.
+size_t count_of(Reader& r) { return size_t(std::min<uint64_t>(r.var(), r.left())); }
+
 bool get_snippet(Reader r, SessionState& s) {
     s.build = r.str();
     KeptSnippet& k = s.snippets.emplace_back();
@@ -17,6 +35,14 @@ bool get_snippet(Reader r, SessionState& s) {
     k.agent = r.u16();
     const auto [code, size] = r.bytes();
     k.code.assign(code, code + size);
+    k.id = r.u32();
+    k.needs.resize(count_of(r));
+    for (uint32_t& id : k.needs) id = r.u32();
+    for (auto* behaviors : {&k.behaviors, &k.functions}) {
+        behaviors->resize(count_of(r));
+        for (uint64_t& behavior : *behaviors) behavior = r.u64();
+    }
+    k.rests = r.u8() != 0;
     return !r.failed() && r.done();
 }
 
@@ -55,8 +81,7 @@ void put_systems(Writer& w, const SessionState& s) {
 }
 
 bool get_systems(Reader r, SessionState& s) {
-    const auto count = [&] { return size_t(std::min<uint64_t>(r.var(), r.left())); };
-    s.systems.resize(count());
+    s.systems.resize(count_of(r));
     for (KeptSystem& k : s.systems) {
         k.name = r.str();
         k.behavior = r.u64();
@@ -69,15 +94,15 @@ bool get_systems(Reader r, SessionState& s) {
         k.place = get_place(r);
     }
     for (auto* names : {&s.gone, &s.gone_observers}) {
-        names->resize(count());
+        names->resize(count_of(r));
         for (std::string& name : *names) name = r.str();
     }
-    s.observers.resize(count());
+    s.observers.resize(count_of(r));
     for (KeptObserver& o : s.observers) {
         o.entry = get_observer(r);
         o.agent = r.u16();
     }
-    s.authors_off.resize(count());
+    s.authors_off.resize(count_of(r));
     for (uint16_t& agent : s.authors_off) agent = r.u16();
     return !r.failed() && r.done();
 }
@@ -119,12 +144,8 @@ std::optional<SessionState> SessionRecord::read() {
 }
 
 void SessionRecord::keep_snippet(Id session, const SessionState& s, size_t place) {
-    const KeptSnippet& k = s.snippets[place];
     Writer bytes;
-    bytes.str(s.build);
-    bytes.str(k.source);
-    bytes.u16(k.agent);
-    bytes.bytes(k.code.data(), k.code.size());
+    put_snippet(bytes, s, s.snippets[place]);
     w_.set(w_.create(session), AgentSnippet{store(w_, bytes), uint32_t(place)});
 }
 

@@ -651,10 +651,19 @@ adopted into the doc (rev 151); the sync rebuild builds them.
   - Agents' C++ is compiled in the agent process (`davinci-agent-process`, one per board), which never runs any of it. The
     code process loads what is compiled and runs it, and holds neither Clang nor LLVM. Every snippet is compiled in a
     forked child, so an error, a missing brace or a crash of Clang costs only that compile. Later snippets know a
-    snippet's names once it has started. One that throws or crashes as it starts leaves nothing behind.
+    snippet's names once it has started. One that throws or crashes as it starts leaves nothing behind. The compiler
+    knows which earlier snippets each one uses, and takes in only those, so its time and memory don't grow with the board.
   - Compiled code is saved beside its source and counts for one build of DaVinci and one kind of processor. A code process
     that starts loads it and compiles nothing. For another build the sources are compiled again while the board steps,
     and a source that no longer compiles gives its author a notice. If the agent process dies, agents' systems run on.
+    A snippet that ran once and has finished, or whose systems and observers were all replaced, and that no other code uses,
+    is left out: its text stays, and later code that uses it brings it back.
+  - A snippet that defines a component of the board with other fields changes it for everyone. All snippets that use it are
+    compiled again and started beside the code that runs. Then, between two steps, every value gets the new fields and the
+    new code runs in place of the old: fields of the same name keep their values, new ones start with the value the
+    definition gives them. If code that goes on running doesn't fit the new fields, or a value would be lost because
+    a field's type can't hold it, nothing changes, and the author is told why and whose code it is. A snippet can bring
+    replace_system code for the systems that don't fit. Variables of code that was compiled again start afresh.
   - Systems of agent code: a snippet's top level adds one with `dv::code_process::system(name, fn, how_often)`;
     it is kept only if the snippet compiled and started. Its behavior is its name in its snippet's text, the same in every process
     that loads the session. On the main node each is a system of the board's world whose run is one turn of the code
@@ -757,9 +766,8 @@ adopted into the doc (rev 151); the sync rebuild builds them.
   - World address decided by the user: where the board's world cannot be placed (outside the user address range, or
     already held), the node opens the board without agent code, logs it, and answers every Clang CLI client with the
     cause and `--code-process-world-address`.
-  - Known limit (review L8): each snippet nests in the last one's namespace, so lookups and mangled names grow with the
-    session. Flattening needs to know which earlier names a snippet hides; it waits for the reshape work, which
-    recompiles dependents anyway.
+  - Known limit: a component can't go back to exactly the fields it had before (the core binds each layout once), and its
+    author is told so.
 - [~] **M10 DaVinciProcess.** Launch specs; cgroup and pidfd supervision; pause and resume through the freezer; environment, preload and channel primitives; a wlroots compositor per app (xdg-shell, keyboard, pointer, relative pointer and locking, tablet-v2 pen, text-input-v3, dmabuf and shm buffers, Xwayland); app frames into M8 surfaces; input from M7; gamepads through uhid; the Vulkan hook layer rewritten.
   - Supervisor built (`node/include/davinci/process`; survey in the session scratchpad, survey-process.md). The node
     takes over a cgroup systemd delegates to it (checked by systemd's delegate attribute, one node per cgroup through

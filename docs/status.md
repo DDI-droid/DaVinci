@@ -6,7 +6,7 @@ Short current summary. The design doc has the detail: https://claude.ai/artifact
 
 **Agent code (provisional in the doc)**
 - Each named agent system is one ordered board turn; an observer round with agent observers is another turn.
-- The board saves agents' snippets, source and compiled code, in a hidden, unsynced session payload. A code process that starts loads the compiled code; only another build of DaVinci compiles the sources again.
+- The board saves agents' snippets, source and compiled code, in a hidden, unsynced session payload. A code process that starts loads the compiled code; only another build of DaVinci compiles the sources again. Code that has finished or was replaced, and that nothing uses, is left out.
 - `once(fn)` is a system that runs once: it runs in the step its snippet arrives in, is removed, and does not repeat after a session reload.
 - Q13: confirm the node-configured turn deadline that kills an overdue code process.
 

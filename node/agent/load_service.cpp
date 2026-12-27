@@ -39,10 +39,20 @@ std::vector<std::pair<std::string, PlainCode>> functions_of(const Loader& loader
     return all;
 }
 
+Brought brought(uint32_t snippet, const Registered& registered) {
+    Brought b{snippet, {}, registered.functions};
+    for (const SystemEntry& s : registered.systems)
+        if (s.behavior) b.behaviors.push_back(s.behavior);
+    for (const ObserverEntry& o : registered.observers) b.behaviors.push_back(o.behavior);
+    return b;
+}
+
 // Loads one snippet's code and runs its top-level code; what that registered is kept only if it ran through.
 Loader::Started start(Loader& loader, std::span<const std::byte> bytes, Registered& registered) {
     compiler::Code code;
     if (!compiler::decode(bytes, code)) return {false, "its saved code is broken"};
+    // Only the compiler has a use for it.
+    if (code.library.empty()) return {true, {}};
     Behaviors::Scope registering(code.source);
     Loader::Started started = loader.start(code);
     if (!started.ok) {
@@ -50,7 +60,9 @@ Loader::Started start(Loader& loader, std::span<const std::byte> bytes, Register
         return started;
     }
     keep_records(code.records);
+    keep_records(code.used_records);
     Registered now = Behaviors::get().commit(functions_of(loader, code));
+    registered.snippets.push_back(brought(code.id, now));
     for (SystemEntry& s : now.systems) registered.systems.push_back(std::move(s));
     for (ObserverEntry& o : now.observers) registered.observers.push_back(std::move(o));
     registered.functions.insert(registered.functions.end(), now.functions.begin(), now.functions.end());
@@ -75,18 +87,36 @@ LoadResult load_session(CodeProcessRuntime& rt, Loader& loader) {
         ++(started.ok ? result.loaded : result.failed);
     }
     rt.turns().set_loading(0);
+    Behaviors::get().take_over();
     return result;
 }
 
+// A new snippet, and the board's that start again with it, of which the board already has all they registered. None of it runs before the turn that says so.
 CompileResult start_one(CodeProcessRuntime& rt, Loader& loader, const StartRequest& req) {
-    CompileResult result{req.id};
-    OnceQueue::Scope scope(req.id, &result.output);
+    CompileResult result{req.id, true};
+    Registered known;
+    const auto run = [&](std::span<const std::byte> code, Registered& registered) {
+        if (!result.ok) return;
+        const Loader::Started started = start(loader, code, registered);
+        result.ok = started.ok;
+        if (!started.ok) result.diagnostics = "compiled, but it did not start: " + started.what + "\n";
+    };
+    const auto run_again = [&](const std::vector<std::vector<std::byte>>& codes) {
+        OnceQueue::Scope replay(OnceQueue::kReplay, nullptr);
+        for (const std::vector<std::byte>& code : codes) run(code, known);
+    };
+    Behaviors::get().forget_kept();
     rt.turns().set_loading(kStartingSnippet | req.id);
-    const Loader::Started started = start(loader, req.code, result.registered);
+    run_again(req.first);
+    {
+        OnceQueue::Scope scope(req.id, &result.output);
+        run(req.code, result.registered);
+        result.once = uint32_t(OnceQueue::get().queued(req.id));
+    }
+    run_again(req.users);
     rt.turns().set_loading(0);
-    result.ok = started.ok;
-    if (started.ok) result.once = uint32_t(OnceQueue::get().queued(req.id));
-    else result.diagnostics = "compiled, but it did not start: " + started.what + "\n";
+    if (!result.ok) return {req.id, false, result.diagnostics, result.output};
+    for (Brought& b : known.snippets) result.registered.snippets.push_back(std::move(b));
     return result;
 }
 

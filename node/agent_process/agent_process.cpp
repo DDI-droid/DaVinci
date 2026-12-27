@@ -54,21 +54,54 @@ public:
     void know(std::span<const std::byte> bytes) {
         compiler::Code code;
         if (!compiler_) return;
-        check(compiler::decode(bytes, code) ? compiler_->know({&code, 1}) : "a snippet's saved code is broken");
+        if (!compiler::decode(bytes, code)) return check("a snippet's saved code is broken");
+        std::string problem = compiler_->know({&code, 1});
+        // One that isn't loaded is of no use then, and that's all.
+        if (!code.library.empty()) check(std::move(problem));
     }
 
     void started(bool ok) {
         if (compiler_) check(compiler_->started(ok));
     }
 
+    // The snippet, and all that uses what it changes.
     CompiledCode compile(const CompileRequest& request) {
+        compiler::Compiled c;
+        if (compiler_) c = compiler_->compile(request.source, request.components);
+        if (c.lost) check(std::move(c.diagnostics));
         if (!compiler_)
             return {request.id, false, "DaVinci compiles the board's code again first, so this was not compiled; send it again: " + problem_ + "\n", {}, true};
-        compiler::Compiled c = compiler_->compile(request.source);
-        return {request.id, c.ok, std::move(c.diagnostics), c.ok ? compiler::encode(c.code) : std::vector<std::byte>()};
+        CompiledCode answer{request.id, c.ok, std::move(c.diagnostics)};
+        answer.unfit = std::move(c.unfit);
+        if (!c.ok) return answer;
+        answer.code = compiler::encode(c.code);
+        answer.first = encoded(c.first);
+        if (!c.changed.empty()) add_again(answer, request.running);
+        answer.changed = std::move(c.changed);
+        return answer;
+    }
+
+    // Snippets for another build.
+    CompiledCode again(const AgainRequest& request) {
+        CompiledCode answer{request.id, true};
+        if (compiler_) add_again(answer, request.snippets);
+        started(true);
+        return answer;
     }
 
 private:
+    static std::vector<std::vector<std::byte>> encoded(const std::vector<compiler::Code>& codes) {
+        std::vector<std::vector<std::byte>> all;
+        for (const compiler::Code& code : codes) all.push_back(compiler::encode(code));
+        return all;
+    }
+
+    void add_again(CompiledCode& answer, const std::vector<uint32_t>& snippets) {
+        compiler::Again made = compiler_->again(snippets);
+        answer.users = encoded(made.codes);
+        answer.unfit = std::move(made.unfit);
+    }
+
     // A compiler that couldn't take something in is of no more use.
     void check(std::string problem) {
         if (problem.empty()) return;
@@ -84,10 +117,12 @@ void answer(Session& session, const Frame& f) {
     const std::span<const std::byte> body = f.body;
     OpenRequest open;
     CompileRequest compile;
+    AgainRequest again;
     if (f.kind == uint32_t(Msg::Open) && decode(body, open)) session.open(open);
     else if (f.kind == uint32_t(Msg::Know)) session.know(body);
     else if (f.kind == uint32_t(Msg::Started) && body.size() == 1) session.started(body[0] != std::byte(0));
     else if (f.kind == uint32_t(Msg::Compile) && decode(body, compile)) send_frame(kFirstFd, uint32_t(Msg::Code), encode(session.compile(compile)));
+    else if (f.kind == uint32_t(Msg::Again) && decode(body, again)) send_frame(kFirstFd, uint32_t(Msg::Code), encode(session.again(again)));
     else quit("unexpected frame %u", f.kind);
 }
 
