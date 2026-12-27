@@ -18,6 +18,7 @@ add_executable(dv_quic_tests
   reach_test.cpp
   share_test.cpp
   smoothing_test.cpp
+  streams_test.cpp
   sync_board_test.cpp
   sync_crash_test.cpp
   sync_sim_test.cpp

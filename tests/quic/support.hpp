@@ -166,6 +166,8 @@ public:
     void drop_next(From from, std::size_t at_least = 0, std::size_t at_most = SIZE_MAX);
     // Drops every datagram both ways while on, as a link that went away.
     void block(bool on) { blocked_.store(on); }
+    // Forwards at most that many bytes a second, both ways together, as a slow link; zero is no limit.
+    void limit(std::size_t bytes_per_second) { rate_.store(bytes_per_second); }
     int dropped() const { return dropped_.load(); }
     // The connections the client's side has tried so far, told apart by the id each chose for itself.
     int dials() const { return dials_.load(); }
@@ -179,12 +181,14 @@ private:
 
     void run();
     bool drops(From from, std::size_t bytes);
+    void forward(int socket, const std::uint8_t* data, std::size_t bytes, const sockaddr_in& to);
 
     int front_ = -1;
     int back_ = -1;
     std::string address_;
     std::atomic<bool> stop_{false};
     std::atomic<bool> blocked_{false};
+    std::atomic<std::size_t> rate_{0};
     std::array<Drop, 2> drops_;
     std::atomic<int> dropped_{0};
     std::atomic<int> dials_{0};
