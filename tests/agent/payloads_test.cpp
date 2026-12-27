@@ -1,6 +1,8 @@
 #include <doctest/doctest.h>
 #include <signal.h>
 
+#include <map>
+
 #include "agent/turn_commands.hpp"
 #include "agent_board.hpp"
 #include "assets.hpp"
@@ -9,6 +11,7 @@
 #include "davinci/lib/text.hpp"
 #include "davinci/payloads.hpp"
 #include "red_png.hpp"
+#include "slow_files.hpp"
 
 using namespace dv;
 using namespace dv::code_process;
@@ -130,6 +133,69 @@ TEST_CASE("payloads in agents' code: one that is only on disk after a restart is
     compile_and_step(b, system_call("waits", b.counted,
                                     "static int missed = 0; if (!w.payloads().fetch(" + literal(file) + ")) ++missed; else if (!r->hz) r->hz = float(1000 + missed);"));
     CHECK(b.count() > 1000);
+}
+
+TEST_CASE("payloads in agents' code: code that runs once and misses some is told how many and to run again, and then has them") {
+    AgentBoard b;
+    ScratchDir disk;
+    auto saver = std::make_unique<save::Saver>(*b.world, disk.path, 1);
+    REQUIRE(b.attach());
+    std::vector<Hash128> kept;
+    for (unsigned char number = 0; number < 3; ++number) {
+        std::vector<unsigned char> png(std::begin(kRedPng), std::end(kRedPng));
+        png.push_back(number);
+        kept.push_back(b.world->get<image::Image>(image::create(*b.world, png.data(), png.size(), Placement{}, b.root))->encoded);
+    }
+    b.step();
+    restart_from_disk(b, saver, disk.path);
+    REQUIRE(b.attach());
+
+    std::string reads = "dv::code_process::once([](dv::World& w) { int here = 0; for (dv::Hash128 h : {" + literal(kept[0]) + ", " + literal(kept[1]) + ", " +
+                        literal(kept[2]) + "}) here += w.payloads().fetch(h) != nullptr; dv::code_process::print(std::to_string(here) + \" here\"); });\n";
+    const std::string source = kLibrary + "#include <string>\n" + reads;
+    const CompileResult missed = b.compile(source);
+    REQUIRE_MESSAGE(missed.ok, missed.diagnostics);
+    CHECK(missed.output == "0 here\n3 payloads it read weren't there yet and will be in some steps: run it again\n");
+    REQUIRE(b.step_until([&] { return std::all_of(kept.begin(), kept.end(), [&](Hash128 h) { return b.world->payloads().has(h); }); }));
+    const CompileResult again = b.compile(source);
+    CHECK(again.output == "3 here");
+}
+
+TEST_CASE("payloads in agents' code: what a turn missed is read together and beside the steps") {
+    constexpr int kMissed = 12;
+    constexpr double kLongStep = 100;
+    std::map<uint64_t, std::string> texts;
+    std::string reads;
+    std::vector<Hash128> asked;
+    for (int i = 0; i < kMissed; ++i) {
+        const std::string text = "kept on disk " + std::to_string(i);
+        asked.push_back(content_hash(text.data(), text.size()));
+        texts[asked.back().lo] = text;
+        reads += "here += w.payloads().fetch(" + literal(asked.back()) + ") != nullptr;";
+    }
+    SlowFiles files(
+        [&](Hash128 h, std::vector<std::byte>& out) {
+            const std::string& text = texts.at(h.lo);
+            out.assign(reinterpret_cast<const std::byte*>(text.data()), reinterpret_cast<const std::byte*>(text.data()) + text.size());
+            return true;
+        },
+        std::chrono::milliseconds(200));
+    AgentBoard b;
+    b.world->payloads().backing = files.reader();
+    REQUIRE(b.attach());
+    const CompileResult r = b.compile(kLibrary + system_call("reads", b.counted, "if (w.get<dv::StepRate>(" + id_of(b.other) + ")->hz) { int here = 0; " + reads + "r->hz = float(here); }"));
+    REQUIRE_MESSAGE(r.ok, r.diagnostics);
+    b.world->set(b.other, StepRate{1});
+    Longest steps;
+    const auto began = std::chrono::steady_clock::now();
+    while (b.count() < kMissed && std::chrono::steady_clock::now() - began < kPatience) steps.of([&] { b.step(); });
+    const double took = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - began).count();
+    MESSAGE("all " << kMissed << " there after " << took << " ms, longest step " << steps.ms << " ms");
+    CHECK(b.count() == kMissed);
+    CHECK(took < kMissed * 200);
+    CHECK(steps.ms < kLongStep);
+    CHECK(files.by_the_steps == 0);
+    CHECK(files.read().size() == kMissed);
 }
 
 TEST_CASE("payloads in agents' code: one that nothing named for 600 steps is gone in both processes, and the board has its memory back") {

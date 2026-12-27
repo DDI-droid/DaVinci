@@ -1,0 +1,58 @@
+#pragma once
+#include <functional>
+#include <memory>
+#include <vector>
+
+#include "davinci/payloads.hpp"
+
+namespace dv {
+
+struct CopyBlock;
+
+// dv.load, an asynchronous system of DaVinci's own: it reads files, decodes pictures and reads models on threads of this process, only what it's asked for, so it needs no copy of the ECS.
+class Loader {
+public:
+    // What a job hands in: `finish` runs in a step, and one step takes only so many `bytes`.
+    struct Done {
+        std::function<void(World&)> finish;
+        size_t bytes = 0;
+    };
+    using Work = std::function<Done()>;
+
+    explicit Loader(World& w);
+    ~Loader();
+    Loader(const Loader&) = delete;
+    Loader& operator=(const Loader&) = delete;
+
+    // Adds dv.load to the world, whose next step starts its threads.
+    static void install(World& w);
+    // Takes it off, once its threads have ended.
+    static void remove(World& w);
+
+    // Reads a payload from this machine's files, for an entity or, without one, for code; Payloads::arrive takes it.
+    void read(Hash128 h, Id entity);
+    // Whether that is still under way.
+    bool reads(Hash128 h) const;
+    // Runs `work` beside the steps. While `key` is under way, another entity that asks for it only adds its place.
+    void compute(Hash128 key, Id entity, Work work);
+
+    // Gives the threads what was asked for, with where its entities are now.
+    void hand_over();
+    // In dv.payloads: hands over, and takes what is done.
+    void step();
+    // Nothing is asked for that hasn't been handed in.
+    bool idle() const;
+
+private:
+    class Pool;
+    class Run;
+    void stop();
+
+    World& w_;
+    // For what mostly waits, and for what computes, so neither holds up the other.
+    std::unique_ptr<Pool> reading_, computing_;
+    // dv.load's, while it runs.
+    CopyBlock* block_ = nullptr;
+};
+
+} // namespace dv
