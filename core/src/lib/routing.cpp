@@ -17,6 +17,7 @@ constexpr double kNanosPerSecond = 1e9;
 bool ends(const Input& in) { return in.kind == Kind::Pointer && (in.phase == Phase::Up || in.phase == Phase::Cancel); }
 bool hovers(const Input& in) { return in.kind == Kind::Pointer && (in.phase == Phase::Hover || in.phase == Phase::HoverEnd); }
 bool contact(const Input& in) { return in.kind == Kind::Pointer && !hovers(in); }
+bool leaves(const Input& in) { return ends(in) || (in.kind == Kind::Pointer && in.phase == Phase::HoverEnd); }
 std::pair<uint64_t, uint32_t> key_of(const Input& in) { return {in.source.v, in.code}; }
 
 // A copy of a record with another phase.
@@ -414,7 +415,36 @@ Id Router::binding_target(const Input& in, std::vector<Hit>& hits, std::vector<I
 
 bool Router::loaded_at(const Input& in) { return !loaded || loaded(Box2::around(in.at, board_units(settings_.hit_radius))); }
 
+// A hover's end can come after the touch that followed it, so only the newest pointer's end means the Pencil left.
+void Router::from_pencil(const Input& in) {
+    if (in.kind != Kind::Pointer || (leaves(in) && in.pointer != pencil_.pointer)) return;
+    if (in.phase == Phase::Down) pencil_down_on_ = under(in);
+    pencil_ = in;
+    pencil_moved_ = true;
+}
+
+// Once a step, however many samples came; a Pencil that is away has no position.
+void Router::place_pencil() {
+    if (!pencil_moved_) return;
+    pencil_moved_ = false;
+    if (!w_.alive(pencil_.source)) return;
+    if (leaves(pencil_)) {
+        w_.remove<PencilPosition>(pencil_.source);
+        return;
+    }
+    const bool touching = contact(pencil_);
+    w_.set(pencil_.source, PencilPosition{pencil_.at, touching ? pencil_down_on_ : under(pencil_), pencil_.pressure, pencil_.altitude,
+                                          pencil_.azimuth, uint8_t(touching)});
+}
+
+Id Router::under(const Input& pencil) {
+    const std::vector<Hit>& hits = picking_.at(pencil.at, pencil.step, Source::Pencil, board_units(settings_.hit_radius));
+    return hits.empty() ? machines::own_board(w_) : hits.front().element.id;
+}
+
 void Router::feed(Input in) {
+    if (!in.step) in.step = screen_step_;
+    if (!(in.flags & kPredicted) && source_category(w_, in.source) == Source::Pencil) from_pencil(in);
     const InputBinding* binding = w_.has<InputSource>(in.source) ? w_.get<InputBinding>(in.source) : nullptr;
     bool invalid_binding = binding && uint8_t(binding->target) > uint8_t(InputBindingTarget::UnderPointer);
     bool under_pointer = binding && binding->target == InputBindingTarget::UnderPointer;
@@ -431,7 +461,6 @@ void Router::feed(Input in) {
         std::optional<Source> category = source_category(w_, in.source);
         if (!category || !(kPointerSources & bit(*category))) return;
     }
-    if (!in.step) in.step = screen_step_;
     if (in.kind == Kind::Pointer || in.kind == Kind::Settle) return route_pointer(in);
     if (in.flags & kPredicted) return;
     if (run_hooks(Hook::Intercept, in)) return;
@@ -696,6 +725,7 @@ void Router::tick(uint64_t now_ns) {
     if (escape_live_) escape_live_->tick(now_ns);
     cancel_raw_for_winners();
     retire_recognizers();
+    place_pencil();
 }
 
 // Hover is hit-tested again only when the board changed or the pen moved past the hit radius.
