@@ -510,7 +510,7 @@ struct NodeParts {
 
 const Names kNodeOrder = {
     "dv.code_process", "dv.pairing", "dv.order.made", "dv.network", "dv.sync", "dv.receive_events", "test.systems", "test.observers", "dv.sync.stamp",
-    "dv.code_process.observers", "dv.payloads", "dv.text.changed", "dv.derive", "dv.save", "dv.sync.send", "dv.send_events",
+    "dv.code_process.observers", "dv.share", "dv.payloads", "dv.text.changed", "dv.derive", "dv.save", "dv.sync.send", "dv.send_events",
 };
 const Names kPadOrder = {"dv.order.made", "dv.network", "dv.sync", "dv.receive_events", "dv.payloads", "dv.text.changed", "dv.derive", "dv.sync.send",
                          "dv.send_events", "dv.scene"};

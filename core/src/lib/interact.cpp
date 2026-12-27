@@ -105,6 +105,7 @@ public:
     }
 
     void tick(uint64_t) override {
+        if (active_ && held_elsewhere()) return stop(Stage::Cancelled);
         if (!active_ || !hold_) return;
         HoldState s = holds_.state(hold_);
         if (s == HoldState::Refused) stop(Stage::Refused);
@@ -112,7 +113,13 @@ public:
     }
 
 private:
-    bool refused() { return refused_ || (hold_ && holds_.state(hold_) == HoldState::Refused); }
+    bool refused() { return refused_ || held_elsewhere() || (hold_ && holds_.state(hold_) == HoldState::Refused); }
+
+    // Another iPad's finger has it.
+    bool held_elsewhere() {
+        const Held* held = router->world().get<Held>(target_);
+        return held && held->viewer != router->viewer();
+    }
 
     // Past the slop: a refused hold says so and steps out of the arena, so the touch goes on to what is underneath.
     void begin(const Input& in) {
@@ -201,6 +208,7 @@ private:
     }
 
     void apply(const Input& in) {
+        if (held_elsewhere()) return stop(Stage::Cancelled);
         if (runs_ == RunsOn::Node) return gesture(Stage::Changed, in);
         HoldState s = holds_.state(hold_);
         if (s == HoldState::Refused) return stop(Stage::Refused);
@@ -593,8 +601,12 @@ template <class T> Router::TypeGetter type_getter() {
 
 // A finger's next move marks the entity again if a second finger's refused gesture took the mark off.
 void mark_held(World& w, Id entity, const Interaction& e) {
-    if (e.stage != Stage::Began && e.stage != Stage::Changed) w.remove<Held>(entity);
-    else if (!w.has<Held>(entity)) w.set(entity, Held{e.viewer});
+    const Held* held = w.get<Held>(entity);
+    if (e.stage == Stage::Began || e.stage == Stage::Changed) {
+        if (!held) w.set(entity, Held{e.viewer});
+    } else if (held && held->viewer == e.viewer) {
+        w.remove<Held>(entity);
+    }
 }
 
 } // namespace

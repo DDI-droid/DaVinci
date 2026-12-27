@@ -14,6 +14,10 @@
 #include "davinci/net/links.hpp"
 #include "davinci/session.hpp"
 
+namespace dv::share {
+class Share;
+}
+
 // Each machine's tree and the main node's copy kept the same over the star connection: the copy is the truth, a machine's tree that copy with its own changes not yet done.
 namespace dv::sync {
 
@@ -264,6 +268,7 @@ private:
     void on_payload_gone(Peer& p, Hash128 h);
     void drop_holds(Peer& p);
     void update_done(Peer& p);
+    void share_changes();
     void stamp_main();
     void stamp(std::span<const Change> changes, std::span<const LoggedOp> ops);
     void stamp_one(Id id, TypeId t, uint64_t now);
@@ -364,6 +369,8 @@ private:
     uint64_t arrivals_seen_ = 0;
     // How much of this step's changes sync has read: the main node stamps them, a machine cuts them into its step.
     size_t stamped_changes_ = 0, stamped_ops_ = 0;
+    // The main node: what dv.share runs.
+    std::unique_ptr<share::Share> share_;
     // The snapshot being received, whose elements stay at Joined.
     std::unique_ptr<IdSet> snapshot_;
     bool types_changed_ = false, persist_dirty_ = false, caught_up_ = false;
