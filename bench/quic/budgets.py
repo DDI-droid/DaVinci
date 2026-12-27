@@ -45,8 +45,12 @@ D4_RULE = ("D4 (2026-12-18): no regression per CPU model, at most 10%, a limit o
            "drift over many changes counts, and no figure from another machine is needed: ten runs of one head differed by 14.5% between machines of one model. "
            "Only the coordinator moves the named commit, and only when it no longer builds or when a change made a check cheaper. That pull request shows for every "
            "check main against the old commit, from a run made before the move, and the total since 5b958cc6; a total above +10% needs the user's yes.")
+ARRIVAL = ("from raising it to the receiving network thread having it, where plain picoquic's program takes its time as well; the added delay alone also reads as "
+           "worse when only plain picoquic's idle link got slower (NET-GAP, 2026-12-28)")
 # Each check, and how far ours may trail plain picoquic on it: milliseconds on a delay, a fraction of plain picoquic's goodput.
 GATE_METRICS = (("event_p50_added_ms", "<=", "the links' median event p50 over each link's own baseline", {"tolerance_ms": 0.1}),
+                ("event_idle_p50_ms", "<=", f"the links' median event p50 before the bulk, {ARRIVAL}", {"tolerance_ms": 0.1}),
+                ("event_loaded_p50_ms", "<=", f"the links' median event p50 in the steady part of the bulk, {ARRIVAL}", {"tolerance_ms": 0.1}),
                 ("steady_p99_ms", "<=", "the worst link's absolute event p99 in the steady part of the bulk", {"tolerance_ms": 0.1}),
                 ("goodput_mbit", ">=", "every link's bulk bytes over the span from the first byte to the last", {"tolerance_fraction": 0.01}))
 

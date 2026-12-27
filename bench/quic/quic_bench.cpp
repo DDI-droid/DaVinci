@@ -281,6 +281,7 @@ public:
                 const std::uint32_t delay = static_cast<std::uint32_t>((now_ns() - sent) / 1000);
                 if (phase == 0) {
                     baseline_us.push_back(delay);
+                    baseline_sent.emplace_back(fragment.id, sent);
                 } else if (phase == 1) {
                     loaded_us.push_back(delay);
                     loaded_sent_ns.push_back(sent);
@@ -347,6 +348,7 @@ public:
     std::uint64_t error_ns = 0;
     bool progressed = false;
     std::vector<std::uint32_t> baseline_us;
+    std::vector<std::pair<RecordId, std::uint64_t>> baseline_sent;
     std::vector<std::uint32_t> loaded_us;
     std::vector<std::uint32_t> second_us;
     std::uint64_t bulk_bytes_first = 0;
@@ -508,6 +510,7 @@ struct DelaySplit {
     std::vector<std::uint32_t> before_us;
     std::vector<std::uint32_t> after_us;
     std::map<std::uint64_t, std::uint32_t> before_by_sent; // Microseconds before the stamp, by send time.
+    std::vector<std::uint32_t> idle_before_us; // The same for the events ahead of the bulk.
     double tail_before_us = -1; // Means over the events at or past the steady p99.
     double tail_after_us = -1;
 };
@@ -516,6 +519,9 @@ DelaySplit split_at_stamps(const Endpoint& endpoint, const EventWindows& windows
     std::map<RecordId, std::uint64_t> taken;
     for (const EventStamp& stamp : stamps) taken.emplace(stamp.id, stamp.taken_ns);
     DelaySplit split;
+    for (const auto& [id, sent] : endpoint.baseline_sent)
+        if (const auto found = taken.find(id); found != taken.end() && found->second >= sent)
+            split.idle_before_us.push_back(static_cast<std::uint32_t>((found->second - sent) / 1000));
     const double p99 = quantile(windows.steady, 0.99);
     double tail_before = 0;
     double tail_after = 0;
@@ -794,6 +800,7 @@ int run_receiver(const Args& args) {
                     quantile(endpoint.baseline_us, 0.5), quantile(endpoint.baseline_us, 0.99), windows.steady.size(), quantile(windows.steady, 0.5),
                     quantile(windows.steady, 0.99), endpoint.ups, endpoint.downs, endpoint.errors);
         const DelaySplit split = split_at_stamps(endpoint, windows, QuicStackTesting::stamps(stack, endpoint.link));
+        std::printf("\"idle_before_p50_us\":%.0f,", quantile(split.idle_before_us, 0.5));
         std::printf("\"stamped\":%zu,\"before_p50_us\":%.0f,\"before_p99_us\":%.0f,\"after_p50_us\":%.0f,\"after_p99_us\":%.0f,\"tail_before_us\":%.0f,\"tail_after_us\":%.0f,",
                     split.before_us.size(), quantile(split.before_us, 0.5), quantile(split.before_us, 0.99), quantile(split.after_us, 0.5), quantile(split.after_us, 0.99),
                     split.tail_before_us, split.tail_after_us);
