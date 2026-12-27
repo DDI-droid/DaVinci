@@ -75,9 +75,10 @@ struct Party {
 // The queues DaVinci's own machines have, in which a record of a megabyte fits.
 void shipped_limits(QuicConfig& config) { config.limits = default_limits(); }
 
-// The main node and a few iPads, the first behind the relay when the test slows or cuts its link.
+// The main node and a few iPads, the first behind the relay when the test cuts its link or has it slow, which it then is from the start.
 struct Rig {
-    explicit Rig(int count, bool relayed = false) : relay(relayed ? std::make_unique<UdpRelay>(address_of(*main.machine.stack)) : nullptr) {
+    explicit Rig(int count, bool relayed = false, std::size_t bytes_per_second = 0) : relay(relayed ? std::make_unique<UdpRelay>(address_of(*main.machine.stack)) : nullptr) {
+        if (relay) relay->limit(bytes_per_second);
         for (int i = 0; i < count; ++i) {
             pads.push_back(dialing(i));
             forest.machines.push_back(&pads.back()->machine);
@@ -246,7 +247,12 @@ TEST_CASE("stream: records go from thread to thread while no machine steps") {
 }
 
 TEST_CASE("stream: behind a slow link older records are dropped, those on their way arrive, and events and state don't wait for them") {
-    Rig r(1, true);
+    // Each record takes 200 ms on this link, and a new one comes every 10 ms.
+    constexpr size_t kBytes = 400000, kBytesPerSecond = 2000000;
+    constexpr double kRecordMs = 200;
+    // The main node steps 60 times a second, as it does in use; the iPad looks every millisecond.
+    constexpr std::uint64_t kStepNs = 16666667;
+    Rig r(1, true, kBytesPerSecond);
     const Id stream = r.stream(kNewest);
     const Id sink = r.shown(0, stream);
     const Id entity = r.marked(0);
@@ -261,10 +267,6 @@ TEST_CASE("stream: behind a slow link older records are dropped, those on their 
     Producer producer = r.main.streams.producer(stream);
     r.wire(stream, 0, sink);
 
-    // Each record takes 200 ms on this link, and a new one comes every 10 ms.
-    constexpr size_t kBytes = 400000, kBytesPerSecond = 2000000;
-    constexpr double kRecordMs = 200;
-    r.relay->limit(kBytesPerSecond);
     const LinkId link = r.main.machine.network->link_of(dv::machines::end_to(r.w(), kMainMachine, r.machines[0]));
     std::vector<StreamRecord> got;
     uint64_t made = 0;
@@ -275,7 +277,7 @@ TEST_CASE("stream: behind a slow link older records are dropped, those on their 
         r.w().set(entity, dv::Placement{{double(raised), 0, 0}});
         bool state_there = false;
         const std::uint64_t until = raised_ns + std::uint64_t(50e6 * kSlowdown);
-        std::uint64_t next_put = raised_ns;
+        std::uint64_t next_put = raised_ns, next_step = raised_ns;
         while (now_ns() < until || events_ms.size() < size_t(raised) || !state_there) {
             INFO("turn " << turn << ", events " << events_ms.size() << ", state " << state_there << ", records " << got.size() << "; main: " << health(r.main, link)
                          << "; iPad: " << health(*r.pads[0], r.pads[0]->machine.network->main_link()));
@@ -285,7 +287,11 @@ TEST_CASE("stream: behind a slow link older records are dropped, those on their 
                 CHECK(producer.put(record(made, kBytes)));
                 next_put += 10000000;
             }
-            r.forest.step();
+            if (now_ns() >= next_step) {
+                r.w().step();
+                next_step += kStepNs;
+            }
+            pw.step();
             const dv::Placement* at = pw.get<dv::Placement>(entity);
             if (!state_there && at && at->pos.x == double(raised)) {
                 state_there = true;
@@ -309,8 +315,8 @@ TEST_CASE("stream: behind a slow link older records are dropped, those on their 
     }
     std::printf("stream: of %llu records of 400 kB on a link of 2 MB/s %zu arrived; events took %.1f ms and state %.1f ms (medians)\n", (unsigned long long)made, got.size(),
                 median(events_ms), median(state_ms));
-    CHECK(median(events_ms) < kRecordMs / 2 * kSlowdown);
-    CHECK(median(state_ms) < kRecordMs / 2 * kSlowdown);
+    CHECK(median(events_ms) < kRecordMs / 8 * kSlowdown);
+    CHECK(median(state_ms) < kRecordMs / 8 * kSlowdown);
     REQUIRE(r.forest.until([&] {
         const StreamState* state = r.w().get<StreamState>(r.end_of(r.w(), stream, r.machines[0]));
         return state && state->newest == made && state->dropped + got.size() == made;
