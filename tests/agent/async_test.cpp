@@ -1,5 +1,6 @@
 #include <doctest/doctest.h>
 #include <signal.h>
+#include <sys/resource.h>
 
 #include <chrono>
 #include <functional>
@@ -9,6 +10,7 @@
 
 #include "agent/async_process.hpp"
 #include "agent/protocol.hpp"
+#include "agent_board.hpp"
 #include "test_code_process.hpp"
 #include "test_support.hpp"
 
@@ -32,7 +34,7 @@ struct Board {
 
     Board() {
         world->set(id, Counter{});
-        on_async_crash(*world, [this](const std::string& system, Author a, const std::string& why) { told.push_back({a, system + ": " + why}); });
+        on_async_news(*world, [this](const std::string& system, Author a, const std::string& what, bool) { told.push_back({a, system + ": " + what}); });
     }
     void add(const std::string& name, const std::string& what) { async_system(*world, name, in_own_process(*shared, DV_TEST_ASYNC_SYSTEM, what), kAgent); }
     uint64_t value() const { return world->get<Counter>(id)->value; }
@@ -120,6 +122,38 @@ TEST_CASE("agent system: an asynchronous one that is removed ends, after a grace
     CHECK(b.step_until([&] { return !runs(stubborn); }));
     CHECK(Clock::now() - removed > std::chrono::seconds(1));
     CHECK(b.told.empty());
+}
+
+TEST_CASE("agent system: an asynchronous one that there is no memory for ends alone, and its author is told") {
+    Board b;
+    rlimit had;
+    REQUIRE(getrlimit(RLIMIT_NOFILE, &had) == 0);
+    const rlimit none{0, had.rlim_max};
+    b.add("unlucky", "counts to 50");
+    setrlimit(RLIMIT_NOFILE, &none);
+    b.world->step();
+    setrlimit(RLIMIT_NOFILE, &had);
+    b.world->step();
+    REQUIRE(b.told.size() == 1);
+    CHECK(b.told[0].first == kAgent);
+    CHECK(b.told[0].second.find("unlucky: no memory to share with it") == 0);
+    CHECK(b.info("unlucky").crashed);
+    b.add("maker", "makes and ends");
+    CHECK(b.step_until([&] { return b.under(b.id).size() == 1; }));
+}
+
+TEST_CASE("agent system: agents' code can't replace or slow down an asynchronous one yet, and is told so") {
+    agent_board::AgentBoard b;
+    World& w = *b.world;
+    REQUIRE(b.attach());
+    w.system("train", [](World& copy) { while (wait(copy)) {} }, asynchronous);
+    REQUIRE(b.compile(std::string(agent_board::kHeaders) + "dv::code_process::replace_system(\"train\", [](dv::World&) {});\n"
+                      "dv::code_process::set_how_often(\"train\", dv::every(100));\n").ok);
+    b.step();
+    b.step();
+    CHECK(b.notices("agents' code can't change system train: it is asynchronous") == 2);
+    for (const World::SystemInfo& s : w.systems())
+        if (s.name == "train") CHECK((s.asynchronous && s.author == Author{} && s.how_often == HowOften{}));
 }
 
 TEST_CASE("agent system: asynchronous ones end with the board") {

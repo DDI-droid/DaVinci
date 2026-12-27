@@ -56,8 +56,8 @@ CopyBlock& make_copy_block(void* memory, const CopyStart& start);
 // Runs fn on a copy that meets its board through the block, and hands in the rest when it returns.
 void run_on_copy(CopyBlock& block, const World::SystemFn& fn);
 
-// Who hears that an asynchronous system crashed, and why; without this the board reports it.
-using AsyncCrashFn = std::function<void(const std::string& system, Author author, const std::string& why)>;
-void on_async_crash(World& w, AsyncCrashFn tell);
+// Who hears what the author of an asynchronous system should know, such as why it crashed; without this the board reports it.
+using AsyncTellFn = std::function<void(const std::string& system, Author author, const std::string& what, bool crashed)>;
+void on_async_news(World& w, AsyncTellFn tell);
 
 } // namespace dv

@@ -76,7 +76,7 @@ public:
     void describe(const World::System& s, World::SystemInfo& info) const override;
     AsyncStart on_thread(World::SystemFn fn) const override;
 
-    AsyncCrashFn tell;
+    AsyncTellFn tell;
 
 private:
     // One that runs, for as long as its system is on the list and on.
@@ -376,7 +376,7 @@ bool AsyncSystems::ended(Running& r) {
     }
     r.system->crashed = true;
     ++w_.systems_version_;
-    if (tell) tell(r.system->name, r.system->author, why);
+    if (tell) tell(r.system->name, r.system->author, why, true);
     else w_.report("system %s crashed: %s", r.system->name.c_str(), why.c_str());
     return true;
 }
@@ -472,6 +472,6 @@ void World::system(std::string name, SystemFn fn, Asynchronous, Author author) {
 
 void async_system(World& w, const std::string& name, AsyncStart start, Author author) { AsyncSystems::of(w).add(name, std::move(start), author); }
 
-void on_async_crash(World& w, AsyncCrashFn tell) { AsyncSystems::of(w).tell = std::move(tell); }
+void on_async_news(World& w, AsyncTellFn tell) { AsyncSystems::of(w).tell = std::move(tell); }
 
 } // namespace dv
