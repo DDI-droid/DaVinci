@@ -29,6 +29,8 @@ public:
     virtual void arrived(LinkId link, const RecordFragment& fragment) = 0;
     // Before the network sends and after: hands the stack what it can take now.
     virtual void feed() = 0;
+    // The link is no more, and with it the rest of any record that arrived in part.
+    virtual void gone(LinkId link) = 0;
 };
 
 class Links {
