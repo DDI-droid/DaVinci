@@ -285,7 +285,7 @@ private:
     void take_place(Id id, Id parent);
     void destroy_tree(Id id);
     Id place_of(Id id) const;
-    bool own_under(Id id) const;
+    std::unordered_set<uint64_t> above_own() const;
     void drop_kept_place(Id id, bool mine);
     void keep_place(Id id, Id place, bool gone);
     void keep_value(Id id, TypeId wire, const std::vector<std::byte>* value);
