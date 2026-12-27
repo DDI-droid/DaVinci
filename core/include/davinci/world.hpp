@@ -275,6 +275,8 @@ public:
     bool deferred() const { return deferred_; }
     // The queued changes, leaving none.
     std::vector<StructChange> take_structure();
+    // The end of a turn of agents' code: of what it was handed to write, only what it left different stays marked as changed.
+    void end_turn() {}
     bool destroy(Handle h);
     bool alive(Handle h) const { return s_->alive(h); }
     template <class T> bool set(Handle h, const T& v) { return set_raw(h, type<T>(), &v); }

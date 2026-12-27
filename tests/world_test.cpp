@@ -27,6 +27,19 @@ struct Speed {
 struct Still {};
 } // namespace plain
 
+// Seven bytes after `kind` belong to no field; of Bare the compiler reports no field at all.
+namespace padded {
+struct Gapped {
+    uint8_t kind;
+    double at;
+};
+struct Bare {
+    uint8_t kind;
+    double at;
+};
+} // namespace padded
+DV_FIELDS(padded::Gapped, kind, at)
+
 INDEX_CASE("query: table and sparse components, exclusions") {
     auto w = make_world(0, size_t(1) << 30, ix);
     for (int i = 0; i < 100; ++i) {
@@ -627,6 +640,227 @@ INDEX_CASE("model check: a value written in a step, in whatever way, is collecte
         // After a shrink the memory left over goes back.
         for (uint64_t i = 0; i < (shrink ? Store::kIdleSteps + 10 : 1); ++i) w->step();
         REQUIRE(w->step_changes().empty());
+    }
+}
+
+namespace {
+// The board process's world and agents' code's over one store, as in shared memory.
+struct TwoProcesses {
+    std::unique_ptr<World> home;
+    World code{&home->store()};
+    std::vector<Id> ids;
+    TypeId pos = home->type<t::Pos>(), by = home->type<t::Selected>();
+
+    explicit TwoProcesses(Slots ix, uint32_t n = 3 * kBlockRows) : home(make_world(0, size_t(1) << 30, ix)) {
+        for (uint32_t i = 0; i < n; ++i) make();
+        take_marks(*home);
+        code.set_deferred(true);
+    }
+    void make() {
+        const Id e = home->create();
+        home->set(e, t::Pos{float(ids.size()), 0});
+        home->set(e, t::Selected{uint32_t(ids.size())});
+        ids.push_back(e);
+    }
+    // What the board process finds changed after a turn of agents' code.
+    template <class F> Marks turn(F&& run) {
+        try {
+            run(code);
+        } catch (const Stop&) {
+        }
+        code.end_turn();
+        return take_marks(*home);
+    }
+    Marks every(TypeId t) const {
+        Marks out;
+        for (Id e : ids) out.push_back({e, t});
+        std::sort(out.begin(), out.end());
+        return out;
+    }
+};
+} // namespace
+
+INDEX_CASE("agents' code: a loop over a table changes the rows it left different, whatever it visited") {
+    TwoProcesses p(ix);
+    const Id one = p.ids[1500];
+    CHECK(p.turn([](World& w) { w.query<t::Pos>().each([](Id, t::Pos&) {}); }).empty());
+    CHECK(p.turn([](World& w) { w.query<t::Pos>().each([](Id, t::Pos& v) { v.y += 1, v.y -= 1; }); }).empty());
+    CHECK(p.turn([&](World& w) { w.query<t::Pos>().each([&](Id e, t::Pos& v) { v.y += e == one; }); }) == Marks{{one, p.pos}});
+    CHECK(p.home->get<t::Pos>(one)->y == 1);
+    CHECK(p.turn([](World& w) { w.query<t::Pos>().each([](Id, t::Pos& v) { v.y += 1; }); }) == p.every(p.pos));
+    CHECK(p.turn([](World& w) { w.query<t::Pos>().each([](Id, t::Pos&) {}); }).empty());
+}
+
+INDEX_CASE("agents' code: so does a loop over whole columns, over a sparse component, and one that marks only what it writes through") {
+    TwoProcesses p(ix);
+    const Id one = p.ids[kBlockRows - 1], two = p.ids[kBlockRows];
+    CHECK(p.turn([](World& w) { w.query<t::Pos>().each_chunk([](size_t, const Id*, t::Pos*) {}); }).empty());
+    CHECK(p.turn([](World& w) { w.query<t::Pos>().each_chunk([](size_t, const Id*, t::Pos* v) { v[kBlockRows - 1].y = v[kBlockRows].y = 9; }); }) ==
+          Marks{{one, p.pos}, {two, p.pos}});
+
+    CHECK(p.turn([](World& w) { w.query<t::Selected>().each([](Id, t::Selected&) {}); }).empty());
+    CHECK(p.turn([&](World& w) { w.query<t::Selected>().each([&](Id e, t::Selected& s) { s.by += e == two; }); }) == Marks{{two, p.by}});
+    CHECK(p.turn([&](World& w) {
+        w.query<t::Pos, t::Selected>().each([&](Id e, t::Pos& v, t::Selected& s) { v.y += e == one, s.by += e == two; });
+    }) == Marks{{one, p.pos}, {two, p.by}});
+
+    CHECK(p.turn([](World& w) { w.query<t::Pos>().each_tracked([](Id, Mut<t::Pos> v) { v->y = v.get().y; }); }).empty());
+    CHECK(p.turn([&](World& w) {
+        w.query<t::Pos>().each_tracked([&](Id e, Mut<t::Pos> v) {
+            if (e == one) v->y = 100;
+        });
+    }) == Marks{{one, p.pos}});
+    CHECK(p.turn([&](World& w) {
+        w.query<const t::Pos, t::Selected>().each_tracked([&](Id e, const t::Pos&, Mut<t::Selected> s) { s->by += e == two; });
+    }) == Marks{{two, p.by}});
+}
+
+INDEX_CASE("agents' code: a value set, added again or written by id counts only when it is different") {
+    TwoProcesses p(ix, 10);
+    const Id e = p.ids[4];
+    CHECK(p.turn([&](World& w) { w.set(e, *w.get<t::Pos>(e)); }).empty());
+    CHECK(p.turn([&](World& w) { w.add<t::Pos>(e); }).empty());
+    CHECK(p.turn([&](World& w) { w.set(e, t::Pos{1, 2}); }) == Marks{{e, p.pos}});
+    CHECK(p.home->get<t::Pos>(e)->y == 2);
+    CHECK(p.turn([&](World& w) { w.set(e, t::Selected{70}); }) == Marks{{e, p.by}});
+    CHECK(p.turn([&](World& w) { w.set(e, t::Selected{70}); }).empty());
+    CHECK(p.turn([&](World& w) { *w.write<t::Pos>(e) = {1, 2}; }).empty());
+    CHECK(p.turn([&](World& w) { w.write<t::Pos>(e)->y = 3; }) == Marks{{e, p.pos}});
+    CHECK(p.turn([&](World& w) { w.write<t::Selected>(e)->by = 71; }) == Marks{{e, p.by}});
+}
+
+INDEX_CASE("agents' code: a loop in a loop, one that throws, and a pointer kept from a loop that has ended") {
+    TwoProcesses p(ix);
+    const Id one = p.ids[7], two = p.ids[1030], last = p.ids.back();
+    CHECK(p.turn([&](World& w) {
+        w.query<t::Pos>().each([&](Id e, t::Pos& v) {
+            if (e == one) w.query<t::Pos>().each([&](Id inner, t::Pos& u) { u.y += inner == two; });
+            v.y += e == last;
+        });
+    }) == Marks{{two, p.pos}, {last, p.pos}});
+    CHECK(p.turn([&](World& w) {
+        w.query<t::Pos>().each([&](Id e, t::Pos& v) {
+            v.y += e == one || e == two;
+            if (e == two) throw Stop{};
+        });
+    }) == Marks{{one, p.pos}, {two, p.pos}});
+    CHECK(p.turn([&](World& w) {
+        t::Pos* kept = nullptr;
+        w.query<t::Pos>().each([&](Id, t::Pos& v) { kept = &v; });
+        w.set(one, t::Pos{-1, -1});
+        kept->y = 77;
+    }) == Marks{{one, p.pos}, {last, p.pos}});
+}
+
+INDEX_CASE("agents' code: what the board process wrote before the turn stays changed, whatever the turn does") {
+    TwoProcesses p(ix);
+    const Id ours = p.ids[10], both = p.ids[20], theirs = p.ids[30];
+    p.home->write<t::Pos>(ours)->y = 5;
+    p.home->write<t::Pos>(both)->y = 5;
+    CHECK(p.turn([&](World& w) { w.query<t::Pos>().each([&](Id e, t::Pos& v) { v.y += e == both || e == theirs; }); }) ==
+          Marks{{ours, p.pos}, {both, p.pos}, {theirs, p.pos}});
+}
+
+INDEX_CASE("agents' code: bytes of no field never count and stay as they were; of a type that names no field, every byte counts") {
+    using padded::Bare;
+    using padded::Gapped;
+    struct Compiled {
+        Compiled() {
+            set_compiled_layouts([](std::string_view cxx_name) -> const TypeDesc* {
+                static const TypeDesc bare = [] {
+                    TypeDesc d;
+                    d.name = "Bare";
+                    d.size = sizeof(Bare);
+                    d.align = alignof(Bare);
+                    return d;
+                }();
+                return cxx_name == detail::cxx_name<Bare>() ? &bare : nullptr;
+            });
+        }
+        ~Compiled() { set_compiled_layouts(nullptr); }
+    } compiled;
+    TwoProcesses p(ix, 100);
+    const TypeId gapped = p.home->type<Gapped>(), bare = p.home->type<Bare>();
+    const Id one = p.ids[60];
+    for (Id e : p.ids) {
+        p.home->set(e, Gapped{1, 2});
+        p.home->set(e, Bare{1, 2});
+    }
+    take_marks(*p.home);
+    // The same value, with other bytes where no field is.
+    const auto refill = [](auto& v) {
+        const uint8_t kind = v.kind;
+        const double at = v.at;
+        std::memset(static_cast<void*>(&v), 0xAB, sizeof(v));
+        v.kind = kind;
+        v.at = at;
+    };
+    const auto bytes = [&] {
+        std::array<std::byte, sizeof(Gapped)> out;
+        std::memcpy(out.data(), p.home->get<Gapped>(one), sizeof(Gapped));
+        return out;
+    };
+    const auto before = bytes();
+    CHECK(p.turn([&](World& w) { w.query<Gapped>().each([&](Id, Gapped& v) { refill(v); }); }).empty());
+    CHECK(p.turn([&](World& w) {
+        Gapped same = *w.get<Gapped>(one);
+        refill(same);
+        w.set(one, same);
+    }).empty());
+    CHECK(bytes() == before);
+    CHECK(p.turn([&](World& w) {
+        w.query<Gapped>().each([&](Id e, Gapped& v) {
+            refill(v);
+            if (e == one) v.at = 0.5;
+        });
+    }) == Marks{{one, gapped}});
+
+    CHECK(p.turn([](World& w) { w.query<Bare>().each([](Id, Bare&) {}); }).empty());
+    CHECK(p.turn([&](World& w) { w.query<Bare>().each([&](Id, Bare& v) { refill(v); }); }) == p.every(bare));
+}
+
+INDEX_CASE("agents' code: turn after turn, while the board process makes, deletes and rearranges entities") {
+    TwoProcesses p(ix, 2500);
+    World& home = *p.home;
+    std::mt19937 random(1);
+    const auto pick = [&] { return p.ids[random() % p.ids.size()]; };
+    for (int round = 0; round < 200; ++round) {
+        CAPTURE(round);
+        for (int i = 0; i < 5; ++i) {
+            const Id e = pick();
+            switch (random() % 6) {
+            case 0: p.make(); break;
+            case 1:
+                home.destroy(e);
+                std::erase(p.ids, e);
+                break;
+            case 2: home.add<t::Frozen>(e); break;
+            case 3: home.remove<t::Frozen>(e); break;
+            case 4: home.set(e, t::Pos{float(random() % 9), 0}); break;
+            default: home.write<t::Selected>(e)->by = uint32_t(random() % 9);
+            }
+        }
+        home.step();
+        std::set<std::pair<Id, TypeId>> chosen;
+        for (TypeId t : {p.pos, p.pos, p.by}) chosen.insert({pick(), t});
+        const uint64_t how = random() % 5;
+        const Marks found = p.turn([&](World& w) {
+            const auto alter = [&](Id e, t::Pos& v) { v.y += float(chosen.count({e, p.pos})); };
+            switch (how) {
+            case 0: w.query<t::Pos>().each(alter); break;
+            case 1: w.query<t::Pos, const t::Selected>().each([&](Id e, t::Pos& v, const t::Selected&) { alter(e, v); }); break;
+            case 2: w.query<t::Pos>().each_tracked([&](Id e, Mut<t::Pos> v) { alter(e, *v); }); break;
+            case 3:
+                w.query<t::Pos>().each_chunk([&](size_t n, const Id* ids, t::Pos* v) {
+                    for (size_t i = 0; i < n; ++i) alter(ids[i], v[i]);
+                });
+                break;
+            default:
+                for (Id e : p.ids) alter(e, *w.write<t::Pos>(e));
+            }
+            w.query<t::Selected>().each([&](Id e, t::Selected& s) { s.by += uint32_t(chosen.count({e, p.by})); });
+        });
+        REQUIRE(found == Marks(chosen.begin(), chosen.end()));
     }
 }
 
