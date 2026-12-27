@@ -175,7 +175,7 @@ struct Cheer {
 struct Game {
     int32_t started = 0;
 };
-dv::board_process::once([](dv::World& w) {
+dv::code_process::once([](dv::World& w) {
     dv::Id board;
     w.query<const dv::machines::Board>().each([&](dv::Id id, const dv::machines::Board&) { board = id; });
     std::ifstream in(")cpp" + picture + R"cpp(", std::ios::binary);
@@ -185,11 +185,11 @@ dv::board_process::once([](dv::World& w) {
     w.set(button, dv::SendTo<dv::input::Tap>{dv::kMainMachine});
     w.set(button, dv::SendTo<Cheer>{dv::kMainMachine});
 });
-dv::board_process::on<dv::input::Tap>("start_game", [](dv::World& w, dv::Id button, const dv::input::Tap&) {
+dv::code_process::on<dv::input::Tap>("start_game", [](dv::World& w, dv::Id button, const dv::input::Tap&) {
     const Game* game = w.get<Game>(button);
     w.set(button, Game{game ? game->started + 1 : 1});
 });
-dv::board_process::on<Cheer>("cheer", [](dv::World& w, dv::Id button, const Cheer& cheer) { w.set(button, cheer); });
+dv::code_process::on<Cheer>("cheer", [](dv::World& w, dv::Id button, const Cheer& cheer) { w.set(button, cheer); });
 )cpp";
 }
 
