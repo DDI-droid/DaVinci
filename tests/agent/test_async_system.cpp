@@ -62,6 +62,19 @@ const std::map<std::string, World::SystemFn> kSystems = {
          pull(w);
          throw std::runtime_error("no such model");
      }},
+    {"brings another counter",
+     [](World& w) {
+         pull(w);
+         const Id id = counter(w);
+         TypeDesc d = describe<Counter>();
+         d.fields.push_back({"more", d.size, 8, 1, Scalar::U64});
+         d.size += 8;
+         d.defaults = {};
+         const uint64_t value[2] = {5, 6};
+         w.set_raw(id, w.component(d), value);
+         push(w);
+         while (wait(w)) {}
+     }},
     // The test left the address of the board's memory in the counter.
     {"writes to the board",
      [](World& w) {

@@ -781,6 +781,31 @@ TEST_CASE("async: a newer layout that a system brings leaves alone what others c
     });
 }
 
+TEST_CASE("async: a value that isn't handed in yet is handed in with the new layout that the board got meanwhile") {
+    Board board;
+    Id ball;
+    board.in_step([&](World& w) {
+        ball = w.create();
+        w.set(ball, Score{12});
+    });
+    OnCopy copy(board, "scorer");
+    copy([&](World& w) {
+        REQUIRE(pull(w));
+        w.set(ball, Score{13});
+    });
+    board.in_step([](World& w) { w.component(wider_score()); });
+    copy([](World& w) {
+        REQUIRE(pull(w));
+        push(w);
+    });
+    board->step();
+    CHECK(wide(*board.world, ball).points == 13);
+    copy([&](World& w) {
+        REQUIRE(pull(w));
+        CHECK(difference(*board.world, w) == "");
+    });
+}
+
 TEST_CASE("async: a value in an old layout stays off the board, and its author is told once") {
     Board board;
     News news(board);
@@ -945,7 +970,7 @@ TEST_CASE("async: ids that many systems got just before a power cut are never ha
     {
         Board board;
         save::Saver saver(*board.world, saved, 5);
-        board->step();
+        board.in_step([](World& w) { w.create(); });
         saver.flush();
         std::filesystem::copy(saved, after_cut, std::filesystem::copy_options::recursive);
         for (int i = 0; i < 10; ++i)
@@ -1109,6 +1134,37 @@ TEST_CASE("async: one that throws ends alone, and its author is told") {
     CHECK(news.lines[0].text == "faulty: it threw: no such file");
     CHECK(news.lines[0].crashed);
     for (const World::SystemInfo& s : board->systems()) CHECK(s.crashed == (s.name == "faulty"));
+}
+
+TEST_CASE("async: one that makes more entities between two pushes than it has ids for ends alone, and its author is told") {
+    Board board;
+    News news(board);
+    board->system("maker", [](World& w) {
+        pull(w);
+        for (int i = 0; i < 300000; ++i) w.create();
+    }, asynchronous);
+    REQUIRE(board.step_until([&] { return !news.lines.empty(); }));
+    CHECK(news.count("maker: it made more entities between two pushes than it has ids for") == 1);
+    CHECK(news.lines[0].crashed);
+    CHECK(board->store().live_entities() == 0);
+}
+
+TEST_CASE("async: one that sends an event larger than a push can be ends alone, and its author is told") {
+    Board board;
+    News news(board);
+    Id target;
+    board.in_step([&](World& w) { target = w.create(); });
+    board->system("sender", [target](World& w) {
+        TypeDesc d;
+        d.name = "copied::Huge";
+        d.size = 17u << 20;
+        pull(w);
+        const std::vector<std::byte> bytes(d.size);
+        w.send_raw(target, w.component(d), bytes.data(), bytes.size());
+    }, asynchronous);
+    REQUIRE(board.step_until([&] { return !news.lines.empty(); }));
+    CHECK(news.count("is more than a push can hand in") == 1);
+    CHECK(news.lines[0].crashed);
 }
 
 TEST_CASE("async: a type the copy makes reaches the board, and a new layout made on the board reaches the copy") {

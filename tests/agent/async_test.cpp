@@ -106,6 +106,18 @@ TEST_CASE("agent system: an asynchronous one can't write to the board, and what 
     CHECK(b.value() == test_place().address);
 }
 
+TEST_CASE("agent system: an asynchronous one whose type the board can't have is told so, and the board's value stays") {
+    Board b;
+    b.add("typer", "brings another counter");
+    REQUIRE(b.step_until([&] { return !b.told.empty(); }));
+    b.world->step();
+    REQUIRE(b.told.size() == 1);
+    CHECK(b.told[0].first == kAgent);
+    CHECK(b.told[0].second.find("typer: the board can't have its agent_test::Counter") == 0);
+    CHECK(b.value() == 0);
+    CHECK_FALSE(b.info("typer").crashed);
+}
+
 TEST_CASE("agent system: an asynchronous one that is removed ends, after a grace also one that never asks") {
     Board b;
     b.add("sleeper", "waits");
