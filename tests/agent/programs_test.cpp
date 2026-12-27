@@ -5,6 +5,7 @@
 
 #include <chrono>
 #include <cstdlib>
+#include <initializer_list>
 #include <string>
 
 #include "node_support.hpp"
@@ -38,6 +39,47 @@ dv::code_process::once([](dv::World& w) {
         else if (state.doing == dv::process::Doing::Ended) dv::code_process::print("ended with " + std::to_string(state.exit_code));
         else dv::code_process::print("runs");
     });
+});
+)cpp";
+
+// A script that says when it runs, and writes a file when it is asked to end.
+std::string writes_when_asked_to_end(const std::string& started, const std::string& kept) {
+    return "trap 'echo kept > " + kept + "; exit 0' TERM; echo $$ > " + started + "; while :; do sleep 0.05; done";
+}
+
+// The pid of a program that writes it there.
+pid_t pid_in(const std::string& file) {
+    REQUIRE(within(kPatience, [&] { return text_of(file).ends_with("\n"); }));
+    return std::stoi(text_of(file));
+}
+
+// How this process takes SIGHUP while this lives, and so how a node starts that it starts.
+struct Hangup {
+    void (*was)(int);
+    explicit Hangup(void (*now)(int)) : was(signal(SIGHUP, now)) {}
+    ~Hangup() { signal(SIGHUP, was); }
+    Hangup(const Hangup&) = delete;
+    Hangup& operator=(const Hangup&) = delete;
+};
+
+// What a terminal sends to everything started in it when it closes.
+void close_terminal(std::initializer_list<pid_t> started_in_it) {
+    for (pid_t pid : started_in_it) REQUIRE(pid > 0);
+    for (pid_t pid : started_in_it) kill(pid, SIGHUP);
+}
+
+constexpr const char* kChange = R"cpp(
+#include <cstdint>
+#include <string>
+#include "agent/api.hpp"
+struct LastChange {
+    int32_t value = 0;
+};
+dv::code_process::once([](dv::World& w) { w.set(w.create(), LastChange{42}); });
+)cpp";
+constexpr const char* kPrintChange = R"cpp(
+dv::code_process::once([](dv::World& w) {
+    w.query<const LastChange>().each([](dv::Id, const LastChange& change) { dv::code_process::print("last change: " + std::to_string(change.value)); });
 });
 )cpp";
 
@@ -82,8 +124,7 @@ TEST_CASE("node: when the board process crashes its program ends with it, though
     REQUIRE_MESSAGE(second > 0, text_of(log));
     REQUIRE_MESSAGE(attached(board), text_of(log));
     if (!program_gets_to(board, "echo $$ > " + started + "; exec sleep 1000", "runs")) return;
-    REQUIRE(within(kPatience, [&] { return text_of(started).ends_with("\n"); }));
-    const pid_t program = std::stoi(text_of(started));
+    const pid_t program = pid_in(started);
     CHECK_FALSE(ended(program));
 
     const std::string crashed = "the board process crashed";
@@ -100,11 +141,56 @@ TEST_CASE("node: a stop leaves its program the time to end as it wants to") {
     const std::string board = dir.path + "/board", log = dir.path + "/node.log", started = dir.path + "/started", kept = dir.path + "/kept";
     Node node(board, log);
     REQUIRE_MESSAGE(attached(board), text_of(log));
-    const std::string script = "trap 'echo kept > " + kept + "; exit 0' TERM; echo up > " + started + "; while :; do sleep 0.05; done";
-    if (!program_gets_to(board, script, "runs")) return;
-    REQUIRE(within(kPatience, [&] { return text_of(started) == "up\n"; }));
+    if (!program_gets_to(board, writes_when_asked_to_end(started, kept), "runs")) return;
+    pid_in(started);
     const int status = node.stop();
     CHECK(WIFEXITED(status));
     CHECK(WEXITSTATUS(status) == 0);
     CHECK_MESSAGE(text_of(kept) == "kept\n", text_of(log));
+}
+
+TEST_CASE("node: closing its terminal stops it as Ctrl-C does: the last change is saved, its program ends as it wants to, and nothing runs on") {
+    ScratchDir dir;
+    const std::string board = dir.path + "/board", log = dir.path + "/node.log", started = dir.path + "/started", kept = dir.path + "/kept";
+    const Hangup standard(SIG_DFL);
+    {
+        Node node(board, log);
+        REQUIRE_MESSAGE(attached(board), text_of(log));
+        const bool runs = program_gets_to(board, writes_when_asked_to_end(started, kept), "runs");
+        const pid_t program = runs ? pid_in(started) : 0, its_board = board_process(node.pid), code_process = code_process_pid(board);
+        const Run changed = clang(board, "", kChange);
+        REQUIRE_MESSAGE(changed.code == 0, changed.output);
+
+        close_terminal({its_board, code_process, node.pid});
+        int status = 0;
+        REQUIRE_MESSAGE(within(kPatience, [&] { return waitpid(node.pid, &status, WNOHANG) == node.pid; }), text_of(log));
+        node.pid = 0;
+        CHECK(WIFEXITED(status));
+        CHECK(WEXITSTATUS(status) == 0);
+        CHECK(within(10s, [&] { return ended(its_board) && ended(code_process); }));
+        if (runs) {
+            CHECK_MESSAGE(text_of(kept) == "kept\n", text_of(log));
+            CHECK(ended(program));
+        }
+    }
+    Node again(board, log);
+    REQUIRE_MESSAGE(attached(board), text_of(log));
+    const std::string saved = clang(board, "", kPrintChange).output;
+    CHECK_MESSAGE(saved.find("last change: 42") != std::string::npos, saved);
+}
+
+TEST_CASE("node: started with SIGHUP ignored, as nohup starts it, it goes on when its terminal closes") {
+    ScratchDir dir;
+    const std::string board = dir.path + "/board", log = dir.path + "/node.log";
+    const Hangup ignored(SIG_IGN);
+    Node node(board, log);
+    REQUIRE_MESSAGE(attached(board), text_of(log));
+    const pid_t its_board = board_process(node.pid), code_process = code_process_pid(board);
+    close_terminal({its_board, code_process, node.pid});
+    CHECK_FALSE_MESSAGE(within(1s, [&] { return ended(node.pid) || ended(its_board) || ended(code_process); }), text_of(log));
+    const Run answered = clang(board, "", kChange);
+    CHECK_MESSAGE(answered.code == 0, answered.output);
+    const int status = node.stop();
+    CHECK(WIFEXITED(status));
+    CHECK(WEXITSTATUS(status) == 0);
 }
