@@ -28,6 +28,7 @@ void put_systems(Writer& w, const SessionState& s) {
         w.u8(k.on);
         w.u8(k.replaced);
         w.u64(k.counts_from);
+        w.id(k.entity);
     }
     w.var(s.gone.size());
     for (const std::string& name : s.gone) w.str(name);
@@ -51,6 +52,7 @@ bool get_systems(Reader r, SessionState& s) {
         k.on = r.u8() != 0;
         k.replaced = r.u8() != 0;
         k.counts_from = r.u64();
+        k.entity = r.id();
     }
     s.gone.resize(count());
     for (std::string& name : s.gone) name = r.str();

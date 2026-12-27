@@ -39,13 +39,13 @@ public:
     };
 
     // All throw outside a scope: a snippet's top-level code registers behaviors.
-    void add_system(std::string name, SystemFn fn, HowOften how_often = {});
+    void add_system(std::string name, SystemFn fn, HowOften how_often = {}, Id entity = {});
     void add_once(SystemFn fn);
     void replace_system(std::string name, SystemFn fn);
     void set_how_often(std::string name, HowOften how_often);
     void enable_author(uint16_t agent, bool on);
     // `describe` is called once the snippet compiled, when the layouts of the structs it defined are known.
-    void add_observer(std::string name, TypeDesc (*describe)(), ObserverFn fn);
+    void add_observer(ObserverEntry entry, TypeDesc (*describe)(), ObserverFn fn);
 
     // The snippet compiled: what it staged is kept and returned, in order, for the board process.
     Registered commit();
@@ -63,8 +63,7 @@ private:
         std::shared_ptr<const SystemFn> fn;
     };
     struct StagedObserver {
-        std::string name;
-        uint64_t behavior;
+        ObserverEntry entry;
         TypeDesc (*describe)();
         std::shared_ptr<const ObserverFn> fn;
     };

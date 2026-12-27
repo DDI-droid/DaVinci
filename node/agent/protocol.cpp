@@ -44,12 +44,16 @@ void put_registered(Writer& w, const Registered& m) {
         put_how_often(w, s.how_often);
         w.u16(s.agent);
         w.u8(s.on);
+        w.id(s.entity);
     }
     w.var(m.observers.size());
     for (const ObserverEntry& o : m.observers) {
         w.str(o.name);
         w.u64(o.behavior);
-        put_desc(w, o.event);
+        put_desc(w, o.type);
+        w.u8(uint8_t(o.hears));
+        w.id(o.entity);
+        w.u8(uint8_t(o.existing));
     }
 }
 
@@ -63,12 +67,16 @@ Registered get_registered(Reader& r) {
         s.how_often = get_how_often(r);
         s.agent = r.u16();
         s.on = r.u8() != 0;
+        s.entity = r.id();
     }
     m.observers.resize(count_of(r));
     for (ObserverEntry& o : m.observers) {
         o.name = r.str();
         o.behavior = r.u64();
-        o.event = get_desc(r);
+        o.type = get_desc(r);
+        o.hears = World::Hears(std::min(r.u8(), uint8_t(World::Hears::Removed)));
+        o.entity = r.id();
+        o.existing = Existing(r.u8());
     }
     return m;
 }
@@ -220,6 +228,7 @@ std::vector<std::byte> encode(const std::vector<World::SystemInfo>& m) {
         w.u16(s.author.device);
         w.u16(s.author.agent);
         w.u8(s.crashed);
+        w.id(s.entity);
     }
     return std::move(w.buf());
 }
@@ -236,6 +245,7 @@ bool decode(std::span<const std::byte> b, std::vector<World::SystemInfo>& m) {
         s.author.device = r.u16();
         s.author.agent = r.u16();
         s.crashed = r.u8() != 0;
+        s.entity = r.id();
     }
     return finished(r);
 }

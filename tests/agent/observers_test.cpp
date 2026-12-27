@@ -1,4 +1,5 @@
 #include <doctest/doctest.h>
+#include <signal.h>
 
 #include "agent_board.hpp"
 
@@ -10,8 +11,12 @@ namespace obs_test {
 struct Knock {
     int32_t n = 0;
 };
+struct Marble {
+    float x = 0;
+};
 } // namespace obs_test
 DV_FIELDS(obs_test::Knock, n)
+DV_FIELDS(obs_test::Marble, x)
 
 namespace {
 
@@ -32,7 +37,7 @@ TEST_CASE("agent observer: hears each event of its type on a node element in the
                                                                       id_of(b.other) + ")->hz = float(w.event_step());"));
     REQUIRE_MESSAGE(r.ok, r.diagnostics);
     REQUIRE(r.registered.observers.size() == 1);
-    CHECK(r.registered.observers[0].event.name == "obs_test::Knock");
+    CHECK(r.registered.observers[0].type.name == "obs_test::Knock");
     CHECK(b.code_process_controller->observers().behavior("count knocks") == r.registered.observers[0].behavior);
 
     float was = b.count();
@@ -106,4 +111,239 @@ TEST_CASE("agent observer: one throwing on every event is reported to the Clang 
     }
     CHECK(b.notices("observer thrower: it threw: no knocks") == 1);
     CHECK(b.code_process_controller->host().session().disabled.empty());
+}
+
+namespace {
+
+using obs_test::Marble;
+
+constexpr const char* kMarbles = "#include <cstdlib>\nnamespace obs_test { struct Knock { int n; }; struct Marble { float x; }; struct Shiny { int by; }; }\n";
+
+std::string add_to(Id counter, const std::string& what) { return "w.write<dv::StepRate>(" + id_of(counter) + ")->hz += " + what + "; "; }
+
+// A call at a snippet's top level that names some code, such as on_set<obs_test::Marble>, for one entity if there is one.
+std::string call(const std::string& what, Id entity, const std::string& name, const std::string& params, const std::string& body, const std::string& after = "") {
+    return "dv::code_process::" + what + "(" + (entity ? id_of(entity) + ", " : "") + "\"" + name + "\", [](dv::World& w" + params + ") { " + body + " }" + after +
+           ");\n";
+}
+std::string on_add(const std::string& name, const std::string& body, const std::string& after = "", Id entity = {}) {
+    return call("on_add<obs_test::Marble>", entity, name, ", dv::Id id", body, after);
+}
+std::string on_set(const std::string& name, const std::string& body, const std::string& after = "", Id entity = {}) {
+    return call("on_set<obs_test::Marble>", entity, name, ", dv::Id id, const obs_test::Marble& m", body, after);
+}
+std::string on_remove(const std::string& name, const std::string& body, Id entity = {}) {
+    return call("on_remove<obs_test::Marble>", entity, name, ", dv::Id id, const obs_test::Marble& m", body);
+}
+
+struct MarbleBoard : AgentBoard {
+    Id counter() {
+        const Id e = world->create(root);
+        world->set(e, StepRate{0});
+        return e;
+    }
+    Id marble(float x) {
+        const Id e = world->create(root);
+        world->set(e, Marble{x});
+        return e;
+    }
+    void send(const std::string& calls, uint16_t agent = 0) {
+        const CompileResult r = compile(std::string(kHeaders) + kMarbles + calls, agent);
+        REQUIRE_MESSAGE(r.ok, r.diagnostics);
+    }
+    std::vector<float> counts(const std::vector<Id>& of) {
+        std::vector<float> out;
+        for (const Id e : of) out.push_back(count(e));
+        return out;
+    }
+    // How many notices since the last look say each of these.
+    std::vector<size_t> told(const std::vector<std::string>& what) {
+        std::vector<size_t> out(what.size());
+        for (const std::string& notice : code_process_controller->host().look().notices)
+            for (size_t i = 0; i < what.size(); ++i) out[i] += notice.find(what[i]) != std::string::npos;
+        return out;
+    }
+    // The code process ends as if something outside had killed it, and a new one loads the session.
+    void reload() {
+        const size_t starts = code_process_controller->host().starts();
+        kill(code_process_controller->host().pid(), SIGKILL);
+        REQUIRE(step_until([&] { return code_process_controller->host().starts() > starts; }));
+        REQUIRE(attach());
+    }
+    // The board's agent code closes; what happens meanwhile is for the test, and it opens again from what the board saved.
+    template <class F> void reopen(F&& meanwhile) {
+        code_process_controller.reset();
+        meanwhile();
+        compiled.clear();
+        open();
+        REQUIRE(attach());
+    }
+};
+
+} // namespace
+
+TEST_CASE("agent observer: hears components that are added, really changed and removed, with the last value, and none that a loop only visited") {
+    MarbleBoard b;
+    World& w = *b.world;
+    std::vector<Id> marbles;
+    for (int i = 0; i < 1000; ++i) marbles.push_back(b.marble(float(i)));
+    const Id added = b.counter(), changed = b.counter(), newest = b.counter(), removed = b.counter(), last = b.counter();
+    const std::vector<Id> all{added, changed, newest, removed, last};
+    REQUIRE(b.attach());
+    b.send(on_add("added", add_to(added, "1")) + on_set("changed", add_to(changed, "1") + "w.write<dv::StepRate>(" + id_of(newest) + ")->hz = m.x;") +
+           on_remove("removed", add_to(removed, "1") + add_to(last, "m.x")));
+    b.step();
+    CHECK(b.counts(all) == std::vector<float>{0, 0, 0, 0, 0});
+
+    w.system("loop", [&](World& wd) {
+        wd.query<Marble>().each([&](Id id, Marble& m) {
+            if (id == marbles[500]) m.x = 7;
+        });
+    }, once());
+    b.step();
+    CHECK(b.counts(all) == std::vector<float>{0, 1, 7, 0, 0});
+    b.send("dv::code_process::once([](dv::World& w) { w.query<obs_test::Marble>().each([](dv::Id id, obs_test::Marble& m) { if (id == " + id_of(marbles[501]) +
+           ") m.x = 8; }); });\n");
+    CHECK(b.counts(all) == std::vector<float>{0, 2, 8, 0, 0});
+
+    w.set(marbles[502], Marble{502});
+    b.step();
+    CHECK(b.counts(all) == std::vector<float>{0, 2, 8, 0, 0});
+    const Id fresh = b.marble(9);
+    b.step();
+    CHECK(b.counts(all) == std::vector<float>{1, 3, 9, 0, 0});
+    w.write<Marble>(fresh)->x = 10;
+    w.remove<Marble>(fresh);
+    b.step();
+    CHECK(b.counts(all) == std::vector<float>{1, 3, 9, 1, 10});
+    w.destroy(marbles[20]);
+    b.step();
+    CHECK(b.counts(all) == std::vector<float>{1, 3, 9, 2, 30});
+}
+
+TEST_CASE("agent observer: whatever an agent's observers hear in a round comes in one turn, in the order it happened") {
+    MarbleBoard b;
+    REQUIRE(b.attach());
+    const Id added = b.counter(), changed = b.counter(), knocked = b.counter();
+    // What a turn queues is there only once it ended, so the same turn can't see it and a later one would.
+    const std::string if_same_turn = "if (!w.has<obs_test::Shiny>(id)) ";
+    const std::string after_added = "if (w.get<dv::StepRate>(" + id_of(added) + ")->hz == 1) ";
+    b.send(on_set("changed", if_same_turn + after_added + add_to(changed, "1")) + on_add("added", "w.set(id, obs_test::Shiny{1}); " + add_to(added, "1")) +
+           call("on<obs_test::Knock>", {}, "knocked", ", dv::Id id, const obs_test::Knock& k", if_same_turn + after_added + add_to(knocked, "float(k.n)")));
+    const Id e = b.marble(1);
+    b.world->emit(e, Knock{3});
+    b.step();
+    CHECK(b.counts({added, changed, knocked}) == std::vector<float>{1, 1, 3});
+}
+
+TEST_CASE("agent observer: one added late hears what is already there only when asked to, once, and not again when its code loads again") {
+    MarbleBoard b;
+    for (int i = 1; i <= 3; ++i) b.marble(float(i));
+    REQUIRE(b.attach());
+    const Id added = b.counter(), changed = b.counter(), sum = b.counter(), not_asked = b.counter();
+    const std::vector<Id> all{added, changed, sum, not_asked};
+    const std::string asked = ", dv::code_process::also_existing";
+    const std::string calls = on_add("added", add_to(added, "1"), asked) + on_set("changed", add_to(changed, "1") + add_to(sum, "m.x"), asked) +
+                              on_set("not asked", add_to(not_asked, "1"));
+    b.send(calls, 7);
+    CHECK(b.counts(all) == std::vector<float>{3, 3, 6, 0});
+    b.marble(4);
+    b.step();
+    CHECK(b.counts(all) == std::vector<float>{4, 4, 10, 1});
+    b.reload();
+    b.step();
+    CHECK(b.counts(all) == std::vector<float>{4, 4, 10, 1});
+    b.reopen([] {});
+    b.step();
+    CHECK(b.counts(all) == std::vector<float>{4, 4, 10, 1});
+    b.marble(5);
+    b.step();
+    CHECK(b.counts(all) == std::vector<float>{5, 5, 15, 2});
+}
+
+TEST_CASE("agent observer: observers and a system of one entity are given it, hear only it, and go away with it, also while it waits for them") {
+    MarbleBoard b;
+    World& w = *b.world;
+    const Id button = b.marble(1), another = b.marble(2);
+    const Id knocks = b.counter(), last = b.counter(), spins = b.counter();
+    REQUIRE(b.attach());
+    b.send(call("on<obs_test::Knock>", button, "start_game", ", dv::Id id, const obs_test::Knock& k", add_to(knocks, "1")) +
+           on_remove("gone", add_to(last, "m.x"), button) + call("system", button, "spin", ", dv::Id id", add_to(spins, "w.get<obs_test::Marble>(id)->x")));
+    const auto knock = [&] {
+        for (const Id e : {button, another}) w.emit(e, Knock{1});
+    };
+    float spun = b.count(spins);
+    const auto step_and_check = [&](float heard) {
+        spun = b.count(spins);
+        knock();
+        b.step();
+        CHECK(b.count(knocks) == heard);
+        CHECK(b.count(spins) == spun + 1);
+    };
+    step_and_check(1);
+    b.reload();
+    step_and_check(2);
+    b.reopen([] {});
+    step_and_check(3);
+    for (const World::SystemInfo& s : w.systems())
+        if (s.name == "spin") CHECK(s.entity == button);
+
+    SUBCASE("it is deleted in the step its observer would hear it in") {
+        spun = b.count(spins);
+        w.system_before("spin", "deletes", [&](World& wd) { wd.destroy(button); }, once());
+        knock();
+        b.step();
+        CHECK(b.count(last) == 1);
+    }
+    SUBCASE("it is deleted while its code is away") {
+        b.reopen([&] {
+            spun = b.count(spins);
+            w.destroy(button);
+        });
+        knock();
+        b.step();
+    }
+    CHECK(b.count(knocks) == 3);
+    CHECK(b.count(spins) == spun);
+    CHECK_FALSE(w.has_system("spin"));
+    CHECK(b.told({"start_game", "spin"}) == std::vector<size_t>{0, 0});
+
+    // Its names are free, and what belongs to an entity that isn't there is refused, by name.
+    b.send(call("on<obs_test::Knock>", another, "start_game", ", dv::Id id, const obs_test::Knock& k", add_to(knocks, "10")));
+    knock();
+    b.step();
+    CHECK(b.count(knocks) == 13);
+    b.send(call("on<obs_test::Knock>", button, "start_game", ", dv::Id id, const obs_test::Knock& k", add_to(knocks, "100")) +
+               call("system", button, "spin", ", dv::Id id", add_to(spins, "1")),
+           7);
+    CHECK(b.told({"for agent 7: observer start_game: its entity is not on the board", "for agent 7: system spin: its entity is not on the board"}) ==
+          std::vector<size_t>{1, 1});
+    CHECK_FALSE(w.has_system("spin"));
+}
+
+TEST_CASE("agent observer: an agent whose observer crashes or runs past its deadline is told by name, once, and its corrected code runs at once") {
+    MarbleBoard b;
+    const Id heard = b.counter(), steady = b.counter();
+    REQUIRE(b.attach());
+    std::string wrong;
+    SUBCASE("a crash") { wrong = "std::abort();"; }
+    SUBCASE("a turn over its deadline") { wrong = "for (volatile unsigned i = 0;;) i = i + 1;"; }
+    const std::string boom = on_set("boom", "if (m.x == 13) { " + wrong + " } " + add_to(heard, "1"));
+    b.send(on_set("steady", add_to(steady, "1")), 7);
+    b.send(boom, 7);
+    const Id e = b.marble(13);
+    b.step();
+    CHECK(b.told({"for agent 7: observer boom: its code crashed or ran past its deadline, so it is off", "observer steady"}) == std::vector<size_t>{1, 0});
+    REQUIRE(b.attach());
+    const float was = b.count(steady);
+    b.world->write<Marble>(e)->x = 14;
+    b.step();
+    CHECK(b.counts({heard, steady}) == std::vector<float>{0, was + 1});
+    CHECK(b.told({"observer boom", "observer steady"}) == std::vector<size_t>{0, 0});
+
+    // Also when it is the same text again.
+    b.send(boom, 7);
+    b.world->write<Marble>(e)->x = 15;
+    b.step();
+    CHECK(b.counts({heard, steady}) == std::vector<float>{1, was + 2});
 }

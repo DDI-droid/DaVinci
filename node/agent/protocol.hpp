@@ -72,14 +72,19 @@ struct SystemEntry {
     // Which author EnableAuthor switches, and to what.
     uint16_t agent = 0;
     bool on = true;
+    // The one an added system belongs to, if any.
+    Id entity;
     bool operator==(const SystemEntry&) const = default;
 };
 
-// An observer agent code registered: its name, the behavior its current code is, and the event type it hears.
+// An observer agent code registered: its name, the behavior its current code is, and what it hears, of which type and entity.
 struct ObserverEntry {
     std::string name;
     uint64_t behavior = 0;
-    TypeDesc event;
+    TypeDesc type;
+    World::Hears hears = World::Hears::Event;
+    Id entity;
+    Existing existing = Existing::Skip;
 };
 
 // What a snippet, or a whole session, asked for, in the order it did.
@@ -89,7 +94,7 @@ struct Registered {
     bool empty() const { return systems.empty() && observers.empty(); }
 };
 
-// An event one round of the board's observers heard, for the agent code observers of its type, in their order.
+// What one round of the board's observers heard, an event or a component's value, for the agent code observers that hear it, in their order.
 struct HeardEvent {
     Id id;
     uint64_t step = 0;
@@ -124,6 +129,8 @@ struct KeptSystem {
     bool replaced = false;
     // The step its seconds count from, for one that has any.
     uint64_t counts_from = 0;
+    // The one it belongs to, if any.
+    Id entity;
     bool operator==(const KeptSystem&) const = default;
 };
 

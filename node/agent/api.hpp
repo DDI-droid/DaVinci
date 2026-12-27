@@ -8,12 +8,16 @@
 // What agent code calls from a snippet's top level, compiled into the code process.
 namespace dv::code_process {
 
+using dv::also_existing;
 using dv::every;
 using dv::once;
 using dv::once_after;
 
 // A system: fn runs as one turn in the systems' order, every step unless how_often says otherwise. A name that is taken is refused, with a notice.
 void system(std::string name, std::function<void(World&)> fn, HowOften how_often = {});
+
+// A system of one entity, which it is given in the call and goes away with.
+void system(Id entity, std::string name, std::function<void(World&, Id)> fn, HowOften how_often = {});
 
 // A system without a name that runs once, in the step its snippet arrives in; what it prints comes back with the snippet's answer.
 void once(std::function<void(World&)> fn);
@@ -26,14 +30,37 @@ void set_how_often(std::string name, HowOften how_often);
 // Switches everything this agent wrote on or off, systems and observers. The list of systems is World::systems(), in a turn.
 void enable_author(uint16_t agent, bool on);
 
-// What on() registers, with E known only by how to describe it.
-void observe(std::string name, TypeDesc (*describe)(), World::ObserverFn fn);
+// What the calls below register, with E or T known only by how to describe it.
+void observe(World::Hears what, Id entity, std::string name, TypeDesc (*describe)(), World::ObserverFn fn, Existing existing = Existing::Skip);
 
-// An observer: fn(World&, Id, const E&) per event of type E on the main node's entities; an agent's observers take one turn per round.
-template <class E, class F> void on(std::string name, F&& fn) {
-    observe(std::move(name), &describe_registered<E>,
-            [fn = std::forward<F>(fn)](World& w, Id id, const void* e) { fn(w, id, *static_cast<const E*>(e)); });
+// An observer of one entity, which it goes away with: fn(World&, Id, const E&) per event of type E that the entity gets.
+template <class E, class F> void on(Id entity, std::string name, F&& fn) {
+    observe(World::Hears::Event, entity, std::move(name), &describe_registered<E>, dv::detail::with_value<E>(std::forward<F>(fn)));
 }
+// An observer of all of the main node's entities. An agent's observers, of whatever they hear, take one turn per round.
+template <class E, class F> void on(std::string name, F&& fn) { on<E>(Id{}, std::move(name), std::forward<F>(fn)); }
+
+// fn(World&, Id) when an entity gets a T; with also_existing also for each that has one already.
+template <class T, class F> void on_add(Id entity, std::string name, F&& fn, Existing existing = Existing::Skip) {
+    observe(World::Hears::Added, entity, std::move(name), &describe_registered<T>, dv::detail::with_entity(std::forward<F>(fn)), existing);
+}
+template <class T, class F> void on_add(std::string name, F&& fn, Existing existing = Existing::Skip) {
+    on_add<T>(Id{}, std::move(name), std::forward<F>(fn), existing);
+}
+
+// fn(World&, Id, const T&) when a T is new to its entity or its value is really different, not when code only visited it.
+template <class T, class F> void on_set(Id entity, std::string name, F&& fn, Existing existing = Existing::Skip) {
+    observe(World::Hears::Changed, entity, std::move(name), &describe_registered<T>, dv::detail::with_value<T>(std::forward<F>(fn)), existing);
+}
+template <class T, class F> void on_set(std::string name, F&& fn, Existing existing = Existing::Skip) {
+    on_set<T>(Id{}, std::move(name), std::forward<F>(fn), existing);
+}
+
+// fn(World&, Id, const T&) with the last value, when an entity loses its T or is deleted.
+template <class T, class F> void on_remove(Id entity, std::string name, F&& fn) {
+    observe(World::Hears::Removed, entity, std::move(name), &describe_registered<T>, dv::detail::with_value<T>(std::forward<F>(fn)));
+}
+template <class T, class F> void on_remove(std::string name, F&& fn) { on_remove<T>(Id{}, std::move(name), std::forward<F>(fn)); }
 
 // Adds to what the Clang CLI reports for the snippet, or its once(), running now.
 void print(std::string_view text);

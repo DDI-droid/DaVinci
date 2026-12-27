@@ -1536,14 +1536,14 @@ TEST_CASE("observers: one added late hears what is already there only when asked
         wd.on_set<t::Pos>("late", b.note(), existing);
         wd.on_add<t::Pos>("late 2", note_added, existing);
     }, once());
+    Heard heard = b.step();
+    std::sort(heard.begin(), heard.end());
     Heard all{{b.ids[3], 33}, {fresh, 10}};
     std::set<Id> everyone{b.ids.begin(), b.ids.end()};
     everyone.insert(fresh);
     for (int i = 0; i < 10; ++i)
         if (i != 3) all.push_back({b.ids[size_t(i)], float(i)});
     std::sort(all.begin(), all.end());
-    Heard heard = b.step();
-    std::sort(heard.begin(), heard.end());
     CHECK(heard == (existing == also_existing ? all : Heard{}));
     CHECK(added.size() == (existing == also_existing ? 11 : 0));
     CHECK(std::set<Id>(added.begin(), added.end()) == (existing == also_existing ? everyone : std::set<Id>{}));
@@ -1675,7 +1675,7 @@ TEST_CASE("systems: one of an entity is given it in the call and goes away with 
     going = ball;
     w.step();
     CHECK(ran.empty());
-    CHECK_FALSE(w.has_system("spin"));
+    REQUIRE_FALSE(w.has_system("spin"));
     CHECK_FALSE(w.has_system("in an hour"));
     going = {};
     w.system(b.ids[1], "spin", note);

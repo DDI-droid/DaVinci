@@ -43,10 +43,10 @@ void ObserverTurns::add(const std::vector<ObserverEntry>& observers, uint16_t ag
 }
 
 void ObserverTurns::listen(const ObserverEntry& e, uint16_t agent) {
-    const TypeId t = register_agent_type(w_, e.event);
+    const TypeId t = register_agent_type(w_, e.type);
     if (t == kNoType) {
         std::erase_if(observers_, [&](const Observer& o) { return o.name == e.name; });
-        host_.tell(agent, "observer " + e.name + ": its event type " + e.event.name + " cannot be on this board, so it hears nothing");
+        host_.tell(agent, "observer " + e.name + ": its event type " + e.type.name + " cannot be on this board, so it hears nothing");
         return;
     }
     watch(t);

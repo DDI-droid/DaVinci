@@ -56,10 +56,10 @@ void Behaviors::stage(SystemEntry entry, SystemFn fn) {
     staged_systems_.push_back({std::move(entry), fn && !taken ? std::make_shared<const SystemFn>(std::move(fn)) : nullptr});
 }
 
-void Behaviors::add_system(std::string name, SystemFn fn, HowOften how_often) {
+void Behaviors::add_system(std::string name, SystemFn fn, HowOften how_often, Id entity) {
     require_scope("dv::code_process::system");
     const uint64_t behavior = behavior_of(t_snippet, name);
-    stage({named(std::move(name)), behavior, SystemEntry::Ask::Add, how_often}, std::move(fn));
+    stage({.name = named(std::move(name)), .behavior = behavior, .how_often = how_often, .entity = entity}, std::move(fn));
 }
 
 void Behaviors::add_once(SystemFn fn) {
@@ -84,10 +84,10 @@ void Behaviors::enable_author(uint16_t agent, bool on) {
     stage({"", 0, SystemEntry::Ask::EnableAuthor, {}, agent, on});
 }
 
-void Behaviors::add_observer(std::string name, TypeDesc (*describe)(), ObserverFn fn) {
+void Behaviors::add_observer(ObserverEntry entry, TypeDesc (*describe)(), ObserverFn fn) {
     require_scope("dv::code_process::on");
-    uint64_t behavior = observer_behavior_of(t_snippet, name);
-    staged_observers_.push_back({std::move(name), behavior, describe, std::make_shared<const ObserverFn>(std::move(fn))});
+    entry.behavior = observer_behavior_of(t_snippet, entry.name);
+    staged_observers_.push_back({std::move(entry), describe, std::make_shared<const ObserverFn>(std::move(fn))});
 }
 
 Registered Behaviors::commit() {
@@ -98,8 +98,9 @@ Registered Behaviors::commit() {
         out.systems.push_back(std::move(s.entry));
     }
     for (StagedObserver& o : staged_observers_) {
-        observers_[o.behavior] = std::move(o.fn);
-        out.observers.push_back(ObserverEntry{std::move(o.name), o.behavior, o.describe()});
+        observers_[o.entry.behavior] = std::move(o.fn);
+        o.entry.type = o.describe();
+        out.observers.push_back(std::move(o.entry));
     }
     staged_systems_.clear();
     staged_observers_.clear();
@@ -134,14 +135,18 @@ void system(std::string name, std::function<void(World&)> fn, HowOften how_often
     Behaviors::get().add_system(std::move(name), std::move(fn), how_often);
 }
 
+void system(Id entity, std::string name, std::function<void(World&, Id)> fn, HowOften how_often) {
+    Behaviors::get().add_system(std::move(name), [entity, fn = std::move(fn)](World& w) { fn(w, entity); }, how_often, entity);
+}
+
 void replace_system(std::string name, std::function<void(World&)> fn) { Behaviors::get().replace_system(std::move(name), std::move(fn)); }
 
 void set_how_often(std::string name, HowOften how_often) { Behaviors::get().set_how_often(std::move(name), how_often); }
 
 void enable_author(uint16_t agent, bool on) { Behaviors::get().enable_author(agent, on); }
 
-void observe(std::string name, TypeDesc (*describe)(), World::ObserverFn fn) {
-    Behaviors::get().add_observer(std::move(name), describe, std::move(fn));
+void observe(World::Hears what, Id entity, std::string name, TypeDesc (*describe)(), World::ObserverFn fn, Existing existing) {
+    Behaviors::get().add_observer({.name = std::move(name), .hears = what, .entity = entity, .existing = existing}, describe, std::move(fn));
 }
 
 } // namespace dv::code_process
