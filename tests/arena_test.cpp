@@ -3,6 +3,7 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+#include <cstring>
 #include <random>
 #include <vector>
 
@@ -85,6 +86,28 @@ TEST_CASE("arena: a freed block is reused before the heap grows") {
     a->free(y);
     a->free(keep);
     CHECK(a->check());
+    Arena::destroy(a);
+}
+
+TEST_CASE("arena: what is freed beside a large hole goes back to the system once it adds up, not each time") {
+    Arena* a = Arena::create_private(size_t(1) << 30);
+    constexpr size_t kSmall = size_t(100) << 10, kLarge = size_t(3) << 20;
+    auto* hole = static_cast<uint8_t*>(a->alloc(size_t(20) << 20));
+    a->alloc(64);
+    a->free(hole);
+    auto written = [&](size_t size) {
+        auto* p = static_cast<uint8_t*>(a->alloc(size));
+        REQUIRE(p == hole);
+        const bool was = p[size / 2] == 7;
+        std::memset(p, 7, size);
+        a->free(p);
+        CHECK(a->check());
+        return was;
+    };
+    CHECK_FALSE(written(kSmall));
+    CHECK(written(kSmall));
+    written(kLarge);
+    CHECK_FALSE(written(kLarge));
     Arena::destroy(a);
 }
 
