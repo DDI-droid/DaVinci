@@ -267,8 +267,10 @@ TEST_CASE("agent observer: observers and a system of one entity are given it, he
     const Id button = b.marble(1), another = b.marble(2);
     const Id knocks = b.counter(), last = b.counter(), spins = b.counter();
     REQUIRE(b.attach());
-    b.send(call("on<obs_test::Knock>", button, "start_game", ", dv::Id id, const obs_test::Knock& k", add_to(knocks, "1")) +
-           on_remove("gone", add_to(last, "m.x"), button) + call("system", button, "spin", ", dv::Id id", add_to(spins, "w.get<obs_test::Marble>(id)->x")));
+    const std::string of_button = call("on<obs_test::Knock>", button, "start_game", ", dv::Id id, const obs_test::Knock& k", add_to(knocks, "1")) +
+                                  on_remove("gone", add_to(last, "m.x"), button) +
+                                  call("system", button, "spin", ", dv::Id id", add_to(spins, "w.get<obs_test::Marble>(id)->x"));
+    b.send(of_button);
     const auto knock = [&] {
         for (const Id e : {button, another}) w.emit(e, Knock{1});
     };
@@ -308,15 +310,28 @@ TEST_CASE("agent observer: observers and a system of one entity are given it, he
     CHECK_FALSE(w.has_system("spin"));
     CHECK(b.told({"start_game", "spin"}) == std::vector<size_t>{0, 0});
 
-    // Its names are free, and what belongs to an entity that isn't there is refused, by name.
+    // The button is back under its own id, as undo does it; what went with it is back once it is handed in again.
+    REQUIRE(w.create_with_id(button));
+    w.set(button, Marble{1});
+    knock();
+    b.step();
+    CHECK(b.count(knocks) == 3);
+    b.send(of_button);
+    knock();
+    b.step();
+    CHECK(b.count(knocks) == 4);
+    w.destroy(button);
+    b.step();
+
+    // Its names are free, and what is for an entity that isn't there is refused, by name.
     b.send(call("on<obs_test::Knock>", another, "start_game", ", dv::Id id, const obs_test::Knock& k", add_to(knocks, "10")));
     knock();
     b.step();
-    CHECK(b.count(knocks) == 13);
-    b.send(call("on<obs_test::Knock>", button, "start_game", ", dv::Id id, const obs_test::Knock& k", add_to(knocks, "100")) +
+    CHECK(b.count(knocks) == 14);
+    b.send(call("on<obs_test::Knock>", button, "end_game", ", dv::Id id, const obs_test::Knock& k", add_to(knocks, "100")) +
                call("system", button, "spin", ", dv::Id id", add_to(spins, "1")),
            7);
-    CHECK(b.told({"for agent 7: observer start_game: its entity is not on the board", "for agent 7: system spin: its entity is not on the board"}) ==
+    CHECK(b.told({"for agent 7: observer end_game: its entity is not on the board", "for agent 7: system spin: its entity is not on the board"}) ==
           std::vector<size_t>{1, 1});
     CHECK_FALSE(w.has_system("spin"));
 }
@@ -346,4 +361,55 @@ TEST_CASE("agent observer: an agent whose observer crashes or runs past its dead
     b.world->write<Marble>(e)->x = 15;
     b.step();
     CHECK(b.counts({heard, steady}) == std::vector<float>{1, was + 2});
+}
+
+TEST_CASE("agent observer: what happens while the code process is away is heard once it is back, once and in order, by all but the one that crashed") {
+    MarbleBoard b;
+    const Id boomed = b.counter(), beside = b.counter(), other = b.counter(), of_one = b.counter(), last = b.counter();
+    const Id one = b.marble(0), two = b.marble(0), three = b.marble(0), brief = b.marble(0);
+    REQUIRE(b.attach());
+    const auto write_down = [](Id counter) { return "auto r = w.write<dv::StepRate>(" + id_of(counter) + "); r->hz = r->hz * 10 + m.x; "; };
+    b.send(on_set("boom", "if (m.x == 2) std::abort(); " + write_down(boomed)) + on_set("beside it", write_down(beside)), 7);
+    b.send(on_set("another agent's", write_down(other)) + on_set("of one", write_down(of_one), "", brief) + on_remove("last", write_down(last)), 8);
+    const auto change = [&](Id e, float x) { b.world->write<Marble>(e)->x = x; };
+    change(one, 1);
+    change(two, 2);
+    change(three, 3);
+    b.step();
+    REQUIRE_FALSE(b.code_process_controller->host().attached());
+    change(one, 4);
+    change(brief, 6);
+    b.step();
+    change(one, 5);
+    b.world->destroy(brief);
+    b.step();
+    REQUIRE_FALSE(b.code_process_controller->host().attached());
+    REQUIRE(b.attach());
+    const std::vector<float> all{1, 12345, 12345, 0, 6};
+    CHECK(b.counts({boomed, beside, other, of_one, last}) == all);
+    b.step();
+    CHECK(b.counts({boomed, beside, other, of_one, last}) == all);
+}
+
+TEST_CASE("agent observer: a name another agent has is refused and its author is told who has it, also after a restart; its own name an agent can give new code") {
+    MarbleBoard b;
+    const Id first = b.counter(), second = b.counter();
+    REQUIRE(b.attach());
+    const auto step = [&] {
+        b.marble(1);
+        b.step();
+        return b.counts({first, second});
+    };
+    b.send(on_set("start", add_to(first, "1")), 7);
+    b.send(on_set("start", add_to(second, "1")), 8);
+    CHECK(b.told({"for agent 8: an observer named start already runs on the board: it is agent 7's. This one is not added; give it another name"}) ==
+          std::vector<size_t>{1});
+    CHECK(step() == std::vector<float>{1, 0});
+    b.reload();
+    CHECK(step() == std::vector<float>{2, 0});
+    b.reopen([] {});
+    CHECK(step() == std::vector<float>{3, 0});
+    b.send(on_set("start", add_to(first, "10")), 7);
+    CHECK(step() == std::vector<float>{13, 0});
+    CHECK(b.told({"already runs"}) == std::vector<size_t>{0});
 }
