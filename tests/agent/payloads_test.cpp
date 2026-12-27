@@ -1,4 +1,5 @@
 #include <doctest/doctest.h>
+#include <signal.h>
 
 #include "agent/turn_commands.hpp"
 #include "agent_board.hpp"
@@ -153,7 +154,25 @@ TEST_CASE("payloads in agents' code: one that nothing named for 600 steps is gon
     CHECK_FALSE(b.world->payloads().has(h));
     b.step();
     CHECK(b.count() == -1);
-    CHECK(memory.used() < before + kSlack);
+    CHECK(b.step_until([&] { return memory.used() < before + kSlack; }));
+}
+
+TEST_CASE("payloads in agents' code: a share its process still holds when it is killed keeps nothing of the board") {
+    AgentBoard b;
+    REQUIRE(b.attach());
+    constexpr size_t kBig = size_t(4) << 20, kSlack = size_t(1) << 20;
+    const std::vector<std::byte> bytes(kBig, std::byte{7});
+    const size_t before = b.shared->arena().used();
+    const uint64_t put_at = b.world->step_number();
+    const Hash128 h = b.world->payloads().put(bytes.data(), bytes.size(), put_at);
+    compile_and_step(b, system_call("keeps", b.counted, "static const auto kept = w.payloads().share(" + literal(h) + "); r->hz = kept ? float(kept->size()) : -1;"));
+    CHECK(b.count() == float(kBig));
+
+    kill(b.code_process_controller->host().pid(), SIGKILL);
+    b.code_process_controller.reset();
+    b.world->payloads().sweep(put_at + kGrace, kGrace);
+    CHECK_FALSE(b.world->payloads().has(h));
+    CHECK(b.step_until([&] { return b.shared->arena().used() < before + kSlack; }));
 }
 
 TEST_CASE("payloads in agents' code: one that is not here is asked for once a turn, and is here in the next") {

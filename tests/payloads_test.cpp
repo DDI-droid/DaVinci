@@ -1,6 +1,7 @@
 #include <doctest/doctest.h>
 
 #include <algorithm>
+#include <cstring>
 #include <thread>
 #include <vector>
 
@@ -13,6 +14,15 @@ namespace {
 
 constexpr size_t kReserve = size_t(1) << 30, kBig = size_t(4) << 20, kSlack = size_t(64) << 10;
 constexpr uint64_t kGrace = 600;
+
+// Steps the board until its memory is back to `size`, and returns how many steps that took.
+int steps_until_back(World& w, size_t size) {
+    constexpr int kMost = 10000;
+    int steps = 0;
+    for (; steps < kMost && w.store().arena->used() > size; ++steps) w.step();
+    CHECK(w.store().arena->used() <= size);
+    return steps;
+}
 
 } // namespace
 
@@ -28,7 +38,62 @@ TEST_CASE("payloads: a board keeps the bytes of each once, in its own memory, an
     CHECK(held < 2 * kBig);
     CHECK(p.sweep(kGrace, kGrace) == 1);
     CHECK_FALSE(p.has(h));
-    CHECK(w->store().arena->used() < before + kSlack);
+    steps_until_back(*w, before + kSlack);
+}
+
+TEST_CASE("payloads: those that fall due together are freed a little each step, so clearing a page makes no step long") {
+    auto w = test_world(0, kReserve);
+    Payloads& p = w->payloads();
+    constexpr size_t kMostAStep = size_t(4) << 20, kMostPayloads = 1024;
+    size_t n = 0, count = 0;
+    SUBCASE("pictures") { n = size_t(256) << 10, count = 200; }
+    SUBCASE("outlines of strokes") { n = 2048, count = 10000; }
+    std::vector<std::byte> bytes(n, std::byte{8});
+    const size_t before = w->store().arena->used();
+    for (size_t i = 0; i < count; ++i) {
+        std::memcpy(bytes.data(), &i, sizeof(i));
+        p.put(bytes.data(), n, 0);
+    }
+    size_t here = count, used = w->store().arena->used();
+    p.sweep(kGrace, kGrace);
+    for (int i = 0; i < 1000 && here; ++i) {
+        REQUIRE(here - p.count() <= kMostPayloads);
+        REQUIRE(used - std::min(used, w->store().arena->used()) <= kMostAStep);
+        here = p.count();
+        used = w->store().arena->used();
+        w->step();
+    }
+    CHECK(here == 0);
+    steps_until_back(*w, before + kSlack);
+}
+
+TEST_CASE("payloads: a large one goes back in slices, a step for each") {
+    auto w = test_world(0, kReserve);
+    Payloads& p = w->payloads();
+    const std::vector<std::byte> film(size_t(40) << 20, std::byte{9});
+    const size_t before = w->store().arena->used();
+    const Hash128 h = p.put(film.data(), film.size(), 0);
+    p.sweep(kGrace, kGrace);
+    CHECK_FALSE(p.has(h));
+    CHECK(steps_until_back(*w, before + kSlack) >= 10);
+}
+
+TEST_CASE("payloads: one put again while others wait to be freed stays") {
+    auto w = test_world(0, kReserve);
+    Payloads& p = w->payloads();
+    std::vector<std::byte> bytes(size_t(1) << 20);
+    std::vector<Hash128> h;
+    for (uint8_t i = 0; i < 40; ++i) {
+        bytes[0] = std::byte{i};
+        h.push_back(p.put(bytes.data(), bytes.size(), 0));
+    }
+    p.sweep(kGrace, kGrace);
+    p.put(bytes.data(), bytes.size(), kGrace);
+    for (int i = 0; i < 100; ++i) w->step();
+    CHECK(p.has(h.back()));
+    CHECK(p.count() == 1);
+    p.sweep(2 * kGrace, kGrace);
+    CHECK_FALSE(p.has(h.back()));
 }
 
 TEST_CASE("payloads: bytes another thread still reads outlive the board's hold on them, and go when that thread lets go") {
@@ -53,13 +118,11 @@ TEST_CASE("payloads: once most of very many are freed, the table that found them
     const Arena& memory = *w->store().arena;
     const size_t before = memory.used();
     constexpr uint64_t kMany = 60000;
-    const Hash128 kept = p.put("kept", 4, kGrace);
     for (uint64_t k = 0; k < kMany; ++k) p.put(&k, sizeof(k), 0);
+    const Hash128 kept = p.put("kept", 4, kGrace);
     CHECK(memory.used() - before > Arena::kHuge);
-    CHECK(p.sweep(kGrace, kGrace) == kMany);
-    constexpr int kSettled = 10000;
-    for (int i = 0; i < kSettled && memory.used() > before + kSlack; ++i) w->step();
-    CHECK(memory.used() <= before + kSlack);
+    p.sweep(kGrace, kGrace);
+    steps_until_back(*w, before + kSlack);
     CHECK(memory.check());
     CHECK(p.count() == 1);
     CHECK(p.has(kept));
