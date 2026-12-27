@@ -379,6 +379,8 @@ public:
     // This step's changes and structural ops so far, pending ones collected first; in Publish the step's final lists.
     std::span<const Change> step_changes();
     std::span<const LoggedOp> step_ops();
+    // Has the world keep each step's events for step_events(), which gives none until then.
+    void keep_step_events() { keeps_step_events_ = true; }
     // f(const RaisedEvent&) for each event heard since the last Publish, in the order they were raised.
     template <class F> void step_events(F&& f) const { each_event(heard_, f); }
     void flush() {
@@ -489,6 +491,7 @@ private:
     std::vector<LoggedOp> ops_, published_ops_;
     size_t seen_changes_ = 0, seen_ops_ = 0;
     bool publishing_ = false;
+    bool keeps_step_events_ = false;
     int iterating_ = 0;
     bool follows_registry_ = false;
     Author author_;

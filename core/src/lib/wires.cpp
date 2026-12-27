@@ -69,6 +69,7 @@ void register_types(World& w) {
 }
 
 Wires::Wires(World& w, net::Links& links) : w_(w), links_(links) {
+    w_.keep_step_events();
     links_.handle(net::TrafficKind::Event, [this](net::Arrival&& a) {
         if (arrived_in_ != w_.step_number()) arrived_.clear();
         arrived_in_ = w_.step_number();
