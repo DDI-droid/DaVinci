@@ -25,6 +25,9 @@ Id connect(World& w, Id x, Id y);
 // Deletes both ends of the connection between X and Y.
 void disconnect(World& w, Id x, Id y);
 
+// Deletes both ends of every direct connection X has.
+void disconnect(World& w, Id x);
+
 // The end in this machine's tree that leads to the peer; null if there is none.
 Id end_to(World& w, Id machine, Id peer);
 

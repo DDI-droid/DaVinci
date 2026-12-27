@@ -181,6 +181,13 @@ void disconnect(World& w, Id x, Id y) {
     if (Id end = end_to(w, y, x)) w.destroy(end);
 }
 
+void disconnect(World& w, Id x) {
+    std::vector<Id> peers;
+    for (Handle kid : w.kids(x))
+        if (const Connection* c = w.get<Connection>(kid); c && c->peer != kMainMachine) peers.push_back(c->peer);
+    for (const Id y : peers) disconnect(w, x, y);
+}
+
 Id end_to(World& w, Id machine, Id peer) {
     if (!w.alive(machine)) return {};
     for (Handle kid : w.kids(machine)) {
