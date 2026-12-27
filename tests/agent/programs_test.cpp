@@ -5,6 +5,7 @@
 
 #include <chrono>
 #include <cstdlib>
+#include <filesystem>
 #include <initializer_list>
 #include <string>
 
@@ -134,6 +135,8 @@ TEST_CASE("node: when the board process crashes its program ends with it, though
     CHECK(WIFEXITED(status));
     CHECK(WEXITSTATUS(status) == 0);
     CHECK_MESSAGE(within(10s, [&] { return ended(program); }), text_of(log));
+    // Without a pause the next board process would have ended it.
+    CHECK_MESSAGE(text_of(log).find("starting it again from its save in 0.5 s") != std::string::npos, text_of(log));
 }
 
 TEST_CASE("node: a stop leaves its program the time to end as it wants to") {
@@ -147,6 +150,20 @@ TEST_CASE("node: a stop leaves its program the time to end as it wants to") {
     CHECK(WIFEXITED(status));
     CHECK(WEXITSTATUS(status) == 0);
     CHECK_MESSAGE(text_of(kept) == "kept\n", text_of(log));
+}
+
+TEST_CASE("node: a stop closes the save before it waits for its programs, and says that it waits") {
+    ScratchDir dir;
+    const std::string board = dir.path + "/board", log = dir.path + "/node.log", started = dir.path + "/started";
+    Node node(board, log);
+    REQUIRE_MESSAGE(attached(board), text_of(log));
+    if (!program_gets_to(board, "trap '' TERM; echo $$ > " + started + "; while :; do sleep 0.05; done", "runs")) return;
+    const pid_t program = pid_in(started);
+    kill(node.pid, SIGTERM);
+    // Without this file the next start counts as one after a crash.
+    CHECK_MESSAGE(within(5s, [&] { return std::filesystem::exists(board + "/stopped-cleanly"); }), text_of(log));
+    CHECK_MESSAGE(within(1s, [&] { return text_of(log).find("waiting at most 10.0 s for 1 program to end") != std::string::npos; }), text_of(log));
+    CHECK_FALSE(ended(program));
 }
 
 TEST_CASE("node: closing its terminal stops it as Ctrl-C does: the last change is saved, its program ends as it wants to, and nothing runs on") {
