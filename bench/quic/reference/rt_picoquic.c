@@ -599,11 +599,46 @@ static int rt_loop_cb(picoquic_quic_t* quic, picoquic_packet_loop_cb_enum mode, 
     return 0;
 }
 
+/* Packets that come together are handed up together, also when no other follows */
+typedef struct loop_check_s {
+    int port, handed_up, waits;
+} loop_check_t;
+
+static int loop_check_cb(picoquic_quic_t* quic, picoquic_packet_loop_cb_enum mode, void* ctx, void* arg)
+{
+    loop_check_t* c = (loop_check_t*)ctx;
+    (void)quic;
+    (void)arg;
+    if (mode == picoquic_packet_loop_ready) {
+        const uint8_t packet[8] = { 0 };
+        struct sockaddr_in to;
+        int fd = socket(AF_INET, SOCK_DGRAM, 0), i;
+        memset(&to, 0, sizeof(to));
+        to.sin_family = AF_INET;
+        to.sin_port = htons((uint16_t)c->port);
+        to.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        for (i = 0; i < 2; i++) (void)sendto(fd, packet, sizeof(packet), 0, (struct sockaddr*)&to, sizeof(to));
+        close(fd);
+    }
+    if (mode == picoquic_packet_loop_after_receive) c->handed_up++;
+    /* The second wait began with nothing on its way: what is not handed up by its end stays behind */
+    if (mode == picoquic_packet_loop_after_send && (c->handed_up == 2 || ++c->waits == 2)) return PICOQUIC_NO_ERROR_TERMINATE_PACKET_LOOP;
+    return 0;
+}
+
+static int loop_check(picoquic_quic_t* quic, int port)
+{
+    loop_check_t check = { port, 0, 0 };
+    (void)picoquic_packet_loop(quic, port, AF_INET, 0, 0, 0, loop_check_cb, &check);
+    printf("LOOPCHECK {\"sent\":2,\"handed_up\":%d}\n", check.handed_up);
+    return check.handed_up == 2 ? 0 : 3;
+}
+
 int main(int argc, char** argv)
 {
     const char *host = "127.0.0.1", *cert = NULL, *key = NULL, *cc = "cubic";
     const char* pmtud = "default";
-    int port = 4455, i, sockbuf = 0, no_gso = 0, train = 0;
+    int port = 4455, i, sockbuf = 0, no_gso = 0, train = 0, only_check = 0;
     uint32_t max_ack_delay_us = 0;
     uint64_t win_stream = 8ull << 20, win_conn = 16ull << 20;
     uint32_t hz = 200;
@@ -622,7 +657,10 @@ int main(int argc, char** argv)
         const char* a = argv[i];
         const char* v = argv[i + 1];
         if (strcmp(a, "--role") == 0) G.is_client = strcmp(v, "client") == 0;
-        else if (strcmp(a, "--duty") == 0) G.sender = strcmp(v, "sender") == 0;
+        else if (strcmp(a, "--duty") == 0) {
+            G.sender = strcmp(v, "sender") == 0;
+            only_check = strcmp(v, "loop-check") == 0;
+        }
         else if (strcmp(a, "--host") == 0) host = v;
         else if (strcmp(a, "--port") == 0) port = atoi(v);
         else if (strcmp(a, "--cert") == 0) cert = v;
@@ -660,6 +698,7 @@ int main(int argc, char** argv)
     quic = picoquic_create(g_multi ? (uint32_t)(2 * g_expect + 8) : 8, G.is_client ? NULL : cert, G.is_client ? NULL : key, NULL, ALPN, rt_callback, &G, NULL, NULL, NULL, t,
         NULL, NULL, NULL, 0);
     if (quic == NULL) return 10;
+    if (only_check) return loop_check(quic, port);
     picoquic_register_all_congestion_control_algorithms();
     if (strchr(cc, '-') != NULL) {
         /* name-options, such as bbr-R for BBR without its quick probes after startup */
