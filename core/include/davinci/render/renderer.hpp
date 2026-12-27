@@ -25,6 +25,8 @@ struct RenderOptions {
     bool clear = true;
     // One bit per RenderMethod; elements drawn by other methods are skipped.
     uint32_t methods = ~0u;
+    // Draws this entity alone, with nothing under or over it; none draws them all.
+    Id only;
 };
 
 struct Refusal {

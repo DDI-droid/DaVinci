@@ -9,6 +9,7 @@
 #include <mutex>
 #include <optional>
 #include <string_view>
+#include <utility>
 
 namespace dv::render {
 
@@ -126,8 +127,23 @@ Want want_of(Access a, bool compute) {
 
 constexpr Want kTransferRead{VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_READ_BIT, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL};
 constexpr Want kTransferWrite{VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL};
+constexpr Want kHostRead{VK_PIPELINE_STAGE_2_HOST_BIT, VK_ACCESS_2_HOST_READ_BIT, VK_IMAGE_LAYOUT_UNDEFINED};
+// Every buffer can be copied from and to.
+constexpr VkBufferUsageFlags kAnyBuffer = VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
 
 enum class ObjectKind : uint8_t { Free, Buffer, Texture, Sampler, Pipeline };
+
+// Where memory lives: the GPU's own, the CPU's for the GPU to read, the CPU's for it to write, or the GPU's own opened by another library.
+enum class Memory : uint8_t { Gpu, Upload, ReadBack, Shared };
+
+// What one sending to the GPU holds until it is done.
+struct Flight {
+    VkCommandPool commands = VK_NULL_HANDLE;
+    VkCommandBuffer cmd = VK_NULL_HANDLE;
+    std::vector<VkDescriptorPool> pools;
+    size_t pool_at = 0;
+    uint64_t sending = 0;
+};
 
 struct Object {
     ObjectKind kind = ObjectKind::Free;
@@ -137,7 +153,7 @@ struct Object {
     VkSampler sampler = VK_NULL_HANDLE;
     VkDeviceMemory memory = VK_NULL_HANDLE;
     void* mapped = nullptr;
-    uint64_t bytes = 0;
+    uint64_t bytes = 0, allocated = 0;
     TextureInfo texture;
     VkImageAspectFlags aspect = VK_IMAGE_ASPECT_COLOR_BIT;
     VkPipeline pipeline = VK_NULL_HANDLE;
@@ -145,7 +161,7 @@ struct Object {
     std::vector<VkDescriptorSetLayout> sets;
     VkPipelineBindPoint bind_point = VK_PIPELINE_BIND_POINT_GRAPHICS;
     SyncState state;
-    // The recording that last used it, so a CPU write never changes what recorded commands read.
+    // The recording that last used it, so a CPU write never changes what the GPU has yet to read.
     uint64_t used_in = 0;
     // A pipeline's entry points, which name its calls in step times.
     std::string step;
@@ -170,11 +186,15 @@ struct VulkanDevice::Impl {
     VkDevice device = VK_NULL_HANDLE;
     VkQueue queue = VK_NULL_HANDLE;
     uint32_t family = 0;
-    VkCommandPool commands = VK_NULL_HANDLE;
+    // Reaches a sending's number once the GPU is done with it.
+    VkSemaphore timeline = VK_NULL_HANDLE;
+    std::vector<Flight> flights;
+    size_t flight = 0;
     VkCommandBuffer cmd = VK_NULL_HANDLE;
-    VkFence fence = VK_NULL_HANDLE;
-    bool recording = false;
-    uint64_t epoch = 1;
+    bool recording = false, held = false;
+    // The number the recording under way is sent with, and the newest one known to be done.
+    uint64_t epoch = 1, finished = 0;
+    PFN_vkGetMemoryFdKHR memory_fd = nullptr;
     VkPhysicalDeviceProperties props{};
     VkPhysicalDeviceMemoryProperties memory{};
     VkPhysicalDeviceDriverProperties driver{};
@@ -184,9 +204,8 @@ struct VulkanDevice::Impl {
     std::string failure;
     std::vector<Object> objects{Object{}};
     std::vector<DeviceHandle> free_handles;
-    std::vector<VkDescriptorPool> pools;
-    size_t pool_at = 0;
-    std::vector<Object> staging, dying;
+    // What is released once the sending it goes with is done.
+    std::vector<std::pair<uint64_t, Object>> dying;
     bool validating = false;
     bool synchronizing = false;
     std::atomic<uint32_t> errors{0};
@@ -213,9 +232,15 @@ struct VulkanDevice::Impl {
     DeviceHandle add(Object o);
     void release(Object& o);
     uint32_t memory_type(uint32_t bits, VkMemoryPropertyFlags want) const;
-    bool allocate(VkMemoryRequirements req, bool host, Object& o);
-    Object make_buffer(uint64_t bytes, VkBufferUsageFlags usage, bool host);
+    bool allocate(VkMemoryRequirements req, Memory where, Object& o);
+    Object make_buffer(uint64_t bytes, VkBufferUsageFlags usage, Memory where);
+    bool make_flight();
     void begin();
+    void retire(Object o);
+    void collect();
+    bool wait(uint64_t sending) const;
+    uint64_t send();
+    bool report(std::string* error);
     void mark(std::string_view step);
     void read_times();
     void read_invocations();
@@ -261,6 +286,14 @@ bool layer_has_extension(const char* layer, const char* extension) {
     return std::any_of(all.begin(), all.end(), [&](const VkExtensionProperties& e) { return std::strcmp(e.extensionName, extension) == 0; });
 }
 
+bool device_has_extension(VkPhysicalDevice device, const char* extension) {
+    uint32_t n = 0;
+    vkEnumerateDeviceExtensionProperties(device, nullptr, &n, nullptr);
+    std::vector<VkExtensionProperties> all(n);
+    vkEnumerateDeviceExtensionProperties(device, nullptr, &n, all.data());
+    return std::any_of(all.begin(), all.end(), [&](const VkExtensionProperties& e) { return std::strcmp(e.extensionName, extension) == 0; });
+}
+
 int device_rank(VkPhysicalDeviceType t) {
     switch (t) {
     case VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU: return 0;
@@ -274,16 +307,18 @@ int device_rank(VkPhysicalDeviceType t) {
 } // namespace
 
 VulkanDevice::Impl::~Impl() {
-    // Every submit waits for its fence, so nothing is in flight here; waiting for idle hangs under synchronization validation.
+    // Waiting for what is in flight by its number, because waiting for idle hangs under synchronization validation.
     if (device) {
+        if (finished + 1 < epoch) wait(epoch - 1);
         for (Object& o : objects) release(o);
-        for (Object& o : staging) release(o);
-        for (Object& o : dying) release(o);
-        for (VkDescriptorPool p : pools) vkDestroyDescriptorPool(device, p, nullptr);
+        for (auto& [sending, o] : dying) release(o);
+        for (Flight& f : flights) {
+            for (VkDescriptorPool p : f.pools) vkDestroyDescriptorPool(device, p, nullptr);
+            vkDestroyCommandPool(device, f.commands, nullptr);
+        }
         if (timestamps) vkDestroyQueryPool(device, timestamps, nullptr);
         if (statistics) vkDestroyQueryPool(device, statistics, nullptr);
-        if (fence) vkDestroyFence(device, fence, nullptr);
-        if (commands) vkDestroyCommandPool(device, commands, nullptr);
+        if (timeline) vkDestroySemaphore(device, timeline, nullptr);
         vkDestroyDevice(device, nullptr);
     }
     if (messenger) {
@@ -399,6 +434,9 @@ bool VulkanDevice::Impl::create_device(std::string* error) {
     VkPhysicalDeviceVulkan11Features want11{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES};
     want11.shaderDrawParameters = VK_TRUE;
     want11.pNext = &want13;
+    VkPhysicalDeviceVulkan12Features want12{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
+    want12.timelineSemaphore = VK_TRUE;
+    want13.pNext = &want12;
     VkPhysicalDeviceFeatures2 want{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
     want.pNext = &want11;
     // Out-of-range shader reads and writes stay in their buffer instead of being undefined.
@@ -415,22 +453,38 @@ bool VulkanDevice::Impl::create_device(std::string* error) {
     info.pNext = &want;
     info.queueCreateInfoCount = 1;
     info.pQueueCreateInfos = &q;
+    const char* const shares[] = {VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME};
+    const bool can_share = device_has_extension(physical, shares[0]);
+    info.enabledExtensionCount = can_share ? uint32_t(std::size(shares)) : 0;
+    info.ppEnabledExtensionNames = shares;
     if (VkResult r = vkCreateDevice(physical, &info, nullptr, &device); r != VK_SUCCESS) {
         if (error) *error = vk_error("vkCreateDevice", r);
         return false;
     }
     vkGetDeviceQueue(device, family, 0, &queue);
+    if (can_share) memory_fd = reinterpret_cast<PFN_vkGetMemoryFdKHR>(vkGetDeviceProcAddr(device, "vkGetMemoryFdKHR"));
+    VkSemaphoreTypeCreateInfo type{VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO};
+    type.semaphoreType = VK_SEMAPHORE_TYPE_TIMELINE;
+    VkSemaphoreCreateInfo semaphore{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
+    semaphore.pNext = &type;
+    if (vkCreateSemaphore(device, &semaphore, nullptr, &timeline) == VK_SUCCESS && make_flight()) return true;
+    if (error) *error = "the device made no semaphore or command buffer";
+    return false;
+}
+
+bool VulkanDevice::Impl::make_flight() {
+    Flight f;
     VkCommandPoolCreateInfo pool{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
     pool.queueFamilyIndex = family;
-    vkCreateCommandPool(device, &pool, nullptr, &commands);
+    if (vkCreateCommandPool(device, &pool, nullptr, &f.commands) != VK_SUCCESS) return false;
     VkCommandBufferAllocateInfo alloc{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
-    alloc.commandPool = commands;
+    alloc.commandPool = f.commands;
     alloc.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
     alloc.commandBufferCount = 1;
-    vkAllocateCommandBuffers(device, &alloc, &cmd);
-    VkFenceCreateInfo f{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
-    vkCreateFence(device, &f, nullptr, &fence);
-    return true;
+    const bool made = vkAllocateCommandBuffers(device, &alloc, &f.cmd) == VK_SUCCESS;
+    if (made) flights.push_back(std::move(f));
+    else vkDestroyCommandPool(device, f.commands, nullptr);
+    return made;
 }
 
 DeviceHandle VulkanDevice::Impl::add(Object o) {
@@ -462,30 +516,44 @@ uint32_t VulkanDevice::Impl::memory_type(uint32_t bits, VkMemoryPropertyFlags wa
     return UINT32_MAX;
 }
 
-bool VulkanDevice::Impl::allocate(VkMemoryRequirements req, bool host, Object& o) {
-    VkMemoryPropertyFlags want = host ? VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT : VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
-    uint32_t type = memory_type(req.memoryTypeBits, want);
-    if (type == UINT32_MAX && !host) type = memory_type(req.memoryTypeBits, 0);
+bool VulkanDevice::Impl::allocate(VkMemoryRequirements req, Memory where, Object& o) {
+    constexpr VkMemoryPropertyFlags kHost = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+    const bool host = where == Memory::Upload || where == Memory::ReadBack;
+    VkMemoryPropertyFlags best = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
+    if (host) best = kHost;
+    if (where == Memory::ReadBack) best |= VK_MEMORY_PROPERTY_HOST_CACHED_BIT;
+    uint32_t type = memory_type(req.memoryTypeBits, best);
+    if (type == UINT32_MAX) type = memory_type(req.memoryTypeBits, host ? kHost : 0);
     if (type == UINT32_MAX) return false;
+    VkMemoryDedicatedAllocateInfo dedicated{VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO};
+    dedicated.buffer = o.buffer;
+    VkExportMemoryAllocateInfo shared{VK_STRUCTURE_TYPE_EXPORT_MEMORY_ALLOCATE_INFO};
+    shared.pNext = &dedicated;
+    shared.handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT;
     VkMemoryAllocateInfo info{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+    if (where == Memory::Shared) info.pNext = &shared;
     info.allocationSize = req.size;
     info.memoryTypeIndex = type;
     if (vkAllocateMemory(device, &info, nullptr, &o.memory) != VK_SUCCESS) return false;
+    o.allocated = req.size;
     if (host) vkMapMemory(device, o.memory, 0, VK_WHOLE_SIZE, 0, &o.mapped);
     return true;
 }
 
-Object VulkanDevice::Impl::make_buffer(uint64_t bytes, VkBufferUsageFlags usage, bool host) {
+Object VulkanDevice::Impl::make_buffer(uint64_t bytes, VkBufferUsageFlags usage, Memory where) {
     Object o;
     o.kind = ObjectKind::Buffer;
     o.bytes = bytes;
+    VkExternalMemoryBufferCreateInfo shared{VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_BUFFER_CREATE_INFO};
+    shared.handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT;
     VkBufferCreateInfo info{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
+    if (where == Memory::Shared) info.pNext = &shared;
     info.size = bytes;
     info.usage = usage;
     if (vkCreateBuffer(device, &info, nullptr, &o.buffer) != VK_SUCCESS) return Object{};
     VkMemoryRequirements req;
     vkGetBufferMemoryRequirements(device, o.buffer, &req);
-    if (!allocate(req, host, o)) {
+    if (!allocate(req, where, o)) {
         release(o);
         return Object{};
     }
@@ -493,8 +561,37 @@ Object VulkanDevice::Impl::make_buffer(uint64_t bytes, VkBufferUsageFlags usage,
     return o;
 }
 
+// Releases it now, or once the GPU is done with the last sending that can use it.
+void VulkanDevice::Impl::retire(Object o) {
+    const uint64_t last = recording ? epoch : epoch - 1;
+    if (last <= finished) release(o);
+    else dying.emplace_back(last, std::move(o));
+}
+
+void VulkanDevice::Impl::collect() {
+    if (finished + 1 < epoch) vkGetSemaphoreCounterValue(device, timeline, &finished);
+    std::erase_if(dying, [&](auto& d) {
+        const bool done = d.first <= finished;
+        if (done) release(d.second);
+        return done;
+    });
+}
+
 void VulkanDevice::Impl::begin() {
     if (recording) return;
+    collect();
+    const auto free = std::find_if(flights.begin(), flights.end(), [&](const Flight& f) { return f.sending <= finished; });
+    flight = size_t(free - flights.begin());
+    if (free == flights.end() && !make_flight()) {
+        fail("no memory for another command buffer");
+        wait(epoch - 1);
+        flight = 0;
+    }
+    Flight& f = flights[flight];
+    vkResetCommandPool(device, f.commands, 0);
+    for (VkDescriptorPool p : f.pools) vkResetDescriptorPool(device, p, 0);
+    f.pool_at = 0;
+    cmd = f.cmd;
     VkCommandBufferBeginInfo info{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
     info.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
     vkBeginCommandBuffer(cmd, &info);
@@ -601,15 +698,16 @@ VkDescriptorPool VulkanDevice::Impl::make_pool() {
 
 // A set from the pools in use, then from a new pool; none when even a new pool cannot hold it.
 VkDescriptorSet VulkanDevice::Impl::allocate_set(VkDescriptorSetLayout layout) {
-    for (;; ++pool_at) {
-        bool fresh = pool_at == pools.size();
+    Flight& f = flights[flight];
+    for (;; ++f.pool_at) {
+        bool fresh = f.pool_at == f.pools.size();
         if (fresh) {
             VkDescriptorPool p = make_pool();
             if (!p) return VK_NULL_HANDLE;
-            pools.push_back(p);
+            f.pools.push_back(p);
         }
         VkDescriptorSetAllocateInfo info{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
-        info.descriptorPool = pools[pool_at];
+        info.descriptorPool = f.pools[f.pool_at];
         info.descriptorSetCount = 1;
         info.pSetLayouts = &layout;
         VkDescriptorSet set = VK_NULL_HANDLE;
@@ -664,42 +762,66 @@ bool VulkanDevice::Impl::bind(const Call& call, Object& pipe) {
     return true;
 }
 
+bool VulkanDevice::Impl::wait(uint64_t sending) const {
+    VkSemaphoreWaitInfo info{VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO};
+    info.semaphoreCount = 1;
+    info.pSemaphores = &timeline;
+    info.pValues = &sending;
+    return vkWaitSemaphores(device, &info, UINT64_MAX) == VK_SUCCESS;
+}
+
+// Sends the recording under way; its number, or 0 when the GPU took none, and then its command buffer is free again.
+uint64_t VulkanDevice::Impl::send() {
+    if (timing && statistics) vkCmdEndQuery(cmd, statistics, 0);
+    vkEndCommandBuffer(cmd);
+    recording = false;
+    VkCommandBufferSubmitInfo commands{VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO};
+    commands.commandBuffer = cmd;
+    VkSemaphoreSubmitInfo done{VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO};
+    done.semaphore = timeline;
+    done.value = epoch;
+    done.stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+    VkSubmitInfo2 info{VK_STRUCTURE_TYPE_SUBMIT_INFO_2};
+    info.commandBufferInfoCount = 1;
+    info.pCommandBufferInfos = &commands;
+    info.signalSemaphoreInfoCount = 1;
+    info.pSignalSemaphoreInfos = &done;
+    const VkResult r = lost ? VK_ERROR_DEVICE_LOST : vkQueueSubmit2(queue, 1, &info, VK_NULL_HANDLE);
+    if (r != VK_SUCCESS) {
+        fail(vk_error(lost ? "the device was lost before; submitting" : "submitting", r));
+        if (r == VK_ERROR_DEVICE_LOST) lost = true;
+        return 0;
+    }
+    flights[flight].sending = epoch;
+    return epoch++;
+}
+
+// Whether all went well since the last report, and what did not.
+bool VulkanDevice::Impl::report(std::string* error) {
+    const bool ok = failure.empty();
+    if (error && !ok) *error = failure;
+    failure.clear();
+    return ok;
+}
+
 // Submits and waits; a lost device fails this and every later submit, and nothing stops the node.
 bool VulkanDevice::Impl::finish(std::string* error) {
     times.clear();
     invocations.reset();
     if (recording) {
-        if (timing && statistics) vkCmdEndQuery(cmd, statistics, 0);
-        vkEndCommandBuffer(cmd);
-        VkSubmitInfo info{VK_STRUCTURE_TYPE_SUBMIT_INFO};
-        info.commandBufferCount = 1;
-        info.pCommandBuffers = &cmd;
-        VkResult r = lost ? VK_ERROR_DEVICE_LOST : vkQueueSubmit(queue, 1, &info, fence);
-        if (r == VK_SUCCESS) r = vkWaitForFences(device, 1, &fence, VK_TRUE, UINT64_MAX);
-        if (r == VK_SUCCESS) {
-            vkResetFences(device, 1, &fence);
+        const uint64_t sending = send();
+        if (sending && !wait(sending)) {
+            fail("the device was lost");
+            lost = true;
+        } else if (sending) {
             if (timing) read_times();
             if (timing && statistics) read_invocations();
-        } else {
-            fail(vk_error(lost ? "the device was lost before; submitting" : "submitting", r));
+            collect();
         }
-        if (r == VK_ERROR_DEVICE_LOST) lost = true;
-        vkResetCommandPool(device, commands, 0);
-        for (VkDescriptorPool p : pools) vkResetDescriptorPool(device, p, 0);
-        pool_at = 0;
-        for (Object& o : staging) release(o);
-        for (Object& o : dying) release(o);
-        staging.clear();
-        dying.clear();
-        recording = false;
-        ++epoch;
     } else if (lost) {
         fail("the device was lost");
     }
-    bool ok = failure.empty();
-    if (error && !ok) *error = failure;
-    failure.clear();
-    return ok;
+    return report(error);
 }
 
 VulkanDevice::VulkanDevice(std::unique_ptr<Impl> impl) : impl_(std::move(impl)) {}
@@ -758,14 +880,75 @@ uint64_t VulkanDevice::binding_alignment() const {
     return std::max({kMinBindingAlignment, uint64_t(l.minUniformBufferOffsetAlignment), uint64_t(l.minStorageBufferOffsetAlignment)});
 }
 
+std::array<uint8_t, 16> VulkanDevice::uuid() const {
+    VkPhysicalDeviceIDProperties id{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ID_PROPERTIES};
+    VkPhysicalDeviceProperties2 props{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};
+    props.pNext = &id;
+    vkGetPhysicalDeviceProperties2(impl_->physical, &props);
+    std::array<uint8_t, 16> out{};
+    static_assert(sizeof(id.deviceUUID) == sizeof(out));
+    std::memcpy(out.data(), id.deviceUUID, sizeof(out));
+    return out;
+}
+
+void VulkanDevice::hold(bool on) { impl_->held = on; }
+
+uint64_t VulkanDevice::send(std::span<const DeviceHandle> read_back, std::string* error) {
+    Impl& m = *impl_;
+    m.begin();
+    for (DeviceHandle h : read_back) m.transition(m.at(h), kHostRead);
+    const uint64_t sending = m.send();
+    return m.report(error) ? sending : 0;
+}
+
+bool VulkanDevice::wait(uint64_t sending) const { return impl_->wait(sending); }
+
+std::optional<ReadBack> VulkanDevice::create_read_back(uint64_t bytes) {
+    Object o = impl_->make_buffer(align_up(bytes, kWordBytes), kAnyBuffer | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, Memory::ReadBack);
+    if (!o.buffer) return std::nullopt;
+    const std::byte* mapped = static_cast<const std::byte*>(o.mapped);
+    return ReadBack{impl_->add(std::move(o)), mapped};
+}
+
+std::optional<Shared> VulkanDevice::create_shared(uint64_t bytes) {
+    Impl& m = *impl_;
+    if (!m.memory_fd) return std::nullopt;
+    Object o = m.make_buffer(align_up(bytes, kWordBytes), kAnyBuffer | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, Memory::Shared);
+    if (!o.buffer) return std::nullopt;
+    VkMemoryGetFdInfoKHR info{VK_STRUCTURE_TYPE_MEMORY_GET_FD_INFO_KHR};
+    info.memory = o.memory;
+    info.handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT;
+    Shared out;
+    out.allocated = o.allocated;
+    if (m.memory_fd(m.device, &info, &out.fd) != VK_SUCCESS) {
+        m.release(o);
+        return std::nullopt;
+    }
+    out.buffer = m.add(std::move(o));
+    return out;
+}
+
+void VulkanDevice::copy_rows(DeviceHandle from, uint64_t from_stride, DeviceHandle to, uint64_t to_stride, uint64_t row, uint32_t rows) {
+    Impl& m = *impl_;
+    if (!m.usable(from, ObjectKind::Buffer) || !m.usable(to, ObjectKind::Buffer)) return m.fail("a copy between buffers that do not exist");
+    if (!rows || from_stride * (rows - 1) + row > m.at(from).bytes || to_stride * (rows - 1) + row > m.at(to).bytes) return m.fail("a copy outside a buffer");
+    std::vector<VkBufferCopy> copies;
+    for (uint32_t i = 0; i < rows; ++i) copies.push_back({i * from_stride, i * to_stride, row});
+    m.begin();
+    m.transition(m.at(from), kTransferRead);
+    m.transition(m.at(to), kTransferWrite);
+    vkCmdCopyBuffer(m.cmd, m.at(from).buffer, m.at(to).buffer, rows, copies.data());
+    m.mark(kCopyStep);
+}
+
 DeviceHandle VulkanDevice::create_buffer(const BufferInfo& info) {
-    VkBufferUsageFlags usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+    VkBufferUsageFlags usage = kAnyBuffer;
     if (info.usage & kUseUniform) usage |= VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT;
     if (info.usage & kUseStorage) usage |= VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
     if (info.usage & kUseIndex) usage |= VK_BUFFER_USAGE_INDEX_BUFFER_BIT;
     if (info.usage & kUseIndirect) usage |= VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT;
-    bool host = info.usage & kUseUpload;
-    Object o = impl_->make_buffer(align_up(std::max<uint64_t>(info.bytes, kMinBindingAlignment), kWordBytes), usage, host);
+    const Memory where = info.usage & kUseUpload ? Memory::Upload : Memory::Gpu;
+    Object o = impl_->make_buffer(align_up(std::max<uint64_t>(info.bytes, kMinBindingAlignment), kWordBytes), usage, where);
     return o.buffer ? impl_->add(std::move(o)) : kNoHandle;
 }
 
@@ -793,7 +976,7 @@ DeviceHandle VulkanDevice::create_texture(const TextureInfo& info) {
     if (vkCreateImage(m.device, &ii, nullptr, &o.image) != VK_SUCCESS) return kNoHandle;
     VkMemoryRequirements req;
     vkGetImageMemoryRequirements(m.device, o.image, &req);
-    if (!m.allocate(req, false, o)) {
+    if (!m.allocate(req, Memory::Gpu, o)) {
         m.release(o);
         return kNoHandle;
     }
@@ -961,9 +1144,7 @@ DeviceHandle VulkanDevice::create_pipeline(const PipelineInfo& info, std::string
 void VulkanDevice::destroy(DeviceHandle h) {
     Impl& m = *impl_;
     if (h == kNoHandle || h >= m.objects.size() || m.objects[h].kind == ObjectKind::Free) return;
-    if (m.recording) m.dying.push_back(std::move(m.objects[h]));
-    else m.release(m.objects[h]);
-    m.objects[h] = Object{};
+    m.retire(std::exchange(m.objects[h], Object{}));
     m.free_handles.push_back(h);
 }
 
@@ -971,11 +1152,12 @@ void VulkanDevice::write_buffer(DeviceHandle buffer, uint64_t offset, std::span<
     Impl& m = *impl_;
     if (!m.usable(buffer, ObjectKind::Buffer) || offset + bytes.size() > m.at(buffer).bytes) return m.fail("a write outside any buffer");
     Object& o = m.at(buffer);
-    if (o.mapped && !(m.recording && o.used_in == m.epoch)) {
+    m.collect();
+    if (o.mapped && o.used_in <= m.finished) {
         std::memcpy(static_cast<std::byte*>(o.mapped) + offset, bytes.data(), bytes.size());
         return;
     }
-    Object stage = m.make_buffer(bytes.size(), VK_BUFFER_USAGE_TRANSFER_SRC_BIT, true);
+    Object stage = m.make_buffer(bytes.size(), VK_BUFFER_USAGE_TRANSFER_SRC_BIT, Memory::Upload);
     if (!stage.buffer) return m.fail("no memory to stage a buffer write");
     std::memcpy(stage.mapped, bytes.data(), bytes.size());
     m.begin();
@@ -983,7 +1165,7 @@ void VulkanDevice::write_buffer(DeviceHandle buffer, uint64_t offset, std::span<
     VkBufferCopy copy{0, offset, bytes.size()};
     vkCmdCopyBuffer(m.cmd, stage.buffer, o.buffer, 1, &copy);
     m.mark(kCopyStep);
-    m.staging.push_back(std::move(stage));
+    m.retire(std::move(stage));
 }
 
 void VulkanDevice::zero_buffer(DeviceHandle buffer) {
@@ -1001,7 +1183,7 @@ void VulkanDevice::write_texture(DeviceHandle texture, std::span<const std::byte
     if (!m.usable(texture, ObjectKind::Texture)) return m.fail("a write to a texture that does not exist");
     Object& o = m.at(texture);
     if (pixels.size() != uint64_t(o.texture.width) * o.texture.height * bytes_per_pixel(o.texture.format)) return m.fail("a texture write of the wrong size");
-    Object stage = m.make_buffer(pixels.size(), VK_BUFFER_USAGE_TRANSFER_SRC_BIT, true);
+    Object stage = m.make_buffer(pixels.size(), VK_BUFFER_USAGE_TRANSFER_SRC_BIT, Memory::Upload);
     if (!stage.buffer) return m.fail("no memory to stage a texture write");
     std::memcpy(stage.mapped, pixels.data(), pixels.size());
     m.begin();
@@ -1011,7 +1193,7 @@ void VulkanDevice::write_texture(DeviceHandle texture, std::span<const std::byte
     copy.imageExtent = {o.texture.width, o.texture.height, 1};
     vkCmdCopyBufferToImage(m.cmd, stage.buffer, o.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
     m.mark(kTextureCopyStep);
-    m.staging.push_back(std::move(stage));
+    m.retire(std::move(stage));
 }
 
 void VulkanDevice::begin_render_pass(const RenderPassInfo& info) {
@@ -1083,14 +1265,14 @@ void VulkanDevice::execute(const Call& call) {
     m.mark(pipe.step);
 }
 
-bool VulkanDevice::submit(std::string* error) { return impl_->finish(error); }
+bool VulkanDevice::submit(std::string* error) { return impl_->held ? impl_->report(error) : impl_->finish(error); }
 
 bool VulkanDevice::read_texture(DeviceHandle texture, std::vector<std::byte>& out) {
     Impl& m = *impl_;
     if (!m.usable(texture, ObjectKind::Texture)) return false;
     Object& o = m.at(texture);
     uint64_t bytes = uint64_t(o.texture.width) * o.texture.height * bytes_per_pixel(o.texture.format);
-    Object stage = m.make_buffer(bytes, VK_BUFFER_USAGE_TRANSFER_DST_BIT, true);
+    Object stage = m.make_buffer(bytes, VK_BUFFER_USAGE_TRANSFER_DST_BIT, Memory::ReadBack);
     if (!stage.buffer) return false;
     m.begin();
     m.transition(o, kTransferRead);
@@ -1099,7 +1281,7 @@ bool VulkanDevice::read_texture(DeviceHandle texture, std::vector<std::byte>& ou
     copy.imageExtent = {o.texture.width, o.texture.height, 1};
     m.transition(stage, kTransferWrite);
     vkCmdCopyImageToBuffer(m.cmd, o.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, stage.buffer, 1, &copy);
-    m.transition(stage, {VK_PIPELINE_STAGE_2_HOST_BIT, VK_ACCESS_2_HOST_READ_BIT, VK_IMAGE_LAYOUT_UNDEFINED});
+    m.transition(stage, kHostRead);
     bool ok = m.finish(nullptr);
     if (ok) {
         out.resize(bytes);
@@ -1113,14 +1295,14 @@ bool VulkanDevice::read_buffer(DeviceHandle buffer, uint64_t offset, uint64_t si
     Impl& m = *impl_;
     if (!m.usable(buffer, ObjectKind::Buffer) || offset + size > m.at(buffer).bytes) return false;
     Object& o = m.at(buffer);
-    Object stage = m.make_buffer(size, VK_BUFFER_USAGE_TRANSFER_DST_BIT, true);
+    Object stage = m.make_buffer(size, VK_BUFFER_USAGE_TRANSFER_DST_BIT, Memory::ReadBack);
     if (!stage.buffer) return false;
     m.begin();
     m.transition(o, kTransferRead);
     m.transition(stage, kTransferWrite);
     VkBufferCopy copy{offset, 0, size};
     vkCmdCopyBuffer(m.cmd, o.buffer, stage.buffer, 1, &copy);
-    m.transition(stage, {VK_PIPELINE_STAGE_2_HOST_BIT, VK_ACCESS_2_HOST_READ_BIT, VK_IMAGE_LAYOUT_UNDEFINED});
+    m.transition(stage, kHostRead);
     bool ok = m.finish(nullptr);
     if (ok) {
         out.resize(size);

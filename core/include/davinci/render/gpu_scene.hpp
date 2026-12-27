@@ -80,6 +80,8 @@ public:
     void update(uint32_t methods);
     // The draw order cut into runs, around every key in `others` (sorted in draw order) and around each image.
     std::vector<Segment> segments(std::span<const DrawKey> others) const;
+    // One entity's own run, or none when the scene has no items of it.
+    std::vector<Segment> segments_of(Id only) const;
 
     const std::vector<Item>& items() const { return items_; }
     const std::vector<ElementData>& elements() const { return elements_; }
