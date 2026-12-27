@@ -31,6 +31,7 @@ using Clock = std::chrono::steady_clock;
 constexpr int kSteps = 20000;
 constexpr int kDrag = 1200;
 constexpr int kFull = 100000;
+constexpr size_t kBack = 500;
 constexpr double kHz = 120;
 constexpr uint16_t kPadDevice = 900;
 constexpr std::chrono::seconds kPatience{120};
@@ -164,6 +165,28 @@ struct Bench {
         return {spread_of(std::move(took[0])).p50, spread_of(std::move(took[1])).p50};
     }
 
+    // The iPad's longest step, in ms, while it reads that this many entities are deleted and has made as many itself that the main node has not read.
+    double back_ms(size_t many) {
+        World &w = *main.world, &pad = *pads.front()->world;
+        const Id board = pads.front()->board;
+        std::vector<Id> gone;
+        for (size_t i = 0; i < many; ++i) gone.push_back(w.create(board));
+        const auto there = [&](Id id) { return pad.alive(id); };
+        if (!until([&] { return std::all_of(gone.begin(), gone.end(), there); })) return -1;
+        for (Id id : gone) w.destroy(id);
+        w.step();
+        for (size_t i = 0; i < many; ++i) pad.create(board);
+        double longest = 0;
+        for (const auto end = Clock::now() + kPatience; std::any_of(gone.begin(), gone.end(), there);) {
+            if (Clock::now() > end) return -1;
+            const uint64_t began = now_ns();
+            pad.step();
+            longest = std::max(longest, double(now_ns() - began) / 1e6);
+            std::this_thread::sleep_for(std::chrono::microseconds(200));
+        }
+        return longest;
+    }
+
     std::vector<Identity> identities;
     Machine main;
     std::vector<std::unique_ptr<Machine>> pads;
@@ -261,6 +284,9 @@ int main(int argc, char** argv) {
         if (!b.until([&] { return b.main.world->has<Placement>(moved); })) return failed("the main node did not get the entity");
         const std::array<double, 2> step = b.steps_ns(moved);
         std::printf("{\"case\":\"step_with_one_ipad\",\"share_off_ns\":%.0f,\"share_on_ns\":%.0f}\n", step[0], step[1]);
+        const double back = b.back_ms(kBack);
+        if (back < 0) return failed("the iPad did not get the deletes");
+        std::printf("{\"case\":\"ipad_reads_deletes_with_changes_of_its_own\",\"of_each\":%zu,\"longest_step_ms\":%.2f}\n", kBack, back);
     }
     {
         Bench b(identities);
@@ -276,7 +302,8 @@ int main(int argc, char** argv) {
     if (!b.add(0)) return failed("the iPad did not join");
     World& w = *b.main.world;
     const Id board = b.pads.front()->board;
-    for (int i = 0; i < kFull; ++i) w.set(w.create(board), Placement{{double(i), 0, 0}});
+    std::vector<Id> all;
+    for (int i = 0; i < kFull; ++i) w.set(all.emplace_back(w.create(board)), Placement{{double(i), 0, 0}});
     const auto joining = [&](size_t has, const std::function<bool()>& run) {
         b.longest_step_ms = 0;
         const uint64_t began = now_ns();
@@ -288,5 +315,13 @@ int main(int argc, char** argv) {
     if (!joining(kFull, [&] { return b.until([&] { return on_board(*b.pads.front()) >= size_t(kFull); }); })) return failed("the first iPad did not get the board");
     for (int i = 0; i < 2; ++i)
         if (!joining(kFull, [&] { return b.add(kFull); })) return failed("a joining iPad did not get the board");
+    std::vector<double> found;
+    for (int i = 0; i < kFull; i += kFull / 100) {
+        const Id id = all[size_t(i)];
+        const uint64_t began = now_ns();
+        if (!dv::share::in_tree(w, id, w.parent(b.pads.back()->board))) return failed("an entity is not in the last iPad's tree");
+        found.push_back(double(now_ns() - began));
+    }
+    std::printf("{\"case\":\"find_an_entity_in_another_tree\",\"copies\":%d,\"us\":%.1f}\n", 2 * kFull, spread_of(std::move(found)).p50 / 1000);
     return 0;
 }
