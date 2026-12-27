@@ -211,8 +211,17 @@ struct RenderDescription {
     Vec2 size;
 };
 
+// Why a machine can't draw an entity by its description, for the author; there it shows as if it had none. That machine writes it, once for each description.
+struct RenderFailure {
+    // The low half of the description's hash.
+    uint64_t description = 0;
+    char why[248] = {};
+};
+
 } // namespace dv
 
 DV_FIELDS(dv::RenderDescription, description, size)
 DV_DELIVERY(dv::RenderDescription, ::dv::Delivery::Pushed, description)
 DV_SPARSE(dv::RenderDescription)
+DV_FIELDS(dv::RenderFailure, description, why)
+DV_SPARSE(dv::RenderFailure)

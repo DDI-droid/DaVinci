@@ -11,3 +11,10 @@ namespace test {
 void system(std::string name, std::function<void(dv::World&)> fn);
 
 } // namespace test
+
+// As agent/api.hpp has it.
+namespace dv::code_process {
+
+Hash128 shader(World& w, const char* slang);
+
+} // namespace dv::code_process

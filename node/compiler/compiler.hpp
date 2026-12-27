@@ -16,6 +16,12 @@
 // The side that compiles agents' C++. It never runs any of it.
 namespace dv::compiler {
 
+// The Slang of a shader in agents' code, and where it starts.
+struct ShaderSource {
+    std::string text, file;
+    uint32_t line = 0;
+};
+
 struct Settings {
     // Clang's own headers, and DaVinci's.
     std::string resource_dir;
@@ -26,6 +32,8 @@ struct Settings {
     std::chrono::milliseconds deadline{30'000};
     // The first compile's; code with lower ones may be loaded, also some that this compiler never hears of.
     uint32_t first_number = 1;
+    // Compiles a shader; the problem, or empty. It is called in the child that compiles the code.
+    std::function<std::string(const ShaderSource&, Shader&)> shader;
 };
 
 // What compiling one snippet did.

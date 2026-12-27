@@ -66,6 +66,8 @@ void run(dv::World& world, const std::string& name, dv::Writer& answer) {
 
 void test::system(std::string name, std::function<void(dv::World&)> fn) { g_starting[std::move(name)] = std::move(fn); }
 
+dv::Hash128 dv::code_process::shader(World&, const char*) { return {}; }
+
 int main(int, char** argv) {
     prctl(PR_SET_PDEATHSIG, SIGKILL);
     // As the node's own process for agents' code: a dump of the world would hold up the news of a crash by seconds.

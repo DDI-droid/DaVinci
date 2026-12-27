@@ -46,6 +46,12 @@ struct Function {
     uint8_t takes = 0;
 };
 
+// A shader a snippet brings: its Slang, and what is stored of it, last its record, which names the others.
+struct Shader {
+    std::string text;
+    std::vector<std::vector<std::byte>> payloads;
+};
+
 // One snippet compiled.
 struct Code {
     // Which snippet it is, and which compile: the names it defines contain that number.
@@ -70,6 +76,7 @@ struct Code {
     // What it names of earlier ones, and the snippets without whose library its own doesn't load.
     std::vector<Use> uses;
     std::vector<uint32_t> needs;
+    std::vector<Shader> shaders;
 };
 
 // A component on the board, and its layout_hash there.
