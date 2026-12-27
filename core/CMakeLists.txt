@@ -66,6 +66,7 @@ add_library(dv_core STATIC
   src/lib/process.cpp
   src/lib/routing.cpp
   src/lib/share.cpp
+  src/lib/stream_flows.cpp
   src/lib/streams.cpp
   src/lib/surface_stream.cpp
   src/lib/text.cpp

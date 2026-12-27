@@ -28,6 +28,9 @@ struct StreamSink {
 // The other machine of a stream's way: on a sink, where its records come from; on a child of the stream's entity, one for each machine they go to. Written by dv.streams on the main node.
 struct StreamEnd {
     Id machine;
+    // On a sink; an end that is no sink's is a child of its own, made and deleted with it.
+    uint8_t receives = 0;
+    uint8_t pad[7] = {};
 };
 
 // How that way is doing, beside each StreamEnd and on each sink; written by the machine whose tree it is in, twice a second at most.
@@ -47,7 +50,7 @@ struct Record {
     uint64_t time = 0;
     // It needs no record before it, so a new consumer can begin with it.
     bool begins = true;
-    // Later records need it, so only one that begins can replace it.
+    // Later records need it, so only one that begins can replace it; an encoder's key frame begins and is needed.
     bool needed = false;
     // Which record of the stream it is, counted by the stream; where numbers are missing, records were dropped.
     uint64_t number = 0;
@@ -112,15 +115,15 @@ public:
 private:
     void step();
     void match();
-    void wire();
-    void write_states(std::chrono::steady_clock::time_point now);
+    void wire(Id here);
+    void write_states();
 
     World& w_;
     net::Links& links_;
     std::shared_ptr<Flows> flows_;
     // Set by the observers of what the wiring is made of.
     std::shared_ptr<bool> changed_;
-    std::chrono::steady_clock::time_point states_at_{};
+    std::chrono::steady_clock::time_point states_at_;
 };
 
 } // namespace streams
@@ -130,7 +133,7 @@ DV_FIELDS(dv::StreamSource, delivery, passes_on, pad)
 DV_SPARSE(dv::StreamSource)
 DV_FIELDS(dv::StreamSink, stream)
 DV_SPARSE(dv::StreamSink)
-DV_FIELDS(dv::StreamEnd, machine)
+DV_FIELDS(dv::StreamEnd, machine, receives, pad)
 DV_SPARSE(dv::StreamEnd)
 DV_FIELDS(dv::StreamState, records_per_second, bytes_per_second, dropped, newest)
 DV_SPARSE(dv::StreamState)
