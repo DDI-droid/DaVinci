@@ -1,6 +1,8 @@
 #pragma once
+#include <atomic>
 #include <cstdint>
 #include <deque>
+#include <memory>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -47,9 +49,18 @@ public:
     void send();
 
 private:
+    // What goes out on one link while its connection lasts.
+    struct Sending {
+        // Set once the connection is gone, and then the network can read none of its events any more.
+        std::shared_ptr<std::atomic<bool>> lost = std::make_shared<std::atomic<bool>>(false);
+        // What its send queue has not taken yet.
+        std::deque<Event> waiting;
+    };
+
+    void drop_lost();
     void queue(Event e);
     bool merged(Event& last, const Event& next);
-    void flush(net::LinkId link, std::deque<Event>& waiting);
+    void flush(net::LinkId link, Sending& out);
 
     World& w_;
     net::Links& links_;
@@ -58,8 +69,7 @@ private:
     uint64_t arrived_in_ = 0;
     // On the main node: what this step's arrivals hold for other machines.
     std::vector<Event> passing_;
-    // By link: what its send queue has not taken yet.
-    std::unordered_map<net::LinkId, std::deque<Event>> waiting_;
+    std::unordered_map<net::LinkId, Sending> sending_;
 };
 
 } // namespace wires
