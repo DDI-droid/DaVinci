@@ -65,6 +65,13 @@ constexpr HowOften every(double seconds) { return {false, seconds}; }
 enum class Existing : uint8_t { Skip, Hear };
 constexpr Existing also_existing = Existing::Hear;
 
+// A system that runs beside the steps, on a copy of the ECS, until it returns (copy.hpp); any other runs in them.
+struct Asynchronous {
+    // So that {} is a HowOften and never this.
+    explicit constexpr Asynchronous(int) {}
+};
+constexpr Asynchronous asynchronous{0};
+
 // Write access that marks the component changed when it is written through; with a Kept, the old value is kept first.
 template <class T> class Mut {
 public:
@@ -376,6 +383,8 @@ public:
     // Last in the phase.
     void system(Phase phase, std::string name, SystemFn fn, HowOften how_often, Author author = {});
     void system(Phase phase, std::string name, SystemFn fn, Author author = {}) { system(phase, std::move(name), std::move(fn), HowOften{}, author); }
+    // Beside the steps, on a thread of its own.
+    void system(std::string name, SystemFn fn, Asynchronous, Author author = {});
     // Writes what asynchronous systems handed in, after every other system of the step.
     static constexpr const char* kRunning = "dv.running";
     // Agents' code: in Systems after all of DaVinci's own, also after one added later.
@@ -548,6 +557,7 @@ private:
         virtual void before_step() = 0;
         virtual void after_step() = 0;
         virtual void describe(const System& s, SystemInfo& info) const = 0;
+        virtual AsyncStart on_thread(SystemFn fn) const = 0;
     };
     using SystemList = std::vector<std::shared_ptr<System>>;
     struct Observer {

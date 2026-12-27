@@ -6,7 +6,7 @@
 
 #include "davinci/world.hpp"
 
-// An asynchronous system runs beside the steps on a copy of the ECS, and trades only changes with the board.
+// An asynchronous system, as in w.system("train", fn, asynchronous), runs beside the steps on a copy of the ECS and trades only changes with the board.
 namespace dv {
 
 constexpr double kForever = std::numeric_limits<double>::infinity();
@@ -21,9 +21,6 @@ void push(World& w);
 bool wait(World& w, Id entity, double seconds = kForever);
 // The same for anything on the copy.
 bool wait(World& w, double seconds = kForever);
-
-// Adds a system that runs beside the steps on a thread of its own until it returns. One by this name ends first, and then this is its code.
-void async_system(World& w, const std::string& name, World::SystemFn fn, Author author = {});
 
 // The memory one asynchronous system shares with its board.
 struct CopyBlock;
@@ -51,7 +48,7 @@ public:
     virtual TypeId type_for(World& board, const TypeDesc& d) { return board.component(d); }
 };
 
-// The same as above, run by whatever `start` makes, such as a process.
+// Adds one that `start` makes run, such as in a process. For one that is there already this is its new code: the old one ends first.
 void async_system(World& w, const std::string& name, AsyncStart start, Author author = {});
 
 size_t copy_block_bytes();

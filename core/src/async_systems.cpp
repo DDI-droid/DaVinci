@@ -74,6 +74,7 @@ public:
     void before_step() override;
     void after_step() override;
     void describe(const World::System& s, World::SystemInfo& info) const override;
+    AsyncStart on_thread(World::SystemFn fn) const override;
 
     AsyncCrashFn tell;
 
@@ -456,8 +457,14 @@ bool AsyncSystems::woken(const Running& r, uint64_t since) const {
     return false;
 }
 
-void async_system(World& w, const std::string& name, World::SystemFn fn, Author author) {
-    async_system(w, name, [fn = std::move(fn)](const CopyStart& start) { return std::make_unique<ThreadRun>(start, fn); }, author);
+AsyncStart AsyncSystems::on_thread(World::SystemFn fn) const {
+    return [fn = std::move(fn)](const CopyStart& start) { return std::make_unique<ThreadRun>(start, fn); };
+}
+
+void World::system(std::string name, SystemFn fn, Asynchronous, Author author) {
+    DV_CHECK(!has_system(name), "system %s already exists", name.c_str());
+    AsyncSystems& all = AsyncSystems::of(*this);
+    all.add(name, all.on_thread(std::move(fn)), author);
 }
 
 void async_system(World& w, const std::string& name, AsyncStart start, Author author) { AsyncSystems::of(w).add(name, std::move(start), author); }
