@@ -164,13 +164,16 @@ TEST_CASE("agent system: an asynchronous one gets on while something else keeps 
 
 TEST_CASE("agent system: an asynchronous one that there is no memory for ends alone, and its author is told") {
     Board b;
+    // What a process and its board share is a file in memory, and here no file may have a size.
     rlimit had;
-    REQUIRE(getrlimit(RLIMIT_NOFILE, &had) == 0);
+    REQUIRE(getrlimit(RLIMIT_FSIZE, &had) == 0);
     const rlimit none{0, had.rlim_max};
+    const auto had_signal = signal(SIGXFSZ, SIG_IGN);
     b.add("unlucky", "counts to 50");
-    setrlimit(RLIMIT_NOFILE, &none);
+    setrlimit(RLIMIT_FSIZE, &none);
     b.world->step();
-    setrlimit(RLIMIT_NOFILE, &had);
+    setrlimit(RLIMIT_FSIZE, &had);
+    signal(SIGXFSZ, had_signal);
     b.world->step();
     REQUIRE(b.told.size() == 1);
     CHECK(b.told[0].first == kAgent);

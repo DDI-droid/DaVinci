@@ -567,6 +567,27 @@ TEST_CASE("async: wait sleeps through what happens to others, and wakes for its 
     CHECK(waits([&](World& w) { CHECK(wait(w, mine, 5)); }, [&](World& w) { w.set(mine, Count{w.step_number(), 0}); }) < 4);
 }
 
+TEST_CASE("async: a system that waits wakes for a step that changed more than is listed") {
+    Board board;
+    Id target;
+    board.in_step([&](World& w) { target = w.create(); });
+    OnCopy copy(board, "waiter");
+    copy([](World& w) { REQUIRE(pull(w)); });
+    copy.begin([target](World& w) { wait(w, target); });
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    board->step();
+    CHECK(copy.busy());
+    board.in_step([&](World& w) {
+        w.set(target, t::Pos{1, 1});
+        for (size_t i = 0; i < kMoreThanListed; ++i) w.create();
+    });
+    REQUIRE(board.step_until([&] { return !copy.busy(); }));
+    copy([&](World& w) {
+        REQUIRE(pull(w));
+        CHECK(difference(*board.world, w) == "");
+    });
+}
+
 TEST_CASE("async: a system that waits for its entity hears a message for it, however much changed before that") {
     Board board;
     Id agent;
