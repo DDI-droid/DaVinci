@@ -76,11 +76,12 @@ private:
     };
     enum class Where : uint8_t { Outside, Own, Shared };
 
-    void copy_changes();
+    void copy_changes(bool again);
     bool shares(Id board) const;
     void drop_trees();
-    void find_trees();
+    void find_trees(bool again);
     void add_tree(Id board, bool fill);
+    void catch_up();
     void forget();
 
     void follow(std::span<const LoggedOp> ops, std::span<const Change> changes);
