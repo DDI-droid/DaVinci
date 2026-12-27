@@ -548,25 +548,24 @@ TEST_CASE("sync: sharing: what an iPad moves into something and deletes with it 
     CHECK(s.nowhere(others));
 }
 
-TEST_CASE("sync: sharing: what one iPad moves out of something while another deletes that is still there on both, and either can change it") {
+TEST_CASE("sync: sharing: what an iPad deletes goes with all it had in it, also with what another moves out at that moment") {
     Shared s(2);
     Pad& a = s.pad(0);
     Pad& b = s.pad(1);
-    const Id inner = s.make(a, Paint{1, 1, 1}), box = s.make(a, Paint{2, 2, 2}), other = s.make(a, Paint{3, 3, 3}, inner), under = s.make(a, Paint{4, 4, 4}, other);
-    const Id there = s.at(b, other), under_there = s.at(b, under);
-    const std::vector<Id> inners = s.all_of(inner), boxes = s.all_of(box);
-    REQUIRE(a.w().set_parent(other, a.board));
-    REQUIRE(s.until_among({&a}, [&] { return s.w().parent(there) == b.board; }));
-    // It arrives in the very step in which the other iPad deletes what it was in.
+    const Id box = s.make(a, Paint{1, 1, 1}), shelf = s.make(a, Paint{2, 2, 2}, box), inner = s.make(a, Paint{3, 3, 3}, shelf), deep = s.make(a, Paint{4, 4, 4}, inner);
+    std::vector<Id> all;
+    for (Id id : {box, shelf, inner, deep})
+        for (Id there : s.all_of(id)) all.push_back(there);
+    const Id box_b = s.at(b, box), inner_b = s.at(b, inner), deep_b = s.at(b, deep);
+    REQUIRE(a.w().set_parent(deep, a.board));
+    a.w().destroy(inner);
+    REQUIRE(s.until_among({&a}, [&] { return s.w().parent(deep_b) == b.board && !s.w().alive(inner_b); }));
+    // It arrives in the very step in which the other iPad deletes the box, with something new in what was moved out.
     Shared::travel();
-    REQUIRE(b.w().set_parent(inners[1], boxes[1]));
-    b.w().destroy(boxes[1]);
-    REQUIRE(s.forest.until([&] { return s.nowhere(inners) && s.nowhere(boxes); }));
-    REQUIRE(b.w().alive(there));
-    REQUIRE(b.w().alive(under_there));
-    b.w().write<Paint>(there)->red = 30;
-    b.w().write<Paint>(under_there)->red = 40;
-    CHECK(s.forest.until([&] { return s.painted(other, {30, 3, 3}) && s.painted(under, {40, 4, 4}); }));
+    all.push_back(b.w().create(deep_b));
+    b.w().set(all.back(), Paint{5, 5, 5});
+    b.w().destroy(box_b);
+    CHECK(s.forest.until([&] { return s.nowhere(all); }));
     s.settle();
 }
 
