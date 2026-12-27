@@ -187,7 +187,7 @@ jobs:
           sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
           sudo apt-get update -qq -o Acquire::Retries=3
           sudo apt-get install -y -qq ninja-build pkg-config libssl-dev libsdl2-dev libudev-dev \
-            llvm-18-dev libclang-18-dev libclang-cpp18-dev libclang-common-18-dev
+            llvm-18-dev libclang-18-dev libclang-cpp18-dev libclang-common-18-dev liblld-18-dev zlib1g-dev libzstd-dev
       # The sanitized builds have the devices alone, without QUIC and agents' code.
       - name: Configure
         run: |
