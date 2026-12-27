@@ -66,28 +66,6 @@ void reopen(AgentBoard& b) {
     REQUIRE(b.attach());
 }
 
-// The main node stops, and starts again from the disk; what it adds of its own is there before its agents' code opens.
-void restart_from_disk(AgentBoard& b, std::unique_ptr<save::Saver>& saver, const std::string& dir, const std::function<void()>& add_own = [] {}) {
-    b.code_process_controller.reset();
-    saver.reset();
-    b.library.reset();
-    b.world.reset();
-    b.shared.reset();
-    b.compiled.clear();
-    b.shared = SharedWorld::create(0, test_place(), nullptr);
-    REQUIRE(b.shared);
-    save::Loaded loaded = save::load(dir, [&] { return b.shared->make_world(); });
-    REQUIRE_MESSAGE(loaded.world, loaded.error);
-    CHECK(loaded.warning == "");
-    b.world = std::move(loaded.world);
-    b.world->payloads().backing = save::payload_reader(dir);
-    b.library = std::make_unique<board::Library>(*b.world);
-    b.root = b.library->open();
-    saver = std::make_unique<save::Saver>(*b.world, dir, 1);
-    add_own();
-    b.open();
-}
-
 // Ends the code process as something outside would, and returns once it's dead, however long that takes.
 void kill_between_steps(const Host& host) {
     kill(host.pid(), SIGKILL);
