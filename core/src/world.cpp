@@ -693,10 +693,16 @@ void World::collect(Author author) {
 }
 
 void World::take_last_values() {
-    for (const LastValue& last : s_->last_values) {
-        const std::byte* bytes = s_->last_bytes.data + last.at;
-        last_values_[{next_op() + last.op, last.type}].assign(bytes, bytes + s_->type(last.type).size);
-    }
+    const std::byte* bytes = s_->last_bytes.data;
+    const std::vector<std::byte>& kept = last_bytes_.emplace_back(bytes, bytes + s_->last_bytes.n);
+    for (const LastValue& last : s_->last_values) last_values_.push_back({next_op() + last.op, last.type, kept.data() + last.at});
+}
+
+const std::byte* World::last_value(TypeId t, uint64_t op) {
+    while (seen_last_ < last_values_.size() && last_values_[seen_last_].op < op) ++seen_last_;
+    for (size_t i = seen_last_; i < last_values_.size() && last_values_[i].op == op; ++i)
+        if (last_values_[i].type == t) return last_values_[i].value;
+    return nullptr;
 }
 
 // Collects only when the author changes, so each change keeps its own.
@@ -747,6 +753,8 @@ void World::step() {
     dispatch_observers();
     author_ = own;
     last_values_.clear();
+    last_bytes_.clear();
+    seen_last_ = 0;
     if (to_tidy_) tidy();
     ops_before_ += ops_.size();
     published_changes_.clear();
@@ -830,11 +838,10 @@ void World::tell_added(TypeId t, Id id, uint64_t op) {
     tell(Hears::Added, t, id, nullptr, op);
 }
 
-// A tag held nothing; of anything else a value was kept if some observer was there to hear it.
+// A tag held nothing.
 void World::tell_removed(TypeId t, Id id, uint64_t op) {
-    const auto last = last_values_.extract({op, t});
-    if (last.empty() && s_->type(t).size) return;
-    tell(Hears::Removed, t, id, last.empty() ? s_->tag_dummy : last.mapped().data(), op);
+    const std::byte* last = s_->type(t).size ? last_value(t, op) : s_->tag_dummy;
+    if (last) tell(Hears::Removed, t, id, last, op);
 }
 
 // Each entity once: what is new or different in this round comes the usual way.
@@ -859,16 +866,27 @@ void World::hear_existing() {
 
 // Components that entities got and lost, in order, up to a place in the step's ops.
 void World::hear_structure(size_t end) {
-    const bool heard = !told_.empty() || !observers_[size_t(Hears::Added)].empty() || !observers_[size_t(Hears::Removed)].empty();
-    if (!heard) seen_ops_ = end;
+    if (seen_ops_ == end) return;
+    // By type, so an op costs one look: whether someone hears that entities got it, or lost it.
+    std::vector<uint8_t> got(s_->meta.n), lost(s_->meta.n);
+    const auto mark = [](std::vector<uint8_t>& types, const auto& by_type) {
+        for (const auto& of_type : by_type)
+            if (of_type.first < types.size()) types[of_type.first] = true;
+    };
+    mark(got, told_);
+    mark(got, observers_[size_t(Hears::Added)]);
+    mark(lost, observers_[size_t(Hears::Removed)]);
+    const bool any_lost = !observers_[size_t(Hears::Removed)].empty();
     for (; seen_ops_ < end; ++seen_ops_) {
         const auto [op, type, id, other] = ops_[seen_ops_].op;
         const uint64_t number = ops_before_ + seen_ops_;
-        if (op == Op::Add) tell_added(type, id, number);
-        if (op == Op::Remove) tell_removed(type, id, number);
-        if (op != Op::Create && op != Op::Destroy) continue;
-        const std::span<const TypeId> types{s_->tables[type].types, s_->tables[type].ntypes};
-        for (const TypeId t : types) op == Op::Create ? tell_added(t, id, number) : tell_removed(t, id, number);
+        if (op == Op::Add && got[type]) tell_added(type, id, number);
+        if (op == Op::Remove && lost[type]) tell_removed(type, id, number);
+        if (op != Op::Create && !(op == Op::Destroy && any_lost)) continue;
+        for (const TypeId t : std::span{s_->tables[type].types, s_->tables[type].ntypes}) {
+            if (op == Op::Create && got[t]) tell_added(t, id, number);
+            if (op == Op::Destroy && lost[t]) tell_removed(t, id, number);
+        }
     }
 }
 

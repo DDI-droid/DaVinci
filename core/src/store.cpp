@@ -1193,10 +1193,10 @@ void Store::keep_last(TypeId t, bool on) {
 
 void Store::note_last(TypeId t, const void* value) {
     if (!keeping_last || !types[t].keeps_last || !types[t].size) return;
-    const size_t at = last_bytes.n, size = types[t].size;
+    const size_t at = align_up(last_bytes.n, alignof(std::max_align_t)), size = types[t].size;
     last_bytes.reserve(arena, at + size);
     std::memcpy(last_bytes.data + at, value, size);
-    last_bytes.n += size;
+    last_bytes.n = at + size;
     last_values.push(arena, {log.n, t, at});
 }
 
