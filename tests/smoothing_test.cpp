@@ -194,6 +194,16 @@ TEST_CASE("smoothing: a ball the main node moves 6 points a step, 60 steps a sec
     CHECK(xs.back() == kSpeed * kSteps);
 }
 
+TEST_CASE("smoothing: a ball the main node moves in every second step only moves evenly too") {
+    Pad pad;
+    const Id ball = pad.ball(pad.root);
+    const std::vector<double> xs = rolled(pad, ball, 60, even, [&](World& w, int step) {
+        if (step % 2 == 0) place(w, ball, at(kSpeed * step, 0));
+    });
+    check_even(moves(xs), 1e-4);
+    CHECK(xs.back() == kSpeed * 60);
+}
+
 TEST_CASE("smoothing: a ball with a description of its own is drawn as evenly as one of the scene's") {
     Pad pad;
     const Id ball = pad.ball(pad.root);
@@ -435,7 +445,7 @@ TEST_CASE("smoothing: the time of a frame at 120 a second while many entities mo
                 pad.frame();
                 ms[smooth] += std::chrono::duration<double, std::milli>(Clock::now() - start).count() / 2 / kSteps;
             }
-            CHECK(pad.written == size_t(smooth ? count : 0));
+            CHECK(pad.written == size_t(count));
         }
         MESSAGE(count << " moving entities, a frame's step and scene on average: " << ms[0] << " ms as they come, " << ms[1] << " ms evenly");
     }

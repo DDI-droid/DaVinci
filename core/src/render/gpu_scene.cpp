@@ -109,8 +109,9 @@ void GpuScene::update(uint32_t methods) {
     waiting_.clear();
     for (uint64_t v : std::exchange(to_make_, {})) remake(Id(v));
     const Store& s = w_.store();
+    const auto moves = [&](uint64_t v) { return smoothing_ && smoothing_->moves(Id(v)); };
     for (uint64_t v : std::exchange(moved_, {})) {
-        if (!w_.alive(Id(v))) continue;
+        if (!w_.alive(Id(v)) || moves(v)) continue;
         std::vector<Handle> subtree{Id(v)};
         while (!subtree.empty()) {
             Handle h = subtree.back();
@@ -120,10 +121,10 @@ void GpuScene::update(uint32_t methods) {
         }
     }
     for (uint64_t v : std::exchange(to_refresh_, {}))
-        if (members_.count(v)) refresh(Id(v));
+        if (members_.count(v) && !moves(v)) refresh(Id(v));
     if (smoothing_)
         for (const Smoothing::Moving& m : smoothing_->moving())
-            if (members_.count(m.id.v)) refresh(m.id);
+            if (const auto member = members_.find(m.id.v); member != members_.end()) write(m.id, member->second, m.drawn);
     if (order_dirty_ || order_index_.version() != indexed_) rebuild_order();
 }
 
@@ -164,15 +165,16 @@ void GpuScene::remake(Id id) {
     refresh(id);
 }
 
-// An entity's record from where it is drawn and its bounds, and its place in draw order.
 void GpuScene::refresh(Id id) {
-    Member& m = members_.at(id.v);
-    const WorldPlacement* at = drawn_at(id);
-    if (!at) return;
+    if (const WorldPlacement* at = drawn_at(id)) write(id, members_.at(id.v), *at);
+}
+
+// An entity's record from where it is drawn and its bounds, and its place in draw order.
+void GpuScene::write(Id id, Member& m, const WorldPlacement& at) {
     const Bounds* b = w_.get<Bounds>(id);
-    elements_[m.slot] = element_data(id, *at, b ? *b : Bounds{});
+    elements_[m.slot] = element_data(id, at, b ? *b : Bounds{});
     pools_->elements_written.mark(m.slot, 1);
-    DrawKey k = draw_key(*at, id, order_index_);
+    DrawKey k = draw_key(at, id, order_index_);
     if (k.layer != m.key.layer || k.rank != m.key.rank || k.id.v != m.key.id.v) order_dirty_ = true;
     m.key = k;
 }

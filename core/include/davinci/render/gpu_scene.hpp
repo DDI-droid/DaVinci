@@ -131,6 +131,7 @@ private:
     bool drawn_here(Id id);
     void remake(Id id);
     void refresh(Id id);
+    void write(Id id, Member& m, const WorldPlacement& at);
     void remove(Id id);
     void rebuild_order();
 
