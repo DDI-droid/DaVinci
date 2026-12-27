@@ -331,7 +331,7 @@ void Stage::step(int count) {
 void Stage::run(int count) {
     for (int i = 0; i < count; ++i) {
         w->step();
-        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        std::this_thread::sleep_for(std::chrono::milliseconds(8));
     }
 }
 
