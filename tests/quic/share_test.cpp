@@ -342,6 +342,26 @@ TEST_CASE("sync: sharing: when two iPads change the same field before hearing of
     }
 }
 
+TEST_CASE("sync: sharing: a field that has parts, as a position does, is one field: the last iPad's stays whole beside what the other changed") {
+    Shared s(3);
+    const Id box = s.make(s.pad(0), Paint{1, 1, 1});
+    const Id there = s.at(s.pad(1), box);
+    {
+        const auto place = s.pad(0).w().write<Placement>(box);
+        place->pos = {10, 0, 0};
+        place->layer = 4;
+    }
+    s.pad(1).w().write<Placement>(there)->pos = {0, 20, 0};
+    REQUIRE(s.until_among({&s.pad(0)}, [&] { return x_of(s.w(), there) == 10; }));
+    const auto both = [](World& w, Id id) {
+        const Placement* place = w.get<Placement>(id);
+        return place->pos.x == 0 && place->pos.y == 20 && place->layer == 4;
+    };
+    CHECK(s.forest.until([&] { return s.everywhere(box, both); }));
+    s.settle();
+    CHECK(s.everywhere(box, both));
+}
+
 TEST_CASE("sync: sharing: a change the main node makes in one iPad's tree beats what another iPad changed before hearing of it, on all three") {
     Shared s(3);
     const Id box = s.make(s.pad(0), Paint{1, 1, 1});
