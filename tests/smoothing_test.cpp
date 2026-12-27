@@ -387,6 +387,48 @@ TEST_CASE("smoothing: a ball keeps its way while the main node puts it into anot
     CHECK(xs.back() == kSpeed * kSteps);
 }
 
+TEST_CASE("smoothing: a ball the main node puts into a group it makes in the same step is drawn on without a jump") {
+    constexpr int kSteps = 60, kGrouped = 20;
+    constexpr double kFromX = 300, kY = 200;
+    double speed = 0;
+    int groups = 1;
+    SUBCASE("at rest") {}
+    SUBCASE("at rest, into a new group in a new group") { groups = 2; }
+    SUBCASE("rolling") { speed = kSpeed; }
+    SUBCASE("rolling, into a new group in a new group") {
+        speed = kSpeed;
+        groups = 2;
+    }
+    Pad pad;
+    const Id ball = pad.ball(pad.root, at(kFromX, kY));
+    // The group's own place on the board and its scale, and before there is one the board's.
+    double x = 0, y = 0;
+    float scale = 1;
+    const Changes group = [&](World& w, int step) {
+        if (step == kGrouped) {
+            Id inner = pad.root;
+            for (int i = 0; i < groups; ++i) {
+                inner = pad.make(w, inner, at(200, 150, 2));
+                x += 200 * double(scale);
+                y += 150 * double(scale);
+                scale *= 2;
+            }
+            w.set_parent(ball, inner);
+        }
+        if (speed || step == kGrouped) place(w, ball, at((kFromX + speed * step - x) / double(scale), (kY - y) / double(scale), 1 / scale));
+    };
+    std::vector<double> xs{kFromX};
+    play(pad, kSteps, even, group, [&] {
+        xs.push_back(pad.drawn(ball).x);
+        CHECK(std::abs(pad.drawn(ball).y - kY) < kStill);
+        CHECK(pad.record(ball).scale.x == doctest::Approx(1).epsilon(1e-5));
+        if (!speed) CHECK(std::abs(xs.back() - kFromX) < kStill);
+    });
+    CHECK(pad.w->parent(ball) != pad.root);
+    if (speed) check_even(moves(xs), 1e-3);
+    CHECK(xs.back() == kFromX + speed * kSteps);
+}
+
 TEST_CASE("smoothing: a ball made while it moves is drawn at its place at once, and one deleted while it moves is gone at once, with what is under it") {
     constexpr int kMade = 10, kDeleted = 30;
     Pad pad;
