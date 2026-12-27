@@ -14,8 +14,8 @@ namespace {
 
 constexpr uint32_t kByteBits = 8;
 
-enum Flag : uint8_t { kBegins = 1, kWhole = 2, kAlpha = 4, kTurned = 8 };
-constexpr uint8_t kAllFlags = kBegins | kWhole | kAlpha | kTurned;
+enum Flag : uint8_t { kBegins = 1, kWhole = 2, kAlpha = 4, kTurned = 8, kLast = 16 };
+constexpr uint8_t kAllFlags = kBegins | kWhole | kAlpha | kTurned | kLast;
 
 struct Pixel {
     uint8_t r = 0, g = 0, b = 0, a = 0;
@@ -58,7 +58,7 @@ void write_head(Writer& w, Kind kind, const Head& h) {
     const Surface& s = h.surface;
     const bool turned = s.turn.x != 0 || s.turn.y != 0 || s.turn.z != 0;
     w.u8(uint8_t(kind));
-    w.u8(uint8_t((h.begins ? kBegins : 0) | (h.whole ? kWhole : 0) | (s.alpha ? kAlpha : 0) | (turned ? kTurned : 0)));
+    w.u8(uint8_t((h.begins ? kBegins : 0) | (h.whole ? kWhole : 0) | (s.alpha ? kAlpha : 0) | (turned ? kTurned : 0) | (h.last ? kLast : 0)));
     w.u8(uint8_t(s.colours));
     w.var(h.step);
     w.var(s.number);
@@ -85,6 +85,7 @@ bool read_head(Reader& r, Kind& kind, Head& h) {
     kind = Kind(what);
     h.begins = flags & kBegins;
     h.whole = flags & kWhole;
+    h.last = flags & kLast;
     s.alpha = flags & kAlpha;
     s.colours = Colours(colours);
     s.number = uint32_t(number);

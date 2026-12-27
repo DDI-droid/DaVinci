@@ -7,7 +7,7 @@
 
 #include "davinci/world.hpp"
 
-// A picture drawn on a node, as the records of the stream that takes it to an iPad: both machines write and read them with this.
+// A picture drawn on a node, as the records of an Ordered stream to an iPad, which loses none: both machines write and read them with this.
 namespace dv {
 
 // On an entity a node draws, set by code: how its picture is sent. An entity without one has these values.
