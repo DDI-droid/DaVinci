@@ -50,7 +50,7 @@ public:
     void outline(Vec4 rect, Vec4 shape, const Lookup& blob, Vec4 color);
     // An item showing the element's image across `rect`, drawn in a segment of its own.
     void image(Vec4 rect, Vec4 color);
-    // Something the items need has not arrived: the element is made again at the next update.
+    // Something the items need isn't here yet: they are made again once it is, and until then the entity keeps those it has.
     void wait() { waiting_ = true; }
 
     std::vector<Item> items;
@@ -75,6 +75,8 @@ public:
 
     // Register or replace a type's maker and the components that retrigger it.
     void add_maker(std::string type, ItemMaker maker, std::vector<std::string> also = {});
+    // Whether an entity's image can be drawn, for whoever draws the images; without it each can.
+    std::function<bool(Id)> image_here;
     // The component types that have makers, sorted.
     std::vector<std::string> kinds() const;
 

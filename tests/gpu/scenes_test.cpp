@@ -4,6 +4,7 @@
 #include <hb.h>
 
 #include <algorithm>
+#include <array>
 #include <cfloat>
 #include <chrono>
 #include <cmath>
@@ -24,6 +25,7 @@
 #include "davinci/render/renderer.hpp"
 #include "gpu/faulty_device.hpp"
 #include "gpu/gpu_device.hpp"
+#include "slow_files.hpp"
 #include "test_world.hpp"
 
 #define STB_IMAGE_WRITE_IMPLEMENTATION
@@ -137,6 +139,11 @@ Image draw(Scene& s, Device& d, const ViewParams& view, const std::string& name,
     Renderer r(*s.w, d, s.lib.order());
     if (s.scene_draw) r.set_scene(put(*s.w, scene_description(s.scene_cull, s.scene_draw, r.scene().kinds())));
     RenderResult res = r.render(view, target, kSize, kSize);
+    // Its pictures are decoded beside the steps, and drawn once they are.
+    if (!nothing_loads(*s.w)) {
+        load_all(*s.w);
+        res = r.render(view, target, kSize, kSize);
+    }
     if (result) *result = res;
     else
         for (const Refusal& refused : res.refused) FAIL_CHECK("refused: " << refused.reason);
@@ -1286,6 +1293,46 @@ void check_close(const Image& got, const Image& want, const std::string& what) {
 }
 
 } // namespace
+
+TEST_CASE("scene: an image that changes shows its old picture until the new one is decoded") {
+    Device* d = scene_device();
+    if (!d) return;
+    Scene s;
+    s.use_gpu_scene();
+    const auto encoded = [&](std::array<uint8_t, 4> colour) {
+        std::vector<uint8_t> texels;
+        for (uint32_t i = 0; i < kImageSide * kImageSide; ++i) texels.insert(texels.end(), colour.begin(), colour.end());
+        int length = 0;
+        unsigned char* png = stbi_write_png_to_mem(texels.data(), int(kImageSide) * 4, int(kImageSide), int(kImageSide), 4, &length);
+        REQUIRE(png);
+        std::vector<unsigned char> out(png, png + length);
+        STBIW_FREE(png);
+        return out;
+    };
+    const std::vector<unsigned char> red = encoded({255, 0, 0, 255}), blue = encoded({0, 0, 255, 255});
+    const Id shown = image::create(*s.w, red.data(), red.size(), Placement{}, s.lib.root());
+    s.w->step();
+
+    DeviceHandle target = d->create_texture({kSize, kSize, kWorkingFormat, kUseAttachment | kUseSampled});
+    Renderer r(*s.w, *d, s.lib.order());
+    r.set_scene(put(*s.w, scene_description(s.scene_cull, s.scene_draw, r.scene().kinds())));
+    const auto drawn = [&](const std::string& name) {
+        CHECK(r.render(unit_view(), target, kSize, kSize).refused.empty());
+        const Image img = read_image(*d, target);
+        gpu::exchange_image(name, img.rgba, img.width);
+        return img;
+    };
+    check_pixel(drawn("scene-image-to-come"), 8, 8, kClear);
+    load_all(*s.w);
+    check_pixel(drawn("scene-image-here"), 8, 8, working_colour({1, 0, 0, 1}));
+    s.w->set(shown, image::Image{s.w->payloads().put(blue.data(), blue.size(), s.w->step_number()), kImageSide, kImageSide, 4, 0});
+    s.w->step();
+    check_pixel(drawn("scene-image-changing"), 8, 8, working_colour({1, 0, 0, 1}));
+    load_all(*s.w);
+    check_pixel(drawn("scene-image-changed"), 8, 8, working_colour({0, 0, 1, 1}));
+    d->destroy(target);
+    check_clean();
+}
 
 TEST_CASE("scene: one Renderer matches a fresh Renderer after incremental board changes") {
     Device* d = scene_device();

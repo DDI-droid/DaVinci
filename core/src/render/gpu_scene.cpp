@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <utility>
 
+#include "davinci/payloads.hpp"
 #include "davinci/render/world_data.hpp"
 #include "ranges.hpp"
 #include "smoothing.hpp"
@@ -73,6 +74,7 @@ void GpuScene::observe(std::span<const Change> changes, std::span<const LoggedOp
         else if (op == Op::Add && o.op.type == placed && members_.count(v)) to_refresh_.insert(v);
         else if (structure || component) to_make_.insert(v);
     }
+    for (Id id : w_.payloads().reached()) to_make_.insert(id.v);
 }
 
 const ItemMaker* GpuScene::maker_for(Id id) const {
@@ -111,8 +113,6 @@ void GpuScene::update(uint32_t methods) {
         w_.query<const WorldPlacement>().each([&](Id id, const WorldPlacement&) { to_make_.insert(id.v); });
         for (const auto& [v, m] : members_) to_make_.insert(v);
     }
-    to_make_.insert(waiting_.begin(), waiting_.end());
-    waiting_.clear();
     for (uint64_t v : std::exchange(to_make_, {})) remake(Id(v));
     const Store& s = w_.store();
     const auto moves = [&](uint64_t v) { return smoothing_ && smoothing_->moves(Id(v)); };
@@ -140,8 +140,17 @@ void GpuScene::remake(Id id) {
         remove(id);
         return;
     }
+    const Payloads::For look(w_.payloads(), id);
     ItemBuilder out(atlas_);
     (*maker)(w_, id, out);
+    if (out.has_image && image_here && !image_here(id)) out.wait();
+    waiting_.erase(id.v);
+    if (out.waiting()) {
+        waiting_.insert(id.v);
+        if (const auto m = members_.find(id.v); m != members_.end() && m->second.count) return refresh(id);
+        if (out.has_image) out.items.clear();
+        out.has_image = false;
+    }
     for (const AtlasKey& k : out.held) atlas_.hold(k);
     auto [it, fresh] = members_.try_emplace(id.v);
     Member& m = it->second;
@@ -167,7 +176,6 @@ void GpuScene::remake(Id id) {
     pools_->items_written.mark(m.first, n);
     if (m.image != out.has_image) order_dirty_ = true;
     m.image = out.has_image;
-    if (out.waiting()) waiting_.insert(id.v);
     refresh(id);
 }
 

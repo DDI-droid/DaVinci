@@ -1,9 +1,12 @@
 #include "davinci/lib/media.hpp"
+#include "davinci/lib/loader.hpp"
 #include "davinci/lib/machines.hpp"
 
 #include <algorithm>
 #include <cfloat>
 #include <cmath>
+#include <memory>
+#include <string_view>
 
 #include "cgltf.h"
 #include "davinci/payloads.hpp"
@@ -43,14 +46,22 @@ namespace dv::model {
 
 void register_types(World& w) { w.component<Model>(Storage::Table); }
 
+namespace {
+
+// A binary glTF names itself in its first bytes; any other is one JSON object.
+bool begins_like_gltf(std::string_view file) {
+    const size_t at = file.find_first_not_of(" \t\r\n");
+    return file.starts_with("glTF") || (at != file.npos && file[at] == '{');
+}
+
 // Bounds are the position ranges of every mesh, placed by its node's world transform.
-Id create(World& w, const void* data, size_t n, const Placement& at, Id parent) {
+bool read(std::span<const std::byte> file, Model& out) {
     cgltf_options opts{};
     cgltf_data* gl = nullptr;
-    if (cgltf_parse(&opts, data, n, &gl) != cgltf_result_success) return Id{};
+    if (cgltf_parse(&opts, file.data(), file.size(), &gl) != cgltf_result_success) return false;
     if (cgltf_load_buffers(&opts, gl, nullptr) != cgltf_result_success) {
         cgltf_free(gl);
-        return Id{};
+        return false;
     }
     Vec3 lo{FLT_MAX, FLT_MAX, FLT_MAX}, hi{-FLT_MAX, -FLT_MAX, -FLT_MAX};
     uint32_t tris = 0;
@@ -78,17 +89,49 @@ Id create(World& w, const void* data, size_t n, const Placement& at, Id parent) 
             }
         }
     }
-    uint32_t meshes = uint32_t(gl->meshes_count);
-    cgltf_free(gl);
     if (lo.x > hi.x) lo = hi = Vec3{};
-    return w.create(parent, at, Model{w.payloads().put(data, n, w.step_number()), lo, hi, meshes, tris});
+    out.bmin = lo;
+    out.bmax = hi;
+    out.meshes = uint32_t(gl->meshes_count);
+    out.triangles = tris;
+    cgltf_free(gl);
+    return true;
+}
+
+// Fills in every model of this world's own tree that shows the file.
+void fill_in(World& w, const Model& read) {
+    std::vector<Id> shown;
+    w.query<const Model>().each([&](Id id, const Model& m) {
+        if (m.file == read.file && !m.meshes && machines::in_own_tree(w, id)) shown.push_back(id);
+    });
+    if (!shown.empty() && !read.meshes)
+        return w.report("model: file %016llx%016llx can't be read, or has no meshes", (unsigned long long)read.file.hi, (unsigned long long)read.file.lo);
+    for (Id id : shown) w.set(id, read);
+}
+
+} // namespace
+
+Id create(World& w, const void* data, size_t n, const Placement& at, Id parent) {
+    if (!begins_like_gltf({static_cast<const char*>(data), n})) return Id{};
+    return w.create(parent, at, Model{w.payloads().put(data, n, w.step_number()), {}, {}, 0, 0});
 }
 
 bool bounds(World& w, Id id, Bounds& out) {
     const Model* m = w.get<Model>(id);
     if (!m) return false;
-    out = Bounds{m->bmin, m->bmax};
-    return true;
+    if (m->meshes) {
+        out = Bounds{m->bmin, m->bmax};
+        return true;
+    }
+    Payloads& payloads = w.payloads();
+    if (!machines::in_own_tree(w, id) || !payloads.loader || !payloads.fetch(m->file, w.step_number())) return false;
+    payloads.loader->compute(m->file, id, [file = m->file, bytes = payloads.share(m->file)]() -> Loader::Done {
+        Model made;
+        read(*bytes, made);
+        made.file = file;
+        return {[made](World& w) { fill_in(w, made); }, 0};
+    });
+    return false;
 }
 
 } // namespace dv::model

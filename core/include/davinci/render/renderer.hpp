@@ -88,7 +88,13 @@ private:
         // Why the device can't make it.
         std::string failed;
     };
-    // A payload made into GPU data through a view.
+    // A payload made into GPU data through a view, for a usage.
+    struct PayloadKey {
+        Hash128 payload;
+        std::string view;
+        uint32_t usage = 0;
+        bool operator<(const PayloadKey& o) const;
+    };
     struct PayloadGpu {
         Kept kept;
         uint64_t size = 0;
@@ -109,6 +115,12 @@ private:
         Hash128 description;
         std::string name;
         bool operator<(const PersistentKey& o) const;
+    };
+    struct Made;
+    // What an entity was last drawn with, which it keeps until what it changed to is here.
+    struct Shown {
+        Hash128 description;
+        std::map<std::string, Hash128> payloads;
     };
     struct CachedDescription {
         std::shared_ptr<const Description> d;
@@ -137,7 +149,10 @@ private:
     bool bind_resources(Prepared& p, uint32_t width, uint32_t height, std::string& error);
     bool bind_world(Prepared& p, uint32_t index, const Resource& r, uint32_t usage, std::string& error);
     std::string check_component_binds(const Prepared& p, uint32_t index, const TypeInfo& t) const;
-    bool bind_payload(Id element, const Resource& r, uint32_t usage, Bound& b, std::string& error);
+    bool payload_of(Id entity, const Resource& r, Hash128& h, std::string& error) const;
+    Made* made(Id entity, Hash128 h, const std::string& view);
+    bool image_here(Id entity);
+    bool bind_payload(Id entity, const Resource& r, uint32_t usage, Bound& b, std::string& error);
     void bind_segment_payloads(Prepared& p, std::vector<Refusal>& refused);
     DeviceHandle placeholder_texture();
     PayloadGpu upload_payload(const GpuData& gpu, uint32_t usage);
@@ -170,9 +185,10 @@ private:
     std::unordered_map<Hash128, ShaderEntry, Hash128Hash> shaders_;
     std::map<std::string, Kept> pipelines_, samplers_, constants_;
     std::map<PersistentKey, DeviceHandle> persistent_;
-    std::map<std::string, PayloadGpu> payload_data_;
-    // The description an entity was last drawn by, which it keeps until the one it changed to is here.
-    std::unordered_map<uint64_t, Hash128> shown_;
+    std::map<PayloadKey, PayloadGpu> payload_data_;
+    // What the views have made that is not on the device yet, or could not make.
+    std::map<PayloadKey, std::shared_ptr<Made>> made_;
+    std::unordered_map<uint64_t, Shown> shown_;
     // Whether what is being prepared lacks something that is still to come.
     bool to_come_ = false;
     PayloadViews views_;
