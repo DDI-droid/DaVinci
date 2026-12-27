@@ -13,6 +13,7 @@ add_executable(dv_code_process_tests
   commands_test.cpp
   engine_test.cpp
   host_test.cpp
+  node_process_test.cpp
   node_test.cpp
   observers_test.cpp
   pairing_test.cpp

@@ -95,6 +95,17 @@ struct Pad {
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
         }
     }
+    // Draws a line with the Pencil, a sample a step.
+    Id draw() {
+        const Id stroke = ink::begin(w(), ink::Brush{}, ink::Pen{}, dv::Placement{}, board());
+        for (int i = 0; i < 60; ++i) {
+            const ink::Sample s{float(i) * 4, float(i % 20), 0.5f, float(i) * 4};
+            ink::add(w(), stroke, std::span<const ink::Sample>(&s, 1));
+            run(1);
+        }
+        ink::end(w(), stroke);
+        return stroke;
+    }
     // The elements under the board with the component.
     template <class T> std::vector<Id> on_board() {
         std::vector<Id> out;
@@ -137,6 +148,9 @@ dv::code_process::once([](dv::World& w) {
 });
 )cpp";
 }
+
+// What the code below prints for a stroke that is whole.
+std::string line_of(Id stroke, Id board) { return "stroke " + std::to_string(stroke.v) + " complete under " + std::to_string(board.v) + "\n"; }
 
 // Agent code that prints every stroke on the main node, a line each.
 constexpr const char* kPrintStrokes = R"cpp(
@@ -296,14 +310,8 @@ TEST_CASE("app: agent code sent through the Clang CLI puts ink, text and an imag
             return bytes && bytes->size() == sizeof(kRedPng);
         }));
 
-        drawn = ink::begin(w, ink::Brush{}, ink::Pen{}, dv::Placement{}, pad_board);
-        for (int i = 0; i < 60; ++i) {
-            const ink::Sample s{float(i) * 4, float(i % 20), 0.5f, float(i) * 4};
-            ink::add(w, drawn, std::span<const ink::Sample>(&s, 1));
-            pad.run(1);
-        }
-        ink::end(w, drawn);
-        drawn_line = "stroke " + std::to_string(drawn.v) + " complete under " + std::to_string(pad_board.v);
+        drawn = pad.draw();
+        drawn_line = line_of(drawn, pad_board);
         std::string strokes;
         const auto until = std::chrono::steady_clock::now() + kPatience;
         while (strokes.find(drawn_line) == std::string::npos && std::chrono::steady_clock::now() < until) {
@@ -313,9 +321,14 @@ TEST_CASE("app: agent code sent through the Clang CLI puts ink, text and an imag
         REQUIRE_MESSAGE(strokes.find(drawn_line) != std::string::npos, strokes);
         pad.library.reset();
         pad.machine.stop();
+        const pid_t its_board = board_process(node.pid), code_process = code_process_pid(board);
+        CHECK_MESSAGE(its_board > 0, "the node process has no board process");
+        CHECK(code_process > 0);
         const int status = node.stop();
         CHECK(WIFEXITED(status));
         CHECK(WEXITSTATUS(status) == 0);
+        CHECK(ended(its_board));
+        CHECK(ended(code_process));
     }
 
     // No iPad is there yet, so what the main node has is what it saved.
@@ -330,6 +343,39 @@ TEST_CASE("app: agent code sent through the Clang CLI puts ink, text and an imag
                again.on_board<dv::image::Image>().size() == 1;
     }), text_of(log));
     CHECK(again.until([&] { return !ink::outline(again.w(), drawn).empty(); }));
+}
+
+TEST_CASE("app: the board process crashes under an iPad; the node process starts it again from its save, and the iPad connects again by itself, with everything saved and what it drew meanwhile") {
+    ScratchDir dir;
+    const std::string board = dir.path + "/board", log = dir.path + "/node.log";
+    Node node(board, log, kCompileMs, kForIPads);
+    REQUIRE_MESSAGE(attached(board), text_of(log));
+    Pad pad(pairing_in(log));
+    REQUIRE_MESSAGE(pad.until([&] { return pad.board() != Id{}; }), text_of(log));
+    const Id before = pad.draw();
+    REQUIRE_MESSAGE(pad.until([&] { return pad.machine.sync->outbox() == 0; }), text_of(log));
+    const uint64_t run = pad.machine.sync->run();
+
+    const pid_t crashing = board_process(node.pid);
+    REQUIRE_MESSAGE(crashing > 0, "the node process has no board process");
+    const auto crashed = std::chrono::steady_clock::now();
+    kill(crashing, SIGSEGV);
+    const Id meanwhile = pad.draw();
+    REQUIRE_MESSAGE(pad.until([&] { return pad.machine.sync->run() != run && pad.machine.sync->joined(); }), text_of(log));
+    std::printf("app: the iPad is connected again %.0f ms after the board process crashed\n",
+                std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - crashed).count());
+    REQUIRE_MESSAGE(pad.until([&] { return pad.machine.sync->outbox() == 0; }), text_of(log));
+
+    REQUIRE_MESSAGE(attached(board), text_of(log));
+    const std::string on_main = clang(board, "", kPrintStrokes).output;
+    const std::vector<Id> on_pad = pad.on_board<ink::Stroke>();
+    CHECK(on_pad.size() == 2);
+    for (Id stroke : {before, meanwhile}) {
+        CHECK(std::count(on_pad.begin(), on_pad.end(), stroke) == 1);
+        CHECK_MESSAGE(on_main.find(line_of(stroke, pad.board())) != std::string::npos, on_main);
+    }
+    const std::string said = text_of(log), link = "davinci://join";
+    CHECK_MESSAGE(said.find(link) == said.rfind(link), "the link is shown once, however often the board process starts: " << said);
 }
 
 TEST_CASE("app: an iPad paired once reaches every board of the main node with the same key: it learns each board's id, and its world of one board is turned away by another") {
