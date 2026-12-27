@@ -17,7 +17,7 @@ namespace dv::input {
 enum class GestureKind : uint8_t { Tap, DoubleTap, LongPress, Drag, Resize, Pinch, Rotate, Ink, Navigate, Erase, Escape, Custom };
 constexpr uint32_t gesture_bit(GestureKind k) { return 1u << uint8_t(k); }
 
-// Gestures handled by an element itself; All requests its raw input stream.
+// Gestures an entity handles itself; All requests its raw input stream, which for the Pencil's own entity is every sample of the Pencil, also while ink draws.
 struct HandlesGestures {
     static constexpr uint32_t All = ~uint32_t(0);
     uint32_t gestures = 0;
