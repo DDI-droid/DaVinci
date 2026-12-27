@@ -113,9 +113,9 @@ template <class T> struct TableColumn {
         if constexpr (std::is_const_v<T>) return at(first + row);
         else return Mut<T>(&at(first + row), store, type, block, row, kept);
     }
-    // Before a loop is handed n rows, from the first of a block on; out of line and without a test here, so that agents' loops compile fast.
-    void keep(uint32_t first, uint32_t n) const {
-        if constexpr (kWrites<T>) Kept::rows(kept, *table, type, first, n);
+    // In agents' code, before a loop is handed the column.
+    void keep() const {
+        if constexpr (kWrites<T>) kept->rows(*table, type);
     }
     void mark(uint32_t rows) const {
         if constexpr (kWrites<T>) store->mark_rows(*table, type, rows);
@@ -189,6 +189,10 @@ protected:
     QueryBase(World* w, std::vector<TypeId> table_req, std::vector<TypeId> sparse_req);
     void refresh();
     bool matches(uint32_t table) const;
+    // f(seat) for each entity that matches, in a query with sparse components or exclusions.
+    template <class F> void each_match(F&& f);
+    // In agents' code, before a loop with sparse components: keeps the values it may write, of n types, in each entity that matches.
+    void keep_matches(Kept& kept, const TypeId* types, const bool* written, size_t n);
 
     World* w_;
     std::vector<TypeId> table_req_, sparse_req_, table_excl_, sparse_excl_;
@@ -577,16 +581,13 @@ template <class... Ts> template <class F> void Query<Ts...>::each_table(F&& f) {
 template <class... Ts> template <class F> void Query<Ts...>::each(F&& f) {
     if (!tables_only()) return run_sparse<false>(f);
     each_table([&](const Table& tb, uint32_t rows, detail::TableColumn<Ts>... cols) {
+        if (w_->kept()) (cols.keep(), ...);
         const Id* ids = tb.ids;
         uint32_t reached = 0;
         const detail::AtEnd marks([&] { (cols.mark(reached), ...); });
         while (reached < rows) {
-            const uint32_t end = std::min(rows, reached + kBlockRows);
-            (cols.keep(reached, end - reached), ...);
-            while (reached < end) {
-                const uint32_t row = reached++;
-                f(Handle(ids[row]), cols.at(row)...);
-            }
+            const uint32_t row = reached++;
+            f(Handle(ids[row]), cols.at(row)...);
         }
     });
 }
@@ -605,7 +606,7 @@ template <class... Ts> template <class F> void Query<Ts...>::each_tracked(F&& f)
 template <class... Ts> template <class F> void Query<Ts...>::each_chunk(F&& f) {
     DV_CHECK(tables_only(), "each_chunk: every component must be stored in tables");
     each_table([&](const Table& tb, uint32_t rows, detail::TableColumn<Ts>... cols) {
-        (cols.keep(0, rows), ...);
+        if (w_->kept()) (cols.keep(), ...);
         const detail::AtEnd marks([&] { (cols.mark(rows), ...); });
         f(size_t(rows), static_cast<const Id*>(tb.ids), cols.values...);
     });
@@ -626,6 +627,10 @@ template <class... Ts> template <bool Tracked, class F> void Query<Ts...>::run_s
     constexpr std::array<uint32_t, N> sizes{detail::kStoredSize<std::remove_const_t<Ts>>...};
     std::array<Pool*, N> pools{};
     Kept* const kept = w_->kept();
+    if constexpr (!Tracked && (detail::kWrites<Ts> || ...)) {
+        static constexpr std::array<bool, N> written{detail::kWrites<Ts>...};
+        if (kept) keep_matches(*kept, ids_.data(), written.data(), N);
+    }
     // The values of each type in tables, in the block that is walked.
     std::array<std::byte*, N> values{};
     for (size_t k = 0; k < N; ++k)
@@ -659,10 +664,6 @@ template <class... Ts> template <bool Tracked, class F> void Query<Ts...>::run_s
                 };
                 f(e, arg(std::integral_constant<size_t, I>{})...);
             } else {
-                auto keep = [&]<class T>(size_t k) __attribute__((always_inline)) {
-                    if constexpr (detail::kWrites<T>) kept->row(ids_[k], sparse_[k] ? at[k] >> kRowBits : block, at[k] & kRowMask);
-                };
-                if (kept) (keep.template operator()<Ts>(I), ...);
                 auto mark = [&]<class T>(size_t k) __attribute__((always_inline)) {
                     if constexpr (detail::kWrites<T>) {
                         if (sparse_[k]) s.mark_member(*pools[k], at[k]);

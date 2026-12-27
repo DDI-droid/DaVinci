@@ -696,22 +696,52 @@ bool QueryBase::matches(uint32_t ti) const {
     return true;
 }
 
-size_t QueryBase::count() {
+template <class F> void QueryBase::each_match(F&& f) {
     refresh();
-    Store& s = *w_->s_;
-    size_t n = 0;
-    auto ok_sparse = [&](Id e) {
+    const Store& s = *w_->s_;
+    auto pool = [&](TypeId t) -> const Pool& { return s.pools[size_t(s.meta[t].pool)]; };
+    auto visit = [&](Id e) {
+        const Store::Seat seat = s.seat_of(e);
         for (TypeId t : sparse_req_)
-            if (!s.pool_get(s.pools[s.meta[t].pool], e)) return false;
+            if (s.pool_index_at(pool(t), seat.slot) < 0) return;
         for (TypeId t : sparse_excl_)
-            if (s.pool_get(s.pools[s.meta[t].pool], e)) return false;
-        return true;
+            if (s.pool_index_at(pool(t), seat.slot) >= 0) return;
+        f(seat);
     };
-    for (uint32_t ti : matched_) {
-        Table& tb = s.tables[ti];
-        if (sparse_req_.empty() && sparse_excl_.empty()) n += tb.rows;
-        else
-            for (uint32_t r = 0; r < tb.rows; ++r) n += ok_sparse(tb.ids[r]);
+    if (!table_req_.empty() || sparse_req_.empty()) {
+        for (uint32_t ti : matched_)
+            for (uint32_t row = 0; row < s.tables[ti].rows; ++row) visit(s.tables[ti].ids[row]);
+        return;
+    }
+    // Only sparse components: the smallest pool's owners.
+    const Pool& smallest = pool(*std::ranges::min_element(sparse_req_, {}, [&](TypeId t) { return pool(t).count; }));
+    for (uint32_t i = 0; i < smallest.count; ++i)
+        if (matches(s.loc_of(*s.seat_of(smallest.owner[i]).place).table)) visit(smallest.owner[i]);
+}
+
+void QueryBase::keep_matches(Kept& kept, const TypeId* types, const bool* written, size_t n) {
+    const Store& s = *w_->s_;
+    each_match([&](Store::Seat seat) {
+        for (size_t k = 0; k < n; ++k) {
+            if (!written[k]) continue;
+            const int32_t pool = s.meta[types[k]].pool;
+            if (pool < 0) {
+                kept.row(types[k], *seat.place >> kBlockShift, *seat.place & kRowMask);
+            } else {
+                const uint32_t at = uint32_t(s.pool_index_at(s.pools[size_t(pool)], seat.slot));
+                kept.row(types[k], at >> kRowBits, at & kRowMask);
+            }
+        }
+    });
+}
+
+size_t QueryBase::count() {
+    size_t n = 0;
+    if (sparse_req_.empty() && sparse_excl_.empty()) {
+        refresh();
+        for (uint32_t ti : matched_) n += w_->s_->tables[ti].rows;
+    } else {
+        each_match([&](Store::Seat) { ++n; });
     }
     return n;
 }

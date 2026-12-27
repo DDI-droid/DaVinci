@@ -17,8 +17,8 @@ public:
     explicit Kept(Store* s) : s_(s) {}
     // Before a row is handed out: copies it, and marks it in case the process dies.
     void row(TypeId t, uint32_t block, uint32_t row);
-    // The same for n rows of a table, from the first of a block on; nothing where nothing is kept, in the process that owns the store.
-    static void rows(Kept* kept, const Table& tb, TypeId t, uint32_t first, uint32_t n);
+    // The same for every row of a table.
+    void rows(const Table& tb, TypeId t);
     // Takes back the marks of what is the same as before, and starts afresh.
     void compare();
 

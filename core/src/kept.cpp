@@ -1,6 +1,5 @@
 #include "davinci/kept.hpp"
 
-#include <algorithm>
 #include <bit>
 #include <cstring>
 
@@ -76,13 +75,12 @@ void Kept::keep(Block& b, TypeId t, uint32_t block, uint32_t word, uint64_t rows
 
 void Kept::row(TypeId t, uint32_t block, uint32_t row) { keep(open(t, block), t, block, row / 64, uint64_t(1) << (row % 64)); }
 
-void Kept::rows(Kept* kept, const Table& tb, TypeId t, uint32_t first, uint32_t n) {
-    if (!kept) return;
-    for (const uint32_t end = first + n; first < end; first += kBlockRows) {
-        const uint32_t block = place_at_row(tb, first) >> kBlockShift, here = std::min(end - first, kBlockRows);
-        Block& b = kept->open(t, block);
-        for (uint32_t row = 0; row < here; row += 64) kept->keep(b, t, block, row / 64, first_rows(here - row));
-    }
+void Kept::rows(const Table& tb, TypeId t) {
+    each_block(tb, tb.rows, [&](uint32_t, uint32_t place, uint32_t n) {
+        const uint32_t block = place >> kBlockShift;
+        Block& b = open(t, block);
+        for (uint32_t row = 0; row < n; row += 64) keep(b, t, block, row / 64, first_rows(n - row));
+    });
 }
 
 void Kept::compare() {
