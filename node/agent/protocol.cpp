@@ -32,6 +32,54 @@ std::span<const std::byte> bytes_of(Reader& r) {
 // A count read off the wire, never more than the bytes left could hold.
 size_t count_of(Reader& r) { return size_t(std::min<uint64_t>(r.var(), r.left())); }
 
+void put_said(Writer& w, const std::vector<std::pair<uint64_t, std::string>>& said) {
+    w.var(said.size());
+    for (const auto& [behavior, text] : said) {
+        w.u64(behavior);
+        w.str(text);
+    }
+}
+
+std::vector<std::pair<uint64_t, std::string>> get_said(Reader& r) {
+    std::vector<std::pair<uint64_t, std::string>> said(count_of(r));
+    for (auto& [behavior, text] : said) {
+        behavior = r.u64();
+        text = r.str();
+    }
+    return said;
+}
+
+} // namespace
+
+std::set<uint64_t> Registered::behaviors() const {
+    std::set<uint64_t> all(functions.begin(), functions.end());
+    for (const SystemEntry& s : systems) all.insert(s.behavior);
+    for (const ObserverEntry& o : observers) all.insert(o.behavior);
+    return all;
+}
+
+void put_observer(Writer& w, const ObserverEntry& o) {
+    w.str(o.name);
+    w.u64(o.behavior);
+    put_desc(w, o.type);
+    w.u8(uint8_t(o.hears));
+    w.id(o.entity);
+    w.u8(uint8_t(o.existing));
+    w.u8(o.removed);
+}
+
+ObserverEntry get_observer(Reader& r) {
+    ObserverEntry o;
+    o.name = r.str();
+    o.behavior = r.u64();
+    o.type = get_desc(r);
+    o.hears = World::Hears(std::min(r.u8(), uint8_t(World::Hears::Removed)));
+    o.entity = r.id();
+    o.existing = Existing(r.u8());
+    o.removed = r.u8() != 0;
+    return o;
+}
+
 void put_registered(Writer& w, const Registered& m) {
     w.var(m.systems.size());
     for (const SystemEntry& s : m.systems) {
@@ -42,16 +90,12 @@ void put_registered(Writer& w, const Registered& m) {
         w.u16(s.agent);
         w.u8(s.on);
         w.id(s.entity);
+        put_place(w, s.place);
     }
     w.var(m.observers.size());
-    for (const ObserverEntry& o : m.observers) {
-        w.str(o.name);
-        w.u64(o.behavior);
-        put_desc(w, o.type);
-        w.u8(uint8_t(o.hears));
-        w.id(o.entity);
-        w.u8(uint8_t(o.existing));
-    }
+    for (const ObserverEntry& o : m.observers) put_observer(w, o);
+    w.var(m.functions.size());
+    for (uint64_t behavior : m.functions) w.u64(behavior);
 }
 
 Registered get_registered(Reader& r) {
@@ -65,20 +109,14 @@ Registered get_registered(Reader& r) {
         s.agent = r.u16();
         s.on = r.u8() != 0;
         s.entity = r.id();
+        s.place = get_place(r);
     }
     m.observers.resize(count_of(r));
-    for (ObserverEntry& o : m.observers) {
-        o.name = r.str();
-        o.behavior = r.u64();
-        o.type = get_desc(r);
-        o.hears = World::Hears(std::min(r.u8(), uint8_t(World::Hears::Removed)));
-        o.entity = r.id();
-        o.existing = Existing(r.u8());
-    }
+    for (ObserverEntry& o : m.observers) o = get_observer(r);
+    m.functions.resize(count_of(r));
+    for (uint64_t& behavior : m.functions) behavior = r.u64();
     return m;
 }
-
-} // namespace
 
 std::vector<std::byte> encode(const StatusReport& m) {
     Writer w;
@@ -263,10 +301,10 @@ bool decode(std::span<const std::byte> b, SystemOutcome& m) {
     return finished(r);
 }
 
-std::vector<std::byte> encode(const std::vector<World::SystemInfo>& m) {
+std::vector<std::byte> encode(const World::Mirrored& m) {
     Writer w;
-    w.var(m.size());
-    for (const World::SystemInfo& s : m) {
+    w.var(m.systems.size());
+    for (const World::SystemInfo& s : m.systems) {
         w.str(s.name);
         w.u8(uint8_t(s.phase));
         put_how_often(w, s.how_often);
@@ -280,13 +318,23 @@ std::vector<std::byte> encode(const std::vector<World::SystemInfo>& m) {
         w.var(s.last_pull);
         w.var(s.last_push);
     }
+    w.var(m.library.size());
+    for (const World::LibraryInfo& s : m.library) {
+        w.str(s.name);
+        w.u8(uint8_t(s.phase));
+        w.u8(s.observer);
+        w.u8(s.runs);
+    }
+    put_strings(w, m.observers);
+    w.var(m.authors_off.size());
+    for (uint16_t agent : m.authors_off) w.u16(agent);
     return std::move(w.buf());
 }
 
-bool decode(std::span<const std::byte> b, std::vector<World::SystemInfo>& m) {
+bool decode(std::span<const std::byte> b, World::Mirrored& m) {
     Reader r = reader_of(b);
-    m.resize(count_of(r));
-    for (World::SystemInfo& s : m) {
+    m.systems.resize(count_of(r));
+    for (World::SystemInfo& s : m.systems) {
         s.name = r.str();
         s.phase = World::Phase(r.u8());
         s.how_often = get_how_often(r);
@@ -300,6 +348,16 @@ bool decode(std::span<const std::byte> b, std::vector<World::SystemInfo>& m) {
         s.last_pull = r.var();
         s.last_push = r.var();
     }
+    m.library.resize(count_of(r));
+    for (World::LibraryInfo& s : m.library) {
+        s.name = r.str();
+        s.phase = World::Phase(r.u8());
+        s.observer = r.u8() != 0;
+        s.runs = r.u8() != 0;
+    }
+    m.observers = get_strings(r);
+    m.authors_off.resize(count_of(r));
+    for (uint16_t& agent : m.authors_off) agent = r.u16();
     return finished(r);
 }
 
@@ -330,22 +388,16 @@ bool decode(std::span<const std::byte> b, ObserverRound& m) {
 
 std::vector<std::byte> encode(const ObserversOutcome& m) {
     Writer w;
-    w.var(m.errors.size());
-    for (const auto& [behavior, error] : m.errors) {
-        w.u64(behavior);
-        w.str(error);
-    }
+    put_said(w, m.errors);
+    put_said(w, m.printed);
     w.bytes(m.commands.data(), m.commands.size());
     return std::move(w.buf());
 }
 
 bool decode(std::span<const std::byte> b, ObserversOutcome& m) {
     Reader r = reader_of(b);
-    m.errors.resize(count_of(r));
-    for (auto& [behavior, error] : m.errors) {
-        behavior = r.u64();
-        error = r.str();
-    }
+    m.errors = get_said(r);
+    m.printed = get_said(r);
     std::span<const std::byte> commands = bytes_of(r);
     m.commands.assign(commands.begin(), commands.end());
     return finished(r);
@@ -359,6 +411,18 @@ void put_how_often(Writer& w, HowOften h) {
 HowOften get_how_often(Reader& r) {
     const bool once = r.u8() != 0;
     return {once, r.get<double>()};
+}
+
+void put_place(Writer& w, const World::Place& p) {
+    w.u8(uint8_t(p.phase));
+    w.str(p.beside);
+    w.u8(p.before);
+}
+
+World::Place get_place(Reader& r) {
+    const auto phase = World::Phase(r.u8());
+    std::string beside = r.str();
+    return {phase, std::move(beside), r.u8() != 0};
 }
 
 std::string cli_dir(const std::string& board) { return board + "/" + kClangCliDirName; }

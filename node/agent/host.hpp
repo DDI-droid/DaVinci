@@ -92,10 +92,9 @@ public:
     // A behavior that crashed the code process; it stays disabled until its code is handed in again.
     bool disabled(uint64_t behavior) const;
     void allow(uint64_t behavior) { std::erase(session_.disabled, behavior); }
-    // An observer the board took in, and the agent that wrote it.
-    void keep_observer(uint64_t behavior, uint16_t agent);
     // What the board runs of the session now; saved when it differs from what was kept.
-    void keep(std::vector<KeptSystem> systems, std::vector<std::string> gone, std::vector<uint16_t> authors_off);
+    void keep(std::vector<KeptSystem> systems, std::vector<KeptObserver> observers, std::vector<std::string> gone, std::vector<std::string> gone_observers,
+              std::vector<uint16_t> authors_off);
 
     // A fresh code process loads the session beside the running one and takes over at a step boundary.
     void retire();
@@ -108,7 +107,7 @@ public:
     // A problem with the code of `agent`, for the agent; every one goes through here.
     void tell(uint16_t agent, const std::string& text);
 
-    // A once() behavior ran, with what it printed: its snippet is answered once all of them have. False when no snippet waits for it.
+    // Run-once code ran, with what it printed, or won't, with the reason: its snippet is answered once all of it has. False when no snippet waits for it.
     bool once_ran(uint64_t behavior, const std::string& output);
     // ... or ended the code process: its snippet's answer fails.
     bool once_failed(uint64_t behavior);

@@ -204,11 +204,11 @@ void Host::pump_successor() {
     else if (next_->ready) become_running(std::move(next_));
 }
 
-// The first snippet still waiting for this once() code; the same text sent twice has the same behaviors.
+// The first snippet still waiting for this run-once code; the same text sent twice has the same behaviors.
 Host::Awaiting* Host::awaiting(uint64_t behavior) {
     for (Awaiting& a : awaiting_once_)
         for (const SystemEntry& s : a.result.registered.systems)
-            if (a.left && s.name.empty() && s.behavior == behavior) return &a;
+            if (a.left && s.awaited() && s.behavior == behavior) return &a;
     return nullptr;
 }
 
@@ -285,21 +285,22 @@ void Host::notice(std::string text) {
     while (notices_.size() > settings_.notices_kept) notices_.pop_front();
 }
 
-void Host::tell(uint16_t agent, const std::string& text) { notice((agent ? "for agent " + std::to_string(agent) + ": " : "") + text); }
+void Host::tell(uint16_t agent, const std::string& text) {
+    const std::string_view line(text.data(), text.size() - text.ends_with('\n'));
+    notice((agent ? "for agent " + std::to_string(agent) + ": " : "") + std::string(line));
+}
 
 void Host::session_changed(SessionPart part) {
     if (on_session) on_session(session_, part);
 }
 
-void Host::keep_observer(uint64_t behavior, uint16_t agent) {
-    std::erase_if(session_.observers, [&](const auto& had) { return had.first == behavior; });
-    session_.observers.emplace_back(behavior, agent);
-}
-
-void Host::keep(std::vector<KeptSystem> systems, std::vector<std::string> gone, std::vector<uint16_t> authors_off) {
-    if (session_.systems == systems && session_.gone == gone && session_.authors_off == authors_off) return;
+void Host::keep(std::vector<KeptSystem> systems, std::vector<KeptObserver> observers, std::vector<std::string> gone, std::vector<std::string> gone_observers,
+                std::vector<uint16_t> authors_off) {
+    if (session_.systems == systems && session_.observers == observers && session_.gone == gone && session_.gone_observers == gone_observers && session_.authors_off == authors_off) return;
     session_.systems = std::move(systems);
+    session_.observers = std::move(observers);
     session_.gone = std::move(gone);
+    session_.gone_observers = std::move(gone_observers);
     session_.authors_off = std::move(authors_off);
     session_changed(SessionPart::Systems);
 }
@@ -423,7 +424,6 @@ void Host::started(CompileResult r) {
     agent_.started(true);
     if (!r.registered.empty() && on_registered) on_registered(r.registered, done.what.agent);
     session_changed(SessionPart::LastSnippet);
-    if (!r.registered.observers.empty()) session_changed(SessionPart::Systems);
     if (!r.once && on_compiled) on_compiled(r);
 }
 

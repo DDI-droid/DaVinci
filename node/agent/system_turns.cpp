@@ -4,10 +4,10 @@
 #include <cstdio>
 #include <cstring>
 #include <iterator>
+#include <set>
 #include <string_view>
 #include <utility>
 
-#include "agent/turn_commands.hpp"
 #include "davinci/bytes.hpp"
 #include "davinci/framework.hpp"
 
@@ -39,12 +39,21 @@ std::string too_long(World& w, uint64_t ns) {
     return text;
 }
 
+// A system's place by its neighbour in the same phase: the one before it, or else the one after it.
+World::Place place_of(const std::vector<World::SystemInfo>& all, size_t i) {
+    const World::Phase phase = all[i].phase;
+    if (i > 0 && all[i - 1].phase == phase) return {phase, all[i - 1].name, false};
+    if (i + 1 < all.size() && all[i + 1].phase == phase) return {phase, all[i + 1].name, true};
+    return {phase};
+}
+
 } // namespace
 
 SystemTurns::SystemTurns(World& w, Host& host) : w_(w), host_(host) {}
 
 SystemTurns::~SystemTurns() {
-    for (const auto& [name, e] : systems_) w_.remove_system(name);
+    forget_ended();
+    for (const auto& [name, e] : systems_) w_.stop_system(name);
 }
 
 World::SystemFn SystemTurns::turn_of(const std::string& name) {
@@ -52,35 +61,60 @@ World::SystemFn SystemTurns::turn_of(const std::string& name) {
 }
 
 void SystemTurns::open(const SessionState& kept) {
-    gone_ = kept.gone;
-    for (const std::string& name : gone_) w_.remove_system(name);
-    for (const KeptSystem& k : kept.systems) {
-        if (w_.has_system(k.name) != k.replaced) {
-            host_.tell(k.agent, "system " + k.name + " is not back: " + (k.replaced ? "the board has none of that name now" : "the board has another of that name now"));
-            continue;
-        }
-        systems_[k.name] = Entry{k.behavior, k.agent, k.replaced};
-        if (k.replaced) {
-            w_.replace_system(k.name, turn_of(k.name), agent_author(k.agent));
-            w_.set_how_often(k.name, k.how_often);
-        } else {
-            w_.agent_system(k.name, turn_of(k.name), k.how_often, agent_author(k.agent));
-        }
-        w_.set_counts_from(k.name, k.counts_from);
-        w_.enable_system(k.name, k.on);
-        if (k.entity) w_.set_entity(k.name, k.entity);
+    for (const std::string& name : kept.gone) w_.stop_system(name);
+    for (const std::string& name : kept.gone_observers) w_.stop_observer(name);
+    for (const KeptSystem& k : kept.systems) open(k);
+}
+
+void SystemTurns::open(const KeptSystem& k) {
+    if (!k.behavior) {
+        settings_[k.name] = k;
+        return apply_setting(k);
     }
+    if (k.entity && !w_.alive(k.entity)) return;
+    if (k.replaced ? !w_.in_library(k.name) : w_.has_system(k.name)) {
+        host_.tell(k.agent, "system " + k.name + " is not back: " + (k.replaced ? "the board has none of that name now" : "the board has another of that name now"));
+        return;
+    }
+    systems_[k.name] = Entry{.behavior = k.behavior, .agent = k.agent, .entity = k.entity, .placed = k.place != World::Place{}};
+    if (k.replaced) w_.replace_system(k.name, turn_of(k.name), agent_author(k.agent));
+    else w_.agent_system(k.name, turn_of(k.name), k.how_often, agent_author(k.agent), k.place, k.entity);
+    apply_setting(k);
+}
+
+void SystemTurns::apply_setting(const KeptSystem& k) {
+    w_.set_how_often(k.name, k.how_often);
+    w_.set_counts_from(k.name, k.counts_from);
+    w_.enable_system(k.name, k.on);
 }
 
 void SystemTurns::add(const std::vector<SystemEntry>& asked, uint16_t agent) {
-    using Ask = SystemEntry::Ask;
     forget_ended();
-    for (const SystemEntry& s : asked) {
-        if (s.ask == Ask::Add) start(s, agent);
-        else if (s.ask == Ask::Replace) replace(s, agent);
-        else if (s.ask == Ask::SetHowOften) set_how_often(s, agent);
-        else if (s.ask == Ask::EnableAuthor && s.agent) w_.enable_author(s.agent, s.on);
-        else if (s.ask == Ask::EnableAuthor) host_.tell(agent, "agent 0 is DaVinci itself and can't be switched off");
+    for (const SystemEntry& s : asked) change(s, agent);
+}
+
+void SystemTurns::change(const SystemEntry& s, uint16_t agent) {
+    using Ask = SystemEntry::Ask;
+    switch (s.ask) {
+    case Ask::Add: return start(s, agent);
+    case Ask::Start: return start_own(s.name, agent);
+    case Ask::Replace: return replace(s, agent);
+    case Ask::SetHowOften: return set_how_often(s, agent);
+    case Ask::Enable:
+        if (!changeable(s.name, agent)) return;
+        note_setting(s.name, agent);
+        return w_.enable_system(s.name, s.on);
+    case Ask::Remove:
+        if (!changeable(s.name, agent)) return;
+        settings_.erase(s.name);
+        w_.stop_system(s.name);
+        return forget_ended();
+    case Ask::EnableAuthor:
+        if (s.agent) return w_.enable_author(s.agent, s.on);
+        return host_.tell(agent, "agent 0 is DaVinci itself and can't be switched off");
+    // Among a turn's observers.
+    case Ask::Observe:
+    case Ask::RemoveObserver: return;
     }
 }
 
@@ -90,25 +124,40 @@ void SystemTurns::start(const SystemEntry& s, uint16_t agent) {
         name = "once";
         for (int i = 2; w_.has_system(name); ++i) name = "once " + std::to_string(i);
     }
-    if (w_.has_system(name)) {
-        host_.tell(agent, "a system named " + name + " already runs on the board: it is " + holder(name, agent) +
-                              ". This one is not added; give it another name, or change that one with replace_system");
+    if (w_.has_system(name)) return refuse(s, agent, taken(name, agent) + ". This one is not added; give it another name, or change that one with replace_system");
+    if (!s.behavior) return refuse(s, agent, "system " + name + " is not added: its code is no function that a snippet defines");
+    if (s.entity && !w_.alive(s.entity)) return refuse(s, agent, "system " + name + ": its entity is not on the board, so it is not added");
+    const std::string& beside = s.place.beside;
+    if (!beside.empty() && !w_.has_system(beside) && !w_.in_library(beside))
+        host_.tell(agent, "there is no system named " + beside + ", so " + name + " runs " + (s.place.before ? "last" : "first") + " in Systems");
+    host_.allow(s.behavior);
+    systems_[name] = Entry{.behavior = s.behavior, .agent = agent, .entity = s.entity, .placed = s.place != World::Place{}, .awaited = s.awaited()};
+    w_.agent_system(name, turn_of(name), s.how_often, agent_author(agent), s.place, s.entity);
+    answer_awaited();
+}
+
+// Whoever waits for run-once code gets the reason as its answer.
+void SystemTurns::refuse(const SystemEntry& s, uint16_t agent, const std::string& why) {
+    if (!s.awaited() || !host_.once_ran(s.behavior, why + "\n")) host_.tell(agent, why);
+}
+
+// One of DaVinci's own, a system or an observer or both, as DaVinci adds it.
+void SystemTurns::start_own(const std::string& name, uint16_t agent) {
+    if (w_.system(name)) {
+        settings_.erase(name);
         return;
     }
-    if (s.entity && !w_.alive(s.entity)) return host_.tell(agent, "system " + name + ": its entity is not on the board, so it is not added");
-    host_.allow(s.behavior);
-    systems_[name] = Entry{s.behavior, agent};
-    w_.agent_system(name, turn_of(name), s.how_often, agent_author(agent));
-    if (s.entity) w_.set_entity(name, s.entity);
-    if (s.name.empty() && !w_.author_enabled(agent)) host_.once_ran(s.behavior, "this agent is switched off, so its once() code waits until it is on again\n");
+    host_.tell(agent, w_.has_system(name) ? taken(name, agent) + ", so it isn't started again" : "DaVinci's library has no system named " + name);
 }
 
 void SystemTurns::replace(const SystemEntry& s, uint16_t agent) {
     if (!changeable(s.name, agent)) return;
+    if (!s.behavior) return host_.tell(agent, "system " + s.name + " is not replaced: its code is no function that a snippet defines");
     host_.allow(s.behavior);
-    const auto had = systems_.find(s.name);
-    const bool replaced = had == systems_.end() || had->second.replaced;
-    systems_[s.name] = Entry{s.behavior, agent, replaced};
+    Entry& e = systems_[s.name];
+    if (e.awaited) host_.once_ran(e.behavior, "system " + s.name + " was replaced before it ran\n");
+    e = Entry{.behavior = s.behavior, .agent = agent, .entity = e.entity, .placed = e.placed};
+    settings_.erase(s.name);
     w_.replace_system(s.name, turn_of(s.name), agent_author(agent));
 }
 
@@ -118,7 +167,12 @@ void SystemTurns::set_how_often(const SystemEntry& s, uint16_t agent) {
         host_.tell(agent, "system " + s.name + " is DaVinci's own and goes on running; only an agent's code for it, handed in with replace_system, can run once");
         return;
     }
+    note_setting(s.name, agent);
     w_.set_how_often(s.name, s.how_often);
+}
+
+void SystemTurns::note_setting(const std::string& name, uint16_t agent) {
+    if (!systems_.contains(name)) settings_[name] = {.name = name, .agent = agent};
 }
 
 // Whether agents' code can change this system; its author is told why not.
@@ -133,38 +187,59 @@ bool SystemTurns::changeable(const std::string& name, uint16_t agent) {
     return false;
 }
 
-std::string SystemTurns::holder(const std::string& name, uint16_t agent) const {
+std::string SystemTurns::taken(const std::string& name, uint16_t agent) const {
     const auto had = systems_.find(name);
-    if (had == systems_.end()) return "DaVinci's own";
-    return had->second.agent == agent ? "yours" : "agent " + std::to_string(had->second.agent) + "'s";
+    const std::string whose = had == systems_.end() ? "DaVinci's own" : had->second.agent == agent ? "yours" : "agent " + std::to_string(had->second.agent) + "'s";
+    return "a system named " + name + " already runs on the board: it is " + whose;
 }
 
 void SystemTurns::forget_ended() {
-    std::erase_if(systems_, [&](const auto& s) {
-        const auto& [name, e] = s;
-        const bool ended = !w_.has_system(name);
-        if (ended && e.replaced) gone_.push_back(name);
-        return ended;
-    });
+    answer_awaited();
+    std::erase_if(systems_, [&](const auto& s) { return !w_.has_system(s.first); });
 }
 
-void SystemTurns::loaded(const std::vector<SystemEntry>& loaded) {
+// Run-once code that won't run now answers whoever waits for it with the reason.
+void SystemTurns::answer_awaited() {
+    for (auto& [name, e] : systems_) {
+        if (!e.awaited) continue;
+        std::string why;
+        if (!w_.has_system(name)) why = "system " + name + " was removed before it ran\n";
+        else if (!w_.author_enabled(e.agent)) why = "this agent is switched off, so its run-once code waits until it is on again\n";
+        else continue;
+        e.awaited = false;
+        host_.once_ran(e.behavior, why);
+    }
+}
+
+void SystemTurns::loaded(const Registered& loaded) {
     forget_ended();
+    const std::set<uint64_t> here = loaded.behaviors();
     for (const auto& [name, e] : systems_) {
-        const bool here = std::any_of(loaded.begin(), loaded.end(), [&, b = e.behavior](const SystemEntry& s) { return s.behavior == b; });
-        if (!here) host_.tell(e.agent, "system " + name + ": its code no longer loads, so it is off until replace_system hands in code that does");
-        w_.set_crashed(name, !here || host_.disabled(e.behavior));
+        const bool found = here.contains(e.behavior);
+        if (!found) host_.tell(e.agent, "system " + name + ": its code no longer loads, so it is off until replace_system hands in code that does");
+        w_.set_crashed(name, !found || host_.disabled(e.behavior));
     }
 }
 
 std::vector<KeptSystem> SystemTurns::kept() const {
     std::vector<KeptSystem> out;
-    for (World::SystemInfo& s : w_.systems()) {
+    const std::vector<World::SystemInfo> all = w_.systems();
+    for (size_t i = 0; i < all.size(); ++i) {
+        const World::SystemInfo& s = all[i];
         const auto e = systems_.find(s.name);
-        if (e == systems_.end()) continue;
-        const uint64_t from = s.how_often.seconds > 0 ? w_.counts_from(s.name) : 0;
-        out.push_back({std::move(s.name), e->second.behavior, e->second.agent, s.how_often, s.on, e->second.replaced, from, s.entity});
+        const auto set = settings_.find(s.name);
+        if (e == systems_.end() && set == settings_.end()) continue;
+        KeptSystem k{.name = s.name, .how_often = s.how_often, .on = s.on, .counts_from = s.how_often.seconds > 0 ? w_.counts_from(s.name) : 0, .entity = s.entity};
+        k.agent = e == systems_.end() ? set->second.agent : e->second.agent;
+        if (e != systems_.end()) {
+            k.behavior = e->second.behavior;
+            k.replaced = w_.in_library(s.name);
+            if (e->second.placed) k.place = place_of(all, i);
+        }
+        out.push_back(std::move(k));
     }
+    for (const auto& [name, k] : settings_)
+        if (!w_.has_system(name)) out.push_back(k);
     return out;
 }
 
@@ -181,6 +256,7 @@ void SystemTurns::run(const std::string& name) {
     Writer call;
     call.u64(e.behavior);
     call.u8(once);
+    call.id(e.entity);
     std::memcpy(host_.message().data(), call.buf().data(), call.size());
     const uint64_t began = Turns::clock_ns();
     const Waited end = host_.call(kRunSystem, call.size());
@@ -192,6 +268,7 @@ void SystemTurns::run(const std::string& name) {
         return finish(name, once, host_.answer());
     }
     if (once) {
+        e.awaited = false;
         if (!host_.once_failed(e.behavior)) host_.tell(e.agent, "system " + name + ": the code process ended while it ran, and it does not run again");
         return;
     }
@@ -201,17 +278,30 @@ void SystemTurns::run(const std::string& name) {
     host_.tell(e.agent, "system " + name + ": its code crashed or ran past its deadline, so it is off until replace_system hands in corrected code");
 }
 
-// What the system left is applied at its place in the step, then what went wrong, if anything, is told once.
+// What the system left is applied at its place in the step, then its author hears what is new: what it printed, or what went wrong.
 void SystemTurns::finish(const std::string& name, bool once, std::span<const std::byte> answer) {
     SystemOutcome out;
     if (!decode(answer, out)) out.error = "the code process answered its turn with something unreadable";
-    CommandsApplied applied = apply_commands(w_, out.commands);
+    const CommandsApplied applied = apply_commands(w_, out.commands);
     if (!applied.error.empty() && out.error.empty()) out.error = "its commands stopped at " + applied.error;
+    out.output += applied.reported;
     Entry& e = systems_.at(name);
-    if (once && host_.once_ran(e.behavior, out.output + (out.error.empty() ? "" : out.error + "\n"))) return;
-    if (e.error == out.error) return;
-    e.error = out.error;
-    if (!out.error.empty()) host_.tell(e.agent, "system " + name + ": " + out.error);
+    const uint16_t agent = e.agent;
+    if (once || e.awaited) {
+        ran_once(name, e, out);
+    } else {
+        if (e.error != out.error && !out.error.empty()) host_.tell(agent, "system " + name + ": " + out.error);
+        e.error = out.error;
+        if (e.printed.news(w_, out.output)) host_.tell(agent, "system " + name + " printed: " + out.output);
+    }
+    // Last, as it can take this very system away.
+    if (!applied.asked.empty()) host_.on_registered(applied.asked, agent);
+}
+
+void SystemTurns::ran_once(const std::string& name, Entry& e, const SystemOutcome& out) {
+    e.awaited = false;
+    const std::string said = out.output + (out.error.empty() ? "" : out.error + "\n");
+    if (!host_.once_ran(e.behavior, said)) host_.tell(e.agent, "system " + name + " ran once" + (said.empty() ? "" : ": " + said));
 }
 
 } // namespace dv::code_process

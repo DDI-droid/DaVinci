@@ -18,10 +18,15 @@ public:
     ObserverTurns(const ObserverTurns&) = delete;
     ObserverTurns& operator=(const ObserverTurns&) = delete;
 
-    // A compile's observers: a new name hears from now on, the agent's own that hears the same runs its new behavior, another agent's name is refused.
+    // Those the board's session kept, before a code process is there to run them.
+    void open(const std::vector<KeptObserver>& kept);
+    // A compile's or a turn's observers: a new name hears from now on, the agent's own that hears the same runs its new behavior, another agent's name is refused.
     void add(const std::vector<ObserverEntry>& observers, uint16_t agent);
-    // What a process that loaded the session registered: those observers stay or join, any other goes.
-    void loaded(const std::vector<ObserverEntry>& observers);
+    // A code process loaded the session: an observer it has no code for goes.
+    void loaded(const Registered& loaded);
+    // The observers as the session keeps them.
+    std::vector<KeptObserver> kept() const;
+    std::vector<std::string> names() const;
     // The system dv.code_process.observers runs this in each round.
     void round();
     bool empty() const { return observers_.empty(); }
@@ -30,14 +35,12 @@ public:
 
 private:
     struct Observer {
-        std::string name;
-        uint64_t behavior = 0;
+        ObserverEntry entry;
         uint16_t agent = 0;
-        World::Hears hears;
         TypeId type = kNoType;
-        Id entity;
         // What it last failed with, so one failing on every event is told once.
-        std::string error;
+        std::string error = {};
+        PrintedBefore printed = {};
     };
     struct Heard {
         std::shared_ptr<Observer> by;
@@ -45,10 +48,12 @@ private:
     };
 
     bool gone(Id entity) const { return entity && !w_.alive(entity); }
+    bool ended(const Observer& o) const;
+    void forget_ended();
     const Observer* named(const std::string& name) const;
     void listen(const ObserverEntry& e, uint16_t agent);
+    void take_away(const std::string& name, uint16_t agent);
     void remove(const std::string& name);
-    void forget_ended();
     void hear(const std::shared_ptr<Observer>& o, Id id, const void* value);
     bool too_late(const Heard& h) const;
     std::vector<Heard> next(uint16_t agent);
@@ -61,6 +66,7 @@ private:
     std::vector<std::shared_ptr<Observer>> observers_;
     // What is still to be told, in order.
     std::vector<Heard> heard_;
+    PrintedBefore reported_;
 };
 
 } // namespace dv::code_process

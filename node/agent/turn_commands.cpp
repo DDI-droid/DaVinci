@@ -2,10 +2,12 @@
 
 #include <algorithm>
 #include <unordered_map>
+#include <utility>
 
+#include "agent/behaviors.hpp"
 #include "agent/commands.hpp"
-#include "agent/protocol.hpp"
 #include "davinci/bytes.hpp"
+#include "davinci/lib/order.hpp"
 #include "davinci/payloads.hpp"
 
 namespace dv::code_process {
@@ -63,6 +65,14 @@ void put_change(CommandBuffer& cb, const StructChange& c) {
             w.id(c.source);
         });
         return;
+    case K::Twin:
+    case K::ToFront:
+    case K::PlaceAbove:
+        add(cb, c.kind == K::Twin ? Command::Twin : c.kind == K::ToFront ? Command::ToFront : Command::PlaceAbove, [&](Writer& w) {
+            w.id(c.id);
+            w.id(c.source);
+        });
+        return;
     case K::Event:
         add(cb, Command::Event, [&](Writer& w) {
             w.id(c.id);
@@ -109,7 +119,7 @@ public:
             TypeId t = r.u32();
             bool has = r.u8() != 0;
             std::span<const std::byte> v = bytes_of(r);
-            return [this, id, t, has, v] { set(id, type(t), has ? v.data() : nullptr, v.size()); };
+            return [this, id, t, has, v] { set(id, type(t), has, v); };
         });
         on(Command::Remove, [this](Reader& r) {
             Id id = r.id();
@@ -123,6 +133,22 @@ public:
         on(Command::Copy, [this](Reader& r) {
             Id root = r.id(), parent = r.id(), source = r.id();
             return [this, root, parent, source] { done(reserved(root) && w_.copy_as(source, parent, root)); };
+        });
+        on(Command::Twin, [this](Reader& r) {
+            Id root = r.id(), source = r.id();
+            return [this, root, source] { done(reserved(root) && w_.copy_as(source, w_.parent(source), root)); };
+        });
+        on(Command::ToFront, [this](Reader& r) {
+            Id id = r.id();
+            r.id();
+            return [this, id] { done(order::to_front(w_, id)); };
+        });
+        on(Command::PlaceAbove, [this](Reader& r) {
+            Id id = r.id(), below = r.id();
+            return [this, id, below] { done(order::place_above(w_, id, below)); };
+        });
+        on(Command::Asked, [this](Reader& r) {
+            return [this, asked = get_registered(r)] { out_.asked = asked; };
         });
         on(Command::Event, [this](Reader& r) {
             Id id = r.id();
@@ -159,12 +185,17 @@ private:
         done(t != kNoType);
         return t;
     }
-    bool fits(TypeId t, const void* value, size_t n) const { return known(t) && (!value || n == w_.store().type(t).size); }
-    void set(Id id, TypeId t, const void* value, size_t n) { done(fits(t, value, n) && w_.set_raw(id, t, value)); }
+    bool fits(TypeId t, size_t n) const { return known(t) && n == w_.store().type(t).size; }
+    // Without `over` the value is only what a new component starts with.
+    void set(Id id, TypeId t, bool over, std::span<const std::byte> value) {
+        const bool defaults = known(t) && value.empty() && !over;
+        const void* v = value.empty() ? nullptr : value.data();
+        done((defaults || fits(t, value.size())) && (over ? w_.set_raw(id, t, v) : w_.add_raw(id, t, v)));
+    }
     void create(Id id, Id parent, const Given& given) {
         std::vector<ComponentValue> values;
         for (const auto& [t, v] : given) {
-            if (fits(type(t), v.data(), v.size())) values.push_back({type(t), v.data()});
+            if (fits(type(t), v.size())) values.push_back({type(t), v.data()});
             else done(false);
         }
         done(reserved(id) && w_.create_with_id(id, parent, values));
@@ -204,12 +235,23 @@ std::vector<std::byte> TurnCommands::take() {
     // From here on they are the board's.
     w_.payloads().sweep(~uint64_t(0), 0);
     for (const StructChange& c : w_.take_structure()) put_change(cb, c);
+    Registered asked;
+    for (World::SystemAsk& a : w_.take_asks()) {
+        using Kind = World::SystemAsk::Kind;
+        const uint64_t behavior = a.code ? Behaviors::get().behavior(a.code) : 0;
+        if (a.kind == Kind::Observe || a.kind == Kind::RemoveObserver)
+            asked.observers.push_back({std::move(a.name), behavior, std::move(a.type), a.hears, a.entity, a.existing, a.kind == Kind::RemoveObserver});
+        else asked.systems.push_back({std::move(a.name), behavior, a.kind, a.how_often, a.agent, a.on, a.entity, std::move(a.place)});
+    }
+    if (!asked.empty()) add(cb, Command::Asked, [&](Writer& w) { put_registered(w, asked); });
     return cb.take();
 }
 
 CommandsApplied apply_commands(World& board, std::span<const std::byte> commands) {
     CommandsApplied out;
+    const auto own = std::exchange(board.on_error, [&out](const std::string& why) { out.reported += why + "\n"; });
     Applier(board, out).apply(commands);
+    board.on_error = own;
     return out;
 }
 

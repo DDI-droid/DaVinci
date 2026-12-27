@@ -28,7 +28,7 @@ Hash128 store(World& w, const Writer& bytes) {
 const PayloadBytes* fetch(World& w, Hash128 h) { return h ? w.payloads().fetch(h, w.board_step()) : nullptr; }
 
 void put_systems(Writer& w, const SessionState& s) {
-    if (s.systems.empty() && s.gone.empty() && s.observers.empty() && s.authors_off.empty()) return;
+    if (s.systems.empty() && s.gone.empty() && s.gone_observers.empty() && s.observers.empty() && s.authors_off.empty()) return;
     w.var(s.systems.size());
     for (const KeptSystem& k : s.systems) {
         w.str(k.name);
@@ -39,13 +39,16 @@ void put_systems(Writer& w, const SessionState& s) {
         w.u8(k.replaced);
         w.u64(k.counts_from);
         w.id(k.entity);
+        put_place(w, k.place);
     }
-    w.var(s.gone.size());
-    for (const std::string& name : s.gone) w.str(name);
+    for (const auto* names : {&s.gone, &s.gone_observers}) {
+        w.var(names->size());
+        for (const std::string& name : *names) w.str(name);
+    }
     w.var(s.observers.size());
-    for (const auto& [behavior, agent] : s.observers) {
-        w.u64(behavior);
-        w.u16(agent);
+    for (const KeptObserver& o : s.observers) {
+        put_observer(w, o.entry);
+        w.u16(o.agent);
     }
     w.var(s.authors_off.size());
     for (uint16_t agent : s.authors_off) w.u16(agent);
@@ -63,13 +66,16 @@ bool get_systems(Reader r, SessionState& s) {
         k.replaced = r.u8() != 0;
         k.counts_from = r.u64();
         k.entity = r.id();
+        k.place = get_place(r);
     }
-    s.gone.resize(count());
-    for (std::string& name : s.gone) name = r.str();
+    for (auto* names : {&s.gone, &s.gone_observers}) {
+        names->resize(count());
+        for (std::string& name : *names) name = r.str();
+    }
     s.observers.resize(count());
-    for (auto& [behavior, agent] : s.observers) {
-        behavior = r.u64();
-        agent = r.u16();
+    for (KeptObserver& o : s.observers) {
+        o.entry = get_observer(r);
+        o.agent = r.u16();
     }
     s.authors_off.resize(count());
     for (uint16_t& agent : s.authors_off) agent = r.u16();

@@ -19,12 +19,13 @@ CodeProcessController::CodeProcessController(SharedWorld& shared, World& w, Id b
     };
     host_.on_registered = [this](const Registered& r, uint16_t agent) {
         last_agent_ = agent;
+        kept_.reset();
         systems_.add(r.systems, agent);
         observers_.add(r.observers, agent);
     };
     host_.on_loaded = [this](const LoadResult& r) {
-        systems_.loaded(r.registered.systems);
-        observers_.loaded(r.registered.observers);
+        systems_.loaded(r.registered);
+        observers_.loaded(r.registered);
         std::fprintf(stderr, "code process attached: %u snippets loaded, %u failed\n%s", r.loaded, r.failed, r.diagnostics.c_str());
     };
     host_.on_crash = [](const Crash& c) { std::fprintf(stderr, "code process %s\n", c.what.c_str()); };
@@ -59,6 +60,7 @@ void CodeProcessController::poll() {
 // In the first step, when all of DaVinci's own systems are there, also those added after this opened.
 void CodeProcessController::open_systems() {
     systems_.open(host_.session());
+    observers_.open(host_.session().observers);
     for (uint16_t agent : host_.session().authors_off) w_.enable_author(agent, false);
 }
 
@@ -66,7 +68,7 @@ void CodeProcessController::open_systems() {
 void CodeProcessController::keep_session() {
     if (std::exchange(kept_, w_.systems_version()) == w_.systems_version()) return;
     systems_.forget_ended();
-    host_.keep(systems_.kept(), systems_.gone(), w_.authors_off());
+    host_.keep(systems_.kept(), observers_.kept(), w_.stopped_systems(), w_.stopped_observers(), w_.authors_off());
 }
 
 // A turn of its own, only when the list changed and there is agents' code to read it.
@@ -74,7 +76,7 @@ void CodeProcessController::show_systems() {
     if (!host_.attached() || (systems_.empty() && observers_.empty())) return;
     const std::pair<pid_t, uint64_t> now{host_.pid(), w_.systems_version()}, last = std::exchange(shown_, now);
     if (last == now) return;
-    std::vector<std::byte> list = encode(w_.systems());
+    std::vector<std::byte> list = encode(World::Mirrored{w_.systems(), w_.library(), observers_.names(), w_.authors_off()});
     // The version also moves when a system's seconds start again, which the list doesn't show.
     if (last.first == now.first && list == shown_list_) return;
     const std::span<std::byte> message = host_.message();

@@ -15,25 +15,26 @@ using namespace agent_board;
 
 TEST_CASE("agent system: staged while its snippet compiles, kept only if the snippet compiled") {
     Behaviors& s = Behaviors::get();
-    int runs = 0;
+    static int runs;
+    runs = 0;
     Registered kept;
     {
         Behaviors::Scope compiling("snippet that fails");
-        s.add_system("ghost", [&](World&) { ++runs; });
+        s.add_system("ghost", SystemFn([](World&) { ++runs; }).plain());
         s.drop();
     }
     {
         Behaviors::Scope compiling("snippet that compiles");
-        s.add_system("kept", [&](World&) { ++runs; });
+        s.add_system("kept", SystemFn([](World&) { ++runs; }).plain());
         kept = s.commit();
     }
     auto w = World::create(0, kTestReserve);
-    CHECK_FALSE(s.run_system(behavior_of("snippet that fails", "ghost"), *w));
+    CHECK_FALSE(s.run(behavior_of("snippet that fails", "ghost"), *w));
     REQUIRE(kept.systems.size() == 1);
     CHECK(kept.systems[0] == SystemEntry{"kept", behavior_of("snippet that compiles", "kept")});
-    CHECK(s.run_system(kept.systems[0].behavior, *w));
+    CHECK(s.run(kept.systems[0].behavior, *w));
     CHECK(runs == 1);
-    CHECK_THROWS_AS(s.add_system("outside a snippet", [](World&) {}), std::logic_error);
+    CHECK_THROWS_AS(s.add_system("outside a snippet", SystemFn([](World&) {}).plain()), std::logic_error);
 
     // A behavior is its name in its snippet's text: never 0, never a once-action's mark, never an observer's.
     CHECK(behavior_of("a", "x") == behavior_of("a", "x"));
@@ -182,10 +183,11 @@ TEST_CASE("agent system: every step, once, every N seconds and once after N seco
         compile_as(b, 0, call_snippet("system", "always " + at, always, body) + call_with("system", "first " + at, first, body, ", dv::once()") +
                              call_with("system", "halves " + at, halves, body, ", dv::every(0.5)") +
                              call_with("system", "later " + at, later, body, ", dv::once_after(1)"));
-        CHECK(b.count(always) == 1);
+        // The answer waits for the one that runs once, and comes a step later.
+        CHECK(b.count(always) == 2);
         CHECK(b.count(first) == 1);
         CHECK_FALSE(b.world->has_system("first " + at));
-        steps(b, hz - 1);
+        steps(b, hz - 2);
         CHECK(b.count(later) == 0);
         CHECK(b.world->has_system("later " + at));
         b.step();

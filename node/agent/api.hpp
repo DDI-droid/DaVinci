@@ -1,5 +1,4 @@
 #pragma once
-#include <functional>
 #include <string>
 #include <string_view>
 
@@ -14,16 +13,16 @@ using dv::once;
 using dv::once_after;
 
 // A system: fn runs as one turn in the systems' order, every step unless how_often says otherwise. A name that is taken is refused, with a notice.
-void system(std::string name, std::function<void(World&)> fn, HowOften how_often = {});
+void system(std::string name, SystemFn fn, HowOften how_often = {});
 
 // A system of one entity, which it is given in the call and goes away with.
-void system(Id entity, std::string name, std::function<void(World&, Id)> fn, HowOften how_often = {});
+void system(Id entity, std::string name, EntityFn fn, HowOften how_often = {});
 
 // A system without a name that runs once, in the step its snippet arrives in; what it prints comes back with the snippet's answer.
-void once(std::function<void(World&)> fn);
+void once(SystemFn fn);
 
 // New code for a system that is there: it keeps its place and its settings. A few of DaVinci's own can't be changed; the notice says why.
-void replace_system(std::string name, std::function<void(World&)> fn);
+void replace_system(std::string name, SystemFn fn);
 
 void set_how_often(std::string name, HowOften how_often);
 
@@ -62,7 +61,7 @@ template <class T, class F> void on_remove(Id entity, std::string name, F&& fn) 
 }
 template <class T, class F> void on_remove(std::string name, F&& fn) { on_remove<T>(Id{}, std::move(name), std::forward<F>(fn)); }
 
-// Adds to what the Clang CLI reports for the snippet, or its once(), running now.
+// For whoever wrote the code that prints: with the answer to its snippet, or as a notice once that has gone.
 void print(std::string_view text);
 
 } // namespace dv::code_process

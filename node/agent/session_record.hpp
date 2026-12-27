@@ -10,7 +10,7 @@ namespace dv::code_process {
 struct AgentSession {
     // Payload: the ids of behaviors disabled after a crash, eight bytes each.
     Hash128 disabled;
-    // Payload: the systems the board runs of them and their settings, its observers' authors, and the authors that are off.
+    // Payload: the systems the board runs of them and their settings, its observers, and the authors that are off.
     Hash128 systems;
 };
 

@@ -28,11 +28,17 @@ bool sound(const TypeDesc& d) {
 
 // The board's own types keep the layout they were built with; agent code's types carry their source.
 TypeId register_agent_type(World& board, const TypeDesc& d) {
-    if (!sound(d)) return kNoType;
+    if (!sound(d)) {
+        board.report("type %s is not bound: the board can't hold its layout", d.name.c_str());
+        return kNoType;
+    }
     const Store& s = board.store();
     TypeId t = s.find_type(d.name);
     if (t != kNoType && s.type(t).layout_hash == layout_hash(d)) return t;
-    if (t != kNoType && s.type(t).source.view().empty()) return kNoType;
+    if (t != kNoType && s.type(t).source.view().empty()) {
+        board.report("type %s is not bound: DaVinci has one of that name with another layout", d.name.c_str());
+        return kNoType;
+    }
     return board.component(d);
 }
 

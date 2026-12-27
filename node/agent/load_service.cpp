@@ -31,6 +31,14 @@ std::vector<std::byte> take_code_file() {
     return bytes;
 }
 
+// The functions of started code that can be a system's or an observer's, each by its name.
+std::vector<std::pair<std::string, PlainCode>> functions_of(const Loader& loader, const compiler::Code& code) {
+    std::vector<std::pair<std::string, PlainCode>> all;
+    for (const compiler::Function& f : code.functions)
+        if (void* at = loader.symbol(f.symbol)) all.emplace_back(f.name, PlainCode{at, f.takes});
+    return all;
+}
+
 // Loads one snippet's code and runs its top-level code; what that registered is kept only if it ran through.
 Loader::Started start(Loader& loader, std::span<const std::byte> bytes, Registered& registered) {
     compiler::Code code;
@@ -42,9 +50,10 @@ Loader::Started start(Loader& loader, std::span<const std::byte> bytes, Register
         return started;
     }
     keep_records(code.records);
-    Registered now = Behaviors::get().commit();
+    Registered now = Behaviors::get().commit(functions_of(loader, code));
     for (SystemEntry& s : now.systems) registered.systems.push_back(std::move(s));
     for (ObserverEntry& o : now.observers) registered.observers.push_back(std::move(o));
+    registered.functions.insert(registered.functions.end(), now.functions.begin(), now.functions.end());
     return started;
 }
 

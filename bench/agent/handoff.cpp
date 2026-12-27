@@ -172,6 +172,17 @@ void work_for(uint64_t ns) {
     }
 }
 
+// In the code process: the entity with the load, and what each of the paced systems does with it.
+Id load_id;
+
+template <bool kFirst> void take_turn(World& w) {
+    uint64_t begin = now_ns();
+    auto l = w.write<bench::Load>(load_id);
+    if (kFirst) l->first_at = begin;
+    work_for(l->work_ns);
+    l->spent_ns += now_ns() - begin;
+}
+
 // The CPU time a process has used, all threads; 0 is this one.
 double cpu_us(pid_t pid) {
     clockid_t clock;
@@ -349,14 +360,8 @@ std::unique_ptr<Host> attached_host(SharedWorld& shared, const std::string& agen
 } // namespace
 
 extern "C" void bench_add_systems(uint64_t load, int from, int to) {
-    for (int i = from; i < to; ++i)
-        dv::code_process::system("bench.turn" + std::to_string(i), [load, first = i == 0](World& w) {
-            uint64_t begin = now_ns();
-            auto l = w.write<bench::Load>(Id(load));
-            if (first) l->first_at = begin;
-            work_for(l->work_ns);
-            l->spent_ns += now_ns() - begin;
-        });
+    load_id = Id(load);
+    for (int i = from; i < to; ++i) dv::code_process::system("bench.turn" + std::to_string(i), i == 0 ? take_turn<true> : take_turn<false>);
 }
 
 int main(int argc, char** argv) {

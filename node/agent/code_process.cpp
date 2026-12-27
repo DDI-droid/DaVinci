@@ -43,11 +43,12 @@ Answer run_system(CodeProcessRuntime& rt, std::span<const std::byte> call) {
     Reader r(call.data(), call.size());
     const uint64_t behavior = r.u64();
     const bool once = r.u8() != 0;
+    const Id entity = r.id();
     if (r.failed() || !r.done()) return Answer{kRunSystem, encode(SystemOutcome{"the code process could not read the system's turn", {}, {}})};
     SystemOutcome out;
-    OnceQueue::Scope printing(OnceQueue::kReplay, once ? &out.output : nullptr);
+    OnceQueue::Scope printing(OnceQueue::kReplay, &out.output);
     rt.turns().set_running(once ? kOnceAction | behavior : behavior);
-    out.commands = run_agent_code(rt, [&] { out.error = guarded([&] { return Behaviors::get().run_system(behavior, rt.world()); }); });
+    out.commands = run_agent_code(rt, [&] { out.error = guarded([&] { return Behaviors::get().run(behavior, rt.world(), entity); }); });
     return Answer{kRunSystem, encode(out)};
 }
 
@@ -68,8 +69,11 @@ Answer run_observers(CodeProcessRuntime& rt, std::span<const std::byte> call) {
             rt.turns().set_begun(++begun);
             w.set_event_step(e.step);
             const void* event = e.event.empty() ? kTagEvent : e.event.data();
-            std::string error = guarded([&] { return Behaviors::get().run_observer(e.behavior, w, e.id, event); });
+            std::string printed;
+            OnceQueue::Scope printing(OnceQueue::kReplay, &printed);
+            std::string error = guarded([&] { return Behaviors::get().run(e.behavior, w, e.id, event); });
             if (!error.empty() && !failed(e.behavior)) out.errors.push_back({e.behavior, std::move(error)});
+            if (!printed.empty()) out.printed.push_back({e.behavior, std::move(printed)});
         }
         w.set_event_step(World::kNoEventStep);
     });
@@ -77,8 +81,8 @@ Answer run_observers(CodeProcessRuntime& rt, std::span<const std::byte> call) {
 }
 
 Answer show_systems(CodeProcessRuntime& rt, std::span<const std::byte> call) {
-    std::vector<World::SystemInfo> systems;
-    if (decode(call, systems)) rt.world().mirror_systems(std::move(systems));
+    World::Mirrored board;
+    if (decode(call, board)) rt.world().mirror_systems(std::move(board));
     return Answer{kShowSystems, {}};
 }
 
@@ -87,6 +91,7 @@ Answer show_systems(CodeProcessRuntime& rt, std::span<const std::byte> call) {
 void run_code_process(int argc, char** argv, const std::function<void(CodeProcessRuntime&)>& install) {
     CodeProcessRuntime rt(argc, argv);
     use_compiled_layouts();
+    rt.world().on_error = [](const std::string& why) { OnceQueue::get().print(why + "\n"); };
     rt.on(kShowSystems, [&rt](std::span<const std::byte> call) { return show_systems(rt, call); });
     rt.on(kRunSystem, [&rt](std::span<const std::byte> call) { return run_system(rt, call); });
     rt.on(kRunObservers, [&rt](std::span<const std::byte> call) { return run_observers(rt, call); });
