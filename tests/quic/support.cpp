@@ -453,6 +453,12 @@ std::vector<std::uint8_t> dialer_id(const std::uint8_t* packet, std::size_t byte
 
 } // namespace
 
+// A slow link is busy with one datagram for as long as it takes at its rate.
+void UdpRelay::forward(int socket, const std::uint8_t* data, std::size_t bytes, const sockaddr_in& to) {
+    if (const std::size_t rate = rate_.load()) std::this_thread::sleep_for(std::chrono::microseconds(1000000 * bytes / rate));
+    ::sendto(socket, data, bytes, 0, reinterpret_cast<const sockaddr*>(&to), sizeof(to));
+}
+
 void UdpRelay::run() {
     std::set<std::vector<std::uint8_t>> dialers;
     std::array<std::uint8_t, 65536> buffer;
@@ -471,14 +477,14 @@ void UdpRelay::run() {
                 const std::size_t bytes = static_cast<std::size_t>(size);
                 if (std::vector<std::uint8_t> id = dialer_id(buffer.data(), bytes); !id.empty() && dialers.insert(std::move(id)).second) ++dials_;
                 const std::lock_guard<std::mutex> guard(target_lock_);
-                if (!drops(From::Client, bytes)) ::sendto(back_, buffer.data(), bytes, 0, reinterpret_cast<const sockaddr*>(&target_), sizeof(target_));
+                if (!drops(From::Client, bytes)) forward(back_, buffer.data(), bytes, target_);
             }
         }
         if (fds[1].revents & POLLIN) {
             const ssize_t size = ::recv(back_, buffer.data(), buffer.size(), 0);
             if (size > 0 && client_known) {
                 const std::size_t bytes = static_cast<std::size_t>(size);
-                if (!drops(From::Server, bytes)) ::sendto(front_, buffer.data(), bytes, 0, reinterpret_cast<const sockaddr*>(&client), sizeof(client));
+                if (!drops(From::Server, bytes)) forward(front_, buffer.data(), bytes, client);
             }
         }
     }
