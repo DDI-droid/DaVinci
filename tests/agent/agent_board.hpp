@@ -74,8 +74,8 @@ struct AgentBoard {
     bool attach() {
         return step_until([&] { return code_process_controller->host().attached() && !code_process_controller->host().retiring(); });
     }
-    CompileResult compile(const std::string& source) {
-        uint64_t id = code_process_controller->host().compile(source, 0);
+    CompileResult compile(const std::string& source, uint16_t agent = 0) {
+        uint64_t id = code_process_controller->host().compile(source, agent);
         const CompileResult* got = nullptr;
         bool answered = step_until([&] {
             for (const CompileResult& r : compiled)
