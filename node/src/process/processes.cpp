@@ -59,6 +59,7 @@ void Processes::step() {
     std::erase_if(asked_, [&](const auto& asked) {
         if (runs_here(asked.first)) return false;
         keeper_.ask(asked.first, {});
+        w_.remove<ProcessState>(asked.first);
         return true;
     });
     const News news = keeper_.news();

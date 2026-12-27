@@ -15,6 +15,7 @@
 #include <cstring>
 
 #include "davinci/base.hpp"
+#include "davinci/process/supervisor.hpp"
 
 namespace dv::node_process {
 
@@ -91,6 +92,8 @@ int run(const std::function<int(const Tell&)>& board, const std::function<void(c
         const int status = watch(pid, told, stops, stopping, heard);
         close(told);
         if (WIFEXITED(status)) return WEXITSTATUS(status);
+        // Its programs run on in cgroups of their own.
+        process::kill_trees_left_behind();
         if (stopping) return kEndedBySignal + WTERMSIG(status);
 
         if (Clock::now() - started >= kLongestPause) pause = milliseconds(0);

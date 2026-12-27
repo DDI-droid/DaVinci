@@ -57,6 +57,7 @@ void Keeper::keep() {
         std::erase_if(runs_, [](const auto& entry) { return !entry.second.handle && entry.second.wish.program.wanted != Wanted::Running; });
         if (events.empty()) wait();
     }
+    if (supervisor_) supervisor_->stop_all();
     supervisor_.reset();
 }
 
@@ -102,8 +103,8 @@ void Keeper::follow(Id program, Run& run) {
         return;
     }
     const State state = supervisor_->state(run.handle);
-    if (state == State::Stopping) return;
     if (wanted == Wanted::Stopped || run.wish.program.launch != run.launched) supervisor_->stop(run.handle);
+    else if (state == State::Stopping) return;
     else if (wanted == Wanted::Paused && state != State::Paused) supervisor_->pause(run.handle);
     else if (wanted == Wanted::Running && state != State::Running) supervisor_->resume(run.handle);
     else match_devices(run);
