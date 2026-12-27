@@ -3,6 +3,7 @@
 #include <array>
 #include <chrono>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 #include <functional>
 #include <initializer_list>
@@ -192,10 +193,16 @@ struct Shared {
     bool all_sent() {
         return std::all_of(pads.begin(), pads.end(), [](const auto& p) { return p->m.sync->joined() && p->m.sync->outbox() == 0; });
     }
+    // How far each side is with what the other sent.
+    std::string syncs() {
+        std::string out = "\nmain node: " + main.sync->describe();
+        for (const auto& p : pads) out += "\niPad " + std::to_string(p->machine.device()) + ": " + p->m.sync->describe();
+        return out;
+    }
     // Steps until all trees are the same, and past the hash check, which must have found nothing to repair.
     void settle(int timeout_ms = kJoinMs) {
         const bool alike = forest.until([&] { return all_sent() && unlike().empty(); }, timeout_ms);
-        CHECK_MESSAGE(alike, unlike());
+        CHECK_MESSAGE(alike, (unlike() + syncs()));
         forest.run(150);
         CHECK(unlike() == "");
         for (const auto& p : pads) CHECK(p->m.sync->repairs() == 0);
@@ -986,8 +993,16 @@ private:
     QuicStack* away_ = nullptr;
 };
 
+// A long run sets the first seed and how many seconds to go on.
+uint64_t number_of(const char* name, uint64_t fallback) {
+    const char* text = std::getenv(name);
+    return text ? std::strtoull(text, nullptr, 10) : fallback;
+}
+
 TEST_CASE("sync: sharing: random changes on three iPads and the main node, each late by its own time, end the same everywhere") {
-    for (uint64_t seed = 1; seed <= (kSlowdown > 1 ? 4 : 20); ++seed) {
+    const uint64_t first = number_of("DV_SHARE_SEED", 1), last = first + (kSlowdown > 1 ? 3 : 19);
+    const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(number_of("DV_SHARE_SECONDS", 0));
+    for (uint64_t seed = first; seed <= last || std::chrono::steady_clock::now() < end; ++seed) {
         CAPTURE(seed);
         Play play(seed);
         play.run(600);
