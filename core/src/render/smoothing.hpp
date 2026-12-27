@@ -53,6 +53,7 @@ public:
 
 private:
     Moving* find(Id id);
+    WorldPlacement place_of(Id id) const;
     void follow();
     void changed(Id id, Author author, bool new_parent);
     void keep_time();

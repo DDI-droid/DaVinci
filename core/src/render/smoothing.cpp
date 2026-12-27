@@ -80,6 +80,13 @@ const WorldPlacement* Smoothing::drawn(Id id) const {
     return at == index_.end() ? w_.get<WorldPlacement>(id) : &moving_[at->second].drawn;
 }
 
+// Where an entity was drawn, or would have been: one made in this step has no place on the board yet.
+WorldPlacement Smoothing::place_of(Id id) const {
+    if (const WorldPlacement* at = drawn(id)) return *at;
+    const Placement* own = w_.get<Placement>(id);
+    return own ? compose(place_of(w_.parent(id)), *own) : WorldPlacement{};
+}
+
 uint64_t Smoothing::step() const {
     if (moving_.empty()) return w_.board_step();
     return uint64_t(std::clamp(std::round(now_ - ahead_), 0.0, double(step_)));
@@ -110,8 +117,7 @@ void Smoothing::changed(Id id, Author author, bool new_parent) {
     const WorldPlacement* last = drawn(id);
     if (!last) return;
     if (!m || !m->count || new_parent) {
-        const WorldPlacement* parent = drawn(w_.parent(id));
-        const Placement from = inside(parent ? *parent : WorldPlacement{}, *last);
+        const Placement from = inside(place_of(w_.parent(id)), *last);
         if (!m) {
             index_.emplace(id.v, uint32_t(moving_.size()));
             m = &moving_.emplace_back(Moving{id, *last});
