@@ -15,6 +15,8 @@
 // Item-maker elements become ordered quads drawn by one kind-branching instances description.
 namespace dv::render {
 
+class Smoothing;
+
 enum class ItemKind : uint32_t { Outline = 0, Image = 1 };
 
 // Quad data: local rect, shape coordinates, premultiplied working-space colour, kind, atlas offset and element slot.
@@ -145,6 +147,7 @@ private:
     std::vector<uint32_t> order_;
     std::vector<Placed> placed_;
     std::unique_ptr<Pools> pools_;
+    std::unique_ptr<Smoothing> smoothing_;
     Atlas atlas_;
     uint32_t methods_ = 0;
     uint64_t indexed_ = 0;
