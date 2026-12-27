@@ -110,7 +110,7 @@ TEST_CASE("node process: it has no world and runs no agents' code; its one child
     std::printf("node process: its own memory, %s; the board process's, %s\n", own_memory(node.pid).c_str(), own_memory(its_board).c_str());
 }
 
-TEST_CASE("node process: when the board process crashes the board comes back from its save on the same port with the same key; agents' code runs again, and the old code process is gone") {
+TEST_CASE("node process: when the board process crashes the board comes back from its save on the same port with the same key; agents' code runs again, and the old code process and agent process are gone") {
     ScratchDir dir;
     const std::string board = dir.path + "/board", log = dir.path + "/node.log";
     Node node(board, log);
@@ -119,13 +119,14 @@ TEST_CASE("node process: when the board process crashes the board comes back fro
     REQUIRE_MESSAGE(made.code == 0, made.output);
     REQUIRE(within(kPatience, [&] { return counted(board) > 0; }));
     const int64_t steps = counted(board);
-    const pid_t crashing = board_process(node.pid), code_process = code_process_pid(board);
+    const pid_t crashing = board_process(node.pid), code_process = code_process_pid(board), compiles = agent_process(crashing);
     REQUIRE_MESSAGE(crashing > 0, kNoBoardProcess);
     REQUIRE(code_process > 0);
+    REQUIRE(compiles > 0);
 
     kill(crashing, SIGSEGV);
     REQUIRE_MESSAGE(next_board_process(node.pid, crashing) > 0, text_of(log));
-    CHECK(within(10s, [&] { return ended(code_process); }));
+    CHECK(within(10s, [&] { return ended(code_process) && ended(compiles); }));
     REQUIRE_MESSAGE(attached(board), text_of(log));
     CHECK(code_process_pid(board) != code_process);
     CHECK_MESSAGE(within(kPatience, [&] { return counted(board) > steps; }), text_of(log));

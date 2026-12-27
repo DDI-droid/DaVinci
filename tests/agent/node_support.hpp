@@ -72,6 +72,13 @@ inline pid_t board_process(pid_t node) {
     return 0;
 }
 
+// The child of a board process that compiles agents' code; 0 while it has none.
+inline pid_t agent_process(pid_t board) {
+    for (pid_t child : children_of(board))
+        if (text_of("/proc/" + std::to_string(child) + "/comm") == "davinci-agent-p\n") return child;
+    return 0;
+}
+
 // Waits for the board process a node process starts once the one `before` has crashed; 0 if none comes.
 inline pid_t next_board_process(pid_t node, pid_t before = 0) {
     pid_t now = 0;

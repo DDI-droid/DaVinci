@@ -354,19 +354,20 @@ TEST_CASE("node: a key that has lost its certificate is kept, as every iPad is p
     node.stop();
 }
 
-TEST_CASE("node: a code process never outlives its node, even one killed without a chance to stop it; nor does the board process, which saves and stops") {
+TEST_CASE("node: the code process and the agent process never outlive their node, even one killed without a chance to stop it; nor does the board process, which saves and stops") {
     ScratchDir dir;
     std::string board = dir.path + "/board", log = dir.path + "/node.log";
     Node node(board, log);
     REQUIRE_MESSAGE(attached(board), log);
-    pid_t code_process = code_process_pid(board), its_board = board_process(node.pid);
+    pid_t code_process = code_process_pid(board), its_board = board_process(node.pid), compiles = agent_process(its_board);
     REQUIRE(code_process > 0);
     REQUIRE_MESSAGE(its_board > 0, "the node process has no board process");
+    REQUIRE(compiles > 0);
     CHECK_FALSE(ended(code_process));
     kill(node.pid, SIGKILL);
     waitpid(node.pid, nullptr, 0);
     node.pid = 0;
-    CHECK(within(std::chrono::seconds(10), [&] { return ended(code_process) && ended(its_board); }));
+    CHECK(within(std::chrono::seconds(10), [&] { return ended(code_process) && ended(compiles) && ended(its_board); }));
     CHECK_MESSAGE(text_of(log).find("stopped at step ") != std::string::npos, text_of(log));
 }
 
