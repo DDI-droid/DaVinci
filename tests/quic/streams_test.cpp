@@ -114,6 +114,15 @@ struct Rig {
         w().set(id, source);
         return id;
     }
+    // An entity on an iPad's board whose marks go to that iPad, which knows them before the first one is raised.
+    Id marked(int pad) {
+        const Id id = w().create(dv::machines::board_of(w(), machines[size_t(pad)]));
+        w().type<Mark>();
+        w().set(id, dv::SendTo<Mark>{machines[size_t(pad)]});
+        World& pw = pads[size_t(pad)]->world();
+        REQUIRE(forest.until([&] { return pw.has<dv::SendTo<Mark>>(id) && pw.store().find_type(dv::Reflect<Mark>::name) != dv::kNoType; }));
+        return id;
+    }
     // An entity on an iPad's board that shows the stream.
     Id shown(int pad, Id stream) {
         const Id id = w().create(dv::machines::board_of(w(), machines[size_t(pad)]));
@@ -240,8 +249,7 @@ TEST_CASE("stream: behind a slow link older records are dropped, those on their 
     Rig r(1, true);
     const Id stream = r.stream(kNewest);
     const Id sink = r.shown(0, stream);
-    const Id entity = r.shown(0, {});
-    r.w().set(entity, dv::SendTo<Mark>{r.machines[0]});
+    const Id entity = r.marked(0);
     World& pw = r.pads[0]->world();
     std::vector<double> events_ms, state_ms;
     std::uint64_t raised_ns = 0;
@@ -252,7 +260,6 @@ TEST_CASE("stream: behind a slow link older records are dropped, those on their 
     Consumer consumer = r.pads[0]->streams.consumer(sink);
     Producer producer = r.main.streams.producer(stream);
     r.wire(stream, 0, sink);
-    REQUIRE(r.forest.until([&] { return pw.has<dv::SendTo<Mark>>(entity); }));
 
     // Each record takes 200 ms on this link, and a new one comes every 10 ms.
     constexpr size_t kBytes = 400000, kBytesPerSecond = 2000000;
@@ -615,10 +622,8 @@ TEST_CASE("stream: beside a megabyte a frame at 60 a second taps take what they 
     Rig r(1);
     const Id stream = r.stream(kNewest);
     const Id sink = r.shown(0, stream);
-    const Id entity = r.shown(0, {});
-    r.w().set(entity, dv::SendTo<Mark>{r.machines[0]});
+    const Id entity = r.marked(0);
     World& pw = r.pads[0]->world();
-    REQUIRE(r.forest.until([&] { return pw.has<dv::SendTo<Mark>>(entity); }));
     Consumer consumer = r.pads[0]->streams.consumer(sink);
     Producer producer = r.main.streams.producer(stream);
     r.wire(stream, 0, sink);
