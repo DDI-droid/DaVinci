@@ -11,6 +11,8 @@ namespace {
 
 // How long a thread that ran out of work stays awake: the next group of a step comes within microseconds.
 constexpr double kAwake = 50e-6;
+// A split loop has this many pieces for each thread, so that all end at about the same time, of at most so many rows.
+constexpr size_t kPieces = 8, kPieceRows = 4096;
 
 double seconds() { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
 
@@ -45,7 +47,20 @@ bool SystemAccess::clashes(const SystemAccess& other) const { return meet(writes
 
 std::vector<uint32_t> groups_of(std::span<const SystemAccess* const> systems) {
     std::vector<uint32_t> group(systems.size());
-    for (size_t i = 0; i < systems.size(); ++i) group[i] = uint32_t(i);
+    // The first group open to the next system, and the last there is.
+    uint32_t open = 0, last = 0;
+    for (size_t i = 0; i < systems.size(); ++i) {
+        uint32_t at = open;
+        for (size_t before = 0; before < i; ++before)
+            if (group[before] >= at && systems[before]->clashes(*systems[i])) at = group[before] + 1;
+        // Commands are done after all systems before this one and before all that come later.
+        if (systems[i]->commands) {
+            at = std::max(at, last);
+            open = at + 1;
+        }
+        group[i] = at;
+        last = std::max(last, at);
+    }
     return group;
 }
 
@@ -103,7 +118,8 @@ void Commands::in_part(Parts& parts, uint32_t index, const std::function<void()>
     run();
 }
 
-void Commands::apply(World&) {
+void Commands::apply(World& w) {
+    for (const Command& c : queue_.commands) c.run(w, c, queue_.values.data() + c.values);
     queue_.commands.clear();
     queue_.values.clear();
 }
@@ -194,8 +210,9 @@ void Threads::work(Job& job) {
     }
 }
 
-uint32_t threads_for_systems(uint32_t) {
-    return 1;
+uint32_t threads_for_systems(uint32_t cores) {
+    const uint32_t pool = std::clamp(cores / 4, 1u, 4u);
+    return cores > 2 * pool ? cores - 2 * pool : 1;
 }
 
 void World::set_threads(uint32_t threads, double worth_waking) {
@@ -285,8 +302,31 @@ void World::collect_writes(const System& s) {
             s_->drain_changes_of(t, [&](Id id, TypeId type, const void*) { changes_.push_back({id, type, author}); });
 }
 
-void World::split(size_t rows, Commands*, const std::function<void(size_t, size_t)>& f) {
-    f(0, rows);
+// On this thread at first, until that tells how long the rest will take.
+void World::split(size_t rows, Commands* commands, const std::function<void(size_t, size_t)>& f) {
+    if (most_threads_ == 1) return f(0, rows);
+    const size_t piece = std::clamp(rows / (most_threads_ * kPieces), size_t(1), kPieceRows);
+    const double enough = worth_waking_ / 10, from = seconds();
+    size_t done = 0;
+    double took = 0;
+    for (size_t next = piece; done < rows && took < enough; next *= 2) {
+        const size_t to = std::min(done + next, rows);
+        f(done, to);
+        done = to;
+        took = seconds() - from;
+    }
+    if (done == rows) return;
+    const size_t pieces = (rows - done + piece - 1) / piece;
+    const uint32_t more = helpers(took / double(std::max(done, size_t(1))) * double(rows - done), pieces);
+    if (!more) return f(done, rows);
+    const auto run = [&](uint32_t i) {
+        const size_t at = done + size_t(i) * piece;
+        f(at, std::min(at + piece, rows));
+    };
+    if (!commands) return threads().run(uint32_t(pieces), more, run);
+    Commands::Parts parts{uint32_t(pieces)};
+    threads().run(uint32_t(pieces), more, [&](uint32_t i) { commands->in_part(parts, i, [&] { run(i); }); });
+    for (const Commands::Queue& q : parts.queues) commands->queue_.append(q);
 }
 
 } // namespace dv

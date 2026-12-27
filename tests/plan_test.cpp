@@ -47,12 +47,12 @@ namespace {
 using Clock = std::chrono::steady_clock;
 
 #if defined(__SANITIZE_THREAD__) || defined(__SANITIZE_ADDRESS__)
-constexpr int kPlans = 60, kRuns = 16;
+constexpr int kPlans = 200, kRuns = 24;
 #else
 constexpr int kPlans = 1000, kRuns = 100;
 #endif
 
-std::unique_ptr<World> small_world() { return World::create(0, size_t(1) << 28); }
+std::unique_ptr<World> small_world() { return test_world(0, size_t(1) << 28); }
 
 // Shares out everything there is, however short.
 std::unique_ptr<World> world_on(uint32_t threads) {
@@ -87,13 +87,13 @@ struct Overlap {
     }
 };
 
-// Of 200 steps, those whose systems all ran on the step's own thread; now and then a busy machine makes a short system seem long.
-int steps_on_own_thread(World& w, std::set<std::thread::id>& on) {
+// Of 200 steps, those where nothing ran elsewhere than on the step's own thread; now and then a busy machine makes a short system seem long.
+int steps_without(World& w, std::atomic<bool>& elsewhere) {
     int stayed = 0;
     for (int i = 0; i < 200; ++i) {
-        on.clear();
+        elsewhere = false;
         w.step();
-        stayed += on == std::set{std::this_thread::get_id()};
+        stayed += !elsewhere;
     }
     return stayed;
 }
@@ -203,31 +203,28 @@ TEST_CASE("commands: what a system creates, changes and deletes is done in its o
 TEST_CASE("plan: a board has one thread until its machine gives more, and short systems stay on it") {
     auto w = small_world();
     w->create({}, t::Pos{}, t::Vel{}, t::Mass{});
-    std::mutex m;
-    std::set<std::thread::id> on;
+    std::atomic<bool> elsewhere{false};
     auto time = std::chrono::microseconds(400);
-    const auto noted = [&] {
+    const auto noted = [&, own = std::this_thread::get_id()] {
         work_for(time);
-        std::lock_guard<std::mutex> g(m);
-        on.insert(std::this_thread::get_id());
+        if (std::this_thread::get_id() != own) elsewhere = true;
     };
     w->system("a", [&](Query<t::Pos>) { noted(); });
     w->system("b", [&](Query<t::Vel>) { noted(); });
     w->system("c", [&](Query<t::Mass>) { noted(); });
-    const std::set<std::thread::id> own{std::this_thread::get_id()};
     for (int i = 0; i < 20; ++i) w->step();
-    CHECK(on == own);
+    CHECK_FALSE(elsewhere);
 
     SUBCASE("what is worth waking another thread for is shared") {
         w->set_threads(4);
-        for (int i = 0; i < 200 && on == own; ++i) w->step();
-        CHECK(on.size() > 1);
+        for (int i = 0; i < 200 && !elsewhere; ++i) w->step();
+        CHECK(elsewhere);
     }
     SUBCASE("what isn't stays") {
         w->set_threads(4);
         time = std::chrono::microseconds(0);
         w->step();
-        CHECK(steps_on_own_thread(*w, on) > 190);
+        CHECK(steps_without(*w, elsewhere) > 190);
     }
 }
 
@@ -408,16 +405,14 @@ TEST_CASE("par_each: in a system that takes the World, and with little to do on 
     auto w = small_world();
     w->set_threads(4);
     for (int i = 0; i < 100; ++i) w->create({}, t::Pos{1, 0});
-    std::mutex m;
-    std::set<std::thread::id> on;
-    w->system("short", [&](Query<t::Pos> q) {
+    std::atomic<bool> elsewhere{false};
+    w->system("short", [&, own = std::this_thread::get_id()](Query<t::Pos> q) {
         q.par_each([&](Id, t::Pos& pos) {
             pos.x += 1;
-            std::lock_guard<std::mutex> g(m);
-            on.insert(std::this_thread::get_id());
+            if (std::this_thread::get_id() != own) elsewhere = true;
         });
     });
-    CHECK(steps_on_own_thread(*w, on) > 190);
+    CHECK(steps_without(*w, elsewhere) > 190);
 }
 
 TEST_CASE("par_each: what the parts create and delete comes in the order of the rows, with the ids each() gives") {
@@ -662,13 +657,15 @@ struct TempDir {
 } // namespace
 
 TEST_CASE("plan: random plans end in the same world with the same record on every run, on 1 to 8 threads, as if one system had run after another") {
+    // The pass over slots used before is about the slots.
+    const int runs = test_slots() == Slots::Recycled ? kRuns / 10 : kRuns;
     int clashes = 0;
     std::vector<uint32_t> different;
     for (uint32_t seed = 0; seed < uint32_t(kPlans); ++seed) {
         const Plan plan = random_plan(seed);
         const End alone = run(plan, seed, 1, Order::OneByOne, clashes), planned = run(plan, seed, 1, Order::Planned, clashes);
         bool same = alone.world == planned.world && (seed % 3 == 0 || alone == planned);
-        for (int i = 0; i < kRuns; ++i) same &= run(plan, seed, 1 + uint32_t(i) % 8, Order::Planned, clashes) == planned;
+        for (int i = 0; i < runs; ++i) same &= run(plan, seed, 1 + uint32_t(i) % 8, Order::Planned, clashes) == planned;
         if (!same) different.push_back(seed);
     }
     CHECK(different.empty());
