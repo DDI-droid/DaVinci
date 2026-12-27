@@ -1,11 +1,17 @@
 #pragma once
+#include <cstdint>
+#include <map>
+#include <memory>
+#include <vector>
+
+#include "davinci/input.hpp"
 #include "davinci/lib/process.hpp"
-#include "davinci/process/supervisor.hpp"
+#include "davinci/process/keeper.hpp"
 #include "davinci/world.hpp"
 
 namespace dv::process {
 
-// dv.processes: each step it compares what is written on each program's entity with what runs, has its keeper make them match, and writes beside it what the program is doing.
+// dv.processes: has the keeper make each program match what its entity asks for, and writes beside it what the program is doing.
 class Processes {
 public:
     // After a board loads every program is stopped, until code asks for it again.
@@ -14,6 +20,27 @@ public:
     ~Processes();
     Processes(const Processes&) = delete;
     Processes& operator=(const Processes&) = delete;
+
+private:
+    void step();
+    // Whether the program is in this machine's own tree, the only ones it runs.
+    bool runs_here(Id program);
+    std::vector<Id> programs();
+    void reset(Id program);
+    void want(Id program, Wanted wanted);
+    void take(const RunNews& run);
+    void ask(Id program);
+    std::map<Id, DeviceWish> devices_under(Id program);
+    void read_devices();
+    void move_control(Id device, const input::Input& in);
+
+    World& w_;
+    Keeper keeper_;
+    // What each program's entity asked for last.
+    std::map<Id, Wish> asked_;
+    uint64_t askings_ = 0;
+    // Every device plugged in now, by its entity; the keeper has the devices themselves.
+    std::map<Id, std::weak_ptr<UhidDevice>> plugged_;
 };
 
 } // namespace dv::process

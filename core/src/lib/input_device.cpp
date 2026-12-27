@@ -35,7 +35,11 @@ void register_device_types(World& w) {
     w.component<OutputReport>(Storage::Sparse, kTypeNoSync | kTypeNoSave);
 }
 
-std::optional<hid::Value> control_of(const Input&) { return std::nullopt; }
+std::optional<hid::Value> control_of(const Input& in) {
+    if (in.kind == Kind::Key) return hid::Value{in.code, in.phase != Phase::Up && in.phase != Phase::Cancel};
+    if (in.kind == Kind::Axis) return hid::Value{in.code, int32_t(std::clamp(double(in.delta.x), double(INT32_MIN), double(INT32_MAX)))};
+    return std::nullopt;
+}
 
 Id create_device(World& w, Id parent, std::string_view name, uint16_t vendor, uint16_t product, std::span<const uint8_t> descriptor,
                  uint32_t version) {

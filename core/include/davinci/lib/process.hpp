@@ -7,7 +7,7 @@
 
 #include "davinci/world.hpp"
 
-// A DaVinciProcess, any program DaVinci launches, as an entity: code writes what it wants of the program, and the machine it runs on writes what it is doing.
+// A program as an entity: code writes what it wants of the program, and the machine it runs on writes what it is doing.
 namespace dv::process {
 
 // Caps on a process tree; zero leaves a resource unlimited.
@@ -61,7 +61,7 @@ std::optional<LaunchSpec> launch_spec(std::span<const std::byte> payload);
 
 enum class Wanted : uint8_t { Stopped, Running, Paused };
 
-// What code wants of the program: how to launch it, and whether it runs. DaVinci writes Stopped here when a board loads and when the program ends by itself.
+// What code wants of the program. DaVinci writes Stopped here when a board loads and when the program ends by itself.
 struct DaVinciProcess {
     Hash128 launch;
     Wanted wanted = Wanted::Stopped;
@@ -73,7 +73,7 @@ enum class Doing : uint8_t { Running, Paused, Ended };
 
 constexpr size_t kWhyBytes = 256;
 
-// What the program is doing, or how it ended: its exit code, the signal that ended it, or why it could not start. Written only by the machine it runs on.
+// What the program is doing, or its exit code, the signal that ended it, or why it doesn't run. Only the machine it runs on writes this.
 struct ProcessState {
     Doing doing = Doing::Ended;
     uint8_t pad[3] = {};

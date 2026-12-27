@@ -34,7 +34,7 @@ struct OutputReport {
 
 void register_device_types(World& w);
 
-// What an Input event on a device sets: the control its code names, by usage with page, to 1 or 0 for a Key and to delta.x, in its descriptor's units, for an Axis.
+// The control a Key or Axis event moves, by the usage with page in its code; an Axis carries the value in delta.x, in its descriptor's units.
 std::optional<hid::Value> control_of(const Input& in);
 
 // The input category declared by a HID application collection, or none for an unknown descriptor.
