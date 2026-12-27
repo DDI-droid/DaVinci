@@ -582,6 +582,7 @@ void World::step() {
     publishing_ = true;
     run_phase(Phase::Publish);
     publishing_ = false;
+    heard_.clear();
     s_->give_back();
     ++s_->step;
 }
@@ -602,11 +603,18 @@ void World::run_observers(std::unordered_map<TypeId, std::deque<Observer>>& map,
     if (it != map.end()) run_list(it->second, id, data);
 }
 
+// Heard events stay until the next Publish ends, also those dispatched outside a step.
+void World::keep_for_publish(std::vector<std::byte>& heard) {
+    if (heard_.empty()) heard_.swap(heard);
+    else heard_.insert(heard_.end(), heard.begin(), heard.end());
+    heard.clear();
+}
+
 // Cursors persist until step() clears the lists, so observers see each change and op once.
 void World::dispatch_observers() {
     const bool rounds = std::any_of(systems_->begin(), systems_->end(), [](const auto& s) { return s->phase == Phase::Observers; });
     if (on_add_.empty() && on_remove_.empty() && on_set_.empty() && on_event_.empty() && !rounds) {
-        events_.clear();
+        keep_for_publish(events_);
         seen_ops_ = ops_.size();
         seen_changes_ = changes_.size();
         return;
@@ -649,22 +657,18 @@ void World::dispatch_observers() {
         events_work_.swap(events_);
         TypeId last_type = kNoType;
         std::deque<Observer>* list = nullptr;
-        for (size_t at = 0; at < events_work_.size();) {
-            EventHdr h;
-            std::memcpy(&h, events_work_.data() + at, sizeof(h));
-            const std::byte* payload = events_work_.data() + at + sizeof(EventHdr);
-            at += sizeof(EventHdr) + align_up(h.size, 8);
-            if (h.type != last_type) {
-                auto it = on_event_.find(h.type);
+        each_event(events_work_, [&](const RaisedEvent& e) {
+            if (e.type != last_type) {
+                auto it = on_event_.find(e.type);
                 list = it == on_event_.end() ? nullptr : &it->second;
-                last_type = h.type;
+                last_type = e.type;
             }
-            if (!list) continue;
-            event_step_ = h.step;
-            run_list(*list, h.id, payload);
+            if (!list) return;
+            event_step_ = e.step;
+            run_list(*list, e.id, e.bytes.data());
             event_step_ = kNoEventStep;
-        }
-        events_work_.clear();
+        });
+        keep_for_publish(events_work_);
         run_phase(Phase::Observers);
         collect(author_);
         if (changes_.size() + ops_.size() == before && events_.empty()) break;
