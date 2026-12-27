@@ -254,6 +254,7 @@ TEST_CASE("devices: a part that is no device any more lets go of the button it h
     b.world->remove<device::Hardware>(first);
     CHECK(of(b.next()) == up(button(1)));
     CHECK_FALSE(b.world->has<device::HardwareState>(first));
+    controller.now({});
 
     const Id second = b.reading(controller, target);
     controller.now({{button(2), 1}});
@@ -277,6 +278,35 @@ TEST_CASE("devices: between two steps a stick's positions become one, and every 
     const std::vector<Event> expected = {axis(desktop(hid::kX), 20000), down(button(1)), up(button(1)), axis(desktop(hid::kX), 0),
                                          axis(kHat, 0), axis(kHat, 8), axis(kHat, 2), axis(kHat, 8)};
     CHECK(lines(b.heard) == lines(expected));
+}
+
+TEST_CASE("devices: both sticks moving together leave one position an axis between two steps, on either side of a press and of a D-pad's") {
+    if (!has_uhid()) return;
+    DeviceBoard b;
+    Plugged controller("DaVinci pad", pad());
+    b.reading(controller, b.world->create(b.root));
+    constexpr uint32_t kX = desktop(hid::kX), kY = desktop(hid::kY), kRx = desktop(hid::kRx), kRy = desktop(hid::kRy);
+    // Both sticks this many thousands from the middle, with whatever else is held.
+    const auto sticks_at = [&](int32_t at, std::vector<hid::Value> held = {}) {
+        held.insert(held.end(), {{kX, at * 1000}, {kY, at * -1000}, {kRx, at * 1000 + 5}, {kRy, at * -1000 - 5}});
+        controller.now(held);
+    };
+    for (int32_t at = 1; at <= 20; ++at) sticks_at(at);
+    sticks_at(20, {{button(1), 1}});
+    for (int32_t at = 19; at >= 5; --at) sticks_at(at, {{button(1), 1}});
+    sticks_at(5);
+    sticks_at(5, {{kHat, 2}});
+    for (int32_t at = 6; at <= 20; ++at) sticks_at(at, {{kHat, 2}});
+    // One axis moves on alone, and is then the latest.
+    controller.now({{kHat, 2}, {kX, 25000}, {kY, -20000}, {kRx, 20005}, {kRy, -20005}});
+    std::this_thread::sleep_for(kQuiet);
+    b.world->step();
+
+    const std::vector<Event> expected = {axis(kX, 20000), axis(kY, -20000), axis(kRx, 20005), axis(kRy, -20005), down(button(1)),
+                                         axis(kX, 5000), axis(kY, -5000), axis(kRx, 5005), axis(kRy, -5005), up(button(1)), axis(kHat, 2),
+                                         axis(kY, -20000), axis(kRx, 20005), axis(kRy, -20005), axis(kX, 25000)};
+    CHECK(lines(b.heard) == lines(expected));
+    CHECK(std::is_sorted(b.heard.begin(), b.heard.end(), [](const auto& one, const auto& other) { return one.second.time_ns < other.second.time_ns; }));
 }
 
 TEST_CASE("devices: every key of a keyboard arrives as the usage it has") {
@@ -329,6 +359,36 @@ TEST_CASE("devices: a part whose device the node's user may not read says why, a
     REQUIRE(b.until([&] { return b.plugged_in(part); }));
     controller.now({{button(1), 1}});
     CHECK(of(b.next()) == down(button(1)));
+}
+
+TEST_CASE("devices: a part whose device can't be read says that it isn't plugged in once it is unplugged") {
+    if (!has_uhid()) return;
+    if (::geteuid() == 0) return;
+    DeviceBoard b;
+    // It has one file, so nothing else of it that goes makes the node look again.
+    Plugged keys("DaVinci keyboard", every_key());
+    REQUIRE(::chmod(keys.file().c_str(), 0) == 0);
+    const Id part = b.part(keys.hardware());
+    REQUIRE(b.until([&] { return b.world->has<device::HardwareState>(part); }));
+    REQUIRE(b.world->get<device::HardwareState>(part)->why[0]);
+    keys.unplug();
+    CHECK(b.until([&] { return *b.world->get<device::HardwareState>(part) == device::HardwareState{}; }));
+}
+
+TEST_CASE("devices: a button held while the board process starts again is pressed on the new one, and released there") {
+    if (!has_uhid()) return;
+    Plugged controller("DaVinci pad", pad());
+    {
+        DeviceBoard before;
+        before.reading(controller, before.world->create(before.root));
+        controller.now({{button(3), 1}});
+        CHECK(of(before.next()) == down(button(3)));
+    }
+    DeviceBoard b;
+    b.reading(controller, b.world->create(b.root));
+    CHECK(of(b.next()) == down(button(3)));
+    controller.now({});
+    CHECK(of(b.next()) == up(button(3)));
 }
 
 TEST_CASE("devices: how long a press takes from the kernel to the observer") {
