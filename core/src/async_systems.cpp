@@ -249,6 +249,7 @@ void AsyncSystems::start_new() {
             crash(*s, e.what());
             continue;
         }
+        if (!r.run) continue;
         block_of_ids();
         r.run->block().next_ids.store(block_of_ids());
         running_.push_back(std::move(r));

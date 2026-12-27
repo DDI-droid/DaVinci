@@ -440,7 +440,7 @@ TEST_CASE("async: a copy gets another block of ids when one is used up") {
     std::vector<Id> made;
     auto make = [&](World& w) {
         // Most of a block passes unused.
-        w.store().set_next_counter(w.device(), w.store().next_counter(w.device()) + 900000);
+        w.store().set_next_counter(w.device(), w.store().next_counter(w.device()) + 200000);
         made.push_back(w.create());
         push(w);
     };
