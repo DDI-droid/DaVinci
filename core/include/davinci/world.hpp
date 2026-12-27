@@ -187,8 +187,6 @@ protected:
     QueryBase(World* w, std::vector<TypeId> table_req, std::vector<TypeId> sparse_req);
     void refresh();
     bool matches(uint32_t table) const;
-    // Of the sparse components it asks for, the pool of the one that fewest entities have.
-    const Pool& smallest_pool() const;
     // f(seat) for each entity that matches, in a query with sparse components or exclusions.
     template <class F> void each_match(F&& f);
     // In agents' code, before a loop with sparse components: keeps the values it may write, of n types, in each entity that matches.
@@ -677,9 +675,13 @@ template <class... Ts> template <bool Tracked, class F> void Query<Ts...>::run_s
     Store::Seats seats{s};
     if (table_req_.empty() && !sparse_req_.empty()) {
         // Only sparse components: walk the smallest pool's owners.
-        const Pool& smallest = smallest_pool();
-        for (uint32_t i = 0; i < smallest.count; ++i) {
-            const Id e = smallest.owner[i];
+        Pool* smallest = nullptr;
+        for (TypeId t : sparse_req_) {
+            Pool* p = &s.pools[size_t(s.meta[t].pool)];
+            if (!smallest || p->count < smallest->count) smallest = p;
+        }
+        for (uint32_t i = 0; i < smallest->count; ++i) {
+            const Id e = smallest->owner[i];
             const Store::Seat seat = seats(e);
             const uint32_t place = *seat.place;
             if (matches(s.loc_of(place).table)) visit(e, place >> kBlockShift, place & kRowMask, seat.slot);

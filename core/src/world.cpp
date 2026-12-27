@@ -696,16 +696,6 @@ bool QueryBase::matches(uint32_t ti) const {
     return true;
 }
 
-const Pool& QueryBase::smallest_pool() const {
-    const Store& s = *w_->s_;
-    const Pool* smallest = nullptr;
-    for (TypeId t : sparse_req_) {
-        const Pool* p = &s.pools[size_t(s.meta[t].pool)];
-        if (!smallest || p->count < smallest->count) smallest = p;
-    }
-    return *smallest;
-}
-
 template <class F> void QueryBase::each_match(F&& f) {
     refresh();
     const Store& s = *w_->s_;
@@ -723,7 +713,8 @@ template <class F> void QueryBase::each_match(F&& f) {
             for (uint32_t row = 0; row < s.tables[ti].rows; ++row) visit(s.tables[ti].ids[row]);
         return;
     }
-    const Pool& smallest = smallest_pool();
+    // Only sparse components: the smallest pool's owners.
+    const Pool& smallest = pool(*std::ranges::min_element(sparse_req_, {}, [&](TypeId t) { return pool(t).count; }));
     for (uint32_t i = 0; i < smallest.count; ++i)
         if (matches(s.loc_of(*s.seat_of(smallest.owner[i]).place).table)) visit(smallest.owner[i]);
 }
