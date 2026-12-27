@@ -18,11 +18,12 @@
 // What the picture tests share: a board with a view on it, streams in memory, a reader as an iPad is one, and a stand-in for NVENC.
 namespace streamtest {
 
-// What shaders spot.slang draws: a pattern in one colour, and a rectangle of another in it, in the entity's own space.
+// What shader spot.slang draws: a pattern in one colour, and two rectangles of another in it, in the entity's own space.
 struct Spot {
     dv::Vec4 ground{0, 0, 1, 1};
     dv::Vec4 rect;
     dv::Vec4 colour{1, 0, 0, 1};
+    dv::Vec4 mark;
 };
 
 using Clock = std::chrono::steady_clock;
@@ -47,6 +48,8 @@ struct Stream {
     std::vector<uint64_t> lost;
     // Whether a reader waits for a beginning; the first one does.
     std::atomic<bool> wanted{true};
+    // Without room it takes nothing.
+    std::atomic<bool> room{true};
 };
 
 // One picture as it was before it was encoded, rows of `width` pixels.
@@ -55,7 +58,7 @@ struct Raw {
     std::vector<uint8_t> rgba;
 };
 
-// Follows a stream as an iPad does, and keeps the picture it shows.
+// Follows a stream as an iPad does, and keeps the picture it shows, which is never half of a step's.
 class Follower {
 public:
     enum class Has : uint8_t { Nothing, Video, Exact };
@@ -80,10 +83,14 @@ public:
 
 private:
     void take(std::span<const std::byte> bytes);
+    void show();
 
     Decode decode_;
     dv::surface::Place place_;
     Image next_, shown_;
+    // The step that the last record is of, and whether that one had come whole by then.
+    uint64_t step_ = 0;
+    bool whole_ = false;
     size_t at_ = 0, to_lose_ = 0, unusable_ = 0;
 };
 
@@ -106,6 +113,9 @@ public:
     std::atomic<int> most{4}, sessions{0}, opened{0};
     std::atomic<bool> alpha{false};
     std::atomic<uint32_t> bits{0};
+    // How long each picture takes, whether each fails, and whether the GPU's memory can be read.
+    std::atomic<int> takes_ms{0};
+    std::atomic<bool> fails{false}, shares{true};
 };
 
 // A board on the main node with one screen that shows it, and the entities drawn there.
@@ -119,6 +129,8 @@ public:
     void look_at(dv::Vec3d camera, float zoom = 1);
     // One step, and the wait until the pictures it drew are in their streams.
     void step(int count = 1);
+    // Steps that go on without waiting for any picture, a moment apart.
+    void run(int count = 1);
 
     Stream& stream(dv::Id id);
     const dv::stream::Picture& picture(dv::Id id);
@@ -144,4 +156,4 @@ private:
 
 } // namespace streamtest
 
-DV_FIELDS(streamtest::Spot, ground, rect, colour)
+DV_FIELDS(streamtest::Spot, ground, rect, colour, mark)

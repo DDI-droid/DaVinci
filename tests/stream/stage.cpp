@@ -69,12 +69,13 @@ class Port final : public stream::Records {
 public:
     explicit Port(std::shared_ptr<Stream> s) : stream_(std::move(s)) {}
     bool put(std::vector<std::byte> record, uint64_t step, bool begins) override {
+        if (!stream_->room) return false;
         std::lock_guard g(stream_->mu);
         if (begins) stream_->wanted = false;
         stream_->puts.push_back({std::move(record), step, begins, Clock::now()});
         return true;
     }
-    bool ready() const override { return true; }
+    bool ready() const override { return stream_->room; }
     bool beginning_wanted() const override { return stream_->wanted; }
     std::vector<uint64_t> lost() override {
         std::lock_guard g(stream_->mu);
@@ -104,6 +105,8 @@ public:
     ~RawSession() override { --of_.sessions; }
 
     std::optional<stream::EncodedPicture> encode(uint32_t input, uint32_t number, bool from_nothing) override {
+        std::this_thread::sleep_for(std::chrono::milliseconds(of_.takes_ms));
+        if (of_.fails) return std::nullopt;
         const size_t row = size_t(format_.width) * surface::kPixelBytes;
         std::vector<uint8_t> picture(row * format_.height);
         for (uint32_t y = 0; y < format_.height; ++y) std::memcpy(picture.data() + y * row, inputs_[input] + size_t(y) * format_.stride, row);
@@ -200,6 +203,10 @@ void Follower::take(std::span<const std::byte> bytes) {
         ++unusable_;
         return;
     }
+    // Nothing more comes of an earlier step.
+    if (r->head.step > step_) show();
+    step_ = r->head.step;
+    whole_ = r->head.whole;
     const surface::Surface& s = r->head.surface;
     const size_t stride = size_t(s.width) * surface::kPixelBytes;
     if (s.number != next_.surface.number || next_.rgba.empty())
@@ -222,11 +229,15 @@ void Follower::take(std::span<const std::byte> bytes) {
             next_.squares[i] = Has::Video;
         }
     }
-    if (r->head.whole) shown_ = next_;
+    if (r->head.last) show();
+}
+
+void Follower::show() {
+    if (whole_) shown_ = next_;
 }
 
 std::unique_ptr<stream::EncoderInput> RawEncoders::make_input(VulkanDevice& device, uint64_t bytes) {
-    const std::optional<ReadBack> memory = device.create_read_back(bytes);
+    const std::optional<ReadBack> memory = shares ? device.create_read_back(bytes) : std::nullopt;
     if (!memory) return nullptr;
     auto input = std::make_unique<RawInput>();
     input->buffer = memory->buffer;
@@ -314,6 +325,13 @@ void Stage::step(int count) {
             REQUIRE(Clock::now() < enough);
             std::this_thread::sleep_for(std::chrono::microseconds(50));
         }
+    }
+}
+
+void Stage::run(int count) {
+    for (int i = 0; i < count; ++i) {
+        w->step();
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
     }
 }
 

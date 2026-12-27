@@ -22,7 +22,7 @@ public:
     void lose();
     void lose(std::span<const uint32_t> squares);
 
-    void changed(uint32_t square, uint64_t step);
+    void changed(uint32_t square, uint64_t step, const SwitchRule& rule);
     void sent_exactly(uint32_t square);
     void sent_as_video(std::span<const uint32_t> squares);
 
@@ -31,12 +31,16 @@ public:
     bool keeps_changing(uint32_t square, uint64_t step, const SwitchRule& rule) const;
     // Whether the squares that changed at a step go as video, by the rule; ask before telling of the changes.
     bool as_video(std::span<const uint32_t> changed, uint64_t step, const SwitchRule& rule) const;
+    // The squares to bring as video at a step whose changes are told: those that keep changing, and the others only when they are many.
+    std::vector<uint32_t> for_video(uint64_t step, const SwitchRule& rule) const;
     // The squares the iPad has not got as they are now, not even as video.
     std::vector<uint32_t> owed() const;
     // The squares to send exactly at this step: those owed, and those that went as video and are still now.
     std::vector<uint32_t> due(uint64_t step, const SwitchRule& rule) const;
     // Whether every square came at least once, so the surface can be shown.
     bool whole() const { return missing_ == 0; }
+    // Whether the iPad lacks none as it is now, be it as video.
+    bool current() const { return false; }
     // Whether the iPad has every square exactly, so nothing is left to send.
     bool exact() const { return inexact_ == 0; }
 

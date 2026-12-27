@@ -288,7 +288,7 @@ void Picture::process(Shot& shot) {
         std::lock_guard g(mu_);
         changed = changed_squares(shot);
         video = shot.video && squares_.as_video(changed, shot.step, shot.how.rule);
-        for (uint32_t i : changed) squares_.changed(i, shot.step);
+        for (uint32_t i : changed) squares_.changed(i, shot.step, shot.how.rule);
     }
     video = video && encode(shot);
     std::vector<uint32_t> exact;

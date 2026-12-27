@@ -21,13 +21,15 @@ constexpr float kWidth = 1280, kHeight = 720;
 // The video's loss, against what was drawn: above this a picture looks the same while it moves.
 constexpr double kGoodPsnr = 35;
 
-// NVENC on the GPU that draws, or null where there is none and there need not be.
+// These run where someone says there is an NVIDIA GPU, and are counted as skipped everywhere else.
+const doctest::skip kUnlessNvidia(!env_on("DV_REQUIRE_NVENC"));
+
+// NVENC on the GPU that draws.
 std::unique_ptr<stream::Encoders> nvenc() {
-    if (!device()) return nullptr;
+    REQUIRE(device());
     std::string why;
     std::unique_ptr<stream::Encoders> e = stream::open_nvenc(device()->uuid(), &why);
-    if (!e && env_on("DV_REQUIRE_NVENC")) FAIL("no NVENC: " << why);
-    if (!e) MESSAGE("NVENC tests skipped: " << why);
+    REQUIRE_MESSAGE(e, "no NVENC: " << why);
     return e;
 }
 
@@ -83,12 +85,14 @@ std::map<uint32_t, Raw> film(Stream& s, const std::vector<size_t>& dropped, uint
     return out;
 }
 
-double psnr(const std::vector<uint8_t>& a, const std::vector<uint8_t>& b) {
+enum class Of : uint8_t { Colour, Alpha };
+
+double psnr(const std::vector<uint8_t>& a, const std::vector<uint8_t>& b, Of what) {
     REQUIRE(a.size() == b.size());
     double sum = 0;
     size_t n = 0;
     for (size_t i = 0; i < a.size(); ++i)
-        if (i % surface::kPixelBytes != 3) {
+        if ((i % surface::kPixelBytes == 3) == (what == Of::Alpha)) {
             const double d = double(a[i]) - double(b[i]);
             sum += d * d;
             ++n;
@@ -111,11 +115,11 @@ struct Movie {
             s.w->set(id, scene(at, alpha));
             changed[s.w->step_number()] = Clock::now();
             s.step();
-            if (++at % 10 == 0) kept[s.stream(id).puts.back().step] = s.pixels(id);
+            if (at++ % 10 == 0) kept[s.stream(id).puts.back().step] = s.pixels(id);
         }
     }
     // Follows the stream without those records, and compares every picture that was kept.
-    double worst(const std::vector<size_t>& dropped = {}) {
+    double worst(const std::vector<size_t>& dropped = {}, Of what = Of::Colour) {
         Stream& stream = s.stream(id);
         // The video is a little larger than the surface, by the sizes videos come in.
         const std::map<uint32_t, Raw> video = film(stream, dropped, 1280, 768);
@@ -128,7 +132,7 @@ struct Movie {
                 f.lose_next();
             }
             f.follow(stream, step);
-            least = std::min(least, psnr(f.shown().rgba, pixels));
+            least = std::min(least, psnr(f.shown().rgba, pixels, what));
         }
         f.follow(stream);
         CHECK(f.unusable() == 0);
@@ -146,9 +150,8 @@ struct Movie {
 
 } // namespace
 
-TEST_CASE("nvenc: a beginning and 300 pictures, decoded by FFmpeg as they were drawn, and exact at the end") {
+TEST_CASE("nvenc: a beginning and 300 pictures, decoded by FFmpeg as they were drawn, and exact at the end" * kUnlessNvidia) {
     const std::unique_ptr<stream::Encoders> encoders = nvenc();
-    if (!encoders) return;
     Movie m(encoders.get());
     m.go(300);
     Stream& stream = m.s.stream(m.id);
@@ -172,37 +175,44 @@ TEST_CASE("nvenc: a beginning and 300 pictures, decoded by FFmpeg as they were d
                            << " dB");
 }
 
-TEST_CASE("nvenc: after a lost picture the next ones build on one that arrived, and come out right") {
+TEST_CASE("nvenc: after two pictures lost in a row the next ones build on one that arrived, and come out right" * kUnlessNvidia) {
     const std::unique_ptr<stream::Encoders> encoders = nvenc();
-    if (!encoders) return;
     Movie m(encoders.get());
-    m.go(30);
+    m.go(31);
     Stream& stream = m.s.stream(m.id);
-    const size_t dropped = stream.puts.size();
+    std::vector<size_t> dropped;
+    for (int i = 0; i < 2; ++i) {
+        dropped.push_back(stream.puts.size());
+        m.go(1);
+    }
+    for (const size_t i : dropped) stream.lost.push_back(i + 1);
+    const size_t repaired = stream.puts.size();
     m.go(1);
-    stream.lost.push_back(dropped + 1);
-    m.go(1);
-    const std::optional<Record> lost = surface::read(stream.puts[dropped].bytes);
+    const std::optional<Record> lost = surface::read(stream.puts[dropped[0]].bytes), also = surface::read(stream.puts[dropped[1]].bytes);
     REQUIRE(lost);
     REQUIRE(lost->kind == Kind::Video);
+    REQUIRE(also);
+    REQUIRE(also->kind == Kind::Video);
     std::optional<Record> next;
-    for (size_t i = dropped + 1; i < stream.puts.size() && (!next || next->kind != Kind::Video); ++i) next = surface::read(stream.puts[i].bytes);
+    for (size_t i = repaired; i < stream.puts.size() && (!next || next->kind != Kind::Video); ++i) next = surface::read(stream.puts[i].bytes);
     REQUIRE(next);
     REQUIRE(next->kind == Kind::Video);
     CHECK_FALSE(next->head.begins);
     CHECK(next->video.after == lost->video.number - 1);
     CHECK(next->video.hevc.size() < 4 * lost->video.hevc.size());
-    m.go(28);
+    m.go(27);
     m.s.step(20);
-    CHECK(m.worst({dropped}) > kGoodPsnr);
+    CHECK(m.worst(dropped) > kGoodPsnr);
 }
 
-TEST_CASE("nvenc: a surface with transparency has a video with it") {
+TEST_CASE("nvenc: a surface with transparency has a video with it, which FFmpeg decodes as it was drawn" * kUnlessNvidia) {
     const std::unique_ptr<stream::Encoders> encoders = nvenc();
-    if (!encoders) return;
     Movie m(encoders.get());
     m.go(20, 0.5f);
     const std::vector<Record> sent = m.s.records(m.id);
     CHECK(std::count_if(sent.begin(), sent.end(), [](const Record& r) { return r.kind == Kind::Video; }) >= 18);
     CHECK(sent.back().head.surface.alpha);
+    m.s.step(20);
+    CHECK(m.worst() > kGoodPsnr);
+    CHECK(m.worst({}, Of::Alpha) > kGoodPsnr);
 }

@@ -24,6 +24,10 @@ struct PictureStream {
     float exact_rate = 10;
     // The video's bits a second; 0 chooses them by its size.
     uint32_t bits_per_second = 0;
+    // The most pictures a second of the video; 0 is one with each step.
+    float video_rate = 0;
+    // The most pixels along a side of it while it plays, which the iPad scales up; 0 is as many as the view shows.
+    uint32_t video_side = 0;
 };
 
 namespace surface {
@@ -126,5 +130,5 @@ private:
 } // namespace surface
 } // namespace dv
 
-DV_FIELDS(dv::PictureStream, encoder, unseen, still_steps, few_squares, exact_rate, bits_per_second)
+DV_FIELDS(dv::PictureStream, encoder, unseen, still_steps, few_squares, exact_rate, bits_per_second, video_rate, video_side)
 DV_SPARSE(dv::PictureStream)

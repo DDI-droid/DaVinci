@@ -19,7 +19,7 @@ Squares drawn() {
     Squares s;
     s.reset(10);
     for (uint32_t i = 0; i < 10; ++i) {
-        s.changed(i, 100);
+        s.changed(i, 100, kRule);
         s.sent_exactly(i);
     }
     return s;
@@ -45,28 +45,52 @@ TEST_CASE("squares: a new surface owes every one, and is whole once each came") 
 
 TEST_CASE("squares: one that changes now and then goes exactly; one that changes again soon goes as video") {
     Squares s = drawn();
-    CHECK(s.as_video(List{3}, 101, kRule));
-    CHECK(s.as_video(List{3}, 106, kRule));
-    CHECK_FALSE(s.as_video(List{3}, 107, kRule));
-    s.changed(3, 200);
-    CHECK_FALSE(s.as_video(List{4}, 201, kRule));
-    CHECK(s.as_video(List{3, 4}, 201, kRule));
+    s.changed(3, 106, kRule);
+    CHECK(s.for_video(106, kRule) == List{3});
+    s.sent_as_video(List{3});
+    s.changed(3, 113, kRule);
+    CHECK(s.for_video(113, kRule).empty());
+    CHECK(s.owed() == List{3});
 }
 
-TEST_CASE("squares: many at once go as video the first time") {
-    const Squares s = drawn();
-    CHECK_FALSE(s.as_video(List{0, 1, 2, 3}, 500, kRule));
-    CHECK(s.as_video(List{0, 1, 2, 3, 4}, 500, kRule));
-    CHECK_FALSE(s.as_video(List{}, 500, kRule));
+TEST_CASE("squares: one that changes once goes exactly beside others that keep changing, also when it has to wait") {
+    Squares s = drawn();
+    s.changed(3, 101, kRule);
+    s.changed(4, 200, kRule);
+    CHECK(s.for_video(200, kRule).empty());
+    s.sent_exactly(4);
+    s.changed(4, 201, kRule);
+    s.changed(5, 201, kRule);
+    s.sent_exactly(3);
+    CHECK(s.for_video(201, kRule) == List{4});
+    s.sent_as_video(List{4});
+    CHECK_FALSE(s.current());
+    CHECK(s.for_video(202, kRule).empty());
+    s.sent_exactly(5);
+    CHECK(s.current());
+    CHECK_FALSE(s.exact());
+}
+
+TEST_CASE("squares: many at once go as video the first time, however many move already") {
+    Squares s = drawn();
+    for (uint32_t i = 0; i < 4; ++i) s.changed(i, 500, kRule);
+    CHECK(s.for_video(500, kRule).empty());
+    s.changed(4, 500, kRule);
+    CHECK(s.for_video(500, kRule) == List{0, 1, 2, 3, 4});
+    s.sent_as_video(List{0, 1, 2, 3, 4});
+    for (uint32_t i = 0; i < 9; ++i) s.changed(i, 501, kRule);
+    CHECK(s.for_video(501, kRule) == List{0, 1, 2, 3, 4});
+    s.changed(9, 501, kRule);
+    CHECK(s.for_video(501, kRule).size() == 10);
 }
 
 TEST_CASE("squares: what went as video goes exactly once it is still, and only then") {
     Squares s = drawn();
-    s.changed(5, 200);
+    s.changed(5, 200, kRule);
     s.sent_as_video(List{5});
     CHECK(s.due(206, kRule).empty());
     CHECK(s.due(207, kRule) == List{5});
-    s.changed(5, 207);
+    s.changed(5, 207, kRule);
     s.sent_as_video(List{5});
     CHECK(s.due(213, kRule).empty());
     s.sent_exactly(5);
