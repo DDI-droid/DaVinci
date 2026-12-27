@@ -162,8 +162,12 @@ TEST_CASE("node: a stop closes the save before it waits for its programs, and sa
     kill(node.pid, SIGTERM);
     // Without this file the next start counts as one after a crash.
     CHECK_MESSAGE(within(5s, [&] { return std::filesystem::exists(board + "/stopped-cleanly"); }), text_of(log));
-    CHECK_MESSAGE(within(1s, [&] { return text_of(log).find("waiting at most 10.0 s for 1 program to end") != std::string::npos; }), text_of(log));
+    CHECK_MESSAGE(within(1s, [&] { return text_of(log).find("waiting at most 10 s for 1 program to end") != std::string::npos; }), text_of(log));
     CHECK_FALSE(ended(program));
+    kill(program, SIGKILL);
+    const int status = node.stop();
+    CHECK(WIFEXITED(status));
+    CHECK(WEXITSTATUS(status) == 0);
 }
 
 TEST_CASE("node: closing its terminal stops it as Ctrl-C does: the last change is saved, its program ends as it wants to, and nothing runs on") {

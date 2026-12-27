@@ -20,6 +20,7 @@
 #include <cerrno>
 #include <climits>
 #include <cmath>
+#include <cstdio>
 #include <cstring>
 #include <functional>
 #include <mutex>
@@ -671,6 +672,8 @@ void Supervisor::stop_all() {
         stop(p->handle);
         last = std::max(last, p->deadline);
     }
+    if (const auto left = std::chrono::ceil<std::chrono::seconds>(left_until(last)); left.count() > 0)
+        std::fprintf(stderr, "waiting at most %lld s for %zu program%s to end\n", (long long)left.count(), live(), live() == 1 ? "" : "s");
     std::vector<Event> events;
     while (live() && left_until(last).count() > 0) poll(int(left_until(last).count()), events);
 }
