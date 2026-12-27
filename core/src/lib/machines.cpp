@@ -123,8 +123,8 @@ void install(World& w) {
     if (!w.has_observer("dv.pairing")) w.on<MachineArrived>("dv.pairing", [](World& w, Id, const MachineArrived& arrival) { pair(w, arrival); });
     if (!w.in_library("dv.connection_ends")) w.system("dv.connection_ends", keep_ends);
     if (!w.has_observer("dv.let_go")) w.on_set<ConnectionState>("dv.let_go", let_go);
-    w.on_set<LiveSync>(ask_anew);
-    w.on_remove<LiveSync>(unask);
+    if (!w.has_observer("dv.ask_anew")) w.on_set<LiveSync>("dv.ask_anew", ask_anew);
+    if (!w.has_observer("dv.unask")) w.on_remove<LiveSync>("dv.unask", unask);
 }
 
 Id pair(World& w, const MachineArrived& arrival) {
