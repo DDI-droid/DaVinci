@@ -306,6 +306,7 @@ private:
     bool restored_names(Hash128 h);
 
     void cut(std::span<const Change> changes, std::span<const LoggedOp> ops);
+    std::vector<LoggedOp> orphaned(std::span<const LoggedOp> ops);
     void note(Peer& p, std::span<const Change> changes, std::span<const LoggedOp> ops);
     void note_own(std::span<const Change> changes, std::span<const LoggedOp> ops, uint64_t at);
     void prune_own(uint64_t applied);
