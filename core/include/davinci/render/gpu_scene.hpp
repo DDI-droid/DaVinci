@@ -78,9 +78,9 @@ public:
     // The component types that have makers, sorted.
     std::vector<std::string> kinds() const;
 
-    // Draws what another machine moves evenly between that machine's steps, from the first call on: as it is at this time, in seconds of a steady clock.
+    // From the first call on, what another machine moves is drawn on its way between the places it sent: here, at this time in seconds of a steady clock.
     void show_at(double seconds);
-    // Where an entity is drawn, its place on the board or on its way there; null without one.
+    // Where an entity is drawn: at its place on the board or on its way there; null without one.
     const WorldPlacement* drawn_at(Id id) const;
     // The board step that is drawn.
     uint64_t shown_step() const;

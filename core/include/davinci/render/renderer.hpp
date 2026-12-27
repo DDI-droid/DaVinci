@@ -28,7 +28,7 @@ struct RenderOptions {
     uint32_t methods = ~0u;
     // Draws this entity alone, with nothing under or over it; none draws them all.
     Id only;
-    // When the frame shows, in seconds of a steady clock; with it, what another machine moves is drawn evenly between that machine's steps.
+    // The frame's time in seconds of a steady clock: with it, what another machine moves is drawn on its way between the places it sent.
     std::optional<double> shown_at;
 };
 
