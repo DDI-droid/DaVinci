@@ -84,6 +84,20 @@ TEST_CASE("squares: many at once go as video the first time, however many move a
     CHECK(s.for_video(501, kRule).size() == 10);
 }
 
+TEST_CASE("squares: what moved goes on moving through a new surface, and rests as it did before") {
+    Squares s = drawn();
+    s.changed(3, 101, kRule);
+    CHECK(s.moving(107, kRule));
+    CHECK_FALSE(s.moving(108, kRule));
+    s.reset(4);
+    for (uint32_t i = 0; i < 4; ++i) s.changed(i, 105, kRule);
+    CHECK(s.moving(111, kRule));
+    CHECK_FALSE(s.moving(112, kRule));
+    s.reset(4);
+    for (uint32_t i = 0; i < 4; ++i) s.changed(i, 200, kRule);
+    CHECK_FALSE(s.moving(200, kRule));
+}
+
 TEST_CASE("squares: what went as video goes exactly once it is still, and only then") {
     Squares s = drawn();
     s.changed(5, 200, kRule);
