@@ -31,6 +31,7 @@ static_assert(sizeof(EventHead) == sizeof(Listed));
 
 // What each step changed, in the board's memory for every copy to read. The newest entries take the place of the oldest.
 struct StepList {
+    // 4 MB. A copy that is further behind copies everything, which takes no longer on a board of 100,000 values.
     static constexpr uint64_t kEntries = uint64_t(1) << 18;
     // Odd while a step runs; copies read the board's memory while it's even.
     std::atomic<uint64_t> turn{1};

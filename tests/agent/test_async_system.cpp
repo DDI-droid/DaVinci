@@ -14,9 +14,12 @@ using agent_test::Counter;
 
 namespace {
 
+// The one the test made; others are below it.
 Id counter(World& w) {
     Id found;
-    w.query<const Counter>().each([&](Id id, const Counter&) { found = id; });
+    w.query<const Counter>().each([&](Id id, const Counter&) {
+        if (!w.parent(id)) found = id;
+    });
     return found;
 }
 
