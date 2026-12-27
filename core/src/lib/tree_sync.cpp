@@ -958,7 +958,8 @@ void TreeSync::on_joined(Peer& p, Reader& r) {
         each_element(s_, [&](Id id) {
             if (in_tree(p, id) && !snapshot_->has(id) && own_place(id) <= p.mark.of(id) && !waiting_.count(id.v)) stale.push_back(id);
         });
-        for (Id id : stale) take_delete(id);
+        for (Id id : stale) keep_place(id, {}, true);
+        delete_kept();
         std::vector<Id> gone;
         for (const auto& [v, h] : hidden_)
             if (!snapshot_->has(Id(v)) && own_place(Id(v)) <= p.mark.of(Id(v))) gone.push_back(Id(v));
@@ -997,6 +998,7 @@ void TreeSync::apply_step(Peer& p, StepIn& s) {
     });
     p.mark = std::move(mark);
     p.applied = s.step;
+    delete_kept();
     show_hidden();
     trim_outbox(s.saved);
     w_.set_board_step(s.step);
@@ -1055,7 +1057,7 @@ void TreeSync::apply_main(Peer& p, uint64_t step, uint64_t through, bool state, 
     switch (kind) {
     case Msg::Create: take_element(p, r, step, through, state); return;
     case Msg::Destroy:
-        take_delete(id);
+        keep_place(id, {}, true);
         return;
     case Msg::Parent: {
         r.id();
@@ -1173,15 +1175,6 @@ void TreeSync::take_place(Id id, Id parent) {
     keep_place(id, parent, false);
 }
 
-// The main node's delete of an element and what is under it: it waits beside while the machine's own pending changes are on it or place anything under it, so those show until decided.
-void TreeSync::take_delete(Id id) {
-    drop_hidden(id);
-    drop_hidden_under(id);
-    if (!s_.alive(id)) return;
-    if (own_place(id) || own_under(id)) return keep_place(id, {}, true);
-    destroy_tree(id);
-}
-
 void TreeSync::destroy_tree(Id id) {
     std::vector<Id> below{id}, waits;
     for (size_t i = 0; i < below.size(); ++i)
@@ -1222,7 +1215,7 @@ void TreeSync::keep_value(Id id, TypeId wire, const std::vector<std::byte>* valu
     k.values.emplace_back(wire, std::move(v));
 }
 
-// The main node's changes kept beside the machine's own apply once those are done or refused: places first, again while one went in that another may wait for, then deletes, so what it moved out of a deleted entity stays.
+// The main node's changes kept beside the machine's own apply once those are done or refused: places first, again while one went in that another may wait for.
 void TreeSync::apply_kept() {
     for (bool again = true; again;) {
         again = false;
@@ -1243,11 +1236,6 @@ void TreeSync::apply_kept() {
     for (auto it = kept_.begin(); it != kept_.end();) {
         const Id id(it->first);
         Kept& k = it->second;
-        if (k.gone && !own_place(id) && !own_under(id)) {
-            drop_hidden(id);
-            if (s_.alive(id)) destroy_tree(id);
-            k.gone = false;
-        }
         std::erase_if(k.values, [&](const auto& v) {
             if (own_value(id, v.first)) return false;
             const TypeId t = s_.from_wire(v.first);
@@ -1259,6 +1247,22 @@ void TreeSync::apply_kept() {
             }
             return true;
         });
+        if (!k.place && !k.gone && k.values.empty()) it = kept_.erase(it);
+        else ++it;
+    }
+}
+
+// The main node's deletes, each with what is under it, last of a step, so what it moved out of a deleted entity stays; one waits while the machine's own pending changes are on it or place anything under it.
+void TreeSync::delete_kept() {
+    for (auto it = kept_.begin(); it != kept_.end();) {
+        const Id id(it->first);
+        Kept& k = it->second;
+        if (k.gone && !own_place(id) && !own_under(id)) {
+            drop_hidden(id);
+            drop_hidden_under(id);
+            if (s_.alive(id)) destroy_tree(id);
+            k.gone = false;
+        }
         if (!k.place && !k.gone && k.values.empty()) it = kept_.erase(it);
         else ++it;
     }
@@ -2136,9 +2140,10 @@ void TreeSync::on_bucket_data(Peer& p, Reader& r) {
     });
     for (Id id : gone)
         if (s_.alive(id)) {
-            take_delete(id);
+            keep_place(id, {}, true);
             ++repairs_;
         }
+    delete_kept();
 }
 
 // A payload record: the bytes past the base this side holds, checked against their hash once whole.
