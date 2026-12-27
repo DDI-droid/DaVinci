@@ -1,9 +1,9 @@
 #include "agent/async_process.hpp"
 
 #include <fcntl.h>
-#include <sched.h>
 #include <signal.h>
 #include <sys/mman.h>
+#include <sys/resource.h>
 #include <unistd.h>
 
 #include <cerrno>
@@ -24,6 +24,8 @@ namespace {
 // What the program finds open: the board's memory, to read only, and what it shares with its system.
 enum : int { kBoardFd = kFirstFd, kSharedFd };
 constexpr const char* kSystem = "--system";
+// The lowest of the normal ones.
+constexpr int kLastPriority = 19;
 // Room behind the copy's block for what the system threw.
 constexpr size_t kWordsBytes = 512, kWordsAlign = 64;
 
@@ -95,9 +97,8 @@ void run_async_process(int argc, char** argv, const std::function<World::SystemF
     std::byte* const memory = map_shared(kSharedFd);
     if (!memory) quit("cannot map what is shared: %s", strerror(errno));
     begin_program(args);
-    // The steps come first, also when every core is busy.
-    const sched_param none{};
-    sched_setscheduler(0, SCHED_IDLE, &none);
+    // The steps come first. At idle priority it gets almost no time beside other programs that keep every core busy.
+    setpriority(PRIO_PROCESS, 0, kLastPriority);
     std::string what;
     for (int i = 1; i + 1 < argc; ++i)
         if (std::strcmp(argv[i], kSystem) == 0) what = argv[i + 1];

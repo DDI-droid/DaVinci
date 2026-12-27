@@ -1201,6 +1201,37 @@ TEST_CASE("async: a type the copy makes reaches the board, and a new layout made
     });
 }
 
+TEST_CASE("async: payloads of every size put on a copy are on the board before what refers to them") {
+    Board board;
+    board->payloads();
+    std::vector<Id> frames(5);
+    board.in_step([&](World& w) {
+        for (Id& id : frames) id = w.create();
+    });
+    size_t missing = 0;
+    board->system(World::Phase::Publish, "test.missing", [&](World& w) {
+        for (const Id id : frames)
+            if (const Shot* s = w.get<Shot>(id)) missing += !w.payloads().has(s->picture);
+    });
+    const size_t sizes[] = {100, size_t(3) << 20, size_t(64) << 10, size_t(300) << 10, 200};
+    OnCopy copy(board, "painter");
+    copy([&](World& w) {
+        REQUIRE(pull(w));
+        for (size_t i = 0; i < frames.size(); ++i) {
+            const std::vector<std::byte> picture(sizes[i], std::byte(i + 1));
+            w.set(frames[i], Shot{w.payloads().put(picture.data(), picture.size())});
+        }
+        push(w);
+    });
+    REQUIRE(board.step_until([&] { return board->has<Shot>(frames.back()); }));
+    CHECK(missing == 0);
+    for (size_t i = 0; i < frames.size(); ++i) {
+        const PayloadBytes* bytes = board->payloads().get(board->get<Shot>(frames[i])->picture);
+        REQUIRE(bytes);
+        CHECK(*bytes == std::vector<std::byte>(sizes[i], std::byte(i + 1)));
+    }
+}
+
 TEST_CASE("async: a payload put on a copy is on the board with the push") {
     Board board;
     board->payloads();
