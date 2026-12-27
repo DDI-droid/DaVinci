@@ -106,7 +106,25 @@ TEST_CASE("hid: report ids number their own reports, and array fields list the c
     CHECK(hid::pack(f, 4, left) == std::vector<uint8_t>{4, 0xFE});
 }
 
-TEST_CASE("input devices: an element carries its descriptor as a payload, and a malformed descriptor makes none") {
+TEST_CASE("input devices: a key or axis event names a control and the value it takes") {
+    input::Input in;
+    in.kind = input::Kind::Key;
+    in.code = button(3);
+    in.phase = input::Phase::Down;
+    const auto pressed = input::control_of(in);
+    REQUIRE(pressed);
+    CHECK((pressed->usage == button(3) && pressed->value == 1));
+    in.phase = input::Phase::Up;
+    CHECK(input::control_of(in)->value == 0);
+    in.kind = input::Kind::Axis;
+    in.code = desktop(hid::kX);
+    in.delta.x = -32768;
+    CHECK((input::control_of(in)->usage == desktop(hid::kX) && input::control_of(in)->value == -32768));
+    in.kind = input::Kind::Scroll;
+    CHECK_FALSE(input::control_of(in));
+}
+
+TEST_CASE("input devices: an entity carries its descriptor as a payload, and a malformed descriptor makes none") {
     auto w = test_world(0);
     board::Library lib(*w);
     Id root = lib.open();
