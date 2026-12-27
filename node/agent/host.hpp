@@ -128,6 +128,8 @@ private:
         uint64_t id;
         std::string source;
         uint16_t agent;
+        // It waited once until the board's code was compiled again.
+        bool waited = false;
     };
     // The snippet that is compiled, then started; the next one waits, because it may use this one's names.
     struct UnderWay {

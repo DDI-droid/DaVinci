@@ -11,6 +11,9 @@ std::span<const std::byte> yes_or_no(bool ok) {
     return ok ? kYes : kNo;
 }
 
+// In compile deadlines: before a compile it may still have the last snippet to take in.
+constexpr int kPatience = 2;
+
 } // namespace
 
 AgentProcess::AgentProcess(std::vector<std::string> command, RestartSettings restart, std::chrono::milliseconds compile_deadline, const SessionState& session)
@@ -32,7 +35,8 @@ void AgentProcess::poll() {
         const bool open = process_->pump();
         for (Frame f; process_->next(f);)
             if (CompiledCode answer; f.kind == uint32_t(Msg::Code) && decode(f.body, answer)) take(std::move(answer));
-        if (!open || !process_->alive()) ended();
+        if (!open || !process_->alive()) ended(exit_text(process_->end()));
+        else if (hangs()) ended("answered nothing for " + std::to_string(kPatience * deadline_.count()) + " ms and was ended");
     }
     // It first has to be known whether the last code started, so that a new one takes in all that did.
     if (process_ || !running_ || starting_ || !restarts_.due()) return;
@@ -77,6 +81,7 @@ void AgentProcess::send_session() {
 
 uint64_t AgentProcess::ask(const std::string& source) {
     process_->send(Msg::Compile, encode(CompileRequest{++compiles_, 0, source}));
+    went_on_ = Clock::now();
     return compiles_;
 }
 
@@ -90,9 +95,15 @@ void AgentProcess::started(bool ok) {
     if (process_) process_->send(Msg::Started, yes_or_no(ok));
 }
 
+uint64_t AgentProcess::awaited() const {
+    if (recompiling_) return first_ + recompiled_.size();
+    return asked_ ? asked_->id : 0;
+}
+
 void AgentProcess::take(CompiledCode answer) {
-    // An answer from the compiler before this one counts for nothing.
-    if (answer.id < first_) return;
+    // What nobody waits for counts for nothing, such as an answer from the compiler before this one.
+    if (!answer.id || answer.id != awaited()) return;
+    went_on_ = Clock::now();
     if (recompiling_) {
         recompiled_.push_back(std::move(answer));
         if (recompiled_.size() == session_.snippets.size()) all_recompiled();
@@ -108,8 +119,13 @@ void AgentProcess::all_recompiled() {
     on_recompiled(std::exchange(recompiled_, {}));
 }
 
-void AgentProcess::ended() {
-    const std::string how = exit_text(process_->end());
+bool AgentProcess::hangs() {
+    const size_t before = std::exchange(unsent_, process_->unsent());
+    if (unsent_ != before) went_on_ = Clock::now();
+    return awaited() && Clock::now() - went_on_ > kPatience * deadline_;
+}
+
+void AgentProcess::ended(const std::string& how) {
     restarts_.ended(process_->started());
     process_.reset();
     on_crash(how);

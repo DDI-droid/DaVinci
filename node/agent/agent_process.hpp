@@ -21,7 +21,7 @@ public:
 
     void start();
     void stop();
-    // Once a step: takes its answers, and starts another after a crash.
+    // Once a step: takes its answers, ends it when it hangs, and starts another when it has ended.
     void poll();
 
     // Compiles for a code process that exports these files, going on from the session's compiled code.
@@ -53,9 +53,13 @@ private:
     };
     void send_session();
     uint64_t ask(const std::string& source);
+    // The number of the answer that comes next; 0 when none does.
+    uint64_t awaited() const;
     void take(CompiledCode answer);
     void all_recompiled();
-    void ended();
+    // It answers nothing any more, though each compile in there has its deadline.
+    bool hangs();
+    void ended(const std::string& how);
 
     std::vector<std::string> command_;
     std::chrono::milliseconds deadline_;
@@ -70,6 +74,9 @@ private:
     std::vector<CompiledCode> recompiled_;
     // Compiles asked for, which number them, and the first one of the compiler that is open now.
     uint64_t compiles_ = 0, first_ = 0;
+    // When it was last asked, answered, or took in more of what it was sent, and how much of that was left then.
+    Clock::time_point went_on_{};
+    size_t unsent_ = 0;
 };
 
 } // namespace dv::code_process
