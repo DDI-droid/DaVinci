@@ -790,12 +790,15 @@ public:
             start.main_address = relays_.back()->address();
             shared_->add(name, std::move(start));
         }
+        shared_->w().system("test.play", [this](World& w) {
+            for (; due_; --due_) change(w, shared_->pad(below(3)).board);
+        });
     }
     void run(int rounds) {
         for (int round = 0; round < rounds; ++round) {
             for (const auto& p : shared_->pads)
                 if (one_in(3)) change(p->w(), p->board);
-            if (one_in(20)) change(shared_->w(), shared_->pad(below(3)).board);
+            if (one_in(20)) ++due_;
             if (one_in(25)) {
                 blocked_ = !blocked_;
                 relays_[below(3)]->block(blocked_);
@@ -861,6 +864,7 @@ private:
     std::mt19937_64 rng_;
     std::unique_ptr<Shared> shared_;
     std::vector<std::unique_ptr<UdpRelay>> relays_;
+    int due_ = 0;
     bool blocked_ = false;
     QuicStack* away_ = nullptr;
 };
