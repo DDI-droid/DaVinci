@@ -1,4 +1,4 @@
-// A table growing to millions of rows, passes over its columns and through queries, loops in agents' code, steps with observers, then a board of 1M. Args: --rows --step.
+// A table growing to millions of rows, passes over its columns and through queries, loops in agents' code, steps with observers, moves among siblings, then a board of 1M. Args: --rows --step.
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "davinci/arena.hpp"
+#include "davinci/lib/order.hpp"
 #include "davinci/store.hpp"
 #include "davinci/world.hpp"
 
@@ -223,6 +224,38 @@ void clearing(uint32_t n) {
                 median(stepping), kReps, heard / kReps);
 }
 
+// An entity's moves among n siblings, as the board does them for a turn of agents' code: one, and ten in one turn.
+void moves_among(uint32_t n) {
+    constexpr int kReps = 21;
+    auto w = World::create(0);
+    const Id list = w->create();
+    std::vector<Id> kids;
+    for (uint32_t i = 0; i < n; ++i) {
+        dv::Placement p;
+        order::set_key(p, order::kMiddle + order::Key(i) * order::kStep);
+        kids.push_back(w->create(list));
+        w->set(kids.back(), p);
+    }
+    w->step();
+    const auto measure = [&](const char* what, auto&& move) {
+        std::printf("%s among %u siblings (us a turn, median of %d):", what, n, kReps);
+        for (const uint32_t calls : {1u, 10u}) {
+            std::vector<double> us;
+            for (int rep = 0; rep < kReps; ++rep) {
+                Timer t;
+                for (uint32_t i = 0; i < calls; ++i) move(kids[(uint32_t(rep) * 997 + i * 9973) % n], kids[(uint32_t(rep) * 7919 + i * 104729 + 1) % n]);
+                us.push_back(t.us());
+                w->step();
+            }
+            std::printf(" %u call%s %.1f", calls, calls == 1 ? "" : "s", median(us));
+        }
+        std::printf("\n");
+    };
+    measure("to_front", [&](Id id, Id) { order::to_front(*w, id); });
+    measure("to_back", [&](Id id, Id) { order::to_back(*w, id); });
+    measure("place_above", [&](Id id, Id below) { order::place_above(*w, id, below); });
+}
+
 // A board of `n` entities, 10,000 of them moving; 10,000 more are created and destroyed, every other time by ids looked up first.
 void board(uint32_t n) {
     constexpr uint32_t kSome = 10000, kParents = 1000;
@@ -273,7 +306,7 @@ int main(int argc, char** argv) {
     }
     auto w = World::create(0);
     Store* s = &w->store();
-    const uint32_t table = table_of<Placement, Pos, Vel, Flag>(*w);
+    const uint32_t table = table_of<bench::Placement, Pos, Vel, Flag>(*w);
 
     std::vector<double> steps;
     std::vector<uint32_t> rows_at;
@@ -311,7 +344,7 @@ int main(int argc, char** argv) {
         Timer u;
         for (uint32_t i = 0; i < tb.rows; ++i) to[i].x += v[i].x + 1;
         write.push_back(u.us() * 1000 / tb.rows);
-        auto* pl = reinterpret_cast<const float*>(column(w->type<Placement>()));
+        auto* pl = reinterpret_cast<const float*>(column(w->type<bench::Placement>()));
         Timer q;
         float acc = 0;
         for (uint32_t i = 0; i < tb.rows; ++i) acc += pl[size_t(i) * 24] + p[i].y;
@@ -326,6 +359,7 @@ int main(int argc, char** argv) {
     w.reset();
     for (uint32_t n : {1000u, 10000u}) loops_of_agents(n);
     steps_with_observers(100000);
+    moves_among(100000);
     steps_that_make(1000000);
     clearing(100000);
     board(1000000);
