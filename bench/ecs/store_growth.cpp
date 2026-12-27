@@ -1,4 +1,4 @@
-// A table growing to millions of rows, passes over its columns and through queries, loops in agents' code, then a board of 1M. Args: --rows --step.
+// A table growing to millions of rows, passes over its columns and through queries, loops in agents' code, steps with observers, then a board of 1M. Args: --rows --step.
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
@@ -132,6 +132,46 @@ void loops_of_agents(uint32_t n) {
                 kReps, own, own_changed, theirs, changed);
 }
 
+// A step whose one system goes over n Placements and changes some of them, with observers of its own.
+template <class Observe> void step_over(uint32_t n, uint32_t changes, const char* what, Observe observe) {
+    constexpr int kReps = 301;
+    auto w = World::create(0);
+    const uint32_t table = table_of<Placement, Pos>(*w);
+    for (uint32_t i = 0; i < n; ++i) w->store().create_in(table);
+    w->system("loop", [=](World& wd) {
+        uint32_t left = changes;
+        wd.query<Placement>().each([&](Id, Placement& p) {
+            if (!left) return;
+            --left;
+            p.m[0] += 1;
+        });
+    });
+    w->step();
+    size_t heard = 0;
+    Timer adding;
+    observe(*w, heard);
+    const double add = adding.us();
+    std::vector<double> us;
+    for (int rep = 0; rep < kReps; ++rep) {
+        Timer t;
+        w->step();
+        us.push_back(t.us());
+    }
+    std::printf("a step over %u Placements, %u changed, %s: %.1f us (median of %d), %zu heard a step; the observer took %.1f us to add\n", n, changes, what,
+                median(us), kReps, heard / kReps, add);
+}
+
+void steps_with_observers(uint32_t n) {
+    const auto none = [](World&, size_t&) {};
+    const auto of_another = [](World& w, size_t& heard) { w.on_set<Vel>([&](World&, Id, const Vel&) { ++heard; }); };
+    const auto of_it = [](World& w, size_t& heard) { w.on_set<Placement>([&](World&, Id, const Placement&) { ++heard; }); };
+    step_over(n, n, "no observer", none);
+    step_over(n, n, "one of another component", of_another);
+    step_over(n, 0, "one of theirs", of_it);
+    step_over(n, 1, "one of theirs", of_it);
+    step_over(n, n, "one of theirs", of_it);
+}
+
 // A board of `n` entities, 10,000 of them moving; 10,000 more are created and destroyed, every other time by ids looked up first.
 void board(uint32_t n) {
     constexpr uint32_t kSome = 10000, kParents = 1000;
@@ -234,6 +274,7 @@ int main(int argc, char** argv) {
     std::printf("arena: %.1f MB in the heap, %.1f MB of ranges\n", double(s->arena->used()) / 1e6, double(s->arena->range_bytes()) / 1e6);
     w.reset();
     for (uint32_t n : {1000u, 10000u}) loops_of_agents(n);
+    steps_with_observers(100000);
     board(1000000);
     return 0;
 }
