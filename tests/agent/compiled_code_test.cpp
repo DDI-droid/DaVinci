@@ -110,6 +110,14 @@ double by_a_new_agent_process_ms(AgentBoard& b, int n) {
     return ms(std::chrono::steady_clock::now() - killed);
 }
 
+// Notes every part of the session that is saved from now on.
+void record_saves(AgentBoard& b, std::vector<SessionPart>& saved) {
+    host(b).on_session = [&saved, save = host(b).on_session](const SessionState& s, SessionPart part) {
+        saved.push_back(part);
+        save(s, part);
+    };
+}
+
 // How many steps in a row all n systems ran in.
 int ran_on(AgentBoard& b, int n, int steps) {
     int all = 0;
@@ -336,6 +344,7 @@ TEST_CASE("compiled code: a full board is back at once after a crash, and after 
     HostSettings settings = test_settings();
     settings.compile_deadline = std::chrono::milliseconds(int64_t(by_a_new_agent_process_ms(b, kBoard + 1) / 4));
     b.code_process_controller.reset();
+    b.compiled.clear();
     b.open(settings);
     REQUIRE(b.attach());
     by_a_new_agent_process_ms(b, kBoard + 2);
@@ -382,6 +391,16 @@ TEST_CASE("compiled code: compiles go through beside threads that wait for, read
     all_run(b, kBoard / 3);
 }
 
+TEST_CASE("compiled code: of the session, a new snippet saves nothing but itself") {
+    AgentBoard b;
+    REQUIRE(b.attach());
+    REQUIRE(b.compile("int first_saved() { return 1; }\n").ok);
+    std::vector<SessionPart> saved;
+    record_saves(b, saved);
+    REQUIRE(b.compile("extern \"C\" int dv_second_saved() { return first_saved(); }\n").ok);
+    CHECK(saved == std::vector{SessionPart::LastSnippet});
+}
+
 TEST_CASE("compiled code: a run of a system that counts seconds saves no snippet again and shows agents' code no list it has") {
     AgentBoard b;
     REQUIRE(b.attach());
@@ -392,10 +411,7 @@ TEST_CASE("compiled code: a run of a system that counts seconds saves no snippet
     const auto runs_once_more = [&] { return b.step_until([&, was = b.count()] { return b.count() == was + 1; }); };
     REQUIRE(runs_once_more());
     std::vector<SessionPart> saved;
-    host(b).on_session = [&, save = host(b).on_session](const SessionState& s, SessionPart part) {
-        saved.push_back(part);
-        save(s, part);
-    };
+    record_saves(b, saved);
     REQUIRE(runs_once_more());
     CHECK(saved == std::vector{SessionPart::Systems});
     // What the code process was called for last: the turn of a system, not the list.

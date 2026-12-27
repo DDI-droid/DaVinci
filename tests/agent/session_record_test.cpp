@@ -115,19 +115,17 @@ TEST_CASE("session: one saved but unreadable is told apart from none, whatever p
     CHECK(record.read() == session_of({"int a = 1;\n"}, {3}));
 }
 
-TEST_CASE("session: a new snippet only appends to the snippets payload, so the old bytes stay its prefix") {
+TEST_CASE("session: a new snippet is all there is to save, however many there are") {
     auto w = World::create(0);
     board::Library lib(*w);
     SessionRecord record(*w, lib.open());
     SessionState s = compiled_session();
     write_all(record, s);
-    const PayloadBytes& first = snippets_payload(*w);
-    const std::vector<std::byte> before(first.begin(), first.end());
+    const size_t before = w->payloads().bytes();
     s.snippets.push_back({"int c = 3;\n", 7, {std::byte(3)}});
-    record.write(s, SessionPart::Snippets);
-    const PayloadBytes& after = snippets_payload(*w);
-    REQUIRE(after.size() > before.size());
-    CHECK(std::equal(before.begin(), before.end(), after.begin()));
+    record.write(s, SessionPart::LastSnippet);
+    CHECK(record.read() == s);
+    CHECK(w->payloads().bytes() - before < 100);
 }
 
 TEST_CASE("session: saved with the board and read back after the board loads, on the real saver") {

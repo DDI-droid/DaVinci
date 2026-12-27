@@ -168,8 +168,8 @@ struct SessionState {
     std::string build;
     bool operator==(const SessionState&) const = default;
 };
-// The parts of it that change and are saved each on its own.
-enum class SessionPart : uint8_t { Snippets, Disabled, Systems };
+// The parts of it that change and are saved each on its own: all the snippets, or the last one, which is new.
+enum class SessionPart : uint8_t { Snippets, LastSnippet, Disabled, Systems };
 
 // The code process's state for the Clang CLI, and what happened since its last look. Of the session it carries the sources and the disabled behaviors.
 struct StatusReport {
