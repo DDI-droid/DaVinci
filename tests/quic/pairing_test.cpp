@@ -1,0 +1,223 @@
+// Whom the main node lets in, over real QUIC: a device on its list, or one that shows the code that waits.
+#include <chrono>
+#include <memory>
+#include <mutex>
+#include <set>
+#include <string>
+#include <thread>
+#include <utility>
+#include <vector>
+
+#include "davinci/net/sources.hpp"
+#include "forest.hpp"
+
+namespace quic_test {
+namespace {
+
+using dv::Id;
+using dv::kMainMachine;
+using dv::World;
+
+const std::string kRight = "000102030405060708090a0b0c0d0e0f", kWrong = "000102030405060708090a0b0c0d0e0e";
+constexpr LinkId kLink = 1;
+
+// A main node's list, kept in memory; kRight is the code that waits.
+class List final : public PairedDevices {
+public:
+    bool has(const std::string& key) const override {
+        const std::lock_guard<std::mutex> guard(lock_);
+        return keys_.count(key) != 0;
+    }
+    bool expects_one() const override {
+        const std::lock_guard<std::mutex> guard(lock_);
+        return waiting_;
+    }
+    bool pair(const std::string& key, dv::MachineKind, const PairingCode& code) override {
+        const std::lock_guard<std::mutex> guard(lock_);
+        for (size_t i = 0; i < code.size(); ++i)
+            if (code[i] != i) return false;
+        if (!waiting_) return false;
+        waiting_ = false;
+        keys_.insert(key);
+        return true;
+    }
+    void expect_one(bool on) {
+        const std::lock_guard<std::mutex> guard(lock_);
+        waiting_ = on;
+    }
+    void put(const std::string& key) {
+        const std::lock_guard<std::mutex> guard(lock_);
+        keys_.insert(key);
+    }
+    void take_off(const std::string& key) {
+        const std::lock_guard<std::mutex> guard(lock_);
+        keys_.erase(key);
+    }
+
+private:
+    mutable std::mutex lock_;
+    std::set<std::string> keys_;
+    bool waiting_ = false;
+};
+
+Machine main_with(List& list) {
+    NetworkConfig network;
+    network.main = true;
+    network.commit = "main-commit";
+    network.paired = &list;
+    return start("pair-main", network, Start{.tune = [&list](QuicConfig& config) { config.accept_peer = Network::peer_hook(list); }});
+}
+
+Machine pad_with(const std::string& code, const Machine& main) {
+    NetworkConfig network;
+    network.kind = dv::MachineKind::IPad;
+    network.commit = "pad-commit";
+    network.main_endpoint = address_of(*main.stack) + "#" + main.stack->key();
+    network.code = code;
+    return start("pair-pad", network, Start{});
+}
+
+// How often the machine's link to the main node has come up.
+std::uint64_t dials(const Machine& m, const Machine& main) {
+    const auto stats = m.stack->link_stats(QuicStack::reach_link(main.stack->key(), true));
+    return stats ? stats->connections : 0;
+}
+
+Record first_message(const std::string& code) {
+    auto bytes = std::make_shared<std::vector<std::byte>>(kFirstMessageBytes);
+    (*bytes)[0] = std::byte('M');
+    (*bytes)[1] = std::byte(uint8_t(dv::MachineKind::IPad));
+    for (size_t i = 0; i < sizeof(PairingCode); ++i) (*bytes)[bytes->size() - sizeof(PairingCode) + i] = std::byte(std::stoul(code.substr(2 * i, 2), nullptr, 16));
+    const std::span<const std::byte> view(bytes->data(), bytes->size());
+    Record record;
+    record.traffic = TrafficKind::Event;
+    record.source = std::make_shared<ResidentSource>(std::make_shared<const Buffer>(std::move(bytes), view));
+    return record;
+}
+
+} // namespace
+
+TEST_CASE("network: a device that shows the right code is let in, the code is spent, and the device needs none from then on") {
+    List list;
+    Machine main = main_with(list);
+    list.expect_one(true);
+    Machine pad = pad_with(kRight, main);
+    Forest forest{main, {&pad}};
+    const Id entity = join(forest, pad);
+    CHECK(list.has(pad.stack->key()));
+    CHECK_FALSE(list.expects_one());
+    CHECK_FALSE(pad.network->not_paired());
+
+    forest.machines.clear();
+    pad.stop();
+    Machine again = pad_with({}, main);
+    forest.machines.push_back(&again);
+    CHECK(join(forest, again) == entity);
+}
+
+TEST_CASE("network: a device with a wrong code or none is told that it isn't paired and gets nothing: no entity, no board, no tree; the code goes on waiting") {
+    for (const std::string& code : {kWrong, std::string()}) {
+        CAPTURE(code);
+        List list;
+        Machine main = main_with(list);
+        int arrived = 0;
+        main.world->on<dv::MachineArrived>("test.arrived", [&](World&, Id, const dv::MachineArrived&) { ++arrived; });
+        list.expect_one(true);
+        Machine pad = pad_with(code, main);
+        Forest forest{main, {&pad}};
+        CHECK(forest.until([&] { return pad.network->not_paired(); }));
+        // It dials again, and it is no different.
+        CHECK(forest.until([&] { return dials(pad, main) >= 2; }));
+        CHECK(arrived == 0);
+        CHECK(!forest.element(pad));
+        CHECK(!pad.network->machine());
+        CHECK(pad.sync->board() == 0);
+        CHECK(pad.sync->run() == 0);
+        CHECK_FALSE(list.has(pad.stack->key()));
+        CHECK(list.expects_one());
+    }
+}
+
+TEST_CASE("network: while no code waits the main node refuses a device's key, whatever code it has, and the device is told the same") {
+    List list;
+    Machine main = main_with(list);
+    Machine pad = pad_with(kRight, main);
+    Forest forest{main, {&pad}};
+    CHECK(forest.until([&] { return pad.network->not_paired(); }));
+    CHECK(!forest.element(pad));
+    CHECK(!main.stack->link_stats(QuicStack::reach_link(pad.stack->key(), false)));
+    // Once a code waits, the one it has is the right one.
+    list.expect_one(true);
+    join(forest, pad);
+    CHECK_FALSE(pad.network->not_paired());
+}
+
+TEST_CASE("network: a device taken off the list loses its link within a second and is told; it gets nothing more of its own tree, even while a code waits, until it is on the list again") {
+    List list;
+    Machine main = main_with(list);
+    list.expect_one(true);
+    Machine pad = pad_with(kRight, main);
+    Forest forest{main, {&pad}};
+    const Id entity = join(forest, pad);
+
+    list.take_off(pad.stack->key());
+    REQUIRE(forest.until([&] { return pad.network->not_paired(); }));
+    REQUIRE(state_of(*main.world, kMainMachine, entity));
+    CHECK(state_of(*main.world, kMainMachine, entity)->status == dv::ConnectionStatus::Failed);
+    CHECK(std::string(state_of(*main.world, kMainMachine, entity)->reason) == "the device is not paired");
+    const Id later = main.world->create(entity);
+    REQUIRE(later);
+    forest.run(300);
+    CHECK_FALSE(pad.world->alive(later));
+
+    list.expect_one(true);
+    const std::uint64_t before = dials(pad, main);
+    CHECK(forest.until([&] { return dials(pad, main) >= before + 2; }));
+    CHECK(list.expects_one());
+    CHECK_FALSE(pad.world->alive(later));
+    CHECK_FALSE(up(*main.world, kMainMachine, entity));
+
+    list.put(pad.stack->key());
+    CHECK(forest.until([&] { return pad.world->alive(later) && up(*main.world, kMainMachine, entity); }));
+}
+
+TEST_CASE("network: what a device sends ahead of its first message waits until its code proves right, and is dropped when it is wrong") {
+    for (const bool right : {true, false}) {
+        CAPTURE(right);
+        List list;
+        Machine main = main_with(list);
+        std::vector<size_t> got;
+        main.network->handle(TrafficKind::Stream, [&](Arrival&& arrival) { got.push_back(arrival.bytes.size()); });
+        list.expect_one(true);
+        QuicStack device(make_config(make_identity("pair-raw")));
+        REQUIRE(device.error().empty());
+        Side side(device, kLink);
+        const std::vector<std::byte> endpoint = bytes_of(address_of(*main.stack) + "#" + main.stack->key());
+        REQUIRE(device.apply(LinkIntent{LinkIntentKind::Open, kLink, std::span<const std::byte>(endpoint)}) == IntentResult::Accepted);
+        const auto step = [&] {
+            main.world->step();
+            side.pump();
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        };
+        const auto until = [&](auto&& done) {
+            return wait_until(
+                [&] {
+                    step();
+                    return done();
+                },
+                kJoinMs);
+        };
+        REQUIRE(until([&] { return side.ups >= 1; }));
+        const Record early = data_record(1, 1, 100);
+        REQUIRE(device.send(kLink, std::span<const Record>(&early, 1)).accepted_records == 1);
+        for (int i = 0; i < 200; ++i) step();
+        CHECK(got.empty());
+
+        const Record first = first_message(right ? kRight : kWrong);
+        REQUIRE(device.send(kLink, std::span<const Record>(&first, 1)).accepted_records == 1);
+        CHECK(until([&] { return right ? !got.empty() : side.last_error == LinkError::KeyProofFailed; }));
+        CHECK(got == (right ? std::vector<size_t>{100} : std::vector<size_t>{}));
+    }
+}
+
+} // namespace quic_test

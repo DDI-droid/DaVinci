@@ -139,6 +139,8 @@ PeerKeyHook Network::peer_hook(bool main) {
     return [main](std::span<const std::byte>) { return main; };
 }
 
+PeerKeyHook Network::peer_hook(const PairedDevices&) { return peer_hook(true); }
+
 void Network::step(World& w) {
     if (!error_.empty()) return;
     const Clock::time_point now = Clock::now();
