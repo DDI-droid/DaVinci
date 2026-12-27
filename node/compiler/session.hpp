@@ -5,9 +5,12 @@
 #include <llvm/Support/raw_ostream.h>
 
 #include <functional>
+#include <map>
 #include <memory>
+#include <set>
 #include <string>
 #include <string_view>
+#include <unordered_set>
 #include <vector>
 
 #include "compiler/compiler.hpp"
@@ -16,38 +19,69 @@
 
 namespace dv::compiler {
 
-// Clang-REPL with every snippet taken in so far. It gets no execution engine, so nothing can run in it.
+// What a snippet's text can mean of earlier snippets: their names, and the macros and using-directives that hold in it.
+struct Outside {
+    std::map<std::string, Use> names;
+    std::vector<Line> lines;
+};
+
+// Clang-REPL with the headers and the snippets it was given. It gets no execution engine, so nothing can run in it.
 class Session {
 public:
+    using Modules = std::vector<std::unique_ptr<llvm::Module>>;
+    // Which snippet defines a name of a library; 0 when none does.
+    using Owner = std::function<uint32_t(const std::string&)>;
+
     static std::unique_ptr<Session> open(const Settings& settings, std::string* error);
 
-    // Takes in a snippet for its names; no code is made. The problem, or empty.
-    std::string take(uint32_t number, std::string_view source);
-    // Makes a snippet's code. It leaves this session unfit for more, so it belongs in a forked child.
-    Compiled compile(uint32_t number, std::string_view source, const Names& names);
+    bool has_headers(const Code& code) const;
+    // Reads the headers a snippet includes, each of them once. The problem, or empty.
+    std::string read_headers(const Code& code, const std::vector<Line>& lines);
+    // Takes in a compiled snippet for its names, after those it uses; no code is made. The problem, or empty.
+    std::string take(Code code, const Outside& outside);
+    bool has(uint32_t number) const { return taken_.contains(number); }
+    // What a library already makes of the variables that every snippet has one of.
+    void made(const std::vector<std::string>& names);
+
+    // Parses a snippet into `parts` and fills in what it defines and uses, as far as it got; false when it doesn't compile.
+    bool parse(Code& code, const Outside& outside, Modules* parts);
+    // Makes a parsed snippet's library. It leaves this session unfit for more, so it belongs in a forked child.
+    bool link(Code& code, Modules parts, const Names& names, const Owner& owner);
     // Past its limit of errors Clang 18 may go on for ever, so `answer` must not return.
     void at_error_limit(std::function<void(const std::string&)> answer);
+    // What Clang said about the last snippet.
+    std::string messages() const { return messages(false); }
+
+    std::unordered_set<std::string> names_in(const std::string& text) const;
 
 private:
     class Messages;
-    class Variables;
-    using Modules = std::vector<std::unique_ptr<llvm::Module>>;
+    class Elsewhere;
+    class Macros;
 
-    bool parse(uint32_t number, std::string_view source, Modules* parts, std::vector<Record>* records);
+    std::string lines_now(const std::vector<Line>& lines);
+    bool read_new_headers(const std::string& includes, const std::vector<Line>& lines, Modules* parts);
     const clang::TranslationUnitDecl* input(const std::string& code, Modules* parts);
+    void look_over(Code& code, clang::NamespaceDecl* snippet, bool whole);
     std::string messages(bool at_limit) const;
 
     std::string said_;
     llvm::raw_string_ostream said_stream_{said_};
-    // Clang owns these two.
+    // Clang owns these three.
     Messages* messages_ = nullptr;
-    Variables* variables_ = nullptr;
+    Elsewhere* elsewhere_ = nullptr;
+    Macros* macros_ = nullptr;
     std::unique_ptr<clang::Interpreter> clang_;
-    // The namespace the next snippet nests in.
-    std::string path_{kSessionNs};
-    // The snippet being parsed.
+    // The #include lines it has read, and the snippets' macros as they stand.
+    std::set<std::string> headers_;
+    std::map<std::string, std::string> macros_now_;
+    // Each compile it has taken in, by number.
+    std::map<uint32_t, clang::NamespaceDecl*> taken_;
+    // The snippet being parsed, and where its text starts in what Clang gets.
+    Code* now_ = nullptr;
     uint32_t number_ = 0;
     Split split_;
+    size_t body_at_ = 0;
 };
 
 } // namespace dv::compiler

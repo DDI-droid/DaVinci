@@ -83,6 +83,7 @@ bool agents_own(std::string_view name) { return !name.starts_with("_Z") || name.
 
 void put_to_rest(Code& code) {
     code.library = {};
+    code.functions = {};
     std::erase_if(code.names, [](const std::string& name) { return !agents_own(name); });
 }
 
@@ -90,7 +91,6 @@ std::vector<std::byte> encode(const Code& code) {
     Writer w;
     w.u32(code.id);
     w.u32(code.number);
-    w.u32(code.version);
     w.str(code.source);
     w.var(code.edits.size());
     for (const Edit& e : code.edits) {
@@ -135,7 +135,6 @@ bool decode(std::span<const std::byte> bytes, Code& code) {
     Reader r(bytes.data(), bytes.size());
     code.id = r.u32();
     code.number = r.u32();
-    code.version = r.u32();
     code.source = r.str();
     code.edits.resize(count_of(r));
     for (Edit& e : code.edits) {

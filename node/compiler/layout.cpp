@@ -1,12 +1,15 @@
 #include "compiler/layout.hpp"
 
+#include <clang/AST/APValue.h>
 #include <clang/AST/Decl.h>
 #include <clang/AST/DeclCXX.h>
+#include <clang/AST/Expr.h>
 #include <clang/AST/RecordLayout.h>
 #include <clang/Basic/SourceManager.h>
 #include <clang/Lex/Lexer.h>
 
 #include <algorithm>
+#include <cstring>
 #include <optional>
 
 #include "compiler/text.hpp"
@@ -87,12 +90,48 @@ private:
 
 // A struct can be a component when it is plain data: complete, named, trivially copyable, standard layout.
 bool component_candidate(const clang::CXXRecordDecl* rd) {
-    if (!rd->isCompleteDefinition() || rd->isImplicit() || rd->isLambda() || rd->isUnion() || rd->isDependentType()) return false;
+    if (!rd->isCompleteDefinition() || rd->isInvalidDecl() || rd->isImplicit() || rd->isLambda() || rd->isUnion() || rd->isDependentType()) return false;
     if (rd->getName().empty() || !rd->isTriviallyCopyable() || !rd->isStandardLayout()) return false;
     for (const clang::FieldDecl* f : rd->fields())
         if (f->isBitField()) return false;
     return true;
 }
+
+// A component's bytes when it's new: what its definition gives its fields, and zero where that gives nothing the compiler can know.
+class DefaultsReader {
+public:
+    DefaultsReader(const clang::ASTContext& c, std::vector<std::byte>& out) : c_(c), out_(out) {}
+
+    void fields(const clang::RecordDecl* rd, size_t base) const {
+        for (const clang::FieldDecl* f : rd->fields()) {
+            const size_t at = base + offset_of(f);
+            clang::Expr::EvalResult value;
+            const clang::Expr* given = f->getInClassInitializer();
+            if (given && !given->isValueDependent() && given->EvaluateAsRValue(value, c_)) put(value.Val, f->getType(), at);
+            else if (const clang::RecordDecl* nested = f->getType()->getAsRecordDecl(); nested && !given) fields(nested, at);
+        }
+    }
+
+private:
+    size_t offset_of(const clang::FieldDecl* f) const { return size_t(c_.toCharUnitsFromBits(int64_t(c_.getFieldOffset(f))).getQuantity()); }
+    size_t size_of(clang::QualType t) const { return size_t(c_.getTypeSizeInChars(t).getQuantity()); }
+
+    void put(const clang::APValue& v, clang::QualType t, size_t at) const {
+        if (v.isInt()) return put(v.getInt(), size_of(t), at);
+        if (v.isFloat()) return put(v.getFloat().bitcastToAPInt(), size_of(t), at);
+        if (v.isArray()) {
+            const clang::QualType each = c_.getAsArrayType(t)->getElementType();
+            for (unsigned i = 0; i < v.getArraySize(); ++i)
+                put(i < v.getArrayInitializedElts() ? v.getArrayInitializedElt(i) : v.getArrayFiller(), each, at + i * size_of(each));
+        }
+        if (v.isStruct() && !v.getStructNumBases())
+            for (const clang::FieldDecl* f : t->getAsRecordDecl()->fields()) put(v.getStructField(f->getFieldIndex()), f->getType(), at + offset_of(f));
+    }
+    void put(const llvm::APInt& bits, size_t size, size_t at) const { std::memcpy(&out_[at], bits.zextOrTrunc(unsigned(size) * 8).getRawData(), size); }
+
+    const clang::ASTContext& c_;
+    std::vector<std::byte>& out_;
+};
 
 TypeDesc describe_record(const clang::ASTContext& c, const clang::CXXRecordDecl* rd) {
     TypeDesc d;
@@ -109,7 +148,19 @@ TypeDesc describe_record(const clang::ASTContext& c, const clang::CXXRecordDecl*
     d.size = uint32_t(l.getSize().getQuantity());
     d.align = uint32_t(l.getAlignment().getQuantity());
     LayoutReader(c).fields(rd, "", 0, d.fields);
+    d.defaults.resize(d.size);
+    DefaultsReader(c, d.defaults).fields(rd, 0);
     return d;
+}
+
+Record record_of(const clang::ASTContext& c, const clang::CXXRecordDecl* rd) {
+    const clang::SourceManager& sm = c.getSourceManager();
+    Record r{rd->getQualifiedNameAsString(), describe_record(c, rd)};
+    // What a macro defines has no place of its own.
+    if (rd->getBeginLoc().isMacroID()) return r;
+    r.begin = sm.getFileOffset(rd->getBeginLoc());
+    r.size = uint32_t(r.desc.source.size());
+    return r;
 }
 
 void collect_records(const clang::ASTContext& c, const clang::DeclContext* dc, std::vector<Record>& out) {
@@ -120,7 +171,7 @@ void collect_records(const clang::ASTContext& c, const clang::DeclContext* dc, s
         }
         auto* rd = llvm::dyn_cast<clang::CXXRecordDecl>(d);
         if (!rd || !rd->isCompleteDefinition()) continue;
-        if (component_candidate(rd)) out.push_back({rd->getQualifiedNameAsString(), describe_record(c, rd)});
+        if (component_candidate(rd)) out.push_back(record_of(c, rd));
         collect_records(c, rd, out);
     }
 }

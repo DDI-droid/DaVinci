@@ -69,6 +69,55 @@ std::string statements_as_initializers(std::string_view body, const std::vector<
     return out;
 }
 
+Split text_of(const Code& code) {
+    Split s = split_includes(code.source, code.number);
+    for (auto e = code.edits.rbegin(); e != code.edits.rend(); ++e) s.body.replace(e->begin, e->size, e->text);
+    return s;
+}
+
+void replace_definition(Code& code, const Record& definition, uint32_t home, std::string text) {
+    const std::string body = split_includes(code.source, code.number).body;
+    const size_t end = definition.begin + definition.size;
+    const auto line = 1 + std::count(body.begin(), body.begin() + ptrdiff_t(end), '\n');
+    text += "\n#line " + std::to_string(line) + "\n";
+    std::erase_if(code.edits, [&](const Edit& e) { return e.begin == definition.begin; });
+    const auto after = std::find_if(code.edits.begin(), code.edits.end(), [&](const Edit& e) { return e.begin > definition.begin; });
+    code.edits.insert(after, {definition.desc.name, definition.begin, definition.size, home, std::move(text)});
+}
+
+std::string alias_of(const Record& elsewhere) {
+    constexpr std::string_view kUnnamed = "(anonymous namespace)::";
+    std::string there = elsewhere.cxx_name;
+    for (size_t at; (at = there.find(kUnnamed)) != std::string::npos;) there.erase(at, kUnnamed.size());
+    return "using " + there.substr(there.rfind(':') + 1) + " = ::" + there;
+}
+
+uint32_t place_before(const std::vector<Edit>& edits, uint32_t at) {
+    for (const Edit& e : edits) {
+        if (at < e.begin + e.text.size()) break;
+        at = at - uint32_t(e.text.size()) + e.size;
+    }
+    return at;
+}
+
+std::unordered_set<std::string> names_in(const std::string& text, const clang::LangOptions& language) {
+    using namespace clang::tok;
+    std::unordered_set<std::string> names;
+    clang::Lexer lexer(clang::SourceLocation(), language, text.data(), text.data(), text.data() + text.size());
+    for (clang::Token t; lexer.LexFromRawLexer(t), t.isNot(eof);) {
+        const std::string_view spelled = std::string_view(text).substr(lexer.getCurrentBufferOffset() - t.getLength(), t.getLength());
+        if (t.is(raw_identifier)) names.emplace(spelled);
+        if (const char* punctuation = getPunctuatorSpelling(t.getKind())) names.insert(std::string("operator") + punctuation);
+        // C++20 makes these of others.
+        if (t.is(exclaimequal)) names.insert("operator==");
+        if (t.isOneOf(less, lessequal, greater, greaterequal)) names.insert("operator<=>");
+        if (!t.isLiteral()) continue;
+        const size_t quote = spelled.find_last_of("\"'"), suffix = spelled.find('_', quote == std::string_view::npos ? 0 : quote);
+        if (suffix != std::string_view::npos) names.insert("operator\"\"" + std::string(spelled.substr(suffix)));
+    }
+    return names;
+}
+
 std::string without_session(std::string_view name) {
     std::string out;
     size_t i = 0;

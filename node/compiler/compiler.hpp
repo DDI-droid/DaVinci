@@ -1,8 +1,9 @@
 #pragma once
 #include <chrono>
 #include <cstdint>
+#include <map>
 #include <memory>
-#include <optional>
+#include <set>
 #include <span>
 #include <string>
 #include <string_view>
@@ -24,18 +25,6 @@ struct Settings {
     std::chrono::milliseconds deadline{30'000};
 };
 
-// A component on the board, and its layout_hash there.
-struct Component {
-    std::string name;
-    uint64_t layout = 0;
-};
-
-// Earlier code that doesn't fit what it uses any more, and what Clang says of it.
-struct Unfit {
-    uint32_t id = 0;
-    std::string diagnostics;
-};
-
 // What compiling one snippet did.
 struct Compiled {
     bool ok = false;
@@ -45,7 +34,7 @@ struct Compiled {
     // Earlier snippets compiled again because it uses them, which start before it; without a library they don't start.
     std::vector<Code> first;
     // The board's components it gives other fields.
-    std::vector<std::string> changed;
+    std::vector<TypeDesc> changed;
     std::vector<Unfit> unfit;
     // The compiler can't take in code from before, so nothing compiles any more.
     bool lost = false;
@@ -58,6 +47,7 @@ struct Again {
 
 class Names;
 class Session;
+struct Outside;
 
 // One Clang-REPL session at -O2, used from one thread. It knows what each snippet uses of earlier ones; later definitions hide earlier ones.
 class Compiler {
@@ -76,15 +66,57 @@ public:
     std::string know(std::span<const Code> earlier);
 
 private:
-    Compiler(std::unique_ptr<Names> names, std::unique_ptr<Session> session, std::chrono::milliseconds deadline);
+    struct Known;
+    // By id, which is the order they came in.
+    using Codes = std::map<uint32_t, std::shared_ptr<const Known>>;
 
+    Compiler(Settings settings, std::unique_ptr<Names> names, std::unique_ptr<Session> session);
+
+    Compiled make(const Code& snippet);
+    Compiled build(Code code);
+    Compiled build_here(Code& code, const Outside& outside);
+    bool freshen(uint32_t id, bool load);
+    bool remake(Code code, bool load);
+    std::vector<Record> take_changes(const Code& code);
+    bool move_definitions(uint32_t home, const std::vector<Record>& definitions, Code& from);
+    void follow_components(Code& code) const;
+    void keep(Code code, bool loads);
+
+    bool unfits(uint32_t id) const;
+    bool moved(const Record& definition, uint32_t id) const;
+    bool stale(const Code& code) const;
+    uint32_t home_of(const std::string& component) const;
+    std::set<uint32_t> used_by(const std::vector<Use>& uses) const;
+    std::vector<Line> lines_before(uint32_t id) const;
+    Outside outside_before(const Code& code) const;
+    Outside outside_of(const Code& code) const;
+    void add_use(Outside& outside, const std::string& name, uint32_t id) const;
+    uint32_t owner_of(const std::string& name, const std::set<uint32_t>& used) const;
+
+    std::string read_headers(const Code& code);
+    std::string take(uint32_t id);
+    void take_used();
+    void make_room_for(const Code& code, const Outside& outside);
+    void renew();
+
+    const Settings settings_;
     std::unique_ptr<Names> names_;
     std::unique_ptr<Session> session_;
-    std::chrono::milliseconds deadline_;
     Child child_;
-    uint32_t next_ = 1;
-    // Compiled, and not yet known to have started.
-    std::optional<Code> last_;
+    uint32_t next_number_ = 1;
+    // What has started, and the same with what was compiled last.
+    Codes known_, next_;
+    // Those whose headers can't be read, and why.
+    std::map<uint32_t, std::string> absent_;
+    // The board's components, with the layouts that the code compiled last gives them.
+    std::map<std::string, uint64_t> components_;
+    // Since the last snippet came: what was looked at for changes, what was compiled again, and what doesn't fit.
+    std::set<uint32_t> looked_at_;
+    std::vector<Code> made_;
+    std::vector<Unfit> unfit_;
+    // Which compile of a snippet the session took in last, and the loaded ones whose uses it hasn't taken in yet.
+    std::map<uint32_t, uint32_t> taken_;
+    std::set<uint32_t> cold_;
 };
 
 } // namespace dv::compiler
