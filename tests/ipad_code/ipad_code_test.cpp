@@ -1,8 +1,10 @@
 // Agents' code compiled to WebAssembly, in a world that was compiled ahead of time.
 #include <doctest/doctest.h>
+#include <sys/resource.h>
 
 #include <algorithm>
 #include <chrono>
+#include <cstring>
 #include <ctime>
 #include <thread>
 
@@ -82,6 +84,29 @@ double seconds_of(const std::function<void()>& run) {
     const std::clock_t start = std::clock();
     run();
     return double(std::clock() - start) / CLOCKS_PER_SEC;
+}
+
+// The most memory that this program has held at once, in MB.
+double most_memory() {
+    rusage used{};
+    getrusage(RUSAGE_SELF, &used);
+#ifdef __APPLE__
+    return double(used.ru_maxrss) / (1 << 20);
+#else
+    return double(used.ru_maxrss) / (1 << 10);
+#endif
+}
+
+// How a component that compiled code described differs from the same one described natively, beyond the layout.
+std::string difference(const TypeInfo& a, const TypeInfo& b) {
+    const std::string name(a.name.view());
+    if (a.layout_hash != b.layout_hash) return name + "'s layout";
+    if (a.storage != b.storage) return name + "'s storage";
+    if (a.flags != b.flags) return name + "'s flags";
+    for (size_t i = 0; i < a.fields.n; ++i)
+        if (a.fields[i].delivery != b.fields[i].delivery) return name + "'s delivery";
+    if (a.defaults.n != b.defaults.n || (a.defaults.n && !same_value(a, a.defaults.data, b.defaults.data))) return name + "'s defaults";
+    return {};
 }
 
 } // namespace
@@ -196,9 +221,17 @@ TEST_CASE("code that crashes or runs for 0.1 s ends only its own turn") {
         {"nothing there", "write: the entity has no falling::Falls"},
         {"hoards", ""},
         {"wild index", "outside"},
+        {"dangling scatter", "outside"},
+        {"dangling gather", "outside"},
+        {"no stride", "stride"},
+        {"late component", "top level"},
+        {"crowd", "pairs"},
+        {"crowded cell", "tests"},
+        {"crowded grid", "tests"},
+        {"boxes everywhere", "cells"},
     };
-    for (const auto& [name, why] : broken) {
-        CAPTURE(name);
+    for (const auto& [name, why] : broken) SUBCASE(name.c_str()) {
+        const double memory = most_memory();
         auto w = worlds::with_falling(300);
         std::vector<std::string> reports;
         reports_of(*w, reports);
@@ -210,6 +243,7 @@ TEST_CASE("code that crashes or runs for 0.1 s ends only its own turn") {
         const double took = seconds_of([&] { w->step(); });
         MESSAGE(name << " held its step for " << took * 1000 << " ms");
         CHECK(took < 0.5);
+        CHECK(most_memory() - memory < 600);
         REQUIRE(reports.size() == 1);
         CHECK(reports[0].find(name + " was switched off: ") == 0);
         CHECK(reports[0].find(why) != std::string::npos);
@@ -222,6 +256,72 @@ TEST_CASE("code that crashes or runs for 0.1 s ends only its own turn") {
         CHECK(w->get<Placement>(root(*w))->pos.x == x + 1);
         CHECK(reports.size() == 1);
     }
+}
+
+TEST_CASE("code that is switched off gives its memory back") {
+    const double memory = most_memory();
+    std::vector<std::unique_ptr<World>> worlds;
+    for (int i = 0; i < 8; ++i) {
+        auto& w = worlds.emplace_back(worlds::with_falling(3));
+        REQUIRE(add(*w, "hoards", "broken") == "");
+        w->step();
+        REQUIRE(info(*w, "hoards").crashed);
+    }
+    CHECK(most_memory() - memory < 1000);
+}
+
+TEST_CASE("code can't change a board before its first turn, nor when it is refused") {
+    Id board;
+    auto w = worlds::with_root(board);
+    const size_t entities = w->store().live_entities(), components = w->store().type_count();
+    CHECK(add(*w, "early", "early").find("top level") != std::string::npos);
+    CHECK(add(*w, "none by this name", "toggle").find("none by this name") != std::string::npos);
+    CHECK(!w->has_system("early"));
+    CHECK(w->get<Placement>(board)->pos.x == 0);
+    CHECK(w->store().live_entities() == entities);
+    CHECK(w->store().type_count() == components);
+}
+
+TEST_CASE("a component that code brings is the one the main node knows") {
+    auto native = worlds::with_fighters(1);
+    native->type<falling::Falls>();
+    native->type<bodies::Body>();
+    native->type<fight::Hit>();
+    native->type<input::Tap>();
+    int compared = 0;
+    for (const auto& [name, module] : std::vector<std::pair<std::string, std::string>>{{"calls", "calls"}, {"hurt", "calls"}, {"fall", "fall"}, {"bodies", "bodies"}, {"toggle", "toggle"}}) {
+        // Nothing is registered here, so every component is as the code describes it.
+        const auto ipad = World::create(1, size_t(1) << 30);
+        REQUIRE(add(*ipad, name, module) == "");
+        for (TypeId t = 0; t < ipad->store().type_count(); ++t) {
+            const TypeId known = native->store().find_type(ipad->store().type(t).name.view());
+            if (known == kNoType) continue;
+            CHECK(difference(ipad->store().type(t), native->store().type(known)) == "");
+            ++compared;
+        }
+    }
+    CHECK(compared >= 15);
+}
+
+TEST_CASE("an agent's own local component gets a next version, with the values it had") {
+    auto w = worlds::with_root();
+    w->follow_registry(true);
+    REQUIRE(add(*w, "notes", "notes") == "");
+    w->step();
+    REQUIRE(add(*w, "more notes", "more_notes") == "");
+    w->step();
+    const TypeId note = w->store().find_type("Note");
+    REQUIRE(note != kNoType);
+    CHECK(w->store().type(note).version == 2);
+    struct {
+        float size;
+        int32_t n;
+    } value{};
+    const void* kept = w->store().get(root(*w), note);
+    REQUIRE(kept);
+    std::memcpy(&value, kept, sizeof(value));
+    CHECK(value.size == 2.5f);
+    CHECK(value.n == 8);
 }
 
 TEST_CASE("code isn't switched off for time that the iPad spent on something else") {
@@ -240,6 +340,8 @@ TEST_CASE("code whose components are laid out differently here is refused") {
     CHECK(refused.find("falling::Falls") != std::string::npos);
     CHECK(refused.find("speed") != std::string::npos);
     CHECK(!w->has_system("other layout"));
+    CHECK(add(*w, "wide", "wide").find("Wide") != std::string::npos);
+    CHECK(!w->has_system("wide"));
     w->step();
 }
 
@@ -264,6 +366,7 @@ TEST_CASE("a name that is taken or isn't in the code, and bytes that are no code
     CHECK(add(*w, "rise", "fall").find("rise") != std::string::npos);
     const std::vector<std::byte> noise(100, std::byte{7});
     CHECK(ipad_code::add(*w, "noise", noise) != "");
+    CHECK(ipad_code::add(*w, "nothing", {}) != "");
     CHECK(!w->has_system("noise"));
 }
 
