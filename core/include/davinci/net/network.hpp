@@ -122,7 +122,7 @@ private:
     void came_up(LinkId link, const std::string& key);
     void receive();
     void read(LinkId link);
-    void check_devices(std::chrono::steady_clock::time_point now);
+    void check_devices(World& w, std::chrono::steady_clock::time_point now);
     void turn_away(LinkId link);
     void not_let_in(LinkId link);
     void arrived(Arrival&& arrival);

@@ -23,7 +23,7 @@ constexpr size_t kCommitAt = 2, kCodeAt = kCommitAt + sizeof(MachineArrived::com
 static_assert(kCodeAt + sizeof(PairingCode) == kFirstMessageBytes);
 // What is kept of what a device sends ahead of its first message: enough for its sync's request to join, which goes by another stream.
 constexpr size_t kMostEarly = 8, kMostEarlyBytes = 1024;
-// The most room made for a record on its header's word; past that, room comes with the bytes.
+// The most room a main node makes for a record on its header's word; past that, room comes with the bytes.
 constexpr std::uint64_t kMostAhead = 1 << 20;
 
 std::string hex_of(const uint8_t* bytes, size_t size) {
@@ -58,6 +58,11 @@ std::string lowercase(std::string text) {
     for (char& c : text)
         if (c >= 'A' && c <= 'Z') c = char(c - 'A' + 'a');
     return text;
+}
+
+Id machine_with(World& w, const std::string& key) {
+    std::array<uint8_t, 32> bytes{};
+    return bytes_of(key, bytes.data(), bytes.size()) ? machines::find(w, bytes) : Id{};
 }
 
 template <size_t N> void copy_text(char (&to)[N], const std::string& text) {
@@ -160,7 +165,7 @@ void Network::step(World& w) {
     poll();
     if (!config_.main) find_machine(w);
     receive();
-    if (config_.paired) check_devices(now);
+    if (config_.paired) check_devices(w, now);
     reconcile(w);
     if (main_link_)
         if (const auto found = links_.find(main_link_); found != links_.end() && found->second.status == ConnectionStatus::Up && !found->second.hello_sent)
@@ -169,13 +174,11 @@ void Network::step(World& w) {
     write_states(w, now);
 }
 
-// A machine's element is the one with its own key, which reaches its world from the main node.
+// A machine's entity is the one with its own key, which reaches its world from the main node.
 void Network::find_machine(World& w) {
     if (machine_ && w.alive(machine_)) return;
     machine_ = {};
-    uint8_t key[32] = {};
-    if (!bytes_of(stack_.key(), key, sizeof(key))) return;
-    const Id found = machines::find(w, std::span<const uint8_t, 32>(key, 32));
+    const Id found = machine_with(w, stack_.key());
     if (!found) return;
     machine_ = found;
     w.store().device = found.device();
@@ -257,7 +260,7 @@ void Network::read(LinkId link) {
 }
 
 // A stranger is let in by its first message or turned away; once a second, so is every device that was taken off the list.
-void Network::check_devices(Clock::time_point now) {
+void Network::check_devices(World& w, Clock::time_point now) {
     std::vector<LinkId> strangers;
     for (const auto& entry : strangers_) strangers.push_back(entry.first);
     for (const LinkId link : strangers) {
@@ -269,8 +272,11 @@ void Network::check_devices(Clock::time_point now) {
     devices_at_ = now;
     config_.paired->refresh();
     // One that is away too: its link still holds what was meant for it.
-    for (const auto& [link, view] : links_)
-        if (view.status != ConnectionStatus::Failed && !config_.paired->has(view.key)) turn_away(link);
+    for (const auto& [link, view] : links_) {
+        if (config_.paired->has(view.key)) continue;
+        if (view.reason != kNotPaired) turn_away(link);
+        if (const Id machine = machine_with(w, view.key)) machines::disconnect(w, machine);
+    }
 }
 
 void Network::turn_away(LinkId link) {
@@ -349,7 +355,7 @@ void Network::Inbound::chunk(const RecordFragment& fragment) {
         record.traffic = fragment.traffic;
         record.channel = fragment.channel;
         record.bytes.clear();
-        record.bytes.reserve(size_t(std::min(fragment.record_size, kMostAhead)));
+        record.bytes.reserve(size_t(net.config_.main ? std::min(fragment.record_size, kMostAhead) : fragment.record_size));
     }
     if (fragment.payload) {
         const auto bytes = fragment.payload->bytes();

@@ -28,7 +28,7 @@ public:
     virtual const QueueLimits& limits() const = 0;
     // This machine's element; null until its tree holds it.
     virtual Id machine() const = 0;
-    // The link reaching an end's peer; zero if the end is not this machine's.
+    // The link reaching an end's peer; zero if the end is not this machine's, and it can be zero while that link is down.
     virtual LinkId link_of(Id end) const = 0;
     // A machine's link to the main node; zero on the main node.
     virtual LinkId main_link() const = 0;
