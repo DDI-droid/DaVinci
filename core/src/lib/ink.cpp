@@ -452,7 +452,7 @@ void register_types(World& w) {
 }
 
 void install(World& w) {
-    if (w.has_system("dv.ink.shape")) return;
+    if (w.in_library("dv.ink.shape")) return;
     auto cache = std::make_shared<Cache>();
     w.system("dv.ink.shape", [cache](World& w) {
         std::vector<Id> ids;

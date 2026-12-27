@@ -61,7 +61,7 @@ private:
     struct Shared {
         std::mutex m;
         std::condition_variable cv;
-        World::SystemFn next;
+        std::function<void(World&)> next;
         double us = 0;
         bool quit = false;
 

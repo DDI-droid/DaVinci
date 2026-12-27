@@ -117,6 +117,11 @@ const TypeDesc* World::queued_type(TypeId p) const {
     return nullptr;
 }
 
+TypeDesc World::described(TypeId t) const {
+    const auto key = std::find(type_cache_.begin(), type_cache_.end(), t) - type_cache_.begin();
+    return describers_.at(size_t(key))();
+}
+
 bool World::sized(TypeId t, uint32_t& size) const {
     if (t < s_->meta.n && !dead(t)) {
         size = s_->meta[t].size;
@@ -326,9 +331,18 @@ bool World::set_raw(Handle h, TypeId t, const void* value) {
         return true;
     }
     const auto* bytes = static_cast<const std::byte*>(value);
-    Cmd c{CmdKind::Set, t, h.id, {}, {}, uint32_t(cmd_data_.size()), size, value != nullptr};
-    if (value && size) cmd_data_.insert(cmd_data_.end(), bytes, bytes + size);
+    Cmd c{CmdKind::Set, t, h.id, {}, {}, uint32_t(cmd_data_.size()), value ? size : 0, value != nullptr};
+    if (c.size) cmd_data_.insert(cmd_data_.end(), bytes, bytes + size);
     cmds_.push_back(c);
+    return true;
+}
+
+// One that is there when a queued change is applied keeps its value too.
+bool World::add_raw(Handle h, TypeId t, const void* start) {
+    if (s_->has(h.id, t)) return set_raw(h, t, nullptr);
+    if (!set_raw(h, t, start)) return false;
+    if (deferred_) structure_.back().has_value = false;
+    else if (iterating_) cmds_.back().has_value = false;
     return true;
 }
 
@@ -384,7 +398,10 @@ void World::set_delivery(TypeId t, std::string_view field, Delivery d) {
 
 void World::touch(Handle h, TypeId t) { s_->mark(h, t); }
 
-Id World::copy(Id id) { return copy(id, parent(id)); }
+Id World::copy(Id id) {
+    if (!deferred_ && !iterating_) return s_->copy(id, parent(id));
+    return copy_later(id, {}, s_->new_id(), /*twin=*/true);
+}
 
 Id World::copy(Id id, Id parent) {
     if (!deferred_ && !iterating_) return s_->copy(id, parent);
@@ -397,9 +414,10 @@ Id World::copy_as(Id source, Id parent, Id root) {
     return copy_later(source, parent, root);
 }
 
-Id World::copy_later(Id source, Id parent, Id root) {
-    if (deferred_) queue(StructChange::Kind::Copy, root, parent).source = source;
-    else cmds_.push_back({CmdKind::Copy, kNoType, source, parent, root, 0, 0, false});
+// A twin's parent is known only when its source has been made.
+Id World::copy_later(Id source, Id parent, Id root, bool twin) {
+    if (deferred_) queue(twin ? StructChange::Kind::Twin : StructChange::Kind::Copy, root, parent).source = source;
+    else cmds_.push_back({twin ? CmdKind::Twin : CmdKind::Copy, kNoType, source, parent, root, 0, 0, false});
     return root;
 }
 
@@ -412,9 +430,9 @@ void World::apply_commands() {
         std::vector<std::vector<std::byte>>& v;
         ~ClearDefaults() { v.clear(); }
     } clear{reshape_defaults_};
-    // The value of a queued set; none, with a report, when its type died in the meantime.
+    // The value of a queued set, one it only starts with if the entity has none; no set at all, with a report, when its type died in the meantime.
     auto value_of = [&](const Cmd& c) -> std::optional<ComponentValue> {
-        if (!dead(c.type)) return ComponentValue{c.type, c.has_value ? data.data() + c.off : nullptr};
+        if (!dead(c.type)) return ComponentValue{c.type, c.has_value || (c.size && !s_->has(c.id, c.type)) ? data.data() + c.off : nullptr};
         report("write of %s to %llx ignored: its layout could not be installed", s_->type(c.type).name.p, (unsigned long long)c.id.v);
         return std::nullopt;
     };
@@ -437,6 +455,7 @@ void World::apply_commands() {
             break;
         case CmdKind::Parent: s_->set_parent(c.id, c.other); break;
         case CmdKind::Copy: s_->copy(c.id, c.other, c.extra); break;
+        case CmdKind::Twin: s_->copy(c.id, s_->parent(c.id), c.extra); break;
         case CmdKind::Reshape: reshape(TypeId(c.off), c.type, reshape_defaults_[c.size]); break;
         }
     }
@@ -467,16 +486,102 @@ constexpr std::pair<World::Phase, const char*> kLibraryOrder[] = {
 };
 } // namespace
 
+namespace {
+
+template <class T> T read_as(const std::byte* at) {
+    T v;
+    std::memcpy(&v, at, sizeof(T));
+    return v;
+}
+
+std::string number(const char* format, auto value) {
+    char buf[40];
+    std::snprintf(buf, sizeof(buf), format, value);
+    return buf;
+}
+
+std::string value_text(Scalar kind, const std::byte* at) {
+    switch (kind) {
+    case Scalar::F32: return number("%g", double(read_as<float>(at)));
+    case Scalar::F64: return number("%g", read_as<double>(at));
+    case Scalar::I8: return std::to_string(read_as<int8_t>(at));
+    case Scalar::I16: return std::to_string(read_as<int16_t>(at));
+    case Scalar::I32: return std::to_string(read_as<int32_t>(at));
+    case Scalar::I64: return std::to_string(read_as<int64_t>(at));
+    case Scalar::U8: return std::to_string(read_as<uint8_t>(at));
+    case Scalar::U16: return std::to_string(read_as<uint16_t>(at));
+    case Scalar::U32: return std::to_string(read_as<uint32_t>(at));
+    case Scalar::U64: return std::to_string(read_as<uint64_t>(at));
+    case Scalar::Bool: return read_as<uint8_t>(at) ? "true" : "false";
+    case Scalar::Id: return std::to_string(read_as<Id>(at).v);
+    case Scalar::Hash128: return number("%016llx", (unsigned long long)read_as<Hash128>(at).hi) + number("%016llx", (unsigned long long)read_as<Hash128>(at).lo);
+    case Scalar::Bytes: break;
+    }
+    return "?";
+}
+
+// Fields by name, those of one vector or struct together, as "pos 100 50 0".
+std::string fields_text(const TypeInfo& type, const std::byte* value) {
+    std::string out;
+    std::string_view last;
+    for (const FieldInfo& f : type.fields) {
+        const std::string_view name = f.name.view(), group = name.substr(0, name.rfind('.'));
+        if (group.size() == name.size() || group != last) out += (out.empty() ? "" : ", ") + std::string(group);
+        last = group;
+        for (uint32_t i = 0; i < f.count; ++i) out += " " + value_text(f.kind, value + f.offset + size_t(i) * f.size);
+    }
+    return out;
+}
+
+} // namespace
+
+std::string describe(World& w, Id id) {
+    const Store& s = w.store();
+    std::string out;
+    for (TypeId t = 0; t < s.type_count(); ++t) {
+        const auto* value = static_cast<const std::byte*>(s.get(id, t));
+        if (!value) continue;
+        out += (out.empty() ? "" : "\n") + std::string(s.type(t).name.view());
+        if (s.type(t).fields.n) out += "{" + fields_text(s.type(t), value) + "}";
+    }
+    return out;
+}
+
+// A deferred world runs no systems, so what DaVinci's parts have the board's run has no place in it.
 void library_system(World& w, const std::string& name, World::SystemFn fn) {
+    if (w.deferred()) return;
     const auto* own = std::find_if(std::begin(kLibraryOrder), std::end(kLibraryOrder), [&](const auto& s) { return s.second == name; });
     DV_CHECK(own != std::end(kLibraryOrder), "system %s has no place in the step", name.c_str());
     for (const auto* later = own + 1; later != std::end(kLibraryOrder) && later->first == own->first; ++later)
-        if (w.has_system(later->second)) return w.system_before(later->second, name, std::move(fn));
+        if (w.in_library(later->second)) return w.system_before(later->second, name, std::move(fn));
     w.system(own->first, name, std::move(fn));
 }
 
+namespace {
+bool contains(const std::vector<std::string>& names, const std::string& name) { return std::find(names.begin(), names.end(), name) != names.end(); }
+
+void add_name(std::vector<std::string>& names, const std::string& name) {
+    if (!contains(names, name)) names.push_back(name);
+}
+} // namespace
+
+World::System World::own_system(std::string name, HowOften how_often, Author author, Phase phase) {
+    System s{std::move(name), author, how_often, phase};
+    s.own = true;
+    return s;
+}
+
+World::System World::with_code(System s, SystemFn fn) {
+    s.code = std::make_shared<const SystemFn>(std::move(fn));
+    return s;
+}
+
 World::SystemList::const_iterator World::find_system(const std::string& name) const {
-    return std::find_if(systems_->begin(), systems_->end(), [&](const auto& s) { return s->name == name; });
+    return std::find_if(systems_->begin(), systems_->end(), [&](const auto& s) { return !s->stopped && s->name == name; });
+}
+
+World::SystemList::const_iterator World::find_own(const std::string& name) const {
+    return std::find_if(systems_->begin(), systems_->end(), [&](const auto& s) { return s->own && s->name == name; });
 }
 
 World::System& World::system_named(const std::string& name) const {
@@ -485,10 +590,23 @@ World::System& World::system_named(const std::string& name) const {
     return **at;
 }
 
-void World::add_system(SystemList::const_iterator at, System s, SystemFn fn) {
-    DV_CHECK(!has_system(s.name), "system %s already exists", s.name.c_str());
-    s.since = step_number();
-    s.code = std::make_shared<const SystemFn>(std::move(fn));
+World::SystemAsk& World::ask(SystemAsk::Kind kind, const std::string& name) {
+    SystemAsk& a = asks_.emplace_back();
+    a.kind = kind;
+    a.name = name;
+    return a;
+}
+
+void World::ask_add(std::string name, void* code, HowOften how_often, Place place, Id entity) {
+    SystemAsk& a = ask(SystemAsk::Kind::Add, name);
+    a.code = code;
+    a.how_often = how_often;
+    a.place = std::move(place);
+    a.entity = entity;
+}
+
+void World::insert(SystemList::const_iterator at, System s) {
+    if (s.entity) to_tidy_ = true;
     auto next = std::make_shared<SystemList>(systems_->begin(), at);
     next->push_back(std::make_shared<System>(std::move(s)));
     next->insert(next->end(), at, systems_->end());
@@ -496,43 +614,108 @@ void World::add_system(SystemList::const_iterator at, System s, SystemFn fn) {
     ++systems_version_;
 }
 
+// One of DaVinci's own goes into the library stopped if its name was stopped, or if an agent's system has it.
+void World::add_system(SystemList::const_iterator at, System s) {
+    s.since = step_number();
+    const auto taken = find_system(s.name);
+    if (s.own) {
+        s.installed = s.how_often;
+        if (const auto mine = find_own(s.name); mine != systems_->end() && (*mine)->stopped) {
+            (*mine)->installed = s.installed;
+            (*mine)->code = std::move(s.code);
+            return;
+        }
+        s.stopped = contains(stopped_systems_, s.name) || (taken != systems_->end() && !(*taken)->own);
+    }
+    DV_CHECK(s.stopped || taken == systems_->end(), "system %s already exists", s.name.c_str());
+    insert(at, std::move(s));
+}
+
+// DaVinci's own before agents' code, which goes to the end.
+void World::add_last(System s) {
+    s.agents = !s.own;
+    const auto at = s.agents ? find_system(kRunning) : std::find_if(systems_->begin(), systems_->end(), [&](const auto& other) { return other->agents && other->phase == s.phase; });
+    add_system(at, std::move(s));
+}
+
+// Beside a system, also one of DaVinci's own that is stopped; beside a name that isn't there, last or first in Systems.
+void World::add_beside(const Place& place, System s) {
+    auto at = find_system(place.beside);
+    if (at == systems_->end()) at = find_own(place.beside);
+    if (at == systems_->end() && place.before) return add_last(std::move(s));
+    if (at == systems_->end()) return add_system(systems_->begin(), std::move(s));
+    s.phase = (*at)->phase;
+    s.agents = (*at)->agents;
+    add_system(place.before ? at : std::next(at), std::move(s));
+}
+
 void World::system(std::string name, SystemFn fn, HowOften how_often, Author author) {
     system(Phase::Systems, std::move(name), std::move(fn), how_often, author);
 }
 
 void World::system(Phase phase, std::string name, SystemFn fn, HowOften how_often, Author author) {
-    const auto agents = std::find_if(systems_->begin(), systems_->end(), [&](const auto& s) { return s->agents && s->phase == phase; });
-    add_system(agents, {std::move(name), author, how_often, phase}, std::move(fn));
+    if (deferred_) return ask_add(std::move(name), fn.plain().at, how_often, {phase});
+    add_last(with_code(own_system(std::move(name), how_often, author, phase), std::move(fn)));
 }
 
-void World::agent_system(std::string name, SystemFn fn, HowOften how_often, Author author) {
-    add_system(find_system(kRunning), {std::move(name), author, how_often, Phase::Systems, true}, std::move(fn));
+void World::agent_system(std::string name, SystemFn fn, HowOften how_often, Author author, const Place& place, Id entity) {
+    if (deferred_) return ask_add(std::move(name), fn.plain().at, how_often, place, entity);
+    System s = with_code({std::move(name), author, how_often, place.phase}, std::move(fn));
+    s.entity = entity;
+    if (place.beside.empty()) add_last(std::move(s));
+    else add_beside(place, std::move(s));
 }
 
-void World::system(Id entity, std::string name, std::function<void(World&, Id)> fn, HowOften how_often, Author author) {
-    system(name, [entity, fn = std::move(fn)](World& w) { fn(w, entity); }, how_often, author);
-    set_entity(name, entity);
-}
-
-void World::set_entity(const std::string& name, Id entity) {
-    system_named(name).entity = entity;
-    to_tidy_ = true;
-    ++systems_version_;
+void World::system(Id entity, std::string name, EntityFn fn, HowOften how_often, Author author) {
+    if (deferred_) return ask_add(std::move(name), fn.plain().at, how_often, {}, entity);
+    System s = with_code(own_system(std::move(name), how_often, author), [entity, fn = std::move(fn)](World& w) { fn(w, entity); });
+    s.entity = entity;
+    add_last(std::move(s));
 }
 
 void World::system_before(const std::string& before, std::string name, SystemFn fn, HowOften how_often, Author author) {
-    const auto at = find_system(before);
-    if (at == systems_->end()) return system(std::move(name), std::move(fn), how_often, author);
-    add_system(at, {std::move(name), author, how_often, (*at)->phase, (*at)->agents}, std::move(fn));
+    if (deferred_) return ask_add(std::move(name), fn.plain().at, how_often, {Phase::Systems, before, true});
+    add_beside({Phase::Systems, before, true}, with_code(own_system(std::move(name), how_often, author), std::move(fn)));
 }
 
 void World::system_after(const std::string& after, std::string name, SystemFn fn, HowOften how_often, Author author) {
-    const auto at = find_system(after);
-    if (at == systems_->end()) return add_system(systems_->begin(), {std::move(name), author, how_often}, std::move(fn));
-    add_system(std::next(at), {std::move(name), author, how_often, (*at)->phase, (*at)->agents}, std::move(fn));
+    if (deferred_) return ask_add(std::move(name), fn.plain().at, how_often, {Phase::Systems, after, false});
+    add_beside({Phase::Systems, after, false}, with_code(own_system(std::move(name), how_often, author), std::move(fn)));
+}
+
+bool World::system(const std::string& name) {
+    if (deferred_) {
+        ask(SystemAsk::Kind::Start, name);
+        return true;
+    }
+    bool started = false;
+    if (!has_system(name)) {
+        std::erase(stopped_systems_, name);
+        if (const auto own = find_own(name); own != systems_->end()) {
+            System& s = **own;
+            s.stopped = s.crashed = false;
+            s.enabled = true;
+            s.how_often = s.installed;
+            s.since = step_number();
+            started = true;
+        }
+    }
+    each_observer(*this, [&](Observer& o) {
+        if (o.name != name || !o.stopped) return;
+        o.stopped = false;
+        o.from = next_op();
+        started = true;
+    });
+    std::erase(stopped_observers_, name);
+    ++systems_version_;
+    return started;
 }
 
 void World::replace_system(const std::string& name, SystemFn fn) {
+    if (deferred_) {
+        ask(SystemAsk::Kind::Replace, name).code = fn.plain().at;
+        return;
+    }
     System& s = system_named(name);
     if (s.start) s.start = std::make_shared<const AsyncStart>(beside_->on_thread(std::move(fn)));
     else s.code = std::make_shared<const SystemFn>(std::move(fn));
@@ -541,13 +724,35 @@ void World::replace_system(const std::string& name, SystemFn fn) {
 }
 
 bool World::replace_system(const std::string& name, SystemFn fn, Author author) {
-    if (!has_system(name)) return false;
-    system_named(name).author = author;
+    if (deferred_) {
+        replace_system(name, std::move(fn));
+        return true;
+    }
+    const auto at = find_system(name), own = find_own(name);
+    if (at == systems_->end() && own == systems_->end()) return false;
+    if (at == systems_->end()) {
+        add_system(own, with_code({name, author, (*own)->installed, (*own)->phase}, std::move(fn)));
+        return true;
+    }
+    System& s = **at;
+    if (s.own) {
+        // The one that runs becomes the agent's, so it runs in this step if its turn is still to come; the library keeps a copy.
+        System mine = s;
+        mine.stopped = true;
+        s.own = false;
+        add_name(stopped_systems_, name);
+        insert(std::next(at), std::move(mine));
+    }
+    s.author = author;
     replace_system(name, std::move(fn));
     return true;
 }
 
 void World::set_how_often(const std::string& name, HowOften how_often) {
+    if (deferred_) {
+        ask(SystemAsk::Kind::SetHowOften, name).how_often = how_often;
+        return;
+    }
     const auto at = find_system(name);
     if (at == systems_->end()) return;
     (*at)->how_often = how_often;
@@ -557,6 +762,8 @@ void World::set_how_often(const std::string& name, HowOften how_often) {
 }
 
 HowOften World::how_often(const std::string& name) const {
+    for (const SystemInfo& s : mirrored_.systems)
+        if (s.name == name) return s.how_often;
     const auto at = find_system(name);
     return at == systems_->end() ? HowOften{} : (*at)->how_often;
 }
@@ -581,6 +788,10 @@ void World::set_crashed(const std::string& name, bool crashed) {
 }
 
 void World::enable_system(const std::string& name, bool on) {
+    if (deferred_) {
+        ask(SystemAsk::Kind::Enable, name).on = on;
+        return;
+    }
     const auto at = find_system(name);
     if (at == systems_->end() || (*at)->enabled == on) return;
     (*at)->enabled = on;
@@ -588,6 +799,12 @@ void World::enable_system(const std::string& name, bool on) {
 }
 
 void World::enable_author(uint16_t agent, bool on) {
+    if (deferred_) {
+        SystemAsk& a = ask(SystemAsk::Kind::EnableAuthor, {});
+        a.agent = agent;
+        a.on = on;
+        return;
+    }
     if (author_enabled(agent) == on) return;
     if (!agent) return report("agent 0 is DaVinci itself and can't be switched off");
     if (on) std::erase(authors_off_, agent);
@@ -605,19 +822,35 @@ void World::drop_system(System& s) {
 }
 
 void World::remove_system(const std::string& name) {
-    if (const auto at = find_system(name); at != systems_->end()) {
-        const std::shared_ptr<System> removed = *at;
-        drop_system(*removed);
-    }
+    if (deferred_) return stop_system(name);
+    auto at = find_own(name);
+    if (at == systems_->end()) at = find_system(name);
+    if (at != systems_->end()) drop_system(*std::shared_ptr<System>(*at));
 }
 
-bool World::has_system(const std::string& name) const { return find_system(name) != systems_->end(); }
+void World::stop_system(const std::string& name) {
+    if (deferred_) {
+        ask(SystemAsk::Kind::Remove, name);
+        return;
+    }
+    const auto at = find_system(name);
+    if (at != systems_->end() && !(*at)->own) return drop_system(*std::shared_ptr<System>(*at));
+    if (at != systems_->end()) (*at)->stopped = true;
+    add_name(stopped_systems_, name);
+    ++systems_version_;
+}
+
+bool World::has_system(const std::string& name) const {
+    if (deferred_) return std::any_of(mirrored_.systems.begin(), mirrored_.systems.end(), [&](const SystemInfo& s) { return s.name == name; });
+    return find_system(name) != systems_->end();
+}
 
 std::vector<World::SystemInfo> World::systems() const {
-    if (deferred_) return mirrored_;
+    if (deferred_) return mirrored_.systems;
     std::vector<SystemInfo> out;
     out.reserve(systems_->size());
     for (const auto& s : *systems_) {
+        if (s->stopped) continue;
         out.push_back({s->name, s->phase, s->how_often, s->enabled, author_enabled(s->author.agent), s->author, s->crashed, s->entity});
         out.back().asynchronous = s->start != nullptr;
         if (s->start) beside_->describe(*s, out.back());
@@ -626,38 +859,74 @@ std::vector<World::SystemInfo> World::systems() const {
     return out;
 }
 
-void World::run_system(const std::string& name) {
-    const auto at = find_system(name);
-    if (at == systems_->end() || !(*at)->enabled || (*at)->start) return;
-    const std::shared_ptr<System> s = *at;
-    const Author prev = author_;
-    run_one(*s);
-    write_as(prev);
+std::vector<World::LibraryInfo> World::library() const {
+    if (deferred_) return mirrored_.library;
+    std::vector<LibraryInfo> out;
+    each_observer(*this, [&](const Observer& o) {
+        if (!o.settings.agents) out.push_back({o.name, Phase::Observers, true, !o.stopped});
+    });
+    for (const auto& s : *systems_)
+        if (s->own) out.push_back({s->name, s->phase, false, !s->stopped});
+    std::stable_sort(out.begin(), out.end(), [](const LibraryInfo& a, const LibraryInfo& b) { return a.phase < b.phase; });
+    return out;
 }
 
+void World::mirror_systems(Mirrored board) {
+    authors_off_ = board.authors_off;
+    mirrored_ = std::move(board);
+}
+
+// One of DaVinci's own whose name was stopped goes into the library stopped, in place of an earlier one.
 void World::observe(Hears what, TypeId t, std::string name, ObserverFn fn, ObserverSettings settings) {
-    // What was written so far came before it. In a deferred world that is for the owning process to collect.
-    if (!deferred_ && what != Hears::Event) collect(author_);
+    if (deferred_) return ask_observe(what, t, name, fn.plain().at, settings);
+    // What was written so far came before it.
+    if (what != Hears::Event) collect(author_);
     prepare(what, t);
+    const bool stopped = !settings.agents && contains(stopped_observers_, name);
+    if (stopped) remove_observer(name);
     ObserverList& list = observers_[size_t(what)][t];
-    list.push_back(std::make_unique<Observer>(Observer{std::move(name), std::move(fn), settings, what, t, next_op()}));
+    list.push_back(std::make_unique<Observer>(Observer{std::move(name), std::move(fn), settings, what, t, next_op(), stopped}));
     if (settings.existing == Existing::Hear) waiting_.push_back(list.back().get());
     if (settings.entity) to_tidy_ = true;
+    ++systems_version_;
+}
+
+void World::ask_observe(Hears what, TypeId t, const std::string& name, void* code, const ObserverSettings& settings) {
+    SystemAsk& a = ask(SystemAsk::Kind::Observe, name);
+    a.code = code;
+    a.entity = settings.entity;
+    a.hears = what;
+    a.type = described(t);
+    a.existing = settings.existing;
 }
 
 void World::remove_observer(const std::string& name) {
-    for (ObserversByType& by_type : observers_)
-        for (auto& [t, list] : by_type)
-            for (auto& o : list)
-                if (o->name == name) o->ended = to_tidy_ = true;
+    if (deferred_) return stop_observer(name);
+    each_observer(*this, [&](Observer& o) {
+        if (o.name == name) o.ended = to_tidy_ = true;
+    });
+    ++systems_version_;
+}
+
+void World::stop_observer(const std::string& name) {
+    if (deferred_) {
+        ask(SystemAsk::Kind::RemoveObserver, name);
+        return;
+    }
+    each_observer(*this, [&](Observer& o) {
+        if (o.name == name) o.stopped = true;
+    });
+    add_name(stopped_observers_, name);
+    ++systems_version_;
 }
 
 bool World::has_observer(const std::string& name) const {
-    for (const ObserversByType& by_type : observers_)
-        for (const auto& [t, list] : by_type)
-            for (const auto& o : list)
-                if (!o->ended && o->name == name) return true;
-    return false;
+    if (deferred_)
+        return contains(mirrored_.observers, name) ||
+               std::any_of(mirrored_.library.begin(), mirrored_.library.end(), [&](const LibraryInfo& o) { return o.observer && o.runs && o.name == name; });
+    bool found = false;
+    each_observer(*this, [&](const Observer& o) { found |= !o.stopped && o.name == name; });
+    return found;
 }
 
 std::span<const Change> World::step_changes() {
@@ -673,6 +942,10 @@ std::span<const LoggedOp> World::step_ops() {
 }
 
 void World::emit_raw(TypeId t, Id id, const void* data, size_t size, uint64_t step) {
+    if (deferred_) {
+        send_raw(id, t, data, size);
+        return;
+    }
     size_t at = events_.size(), padded = align_up(size, 8);
     events_.resize(at + sizeof(EventHdr) + padded);
     EventHdr h{t, uint32_t(size), id, step};
@@ -749,12 +1022,15 @@ void World::run_phase(Phase phase) {
         return double(step_number() - s.since) >= std::round(s.how_often.seconds * rate);
     };
     for (const auto& s : *run)
-        if (s->phase == phase && s->enabled && !s->start && due(*s)) run_one(*s);
+        if (s->phase == phase && s->enabled && !s->stopped && !s->start && due(*s)) run_one(*s);
     write_as(own);
 }
 
 // Changes made since the last step are the world's own author's.
 void World::step() {
+    const auto now = std::chrono::steady_clock::now();
+    s_->step_seconds = stepped_at_ ? std::chrono::duration<double>(now - *stepped_at_).count() : 0;
+    stepped_at_ = now;
     const Author own = author_;
     if (beside_) beside_->before_step();
     run_phase(Phase::Receive);
@@ -797,7 +1073,7 @@ std::vector<Id> entities_with(const Store& s, TypeId t) {
 } // namespace
 
 void World::prepare(Hears what, TypeId t) {
-    if (deferred_ || t >= s_->meta.n) return;
+    if (t >= s_->meta.n) return;
     if (what == Hears::Removed) s_->keep_last(t, true);
     if (what != Hears::Changed || told_.contains(t)) return;
     Told& told = told_.emplace(t, next_op()).first->second;
@@ -813,7 +1089,8 @@ void World::tidy() {
     const auto over = [&](const auto& o) { return o->ended || gone(o->settings.entity); };
     std::erase_if(waiting_, over);
     for (ObserversByType& by_type : observers_)
-        for (auto& [t, list] : by_type) std::erase_if(list, over);
+        for (auto& [t, list] : by_type)
+            if (std::erase_if(list, over)) ++systems_version_;
     const auto unheard = [](const auto& of_type) { return of_type.second.empty(); };
     for (const auto& [t, list] : observers_[size_t(Hears::Removed)])
         if (list.empty() && !unbound(t)) s_->keep_last(t, false);
@@ -826,7 +1103,7 @@ void World::tidy() {
 
 // One of an entity hears that entity only, and once it is gone, only what went with it.
 void World::tell(Observer& o, Id id, const void* value) {
-    if (o.ended || !author_enabled(o.settings.author.agent)) return;
+    if (o.ended || o.stopped || !author_enabled(o.settings.author.agent)) return;
     if (const Id own = o.settings.entity; own && (own != id || (o.hears != Hears::Removed && !s_->alive(own)))) return;
     if (o.hears == Hears::Changed && !s_->has(id, o.type)) return;
     write_as(o.settings.author);

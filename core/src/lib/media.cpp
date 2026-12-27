@@ -110,7 +110,7 @@ double step_rate(World& w) { return dv::steps_per_second(w); }
 void register_types(World& w) { w.component<Video>(Storage::Table); }
 
 void install(World& w) {
-    if (w.has_system("dv.video.clock")) return;
+    if (w.in_library("dv.video.clock")) return;
     w.system("dv.video.clock", [](World& w) {
         double hz = step_rate(w);
         std::vector<Id> due;

@@ -121,8 +121,8 @@ void ask_anew(World& w, Id pencil, const LiveSync& live) {
 
 void install(World& w) {
     if (!w.has_observer("dv.pairing")) w.on<MachineArrived>("dv.pairing", [](World& w, Id, const MachineArrived& arrival) { pair(w, arrival); });
-    if (!w.has_system("dv.connection_ends")) w.system("dv.connection_ends", keep_ends);
-    w.on_set<ConnectionState>(let_go);
+    if (!w.in_library("dv.connection_ends")) w.system("dv.connection_ends", keep_ends);
+    if (!w.has_observer("dv.let_go")) w.on_set<ConnectionState>("dv.let_go", let_go);
     w.on_set<LiveSync>(ask_anew);
     w.on_remove<LiveSync>(unask);
 }

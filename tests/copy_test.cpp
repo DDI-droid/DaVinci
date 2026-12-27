@@ -191,7 +191,7 @@ private:
     struct Shared {
         std::mutex m;
         std::condition_variable cv;
-        World::SystemFn next;
+        std::function<void(World&)> next;
         bool quit = false;
         std::atomic<bool> started{false};
         StopPoint stop_point;

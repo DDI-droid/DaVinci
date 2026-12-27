@@ -75,7 +75,7 @@ bool set_language(Style& s, std::string_view bcp47) {
 }
 
 bool install(World& w) {
-    if (w.has_system("dv.text.layout")) return false;
+    if (w.in_library("dv.text.layout")) return false;
     auto pending = std::make_shared<Pending>();
     w.query<const Text>().each([&](Id id, const Text&) { pending->insert(id.v); });
     w.system("dv.text.layout", [pending](World& w) {

@@ -174,7 +174,7 @@ Id Library::open() {
         w_.set(root_, Placement{});
         w_.set(root_, StepRate{});
     }
-    if (w_.has_system("dv.lifetime")) return root_;
+    if (w_.in_library("dv.lifetime")) return root_;
 
     w_.on<ParentGone>("dv.parent_gone", [](World& w, Id child, const ParentGone&) { delete_orphan(w, child); });
     w_.system("dv.lifetime", [](World& w) {
