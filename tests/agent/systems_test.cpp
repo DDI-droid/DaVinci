@@ -430,14 +430,36 @@ TEST_CASE("agent system: agent code replaces one of DaVinci's own in its place; 
     CHECK(one_step() == agents);
 }
 
-TEST_CASE("agent system: the systems that run agents' code can't be replaced or slowed down by it") {
+TEST_CASE("agent system: agents' code can't replace or slow down a system that has to see every step or one that runs agents' code, and is told why; DaVinci's own C++ can") {
+    AgentBoard b;
+    World& w = *b.world;
+    ScratchDir disk;
+    const save::Saver saver(w, disk.path, 1);
+    REQUIRE(b.attach());
+    const auto refused = [&](const std::string& name, const std::string& why) {
+        CAPTURE(name);
+        compile_as(b, 7, call_snippet("replace_system", name, b.counted, "r->hz += 1;") + top_level("set_how_often(\"" + name + "\", dv::every(100))"));
+        steps(b, 3);
+        CHECK(b.count() == 0);
+        CHECK(w.has_system(name));
+        CHECK_FALSE(w.replaced(name));
+        CHECK(w.how_often(name) == HowOften{});
+        CHECK(b.notices("for agent 7: agents' code can't change system " + name + ": " + why) == 2);
+    };
+    for (const char* name : {"dv.payloads", "dv.text.changed", "dv.derive", "dv.save"}) refused(name, "it has to see every step");
+    for (const char* name : {"dv.code_process", "dv.code_process.observers"}) refused(name, "it runs agents' code");
+    w.set_how_often("dv.derive", every(100));
+    CHECK(w.how_often("dv.derive") == every(100));
+}
+
+TEST_CASE("agent system: any other of DaVinci's own can still be replaced and slowed down by agents' code") {
     AgentBoard b;
     REQUIRE(b.attach());
-    compile_as(b, 0, call_snippet("replace_system", "dv.code_process", b.counted, "r->hz += 1;") + top_level("set_how_often(\"dv.code_process.observers\", dv::every(100))"));
-    steps(b, 3);
-    CHECK(b.count() == 0);
-    CHECK(b.world->how_often("dv.code_process.observers") == HowOften{});
-    CHECK(b.notices("runs agents' code") == 2);
+    compile_as(b, 7, call_snippet("replace_system", "dv.lifetime", b.counted, "r->hz += 1;") + top_level("set_how_often(\"dv.lifetime\", dv::every(0.5))"));
+    CHECK(b.world->replaced("dv.lifetime"));
+    steps(b, 60);
+    CHECK(b.count() == 2);
+    CHECK(b.notices("dv.lifetime") == 0);
 }
 
 namespace systems_test {
@@ -713,6 +735,7 @@ TEST_CASE("agent system: a board whose agent code asked for dv.save once a secon
     auto saver = std::make_unique<save::Saver>(*b.world, disk.path, 1);
     REQUIRE(b.attach());
     compile_as(b, 0, kHeaders + top_level("set_how_often(\"dv.save\", dv::every(1))"));
+    CHECK(b.notices("agents' code can't change system dv.save") == 1);
     for (int i = 1; i <= 180; ++i) {
         b.world->set(b.counted, StepRate{float(i)});
         b.step();
