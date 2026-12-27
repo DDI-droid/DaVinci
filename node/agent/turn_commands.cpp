@@ -101,6 +101,11 @@ public:
             std::span<const std::byte> v = bytes_of(r);
             return [this, v] { w_.payloads().put(v.data(), v.size(), w_.board_step()); };
         });
+        on(Command::Fetch, [this](Reader& r) {
+            Hash128 h = r.get<Hash128>();
+            bool ask = r.u8() != 0;
+            return [this, h, ask] { ask ? w_.payloads().fetch(h, w_.board_step()) : w_.payloads().held(h, w_.board_step()); };
+        });
         on(Command::Register, [this](Reader& r) {
             TypeId placeholder = r.u32();
             TypeDesc d = get_desc(r);
@@ -195,13 +200,27 @@ private:
 
 TurnCommands::TurnCommands(World& w) : w_(w) {
     w_.set_deferred(true);
-    w_.payloads().on_put = [this](Hash128, const void* data, size_t n) { puts_.emplace_back(static_cast<const std::byte*>(data), n); };
+    Payloads& p = w_.payloads();
+    p.on_put = [this](Hash128, const void* data, size_t n) { puts_.emplace_back(static_cast<const std::byte*>(data), n); };
+    p.backing = [this](Hash128 h, std::vector<std::byte>&) { return miss(h, true); };
+    p.local = [this](Hash128 h, std::vector<std::byte>&) { return miss(h, false); };
+}
+
+bool TurnCommands::miss(Hash128 h, bool ask) {
+    missed_[h] |= ask;
+    return false;
 }
 
 std::vector<std::byte> TurnCommands::take() {
     CommandBuffer cb;
     for (std::span<const std::byte> p : puts_) add(cb, Command::Payload, [&](Writer& w) { w.bytes(p.data(), p.size()); });
+    for (const std::pair<const Hash128, bool>& m : missed_)
+        add(cb, Command::Fetch, [&](Writer& w) {
+            w.raw(&m.first, sizeof(Hash128));
+            w.u8(m.second);
+        });
     puts_.clear();
+    missed_.clear();
     // From here on they are the board's.
     w_.payloads().sweep(~uint64_t(0), 0);
     for (const StructChange& c : w_.take_structure()) put_change(cb, c);
