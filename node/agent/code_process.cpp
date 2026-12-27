@@ -38,6 +38,13 @@ template <class F> std::string guarded(F&& run) {
     }
 }
 
+// Code that runs once has no later step to find them in.
+void tell_missed(size_t missed, std::string& output) {
+    if (!missed) return;
+    if (!output.empty() && output.back() != '\n') output += '\n';
+    output += std::to_string(missed) + (missed == 1 ? " payload it read wasn't" : " payloads it read weren't") + " there yet and will be in some steps: run it again\n";
+}
+
 // One system's turn: its behavior runs on the world, named as running so a crash disables it.
 Answer run_system(CodeProcessRuntime& rt, std::span<const std::byte> call) {
     Reader r(call.data(), call.size());
@@ -48,7 +55,10 @@ Answer run_system(CodeProcessRuntime& rt, std::span<const std::byte> call) {
     SystemOutcome out;
     OnceQueue::Scope printing(OnceQueue::kReplay, &out.output);
     rt.turns().set_running(once ? kOnceAction | behavior : behavior);
-    out.commands = run_agent_code(rt, [&] { out.error = guarded([&] { return Behaviors::get().run(behavior, rt.world(), entity); }); });
+    out.commands = run_agent_code(rt, [&] {
+        out.error = guarded([&] { return Behaviors::get().run(behavior, rt.world(), entity); });
+        if (once) tell_missed(rt.commands().missed(), out.output);
+    });
     return Answer{kRunSystem, encode(out)};
 }
 
