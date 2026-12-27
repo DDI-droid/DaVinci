@@ -73,6 +73,9 @@ std::string check_access(const Description& d, std::span<const Shader* const> sh
 std::vector<std::byte> encode(const Shader& s);
 std::optional<Shader> decode_shader(std::span<const std::byte> bytes, std::string* error = nullptr);
 
+// The payloads that a payload's bytes name: a description its shaders, a shader its code, any other none.
+std::vector<Hash128> named_payloads(std::span<const std::byte> bytes);
+
 Hash128 put(World& w, const Shader& s);
 std::optional<Shader> get_shader(World& w, Hash128 h, std::string* error = nullptr);
 

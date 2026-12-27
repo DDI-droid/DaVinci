@@ -9,6 +9,7 @@
 #include <utility>
 
 #include "board_reader.hpp"
+#include "davinci/render/shader.hpp"
 
 namespace dv {
 
@@ -225,6 +226,8 @@ template <class Make> bool Payloads::keep(Hash128 h, uint64_t step, Make&& make)
     }
     e.touched = step;
     if (!e.refs) list(h, e);
+    if (fresh && !agents_)
+        for (Hash128 named : render::named_payloads(*e.bytes)) ref(named, +1, step);
     return fresh;
 }
 
@@ -296,7 +299,7 @@ void Payloads::ref(Hash128 h, int delta, uint64_t step) {
     if (!h) return;
     Entry& e = own_table().at(h);
     e.refs = uint32_t(int64_t(e.refs) + delta < 0 ? 0 : int64_t(e.refs) + delta);
-    e.touched = step;
+    e.touched = std::max(e.touched, step);
     if (!e.refs) list(h, e);
 }
 
@@ -328,7 +331,9 @@ size_t Payloads::free_due() {
             list(h, e);
             continue;
         }
+        const std::vector<Hash128> named = e.bytes ? render::named_payloads(*e.bytes) : std::vector<Hash128>();
         table_->erase(h, e);
+        for (Hash128 n : named) ref(n, -1, due_);
         left = table_->release(left);
         ++freed;
     }

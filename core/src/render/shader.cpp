@@ -292,6 +292,20 @@ std::optional<Shader> decode_shader(std::span<const std::byte> bytes, std::strin
     return s;
 }
 
+std::vector<Hash128> named_payloads(std::span<const std::byte> bytes) {
+    std::vector<Hash128> out;
+    const auto add = [&](Hash128 h) {
+        if (h) out.push_back(h);
+    };
+    if (const std::optional<Description> d = decode(bytes)) {
+        for (const Pipeline& p : d->pipelines) add(p.shader);
+    } else if (const std::optional<Shader> s = decode_shader(bytes)) {
+        add(s->spirv);
+        for (const EntryPoint& e : s->entries) add(e.msl);
+    }
+    return out;
+}
+
 Hash128 put(World& w, const Shader& s) {
     std::vector<std::byte> b = encode(s);
     return w.payloads().put(b.data(), b.size(), w.step_number());

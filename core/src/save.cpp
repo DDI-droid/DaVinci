@@ -17,6 +17,7 @@
 #include <thread>
 
 #include "davinci/bytes.hpp"
+#include "davinci/render/shader.hpp"
 
 namespace dv::save {
 
@@ -183,8 +184,34 @@ Author get_author(Reader& r) {
     return a;
 }
 
+constexpr std::string_view kDrawing = Reflect<RenderDescription>::name;
+using Marked = std::unordered_set<Hash128, Hash128Hash>;
+
+// Calls f for a payload, then for those its bytes name, such as a drawing's shader and its code, while f returns true.
+template <class Read, class F> void for_each_named(Hash128 h, const Read& read, const F& f) {
+    if (!f(h)) return;
+    if (const auto bytes = read(h))
+        for (Hash128 named : render::named_payloads(*bytes)) for_each_named(named, read, f);
+}
+
+// The same, as far as they are in memory.
+template <class F> void for_each_named(const Payloads& p, Hash128 h, const F& f) {
+    for_each_named(h, [&](Hash128 named) { return p.get(named); }, [&](Hash128 named) { return f(named), true; });
+}
+
+// Drawings' descriptions with all they name, read from the packs, as nobody may have them in memory.
+Marked named_by(Packs& packs, const std::vector<Hash128>& descriptions) {
+    Marked seen;
+    const auto read = [&](Hash128 h) -> std::optional<std::vector<std::byte>> {
+        std::vector<std::byte> bytes;
+        return packs.get(h, bytes) ? std::optional(std::move(bytes)) : std::nullopt;
+    };
+    for (Hash128 d : descriptions) for_each_named(d, read, [&](Hash128 h) { return seen.insert(h).second; });
+    return seen;
+}
+
 // A snapshot of every element `keep` accepts, ancestors before descendants, and the hashes it refers to.
-std::vector<std::byte> encode_snapshot(const Store& s, uint64_t board, uint64_t step, const std::function<bool(Id)>& keep, std::vector<Hash128>& refs) {
+std::vector<std::byte> encode_snapshot(const Store& s, uint64_t board, uint64_t step, const std::function<bool(Id)>& keep, Packs& packs, std::vector<Hash128>& refs) {
     Writer out;
     out.u32(kSnapMagic);
     out.u32(kVersion);
@@ -198,6 +225,8 @@ std::vector<std::byte> encode_snapshot(const Store& s, uint64_t board, uint64_t 
     size_t count_at = out.size();
     out.u64(0);
     uint64_t n = 0;
+    const TypeId drawing = s.find_type(kDrawing);
+    std::vector<Hash128> descriptions;
     std::vector<Id> stack;
     for (uint32_t ti = 1; ti < s.tables.n; ++ti)
         for (uint32_t r = 0; r < s.tables[ti].rows; ++r)
@@ -209,8 +238,10 @@ std::vector<std::byte> encode_snapshot(const Store& s, uint64_t board, uint64_t 
         if (keep && !keep(id)) continue;
         encode_saved(s, id, out);
         ++n;
-        for (TypeId t : saved_types_of(s, id)) for_each_hash(s, id, t, [&](Hash128 h) { refs.push_back(h); });
+        for (TypeId t : saved_types_of(s, id)) for_each_hash(s, id, t, [&](Hash128 h) { (t == drawing ? descriptions : refs).push_back(h); });
     }
+    const Marked named = named_by(packs, descriptions);
+    refs.insert(refs.end(), named.begin(), named.end());
     std::memcpy(out.buf().data() + count_at, &n, sizeof(n));
     return std::move(out.buf());
 }
@@ -646,9 +677,6 @@ Loaded load_until(const std::string& dir, uint64_t until, const std::function<st
     return out;
 }
 
-// Hashes the kept snapshots and journals name; nothing if any is unreadable.
-using Marked = std::unordered_set<Hash128, Hash128Hash>;
-
 // From the lists alone, when every snapshot and closed journal kept has one that reads.
 bool listed_payloads(const std::string& dir, const std::vector<uint64_t>& snaps, uint64_t cut_start, Marked& marked) {
     auto add = [&](Hash128 h) { marked.insert(h); };
@@ -660,14 +688,17 @@ bool listed_payloads(const std::string& dir, const std::vector<uint64_t>& snaps,
 }
 
 // What the kept history names; the open journal's names come from the writer when it holds them all (open_listed).
-std::optional<Marked> referenced_payloads(const std::string& dir, uint64_t cut_start, size_t cut_len, bool open_listed) {
+std::optional<Marked> referenced_payloads(const std::string& dir, Packs& packs, uint64_t cut_start, size_t cut_len, bool open_listed) {
     Marked marked;
     std::vector<uint64_t> snaps = snapshots_in(dir);
     if (snaps.empty()) return std::nullopt;
     if (open_listed && listed_payloads(dir, snaps, cut_start, marked)) return marked;
     marked.clear();
     std::vector<std::vector<FieldDesc>> hash_fields;
+    TypeId drawing = kNoType;
+    std::vector<Hash128> descriptions;
     auto add_type = [&](TypeId id, const TypeDesc& d) {
+        if (d.name == kDrawing) drawing = id;
         if (id >= hash_fields.size()) hash_fields.resize(size_t(id) + 1);
         hash_fields[id].clear();
         for (const FieldDesc& f : d.fields)
@@ -681,7 +712,9 @@ std::optional<Marked> referenced_payloads(const std::string& dir, uint64_t cut_s
                 if (f.offset + (k + 1) * sizeof(Hash128) > v.size()) break;
                 Hash128 h;
                 std::memcpy(&h, v.data() + f.offset + k * sizeof(Hash128), sizeof(h));
-                if (h) marked.insert(h);
+                if (!h) continue;
+                marked.insert(h);
+                if (t == drawing) descriptions.push_back(h);
             }
     };
     for (uint64_t step : snaps) {
@@ -704,6 +737,7 @@ std::optional<Marked> referenced_payloads(const std::string& dir, uint64_t cut_s
             start == cut_start ? cut_len : SIZE_MAX);
         if (!whole) return std::nullopt;
     }
+    marked.merge(named_by(packs, descriptions));
     return marked;
 }
 
@@ -1027,7 +1061,7 @@ struct Saver::Disk {
             cut_len = journal_len;
             open_listed = journal_listed;
         }
-        if (auto marked = referenced_payloads(dir, cut_start, cut_len, open_listed)) {
+        if (auto marked = referenced_payloads(dir, *packs, cut_start, cut_len, open_listed)) {
             auto keep = [&](Hash128 h) { return marked->count(h) || protected_payload(h); };
             Packs::Collected c = packs->collect(keep, [&](const std::vector<Hash128>& dropped, const std::function<void()>& swap) {
                 {
@@ -1098,7 +1132,7 @@ struct Saver::Disk {
             }
             Loaded l = load_until(dir, step, [] { return World::create(0); });
             std::vector<Hash128> refs;
-            if (l.world && l.step == step && !write_snapshot(dir, step, encode_snapshot(l.world->store(), board, step, nullptr, refs), refs)) {
+            if (l.world && l.step == step && !write_snapshot(dir, step, encode_snapshot(l.world->store(), board, step, nullptr, *packs, refs), refs)) {
                 fail("cannot write a snapshot", errno);
             } else if (l.world && l.step == step) {
                 std::vector<uint64_t> snaps = snapshots_in(dir);
@@ -1176,9 +1210,13 @@ void Saver::continue_history(bool crashed, bool damaged) {
         revision_written_ = s.registry_revision;
         saved_next_.assign(s.next_counters.begin(), s.next_counters.end());
         std::vector<Hash128> refs;
-        std::vector<std::byte> snapshot = encode_snapshot(s, board_, s.step, [this](Id id) { return saved_element(id); }, refs);
+        std::vector<std::byte> snapshot = encode_snapshot(s, board_, s.step, [this](Id id) { return saved_element(id); }, *disk_->packs, refs);
         // The payloads it names are made durable first; a damaged one is written again from memory.
-        for (Hash128 h : refs) store_payload(h);
+        for (Hash128 named : std::vector(refs))
+            for_each_named(w_.payloads(), named, [&](Hash128 h) {
+                store_payload(h);
+                refs.push_back(h);
+            });
         if (damaged) awaited_.for_each([&](Hash128 h) { report_lost(h, "is named but reads from no pack and is not held; lost"); });
         for (Disk::Job& j : disk_->jobs) disk_->run_job(j);
         disk_->jobs.clear();
@@ -1313,7 +1351,7 @@ void Saver::publish(std::span<const Change> changes, std::span<const LoggedOp> o
         });
         for (Hash128 h : arrived) {
             awaited_.erase(h);
-            if (w_.payloads().refs(h)) store_payload(h);
+            if (w_.payloads().refs(h)) for_each_named(w_.payloads(), h, [&](Hash128 named) { store_payload(named); });
         }
     }
     stored_.settle(kSettleBuckets);
@@ -1462,6 +1500,13 @@ void Saver::record(uint64_t label, std::span<const Change> changes, std::span<co
     size_t nsets_at = rec.mark_u32();
     uint32_t nsets = 0;
     std::vector<Hash128> refs, unheld;
+    auto write_payload = [&](Hash128 h) {
+        store_payload(h);
+        refs.push_back(h);
+        if (awaited_.count(h)) unheld.push_back(h);
+    };
+    const TypeId drawing = s.find_type(kDrawing);
+    Marked drawings;
     auto write_set = [&](Id id, TypeId t, Author a) {
         const void* v = s.get(id, t);
         if (!v || !s.meta[t].size) return;
@@ -1470,9 +1515,9 @@ void Saver::record(uint64_t label, std::span<const Change> changes, std::span<co
         put_author(rec, a);
         rec.bytes(v, s.meta[t].size);
         for_each_hash(s, id, t, [&](Hash128 h) {
-            store_payload(h);
-            refs.push_back(h);
-            if (awaited_.count(h)) unheld.push_back(h);
+            if (t != drawing) write_payload(h);
+            // Read once, however many entities it draws.
+            else if (drawings.insert(h).second) for_each_named(w_.payloads(), h, write_payload);
         });
         ++nsets;
     };

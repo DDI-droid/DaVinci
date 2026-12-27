@@ -84,7 +84,7 @@ private:
     mutable std::atomic<uint32_t> holders_{1};
 };
 
-// Heavy data stored once by content hash, refcounted from components' Hash128 fields; a board's stands in its arena, where agents' code reads it.
+// Heavy data stored once by content hash, refcounted from components' Hash128 fields and from the payloads that name others; a board's stands in its arena, where agents' code reads it.
 class Payloads {
 public:
     Payloads() = default;
@@ -150,7 +150,7 @@ private:
     Table* board_table() const;
     Entry* find(Hash128 h) const;
     const PayloadBytes* bring(const Source& from, Hash128 h, uint64_t step);
-    // Stores the bytes unless held already; true if they are new here.
+    // Stores the bytes unless held already, and counts what they name; true if they are new here.
     bool keep(Hash128 h, const void* data, size_t n, uint64_t step);
     template <class Make> bool keep(Hash128 h, uint64_t step, Make&& make);
     void ref(Hash128 h, int delta, uint64_t step);
