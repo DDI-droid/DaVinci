@@ -1,32 +1,111 @@
 #include "agent/async_process.hpp"
 
+#include <fcntl.h>
+#include <sched.h>
+#include <signal.h>
+#include <sys/mman.h>
+#include <unistd.h>
+
+#include <cerrno>
+#include <cstdio>
 #include <cstdlib>
-#include <vector>
+#include <cstring>
+
+#include "agent/child_process.hpp"
+#include "agent/program.hpp"
+#include "agent/turn_commands.hpp"
+#include "davinci/bytes.hpp"
 
 namespace dv::code_process {
 
 namespace {
 
-// Never does anything yet.
+// What the program finds open: the board's memory, to read only, and what it shares with its system.
+enum : int { kBoardFd = kFirstFd, kSharedFd };
+constexpr const char* kSystem = "--system";
+// Room behind the copy's block for what the system threw.
+constexpr size_t kWordsBytes = 512, kWordsAlign = 64;
+
+size_t words_at() { return align_up(copy_block_bytes(), kWordsAlign); }
+size_t shared_bytes() { return words_at() + kWordsBytes; }
+
+std::byte* map_shared(int fd) {
+    void* p = mmap(nullptr, shared_bytes(), PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    return p == MAP_FAILED ? nullptr : static_cast<std::byte*>(p);
+}
+
+// The board's memory again, for reading only, however the program uses it.
+int read_only(int fd) { return open(("/proc/self/fd/" + std::to_string(fd)).c_str(), O_RDONLY | O_CLOEXEC); }
+
 class ProcessRun final : public AsyncRun {
 public:
-    explicit ProcessRun(const CopyStart& start) : memory_(copy_block_bytes() / sizeof(uint64_t) + 8), block_(make_copy_block(aligned(), start)) {}
-    CopyBlock& block() override { return block_; }
-    bool gone(std::string&) override { return false; }
-    bool end() override { return false; }
+    ProcessRun(const SharedWorld& world, const std::string& program, const std::string& what, const CopyStart& copy) {
+        const int shared = memfd_create("davinci-copy", MFD_CLOEXEC), board = read_only(world.fd());
+        DV_CHECK(shared >= 0 && board >= 0 && ftruncate(shared, off_t(shared_bytes())) == 0, "asynchronous system: no memory to share (%s)", strerror(errno));
+        memory_ = map_shared(shared);
+        DV_CHECK(memory_, "asynchronous system: cannot map what is shared (%s)", strerror(errno));
+        block_ = &make_copy_block(memory_, copy);
+        const int files[] = {board, shared};
+        process_ = ChildProcess::start({program, "--world", world_arg(world.place()), "--parent", std::to_string(getpid()), kSystem, what}, files, &how_);
+        close(board);
+        close(shared);
+    }
+    ~ProcessRun() override {
+        process_.reset();
+        munmap(memory_, shared_bytes());
+    }
+    CopyBlock& block() override { return *block_; }
+    bool gone(std::string& why) override {
+        if (process_ && !process_->alive()) {
+            const char* words = reinterpret_cast<const char*>(memory_ + words_at());
+            const std::string ended = exit_text(process_->end());
+            how_ = *words ? std::string(words, strnlen(words, kWordsBytes)) : ended;
+            process_.reset();
+        }
+        if (!process_) why = how_;
+        return !process_;
+    }
+    // It is waited for once it is gone: that takes long for one with much memory.
+    bool end() override { return process_ && kill(process_->pid(), SIGKILL) == 0; }
+    TypeId type_for(World& board, const TypeDesc& d) override { return register_agent_type(board, d); }
 
 private:
-    void* aligned() { return reinterpret_cast<void*>((uintptr_t(memory_.data()) + 63) / 64 * 64); }
-    std::vector<uint64_t> memory_;
-    CopyBlock& block_;
+    std::byte* memory_ = nullptr;
+    CopyBlock* block_ = nullptr;
+    std::unique_ptr<ChildProcess> process_;
+    std::string how_;
 };
 
 } // namespace
 
-AsyncStart in_own_process(SharedWorld&, std::string, std::string) {
-    return [](const CopyStart& start) { return std::make_unique<ProcessRun>(start); };
+AsyncStart in_own_process(SharedWorld& world, std::string program, std::string what) {
+    return [&world, program = std::move(program), what = std::move(what)](const CopyStart& copy) { return std::make_unique<ProcessRun>(world, program, what, copy); };
 }
 
-void run_async_process(int, char**, const std::function<World::SystemFn(const std::string& what)>&) { std::_Exit(1); }
+void run_async_process(int argc, char** argv, const std::function<World::SystemFn(const std::string& what)>& find) {
+    const ProgramArgs args = parse_program_args(argc, argv);
+    if (const std::string why = check_place(args.place); !why.empty()) quit("%s", why.c_str());
+    void* const place = reinterpret_cast<void*>(args.place.address);
+    if (mmap(place, args.place.reserve, PROT_READ, MAP_SHARED | MAP_FIXED_NOREPLACE | MAP_NORESERVE, kBoardFd, 0) != place) quit("cannot map the board: %s", strerror(errno));
+    std::byte* const memory = map_shared(kSharedFd);
+    if (!memory) quit("cannot map what is shared: %s", strerror(errno));
+    begin_program(args);
+    // The steps come first, also when every core is busy.
+    const sched_param none{};
+    sched_setscheduler(0, SCHED_IDLE, &none);
+    std::string what;
+    for (int i = 1; i + 1 < argc; ++i)
+        if (std::strcmp(argv[i], kSystem) == 0) what = argv[i + 1];
+
+    try {
+        run_on_copy(*reinterpret_cast<CopyBlock*>(memory), find(what));
+        std::_Exit(0);
+    } catch (const std::exception& e) {
+        std::snprintf(reinterpret_cast<char*>(memory + words_at()), kWordsBytes, "it threw: %s", e.what());
+    } catch (...) {
+        std::snprintf(reinterpret_cast<char*>(memory + words_at()), kWordsBytes, "it threw");
+    }
+    std::_Exit(1);
+}
 
 } // namespace dv::code_process
