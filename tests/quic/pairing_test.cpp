@@ -103,7 +103,7 @@ Record first_message(const std::string& code) {
 
 // A device that is only a stack, so it sends just what a test makes it send, and drops nothing it gets.
 struct Raw {
-    Raw(const std::string& name, Machine& to) : main(to), stack(make_config(make_identity(name))), side(stack, kLink) {
+    Raw(const std::string& name, Machine& to, const Tune& tune = {}) : main(to), stack(config_of(name, tune)), side(stack, kLink) {
         REQUIRE(stack.error().empty());
         const std::vector<std::byte> endpoint = bytes_of(address_of(*main.stack) + "#" + main.stack->key());
         REQUIRE(stack.apply(LinkIntent{LinkIntentKind::Open, kLink, std::span<const std::byte>(endpoint)}) == IntentResult::Accepted);
@@ -120,6 +120,11 @@ struct Raw {
                 return done();
             },
             kJoinMs);
+    }
+    static QuicConfig config_of(const std::string& name, const Tune& tune) {
+        QuicConfig config = make_config(make_identity(name));
+        if (tune) tune(config);
+        return config;
     }
     bool send(const Record& record) { return stack.send(kLink, std::span<const Record>(&record, 1)).accepted_records == 1; }
 
@@ -228,6 +233,71 @@ TEST_CASE("network: a device taken off the list just as its addresses change los
     main.world->set(end, moved);
     list.take_off(pad.stack->key());
     CHECK(forest.until([&] { return pad.network->not_paired(); }));
+}
+
+TEST_CASE("network: a device that broke the protocol before it was taken off the list loses its link like any other") {
+    List list;
+    Machine main = main_with(list);
+    list.expect_one(true);
+    Machine pad = pad_with(kRight, main);
+    Forest forest{main, {&pad}};
+    const Id entity = join(forest, pad);
+    const std::string key = pad.stack->key();
+    forest.machines.clear();
+    pad.stop();
+    REQUIRE(forest.until([&] { return !up(*main.world, kMainMachine, entity); }));
+
+    // It announces more channels than the main node keeps room for.
+    Raw broken("pair-pad", main, [](QuicConfig& config) { config.limits.data.channels_per_kind *= 2; });
+    const LinkId link = QuicStack::reach_link(key, false);
+    REQUIRE(broken.until([&] {
+        const auto stats = main.stack->link_stats(link);
+        return stats && !stats->last_violation.empty() && state_of(*main.world, kMainMachine, entity)->status == dv::ConnectionStatus::Failed;
+    }));
+    list.take_off(key);
+    CHECK(broken.until([&] { return !main.stack->link_stats(link); }));
+    CHECK(broken.until([&] { return std::string(state_of(*main.world, kMainMachine, entity)->reason) == "the device is not paired"; }));
+}
+
+TEST_CASE("network: a device taken off the list loses its direct connections too, and gets no other while it is off it") {
+    List list;
+    Machine main = main_with(list);
+    Machine pad = pad_with({}, main);
+    Machine node = joining("pair-node", dv::MachineKind::Node, main);
+    list.put(pad.stack->key());
+    list.put(node.stack->key());
+    Forest forest{main, {&pad, &node}};
+    const Id pad_entity = join(forest, pad), node_entity = join(forest, node);
+    REQUIRE(dv::machines::connect(*main.world, pad_entity, node_entity));
+    REQUIRE(forest.until([&] { return up(*node.world, node_entity, pad_entity) && up(*pad.world, pad_entity, node_entity); }));
+    const LinkId direct = node.network->link_of(dv::machines::end_to(*node.world, node_entity, pad_entity));
+
+    list.take_off(pad.stack->key());
+    CHECK(forest.until([&] { return !node.stack->link_stats(direct); }));
+    CHECK_FALSE(dv::machines::end_to(*main.world, node_entity, pad_entity));
+    CHECK_FALSE(dv::machines::end_to(*main.world, pad_entity, node_entity));
+    CHECK(up(*node.world, node_entity, kMainMachine));
+
+    dv::machines::connect(*main.world, pad_entity, node_entity);
+    CHECK(forest.until([&] { return !dv::machines::end_to(*main.world, node_entity, pad_entity); }));
+    forest.run(300);
+    CHECK_FALSE(node.stack->link_stats(direct));
+}
+
+TEST_CASE("network: a machine makes room at once for the whole of a large record from its main node") {
+    Machine main = main_node("room-main");
+    Machine pad = joining("room-pad", dv::MachineKind::IPad, main);
+    Forest forest{main, {&pad}};
+    const Id entity = join(forest, pad);
+    std::vector<std::byte> arrived;
+    pad.network->handle(TrafficKind::Stream, [&](Arrival&& arrival) { arrived = std::move(arrival.bytes); });
+    constexpr std::uint64_t kSize = (std::uint64_t(3) << 20) + 1;
+    const Record large = data_record(1, 1, kSize);
+    const LinkId link = main.network->link_of(dv::machines::end_to(*main.world, kMainMachine, entity));
+    REQUIRE(main.stack->send(link, std::span<const Record>(&large, 1)).accepted_records == 1);
+    REQUIRE(forest.until([&] { return !arrived.empty(); }));
+    CHECK(arrived.size() == kSize);
+    CHECK(arrived.capacity() == kSize);
 }
 
 TEST_CASE("network: what a device sends ahead of its first message waits until its code proves right, and is dropped when it is wrong") {
