@@ -608,6 +608,8 @@ private:
     void tell_removed(TypeId t, Id id, uint64_t op);
     // Before the store's log is drained, which their ops are in.
     void take_last_values();
+    // What a component held when this op removed it; null if nobody listened then. Asked for in the ops' order.
+    const std::byte* last_value(TypeId t, uint64_t op);
     // The number the next structural op gets.
     uint64_t next_op() const { return ops_before_ + ops_.size(); }
     // Lets go of what ended or whose entity is gone.
@@ -641,8 +643,15 @@ private:
     std::vector<Observer*> waiting_;
     // For each type some observer hears the changes of.
     std::unordered_map<TypeId, Told> told_;
-    // What removed components held, by the number of their op, until their observers were told.
-    std::map<std::pair<uint64_t, TypeId>, std::vector<std::byte>> last_values_;
+    // What the components held that this step's ops removed, in the ops' order; the bytes stay where they are.
+    struct Last {
+        uint64_t op;
+        TypeId type;
+        const std::byte* value;
+    };
+    std::vector<Last> last_values_;
+    std::vector<std::vector<std::byte>> last_bytes_;
+    size_t seen_last_ = 0;
     bool to_tidy_ = false;
     std::vector<Cmd> cmds_;
     std::vector<std::byte> cmd_data_;
