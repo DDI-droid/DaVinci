@@ -1,6 +1,7 @@
 #include "compiler/session.hpp"
 
 #include <clang/AST/ExternalASTSource.h>
+#include <clang/AST/Mangle.h>
 #include <clang/Basic/DiagnosticIDs.h>
 #include <clang/Basic/SourceManager.h>
 #include <clang/Frontend/CompilerInstance.h>
@@ -95,12 +96,20 @@ public:
     }
 };
 
-// Tells Clang that a snippet's variable is made in the part that declares it, for all others.
+// Tells Clang which part makes a snippet's variable for all others: the one that declares it, or for a template's the first that uses it.
 class Session::Variables final : public clang::ExternalASTSource {
 public:
+    // The names of all that the parts so far have made.
+    llvm::StringSet<> made;
+
     ExtKind hasExternalDefinitions(const clang::Decl* d) override {
         const auto* v = llvm::dyn_cast<clang::VarDecl>(d);
-        if (!v || !v->isFileVarDecl() || v->getTLSKind() || clang::isTemplateInstantiation(v->getTemplateSpecializationKind())) return EK_ReplyHazy;
+        if (!v || !v->isFileVarDecl() || v->getTLSKind()) return EK_ReplyHazy;
+        if (clang::isTemplateInstantiation(v->getTemplateSpecializationKind())) {
+            // Clang itself makes one that other files could see too only once.
+            const bool made_before = !v->isExternallyVisible() && made.contains(clang::ASTNameGenerator(v->getASTContext()).getName(v));
+            return made_before ? EK_Always : EK_ReplyHazy;
+        }
         if (!llvm::StringRef(v->getQualifiedNameAsString()).starts_with(kSessionNs)) return EK_ReplyHazy;
         return v->getTranslationUnitDecl() == v->getASTContext().getTranslationUnitDecl() ? EK_Never : EK_Always;
     }
@@ -131,7 +140,8 @@ std::unique_ptr<Session> Session::open(const Settings& settings, std::string* er
     auto interpreter = clang::Interpreter::create(std::move(*ci));
     if (!interpreter) return failed(interpreter.takeError());
     session->clang_ = std::move(*interpreter);
-    session->clang_->getCompilerInstance()->getASTContext().setExternalSource(new Variables);
+    session->variables_ = new Variables;
+    session->clang_->getCompilerInstance()->getASTContext().setExternalSource(session->variables_);
     return session;
 }
 
@@ -190,6 +200,7 @@ const clang::TranslationUnitDecl* Session::input(const std::string& code, Module
         if (said_.empty()) said_ = why + "\n";
         return nullptr;
     }
+    share_variables(*part->TheModule, variables_->made);
     if (parts) parts->push_back(std::move(part->TheModule));
     else part->TheModule.reset();
     return part->TUPart;

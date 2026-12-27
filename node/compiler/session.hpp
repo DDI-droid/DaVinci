@@ -39,8 +39,9 @@ private:
 
     std::string said_;
     llvm::raw_string_ostream said_stream_{said_};
-    // Clang owns it.
+    // Clang owns these two.
     Messages* messages_ = nullptr;
+    Variables* variables_ = nullptr;
     std::unique_ptr<clang::Interpreter> clang_;
     // The namespace the next snippet nests in.
     std::string path_{kSessionNs};
