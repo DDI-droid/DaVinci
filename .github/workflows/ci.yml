@@ -431,7 +431,7 @@ jobs:
           name: metal-source
           path: msl
 
-  # What a node draws for an iPad, from the entity to the records of its stream; NVENC's own tests need an NVIDIA GPU and are skipped here.
+  # What a node draws for an iPad, from the entity to the records of its stream; NVENC's own tests are skipped here: they run only with DV_REQUIRE_NVENC, on an NVIDIA GPU.
   node-pictures:
     runs-on: ubuntu-24.04
     timeout-minutes: 30

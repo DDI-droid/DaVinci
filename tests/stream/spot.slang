@@ -1,10 +1,11 @@
-// Test shader: an entity's bounds with a pattern, and in it a spot of another colour that can move.
+// Test shader: an entity's bounds with a pattern, and in it two rectangles of another colour.
 import davinci;
 
 struct Spot {
     float4 ground;
     float4 rect;
     float4 colour;
+    float4 mark;
 };
 
 ConstantBuffer<View> view;
@@ -30,6 +31,7 @@ Varyings spot_vertex(uint vertex : SV_VertexID) {
 float4 spot_fragment(Varyings i) : SV_Target {
     Spot s = spot[0];
     if (all(i.local >= s.rect.xy) && all(i.local < s.rect.zw)) return s.colour;
+    if (all(i.local >= s.mark.xy) && all(i.local < s.mark.zw)) return s.colour;
     float light = 0.5 + 0.5 * frac((i.local.x + 2.0 * i.local.y) / 40.0);
     return float4(s.ground.rgb * light, s.ground.a);
 }

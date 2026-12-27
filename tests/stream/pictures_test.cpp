@@ -7,6 +7,7 @@
 #include <utility>
 
 #include "davinci/lib/ink.hpp"
+#include "davinci/render/world_data.hpp"
 #include "stage.hpp"
 
 #define STB_IMAGE_WRITE_IMPLEMENTATION
@@ -533,6 +534,399 @@ TEST_CASE("node picture: an entity that is deleted, or drawn elsewhere again, is
     s.step(2);
     CHECK_FALSE(s.pictures->picture(gone));
     CHECK_FALSE(s.pictures->picture(moved));
+}
+
+TEST_CASE("node picture: a square that changes once goes exactly, also beside one that keeps changing") {
+    if (!device()) return;
+    RawEncoders encoders;
+    Stage s(&encoders);
+    const Id id = s.spot({0, 0, 0}, {kWidth, kHeight});
+    s.w->set(id, PictureStream{.encoder = true});
+    s.step(2 * kStill);
+    s.records(id);
+    Spot look;
+    look.rect = {-kWidth / 2 + 10, -kHeight / 2 + 10, -kWidth / 2 + 50, -kHeight / 2 + 50};
+    for (int i = 0; i < 40; ++i) {
+        look.colour = {1, 0.02f * float(i), 0, 1};
+        // Square 10 is the third of the last row: 128 to 192 across, 128 to 150 down.
+        if (i == 20) look.mark = {-kWidth / 2 + 135, -kHeight / 2 + 130, -kWidth / 2 + 155, -kHeight / 2 + 145};
+        s.w->set(id, look);
+        s.step();
+    }
+    size_t videos = 0, marks = 0;
+    for (const Record& r : s.records(id)) {
+        if (r.kind == Kind::Video) {
+            ++videos;
+            CHECK(r.video.squares == std::vector<uint32_t>{0});
+        }
+        marks += size_t(std::count_if(r.squares.begin(), r.squares.end(), [](const surface::Square& q) { return q.index == 10; }));
+    }
+    CHECK(videos >= 38);
+    CHECK(marks == 1);
+    Follower f{RawDecoder{}};
+    f.follow(s.stream(id));
+    CHECK(f.shown().rgba == s.pixels(id));
+}
+
+TEST_CASE("node picture: an opaque entity has an opaque picture, wherever its edges fall between pixels") {
+    if (!device()) return;
+    Stage s;
+    const Id id = s.spot({0, 0, 0}, {kWidth, kHeight});
+    Follower f{RawDecoder{}};
+    for (const float zoom : {0.77f, 1.01f, 1.2345f, 1.5f, 1.777f, 2.3f}) {
+        CAPTURE(zoom);
+        s.look_at({}, zoom);
+        s.step(2 * kStill);
+        f.follow(s.stream(id));
+        CHECK(f.exact());
+        CHECK_FALSE(f.shown().surface.alpha);
+    }
+    RawEncoders encoders;
+    Stage moves(&encoders);
+    moves.look_at({}, 1.2345f);
+    const Id other = moves.spot({0, 0, 0}, {kWidth, kHeight});
+    moves.w->set(other, PictureStream{.encoder = true});
+    for (int i = 0; i < 20; ++i) {
+        moves.w->set(other, moving(i));
+        moves.step();
+    }
+    CHECK(encoders.opened == 1);
+    CHECK_FALSE(encoders.alpha);
+}
+
+TEST_CASE("node picture: where nothing is drawn, a step costs the same however much is on the board") {
+    if (!device()) return;
+    Stage s;
+    const auto fill = [&](int more) {
+        for (int i = 0; i < more; ++i) {
+            const Id id = s.w->create(s.lib.root());
+            Placement p;
+            p.pos = {double(i), 0, 0};
+            s.w->set(id, p);
+            s.w->set(id, Bounds{{-1, -1, 0}, {1, 1, 0}});
+            s.w->set(id, ink::Stroke{});
+        }
+        s.w->step();
+    };
+    const auto cost = [&] {
+        std::vector<double> took;
+        for (int i = 0; i < 201; ++i) {
+            const Clock::time_point start = Clock::now();
+            s.w->step();
+            took.push_back(std::chrono::duration<double, std::micro>(Clock::now() - start).count());
+        }
+        std::nth_element(took.begin(), took.begin() + 100, took.end());
+        return took[100];
+    };
+    fill(1'000);
+    const double few = cost();
+    fill(99'000);
+    const double many = cost();
+    MESSAGE("a step with nothing drawn here: " << few << " us with 1,000 strokes on the board, " << many << " us with 100,000");
+    CHECK(many < 5 * few + 50);
+}
+
+TEST_CASE("node picture: a picture that plays keeps its encoder through a zoom, and gets the zoom's pixels once it rests") {
+    if (!device()) return;
+    RawEncoders encoders;
+    Stage s(&encoders, {1280, 720});
+    const Id id = s.spot({0, 0, 0}, {1280, 720});
+    s.w->set(id, PictureStream{.encoder = true});
+    int at = 0;
+    const auto play = [&](int steps) {
+        for (int i = 0; i < steps; ++i) {
+            s.w->set(id, moving(at++));
+            s.step();
+        }
+    };
+    play(20);
+    for (int i = 1; i <= 10; ++i) {
+        s.look_at({}, 1 + 0.05f * float(i));
+        play(1);
+    }
+    play(20);
+    const std::vector<Record> sent = s.records(id);
+    CHECK(encoders.opened == 1);
+    CHECK(beginnings(sent) == 1);
+    CHECK(count(sent, Kind::Video) >= 48);
+    CHECK(std::all_of(sent.begin(), sent.end(), [](const Record& r) { return r.head.surface.width <= 1280; }));
+    s.step(3 * kStill);
+    Follower f{RawDecoder{}};
+    f.follow(s.stream(id));
+    CHECK(f.exact());
+    CHECK(f.shown().surface.width == 1920);
+    CHECK(f.shown().rgba == s.pixels(id));
+}
+
+TEST_CASE("node picture: code limits how often a playing video comes and how large it is") {
+    if (!device()) return;
+    RawEncoders encoders;
+    Stage s(&encoders, {1280, 720});
+    const Id id = s.spot({0, 0, 0}, {1280, 720});
+    s.w->set(id, PictureStream{.encoder = true, .video_rate = 15, .video_side = 640});
+    s.step(20);
+    CHECK(encoders.opened == 0);
+    int at = 0;
+    const auto play = [&](int steps) {
+        for (int i = 0; i < steps; ++i) {
+            s.w->set(id, moving(at++));
+            s.step();
+        }
+    };
+    play(30);
+    s.records(id);
+    play(60);
+    const std::vector<Record> sent = s.records(id);
+    CHECK(count(sent, Kind::Video) >= 14);
+    CHECK(count(sent, Kind::Video) <= 16);
+    CHECK(std::all_of(sent.begin(), sent.end(), [](const Record& r) { return r.head.surface.width == 640 && r.head.surface.height == 360; }));
+    s.step(3 * kStill);
+    Follower f{RawDecoder{}};
+    f.follow(s.stream(id));
+    CHECK(f.exact());
+    CHECK(f.shown().surface.width == 1280);
+    CHECK(f.shown().rgba == s.pixels(id));
+    CHECK(encoders.opened == 1);
+}
+
+TEST_CASE("node picture: a slow encoder, a zoom and a stream without room, and the reader ends with the surface") {
+    if (!device()) return;
+    RawEncoders encoders;
+    encoders.takes_ms = 25;
+    Stage s(&encoders, {640, 480});
+    const Id id = s.spot({0, 0, 0}, {640, 480});
+    s.w->set(id, PictureStream{.encoder = true});
+    int under_way = 0, full = 0;
+    for (int i = 0; i < 200; ++i) {
+        if (i == 60) s.look_at({}, 0.5f);
+        if (i == 120) s.look_at({}, 1.2f);
+        if (i == 90) s.stream(id).room = false;
+        if (i == 110) s.stream(id).room = true;
+        s.w->set(id, moving(i));
+        s.run();
+        under_way += !s.picture(id).idle();
+        full += !s.picture(id).free();
+    }
+    CHECK(under_way > 50);
+    CHECK(full > 20);
+    s.step(5 * kStill);
+    Follower f{RawDecoder{}};
+    f.follow(s.stream(id));
+    CHECK(f.unusable() == 0);
+    CHECK(f.exact());
+    CHECK(f.shown().surface.width == 768);
+    CHECK(f.shown().rgba == s.pixels(id));
+}
+
+TEST_CASE("node picture: one that only changes now and then gives its encoder back") {
+    if (!device()) return;
+    RawEncoders encoders;
+    Stage s(&encoders);
+    const Id id = s.spot({0, 0, 0}, {kWidth, kHeight});
+    s.w->set(id, PictureStream{.encoder = true});
+    for (int i = 0; i < 10; ++i) {
+        s.w->set(id, moving(i));
+        s.step();
+    }
+    REQUIRE(encoders.sessions == 1);
+    const Clock::time_point enough = Clock::now() + std::chrono::seconds(8);
+    for (int i = 0; encoders.sessions && Clock::now() < enough; ++i) {
+        Spot look = moving(10);
+        look.colour = {1, 0.1f * float(i % 10), 0, 1};
+        s.w->set(id, look);
+        s.step(kStill + 1);
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    }
+    CHECK(encoders.sessions == 0);
+}
+
+TEST_CASE("node picture: one that waits for an encoder gets it once one is free, however seldom it is sent") {
+    if (!device()) return;
+    RawEncoders encoders;
+    encoders.most = 0;
+    Stage s(&encoders);
+    const Id id = s.spot({0, 0, 0}, {kWidth, kHeight});
+    s.w->set(id, PictureStream{.encoder = true, .exact_rate = 4});
+    int at = 0;
+    const auto play = [&] {
+        s.w->set(id, moving(at++));
+        s.step();
+    };
+    for (int i = 0; i < 40; ++i) play();
+    CHECK(std::exchange(s.reports, {}).size() == 1);
+    CHECK(count(s.records(id), Kind::Video) == 0);
+    encoders.most = 1;
+    const Clock::time_point enough = Clock::now() + std::chrono::seconds(8);
+    while (!encoders.opened && Clock::now() < enough) {
+        play();
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    CHECK(encoders.opened == 1);
+    s.records(id);
+    for (int i = 0; i < 20; ++i) play();
+    CHECK(count(s.records(id), Kind::Video) >= 18);
+}
+
+TEST_CASE("node picture: an encoder that fails is left alone for a while, and what moves goes exactly meanwhile") {
+    if (!device()) return;
+    RawEncoders encoders;
+    encoders.fails = true;
+    Stage s(&encoders);
+    const Id id = s.spot({0, 0, 0}, {kWidth, kHeight});
+    s.w->set(id, PictureStream{.encoder = true});
+    for (int i = 0; i < 40; ++i) {
+        s.w->set(id, moving(i));
+        s.step();
+    }
+    CHECK(encoders.opened == 1);
+    CHECK(std::exchange(s.reports, {}).size() == 1);
+    s.step(2 * kStill);
+    Follower f{RawDecoder{}};
+    f.follow(s.stream(id));
+    CHECK(f.exact());
+    CHECK(f.shown().rgba == s.pixels(id));
+}
+
+TEST_CASE("node picture: code that asks for an encoder where none can be had hears so once") {
+    if (!device()) return;
+    for (const bool any : {false, true}) {
+        CAPTURE(any);
+        RawEncoders encoders;
+        encoders.shares = false;
+        Stage s(any ? &encoders : nullptr);
+        const Id id = s.spot({0, 0, 0}, {kWidth, kHeight});
+        s.w->set(id, PictureStream{.encoder = true});
+        for (int i = 0; i < 30; ++i) {
+            s.w->set(id, moving(i));
+            s.step();
+        }
+        CHECK(std::exchange(s.reports, {}).size() == 1);
+        CHECK(count(s.records(id), Kind::Video) == 0);
+        s.step(2 * kStill);
+        Follower f{RawDecoder{}};
+        f.follow(s.stream(id));
+        CHECK(f.exact());
+        CHECK(f.shown().rgba == s.pixels(id));
+    }
+}
+
+TEST_CASE("node picture: a page that turns is shown at once, however many records it takes") {
+    if (!device()) return;
+    Stage s(nullptr, {1280, 720});
+    const Id id = s.spot({0, 0, 0}, {1280, 720});
+    s.w->set(id, PictureStream{.exact_rate = 60});
+    s.step(20);
+    Follower f{RawDecoder{}};
+    f.follow(s.stream(id));
+    REQUIRE(f.exact());
+    s.records(id);
+    const std::vector<uint8_t> before = f.shown().rgba;
+    Spot page;
+    page.ground = {0.9f, 0.8f, 0.2f, 1};
+    s.w->set(id, page);
+    for (int i = 0; i < 20; ++i) {
+        s.step();
+        f.follow(s.stream(id));
+        const bool old = f.shown().rgba == before, turned = f.shown().rgba == s.pixels(id);
+        CHECK((old || turned));
+    }
+    CHECK(f.shown().rgba == s.pixels(id));
+    CHECK(s.records(id).size() >= 5);
+}
+
+TEST_CASE("node picture: a surface that got smaller leaves nothing of the larger one in its video") {
+    if (!device()) return;
+    RawEncoders encoders;
+    Stage s(&encoders);
+    const Id id = s.spot({0, 0, 0}, {kWidth, kHeight});
+    s.w->set(id, PictureStream{.encoder = true});
+    for (int i = 0; i < 30; ++i) {
+        if (i == 10) s.look_at({}, 0.8f);
+        s.w->set(id, moving(i));
+        s.step();
+    }
+    RawDecoder decoder;
+    const Raw* video = nullptr;
+    Follower f{[&](const surface::Video& v) { return video = decoder(v); }};
+    f.follow(s.stream(id));
+    REQUIRE(video);
+    CHECK(encoders.opened == 1);
+    const uint32_t width = f.shown().surface.width, height = f.shown().surface.height;
+    REQUIRE(width == 160);
+    size_t left = 0;
+    for (size_t i = 0; i < video->rgba.size(); ++i) {
+        const size_t pixel = i / surface::kPixelBytes;
+        if (pixel % video->width >= width || pixel / video->width >= height) left += video->rgba[i] != 0;
+    }
+    CHECK(left == 0);
+}
+
+TEST_CASE("node picture: one that no view has shown for a while gives its memory back, and comes again when a view does") {
+    if (!device()) return;
+    Stage s;
+    const Id id = s.spot({0, 0, 0}, {kWidth, kHeight});
+    s.step(2);
+    Follower f{RawDecoder{}};
+    f.follow(s.stream(id));
+    s.look_at({5000, 0, 0});
+    s.step(300);
+    CHECK(s.picture(id).pixels());
+    s.step(400);
+    CHECK_FALSE(s.picture(id).pixels());
+    s.look_at({});
+    s.step(2);
+    f.follow(s.stream(id));
+    CHECK(f.exact());
+    CHECK(f.shown().surface.number == 2);
+    CHECK(f.unusable() == 0);
+    REQUIRE(s.picture(id).pixels());
+    CHECK(f.shown().rgba == s.pixels(id));
+}
+
+TEST_CASE("node picture: one the GPU has no room for is left out until it is smaller, and the others go on") {
+    if (!device()) return;
+    constexpr float kHuge = 8192;
+    if (device()->limits().storage_range >= uint64_t(kHuge * kHuge) * surface::kPixelBytes) {
+        MESSAGE("not tried: this GPU has room for the largest");
+        return;
+    }
+    Stage s(nullptr, {kHuge, kHuge});
+    const Id huge = s.spot({0, 0, 0}, {kHuge, kHuge}), small = s.spot({0, 0, 0}, {60, 60});
+    s.step(5);
+    CHECK(s.pictures->drawings() == 1);
+    CHECK(s.records(small).size() == 1);
+    CHECK(std::exchange(s.reports, {}).size() == 1);
+    s.look_at({}, 0.125f);
+    s.step(150);
+    Follower f{RawDecoder{}};
+    f.follow(s.stream(huge));
+    REQUIRE(f.exact());
+    CHECK(f.shown().surface.width == 1024);
+}
+
+TEST_CASE("node picture: what a picture is drawn with stays, however many others the same step draws") {
+    if (!device()) return;
+    Stage s;
+    const Id one = s.spot({0, 0, 0}, {60, 60}), other = s.spot({0, 0, 0}, {60, 60});
+    s.step();
+    render::Description another = *render::get(*s.w, s.w->get<RenderDescription>(other)->description);
+    another.passes[0].name = "another";
+    s.w->set(other, RenderDescription{render::put(*s.w, another)});
+    s.step();
+    const render::DeviceHandle target = device()->create_texture({64, 64, render::kWorkingFormat, render::kUseAttachment});
+    render::Renderer r(*s.w, *device(), s.lib.order());
+    render::ViewParams view;
+    view.screen = {64, 64};
+    const auto draw = [&](Id only) { r.render(view, target, 64, 64, {true, ~0u, only}); };
+    draw(one);
+    for (uint64_t i = 0; i < 2 * render::kKeepRenderings; ++i) draw(other);
+    CHECK(r.stats().descriptions == 2);
+    for (uint64_t i = 0; i < render::kKeepRenderings + 2; ++i) {
+        s.w->step();
+        draw(other);
+    }
+    CHECK(r.stats().descriptions == 1);
+    device()->destroy(target);
 }
 
 TEST_CASE("node picture: from the change to its record, and what it weighs") {
