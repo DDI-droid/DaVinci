@@ -3,6 +3,7 @@ add_executable(dv_tests
   arena_test.cpp
   bulk_test.cpp
   create_test.cpp
+  copy_test.cpp
   deferred_test.cpp
   device_components_test.cpp
   device_pairing_test.cpp

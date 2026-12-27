@@ -140,6 +140,10 @@ template <class T> struct TableColumn {
 
 class World;
 class Payloads;
+class AsyncRun;
+struct CopyStart;
+// Makes an asynchronous system run (copy.hpp).
+using AsyncStart = std::function<std::unique_ptr<AsyncRun>(const CopyStart&)>;
 
 namespace detail {
 // An observer's code behind the one signature the world calls it by: told a T, or only the entity.
@@ -418,6 +422,9 @@ public:
         bool crashed = false;
         // The one it belongs to, if any.
         Id entity;
+        // Runs beside the steps, on a copy; how many steps were done when it last pulled and pushed, 0 if never.
+        bool asynchronous = false;
+        uint64_t last_pull = 0, last_push = 0;
         bool operator==(const SystemInfo&) const = default;
     };
     // Every system in the order a step runs them.

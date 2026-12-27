@@ -32,6 +32,7 @@ target_compile_options(dv_unibreak PRIVATE -w)
 add_library(dv_core STATIC
   src/arena.cpp
   src/bulk.cpp
+  src/copy.cpp
   src/crc32c.cpp
   src/hid.cpp
   src/input.cpp
