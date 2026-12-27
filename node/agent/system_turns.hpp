@@ -42,6 +42,7 @@ private:
     };
     void start(const SystemEntry& s, uint16_t agent);
     void replace(const SystemEntry& s, uint16_t agent);
+    void set_how_often(const SystemEntry& s, uint16_t agent);
     bool changeable(const std::string& name, uint16_t agent);
     std::string holder(const std::string& name, uint16_t agent) const;
     World::SystemFn turn_of(const std::string& name);

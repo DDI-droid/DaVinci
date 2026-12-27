@@ -63,7 +63,7 @@ void SystemTurns::add(const std::vector<SystemEntry>& asked, uint16_t agent) {
     for (const SystemEntry& s : asked) {
         if (s.ask == Ask::Add) start(s, agent);
         else if (s.ask == Ask::Replace) replace(s, agent);
-        else if (s.ask == Ask::SetHowOften && changeable(s.name, agent)) w_.set_how_often(s.name, s.how_often);
+        else if (s.ask == Ask::SetHowOften) set_how_often(s, agent);
         else if (s.ask == Ask::EnableAuthor && s.agent) w_.enable_author(s.agent, s.on);
         else if (s.ask == Ask::EnableAuthor) host_.tell(agent, "agent 0 is DaVinci itself and can't be switched off");
     }
@@ -95,6 +95,15 @@ void SystemTurns::replace(const SystemEntry& s, uint16_t agent) {
     w_.replace_system(s.name, turn_of(s.name), agent_author(agent));
 }
 
+void SystemTurns::set_how_often(const SystemEntry& s, uint16_t agent) {
+    if (!changeable(s.name, agent)) return;
+    if (s.how_often.once && !systems_.contains(s.name)) {
+        host_.tell(agent, "system " + s.name + " is DaVinci's own and goes on running; only an agent's code for it, handed in with replace_system, can run once");
+        return;
+    }
+    w_.set_how_often(s.name, s.how_often);
+}
+
 // Agents' code can change every system there is but the ones it runs through itself.
 bool SystemTurns::changeable(const std::string& name, uint16_t agent) {
     if (!w_.has_system(name)) host_.tell(agent, "there is no system named " + name + " on the board to change");
@@ -109,9 +118,9 @@ std::string SystemTurns::holder(const std::string& name, uint16_t agent) const {
     return had->second.agent == agent ? "yours" : "agent " + std::to_string(had->second.agent) + "'s";
 }
 
-// One that ran once has left the board by itself.
+// One that ran once has left the board by itself, or given its place back to DaVinci's own.
 void SystemTurns::forget_ended() {
-    std::erase_if(systems_, [&](const auto& s) { return !w_.has_system(s.first); });
+    std::erase_if(systems_, [&](const auto& s) { return !(s.second.stands_in ? w_.replaced(s.first) : w_.has_system(s.first)); });
 }
 
 void SystemTurns::loaded(const std::vector<SystemEntry>& loaded) {
