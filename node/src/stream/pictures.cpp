@@ -49,11 +49,11 @@ PictureStream settings_of(World& w, Id id) { return w.read<PictureStream>(id).va
 
 bool differ(double a, double b) { return std::abs(a - b) > kSameDensity * b; }
 
-// What keeps changing changes with each picture, so a square is still no sooner than one picture after its last change.
+// A square is still no sooner than two pictures of the video after its last change, or none would ever keep changing.
 Sending sending(const PictureStream& s, float steps_a_second) {
     const float rate = s.video_rate > 0 ? std::min(std::max(s.video_rate, kLeastRate), steps_a_second) : steps_a_second;
     const uint32_t between = uint32_t(std::ceil(steps_a_second / rate));
-    return {s.encoder, rate, s.bits_per_second, s.video_side, {std::max<uint32_t>(s.still_steps, between), s.few_squares}};
+    return {s.encoder, rate, s.bits_per_second, s.video_side, {std::max<uint32_t>(s.still_steps, 2 * between), s.few_squares}};
 }
 
 // The pixels whose centres are inside, so the last ones at the entity's edges are not empty.

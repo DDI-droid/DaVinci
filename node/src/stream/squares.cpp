@@ -29,7 +29,8 @@ void Squares::lose(std::span<const uint32_t> squares) {
 void Squares::changed(uint32_t square, uint64_t step, const SwitchRule& rule) {
     Square& s = squares_[square];
     s.moves = keeps_changing(square, step, rule);
-    if (s.moves) moved_at_ = step;
+    // The first drawing on a new surface doesn't say what moves, so what moved until now goes on.
+    if (s.moves || (!s.drawn && moving(step, rule))) moved_at_ = step;
     s.changed = step;
     s.drawn = true;
     if (s.has != Has::Nothing) set(s, Has::Older);
