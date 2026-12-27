@@ -1,5 +1,8 @@
 #include <doctest/doctest.h>
+#include <signal.h>
 
+#include <algorithm>
+#include <map>
 #include <stdexcept>
 
 #include "agent/behaviors.hpp"
@@ -9,6 +12,61 @@ using namespace dv;
 using namespace dv::code_process;
 
 using namespace agent_board;
+
+namespace {
+
+// A call at a snippet's top level with a name and code, whose body runs with `r` writing the entity's StepRate, and what follows the code.
+std::string call_snippet(const std::string& call, const std::string& name, Id e, const std::string& body, const std::string& after = "") {
+    return std::string(kHeaders) + "dv::code_process::" + call + "(\"" + name + "\", [](dv::World& w) { auto r = w.write<dv::StepRate>(" + id_of(e) + "); " + body +
+           " }" + after + ");\n";
+}
+
+// Agent code that only makes a call at its top level.
+std::string top_level(const std::string& call) { return std::string(kHeaders) + "dv::code_process::" + call + ";\n"; }
+
+CompileResult compile_as(AgentBoard& b, uint16_t agent, const std::string& source) {
+    const uint64_t id = b.code_process_controller->host().compile(source, agent);
+    const auto answer = [&] { return std::find_if(b.compiled.begin(), b.compiled.end(), [&](const CompileResult& r) { return r.id == id; }); };
+    REQUIRE(b.step_until([&] { return answer() != b.compiled.end(); }));
+    REQUIRE_MESSAGE(answer()->ok, answer()->diagnostics);
+    return *answer();
+}
+
+Id counter(AgentBoard& b) {
+    const Id e = b.world->create(b.root);
+    b.world->set(e, StepRate{0});
+    return e;
+}
+
+void steps(AgentBoard& b, int n) {
+    for (int i = 0; i < n; ++i) b.step();
+}
+
+// The code process ends as if something outside had killed it, and a new one loads the session.
+void reload(AgentBoard& b) {
+    const size_t starts = b.code_process_controller->host().starts();
+    kill(b.code_process_controller->host().pid(), SIGKILL);
+    REQUIRE(b.step_until([&] { return b.code_process_controller->host().starts() > starts; }));
+    REQUIRE(b.attach());
+}
+
+// The board's agent code closes and opens again from what the board saved, as when the main node restarts.
+void reopen(AgentBoard& b) {
+    b.code_process_controller.reset();
+    b.compiled.clear();
+    b.open();
+    REQUIRE(b.attach());
+}
+
+World::SystemInfo info_of(World& w, const std::string& name) {
+    for (const World::SystemInfo& s : w.systems())
+        if (s.name == name) return s;
+    const std::string missing = "no system named " + name;
+    FAIL(missing);
+    return {};
+}
+
+} // namespace
 
 TEST_CASE("agent system: staged while its snippet compiles, kept only if the snippet compiled") {
     Behaviors& s = Behaviors::get();
@@ -63,14 +121,14 @@ TEST_CASE("agent system: runs every board step as one turn, at its place among t
     CHECK(later == b.before);
 }
 
-TEST_CASE("agent system: a later snippet's code for the same name takes over at the next step, in the same place") {
+TEST_CASE("agent system: replace_system's code for the same name takes over at the next step, in the same place") {
     AgentBoard b;
     REQUIRE(b.attach());
     CompileResult one = b.compile(system_snippet("grow", b.counted, "r->hz += 1;"));
     REQUIRE_MESSAGE(one.ok, one.diagnostics);
     std::vector<float> after;
     b.world->system_after("grow", "test.after", [&](World&) { after.push_back(b.count()); });
-    CompileResult ten = b.compile(system_snippet("grow", b.counted, "r->hz += 10;"));
+    CompileResult ten = b.compile(call_snippet("replace_system", "grow", b.counted, "r->hz += 10;"));
     REQUIRE_MESSAGE(ten.ok, ten.diagnostics);
     REQUIRE(ten.registered.systems.size() == 1);
     CHECK(ten.registered.systems[0].behavior != one.registered.systems[0].behavior);
@@ -164,4 +222,385 @@ TEST_CASE("agent system: one that throws every step is reported to the Clang CLI
     CHECK(b.count() == was + 10);
     CHECK(b.notices("system thrower: it threw: nope") == 1);
     CHECK(b.code_process_controller->host().session().disabled.empty());
+}
+
+TEST_CASE("agent system: every step, once, every N seconds and once after N seconds run exactly as often, at 60 and at 120 steps a second") {
+    AgentBoard b;
+    REQUIRE(b.attach());
+    for (const int hz : {60, 120}) {
+        CAPTURE(hz);
+        b.world->set(b.root, StepRate{float(hz)});
+        const std::string at = std::to_string(hz);
+        const Id always = counter(b), first = counter(b), halves = counter(b), later = counter(b);
+        b.step();
+        const std::string body = "r->hz += 1;";
+        compile_as(b, 0, call_snippet("system", "always " + at, always, body) + call_snippet("system", "first " + at, first, body, ", dv::once()") +
+                  call_snippet("system", "halves " + at, halves, body, ", dv::every(0.5)") +
+                  call_snippet("system", "later " + at, later, body, ", dv::once_after(1)"));
+        CHECK(b.count(always) == 1);
+        CHECK(b.count(first) == 1);
+        CHECK_FALSE(b.world->has_system("first " + at));
+        steps(b, hz - 1);
+        CHECK(b.count(later) == 0);
+        CHECK(b.world->has_system("later " + at));
+        b.step();
+        CHECK(b.count(later) == 1);
+        CHECK_FALSE(b.world->has_system("later " + at));
+        steps(b, hz);
+        CHECK(b.count(always) == 2 * hz + 1);
+        CHECK(b.count(first) == 1);
+        CHECK(b.count(halves) == 4);
+        CHECK(b.count(later) == 1);
+    }
+}
+
+TEST_CASE("agent system: set_how_often changes how often one runs, by name and from another snippet") {
+    AgentBoard b;
+    REQUIRE(b.attach());
+    compile_as(b, 0, call_snippet("system", "clock", b.counted, "r->hz += 1;", ", dv::every(100)"));
+    steps(b, 10);
+    CHECK(b.count() == 0);
+    compile_as(b, 0, top_level("set_how_often(\"clock\", dv::every(0.5))"));
+    CHECK(b.world->how_often("clock") == every(0.5));
+    steps(b, 60);
+    CHECK(b.count() == 2);
+    compile_as(b, 0, top_level("set_how_often(\"no such clock\", dv::every(1))"));
+    CHECK(b.notices("no system named no such clock") == 1);
+}
+
+TEST_CASE("agent system: one that ran once doesn't run again after a crash or a restart of the board; one still to run does, once") {
+    AgentBoard b;
+    REQUIRE(b.attach());
+    const Id later = counter(b);
+    compile_as(b, 0, call_snippet("system", "first", b.counted, "r->hz += 1;", ", dv::once()") +
+              "dv::code_process::once([](dv::World& w) { w.write<dv::StepRate>(" + id_of(b.other) + ")->hz += 1; });\n" +
+              call_snippet("system", "later", later, "r->hz += 1;", ", dv::once_after(3600)"));
+    const auto ran = [&] { return std::vector<float>{b.count(), b.count(b.other), b.count(later)}; };
+    CHECK(ran() == std::vector<float>{1, 1, 0});
+    reload(b);
+    steps(b, 5);
+    CHECK(ran() == std::vector<float>{1, 1, 0});
+    reopen(b);
+    steps(b, 5);
+    CHECK(ran() == std::vector<float>{1, 1, 0});
+    CHECK(b.world->how_often("later") == once_after(3600));
+    compile_as(b, 0, top_level("set_how_often(\"later\", dv::once_after(0.1))"));
+    REQUIRE(b.step_until([&] { return b.count(later) > 0; }));
+    CHECK_FALSE(b.world->has_system("later"));
+    reopen(b);
+    steps(b, 200);
+    CHECK(ran() == std::vector<float>{1, 1, 1});
+}
+
+TEST_CASE("agent system: a run-once snippet runs again when it is sent again") {
+    AgentBoard b;
+    REQUIRE(b.attach());
+    const std::string source = call_snippet("system", "first", b.counted, "r->hz += 1;", ", dv::once()");
+    for (int i = 1; i <= 3; ++i) {
+        compile_as(b, 0, source);
+        CHECK(b.count() == i);
+    }
+}
+
+TEST_CASE("agent system: a taken name is refused, for the agent that has it and for another; both are told who has it, and it goes on") {
+    AgentBoard b;
+    REQUIRE(b.attach());
+    compile_as(b, 7, system_snippet("grow", b.counted, "r->hz += 1;"));
+    compile_as(b, 7, system_snippet("grow", b.counted, "r->hz += 10;"));
+    compile_as(b, 8, system_snippet("grow", b.counted, "r->hz += 100;"));
+    std::vector<std::string> told;
+    for (const std::string& n : b.code_process_controller->host().look().notices)
+        if (n.find("a system named grow already runs on the board") != std::string::npos) told.push_back(n);
+    REQUIRE(told.size() == 2);
+    CHECK(told[0].find("for agent 7: ") == 0);
+    CHECK(told[0].find("it is yours") != std::string::npos);
+    CHECK(told[1].find("for agent 8: ") == 0);
+    CHECK(told[1].find("it is agent 7's") != std::string::npos);
+
+    const auto grows_by_one = [&] {
+        const float was = b.count();
+        steps(b, 5);
+        CHECK(b.count() == was + 5);
+        CHECK(b.notices("a system named grow") == 0);
+    };
+    grows_by_one();
+    reload(b);
+    grows_by_one();
+    reopen(b);
+    grows_by_one();
+}
+
+TEST_CASE("agent system: replaced code keeps how often the system runs and whether it is on") {
+    AgentBoard b;
+    REQUIRE(b.attach());
+    compile_as(b, 0, call_snippet("system", "clock", b.counted, "r->hz += 1;", ", dv::every(0.5)"));
+    steps(b, 30);
+    CHECK(b.count() == 1);
+    compile_as(b, 0, call_snippet("replace_system", "clock", b.counted, "r->hz += 100;"));
+    CHECK(b.world->how_often("clock") == every(0.5));
+    const float was = b.count();
+    steps(b, 60);
+    CHECK(b.count() == was + 200);
+    b.world->enable_system("clock", false);
+    compile_as(b, 0, call_snippet("replace_system", "clock", b.counted, "r->hz += 1000;"));
+    steps(b, 60);
+    CHECK(b.count() == was + 200);
+    reopen(b);
+    steps(b, 60);
+    CHECK(b.count() == was + 200);
+    CHECK_FALSE(info_of(*b.world, "clock").on);
+    compile_as(b, 0, call_snippet("replace_system", "no such clock", b.counted, "r->hz += 1;"));
+    CHECK(b.notices("no system named no such clock") == 1);
+}
+
+TEST_CASE("agent system: a crash or a turn over its deadline switches off the code, not the system: corrected code of the same name runs at once") {
+    AgentBoard b;
+    REQUIRE(b.attach());
+    std::string wrong;
+    SUBCASE("a crash") { wrong = "r->hz += 1; std::abort();"; }
+    SUBCASE("a turn over its deadline") { wrong = "r->hz += 1; for (volatile unsigned i = 0;;) i = i + 1;"; }
+    compile_as(b, 0, "#include <cstdlib>\n" + call_snippet("system", "boom", b.counted, wrong));
+    REQUIRE(b.step_until([&] { return !b.code_process_controller->host().session().disabled.empty(); }));
+    REQUIRE(b.attach());
+    steps(b, 5);
+    CHECK(b.count() == 1);
+    CHECK(b.world->has_system("boom"));
+    CHECK(info_of(*b.world, "boom").crashed);
+    CHECK(info_of(*b.world, "boom").on);
+    CHECK(b.notices("system boom: its code") == 1);
+
+    compile_as(b, 0, call_snippet("replace_system", "boom", b.counted, "r->hz += 10;"));
+    CHECK_FALSE(info_of(*b.world, "boom").crashed);
+    const float was = b.count();
+    CHECK(was > 1);
+    steps(b, 5);
+    CHECK(b.count() == was + 50);
+    reopen(b);
+    const float then = b.count();
+    steps(b, 5);
+    CHECK(b.count() == then + 50);
+}
+
+TEST_CASE("agent system: agent code replaces one of DaVinci's own in its place; its own code runs while the agent's can't, and is back once the agent's is gone") {
+    AgentBoard b;
+    std::vector<std::string> order;
+    World& w = *b.world;
+    w.system("ours", [&](World&) { order.push_back("ours"); });
+    w.system("after ours", [&](World&) { order.push_back("after " + std::to_string(int(b.count()))); });
+    REQUIRE(b.attach());
+    compile_as(b, 7, call_snippet("replace_system", "ours", b.counted, "r->hz += 1;"));
+    const auto one_step = [&] {
+        order.clear();
+        b.step();
+        return order;
+    };
+    const auto after = [&](int more) { return "after " + std::to_string(int(b.count()) + more); };
+    std::vector<std::string> agents{after(1)};
+    CHECK(one_step() == agents);
+    CHECK(info_of(w, "ours").author.agent == 7);
+
+    // While the code process is away, and while the agent's code is off.
+    kill(b.code_process_controller->host().pid(), SIGKILL);
+    REQUIRE(b.step_until([&] { return !b.code_process_controller->host().attached(); }));
+    std::vector<std::string> own{"ours", after(0)};
+    CHECK(one_step() == own);
+    REQUIRE(b.attach());
+    agents = {after(1)};
+    CHECK(one_step() == agents);
+    w.enable_author(7, false);
+    own = {"ours", after(0)};
+    CHECK(one_step() == own);
+    w.enable_author(7, true);
+    agents = {after(1)};
+    CHECK(one_step() == agents);
+
+    b.code_process_controller.reset();
+    own = {"ours", after(0)};
+    CHECK(one_step() == own);
+    CHECK(info_of(w, "ours").author == Author{});
+    b.compiled.clear();
+    b.open();
+    REQUIRE(b.attach());
+    agents = {after(1)};
+    CHECK(one_step() == agents);
+}
+
+TEST_CASE("agent system: the systems that run agents' code can't be replaced or slowed down by it") {
+    AgentBoard b;
+    REQUIRE(b.attach());
+    compile_as(b, 0, call_snippet("replace_system", "dv.code_process", b.counted, "r->hz += 1;") + top_level("set_how_often(\"dv.code_process.observers\", dv::every(100))"));
+    steps(b, 3);
+    CHECK(b.count() == 0);
+    CHECK(b.world->how_often("dv.code_process.observers") == HowOften{});
+    CHECK(b.notices("runs agents' code") == 2);
+}
+
+namespace systems_test {
+struct Knock {
+    int32_t n = 0;
+};
+} // namespace systems_test
+DV_FIELDS(systems_test::Knock, n)
+
+namespace {
+
+// Agent code that hears each Knock by adding to the entity's StepRate.
+std::string hears(const std::string& name, Id e, const std::string& body = "r->hz += 1;") {
+    return std::string(kHeaders) + "namespace systems_test { struct Knock { int n; }; }\n" +
+           "dv::code_process::on<systems_test::Knock>(\"" + name + "\", [](dv::World& w, dv::Id, const systems_test::Knock&) { auto r = w.write<dv::StepRate>(" +
+           id_of(e) + "); " + body + " });\n";
+}
+
+} // namespace
+
+TEST_CASE("agent system: everything one agent wrote goes off and on together, observers too, and stays off over a restart of the board") {
+    AgentBoard b;
+    REQUIRE(b.attach());
+    const Id heard7 = counter(b), heard8 = counter(b), eight = counter(b);
+    compile_as(b, 7, system_snippet("7", b.counted, "r->hz += 1;") + hears("7 hears", heard7));
+    compile_as(b, 8, system_snippet("8", eight, "r->hz += 1;") + hears("8 hears", heard8));
+    const std::vector<Id> all{b.counted, heard7, eight, heard8};
+    // How much each counter grew in one step with one knock.
+    const auto grew = [&] {
+        std::vector<float> before, by;
+        for (Id e : all) before.push_back(b.count(e));
+        b.world->emit(b.counted, systems_test::Knock{1});
+        b.step();
+        for (size_t i = 0; i < all.size(); ++i) by.push_back(b.count(all[i]) - before[i]);
+        return by;
+    };
+    CHECK(grew() == std::vector<float>{1, 1, 1, 1});
+    compile_as(b, 0, top_level("enable_author(7, false)"));
+    CHECK(grew() == std::vector<float>{0, 0, 1, 1});
+    b.code_process_controller.reset();
+    b.world->enable_author(7, true);
+    b.compiled.clear();
+    b.open();
+    REQUIRE(b.attach());
+    CHECK(grew() == std::vector<float>{0, 0, 1, 1});
+    CHECK_FALSE(info_of(*b.world, "7").author_on);
+    compile_as(b, 0, top_level("enable_author(7, true)"));
+    CHECK(grew() == std::vector<float>{1, 1, 1, 1});
+    compile_as(b, 0, top_level("enable_author(0, false)"));
+    CHECK(b.notices("can't be switched off") == 1);
+}
+
+TEST_CASE("agent system: every change keeps the agent that wrote its code, run-once code and observers too, also after a restart of the board") {
+    AgentBoard b;
+    World& w = *b.world;
+    const Id once7 = counter(b), heard7 = counter(b), heard8 = counter(b);
+    std::map<uint64_t, uint16_t> by;
+    w.system(World::Phase::Publish, "test.authors", [&](World& wd) {
+        for (const Change& c : wd.step_changes())
+            if (c.type == wd.type<StepRate>()) by[c.id.v] = c.author.agent;
+    });
+    REQUIRE(b.attach());
+    compile_as(b, 7, system_snippet("7", b.counted, "r->hz += 1;") + hears("7 hears", heard7) +
+                         "dv::code_process::once([](dv::World& w) { w.write<dv::StepRate>(" + id_of(once7) + ")->hz += 1; });\n");
+    compile_as(b, 8, system_snippet("8", b.other, "r->hz += 1;") + hears("8 hears", heard8));
+    CHECK(by[once7.v] == 7);
+    const std::map<uint64_t, uint16_t> expected{{b.counted.v, 7}, {heard7.v, 7}, {b.other.v, 8}, {heard8.v, 8}};
+    const auto authors_of_a_step = [&] {
+        by.clear();
+        w.emit(b.counted, systems_test::Knock{1});
+        b.step();
+        return by;
+    };
+    CHECK(authors_of_a_step() == expected);
+    reload(b);
+    CHECK(authors_of_a_step() == expected);
+    reopen(b);
+    CHECK(authors_of_a_step() == expected);
+    CHECK(info_of(w, "7").author.agent == 7);
+    CHECK(info_of(w, "8").author.agent == 8);
+}
+
+TEST_CASE("agent system: a turn longer than a whole step gives one notice naming the system over 100 steps, and one more once its code is replaced") {
+    AgentBoard b;
+    REQUIRE(b.attach());
+    const std::string slow = "r->hz += 1; usleep(20000);";
+    compile_as(b, 7, "#include <unistd.h>\n" + system_snippet("slow", b.counted, slow));
+    steps(b, 100);
+    CHECK(b.count() == 101);
+    CHECK(b.notices("for agent 7: system slow took") == 1);
+    compile_as(b, 7, "#include <unistd.h>\n" + call_snippet("replace_system", "slow", b.counted, slow + slow));
+    steps(b, 5);
+    CHECK(b.notices("for agent 7: system slow took") == 1);
+    CHECK(b.code_process_controller->host().session().disabled.empty());
+}
+
+TEST_CASE("agent system: agent code lists the systems of all four phases, as they were when the step began") {
+    AgentBoard b;
+    REQUIRE(b.attach());
+    b.world->enable_system("test.before", false);
+    compile_as(b, 7, call_snippet("system", "clock", b.other, "r->hz += 0;", ", dv::every(9)"));
+    const std::string look = R"cpp(
+        bool phases[4] = {};
+        int right = 0;
+        for (const dv::World::SystemInfo& s : w.systems()) {
+            phases[int(s.phase)] = true;
+            if (s.name == "clock") right += s.how_often == dv::every(9) && s.on && s.author_on && s.author.agent == 7 && !s.crashed;
+            if (s.name == "test.before") right += !s.on && s.author.agent == 0;
+            if (s.name == "looks") right += s.phase == dv::World::Phase::Systems;
+        }
+        r->hz = float(right) + 10 * (phases[0] && phases[1] && phases[2] && phases[3]);
+    )cpp";
+    compile_as(b, 0, call_snippet("system", "looks", b.counted, look));
+    b.step();
+    CHECK(b.count() == 13);
+    b.world->remove_system("test.before");
+    steps(b, 2);
+    CHECK(b.count() == 12);
+}
+
+TEST_CASE("agent system: once() is a system that runs once: it prints into its snippet's answer, has the agent as its author and never runs again on a reload") {
+    AgentBoard b;
+    REQUIRE(b.attach());
+    std::vector<World::SystemInfo> seen;
+    b.world->system("test.looks", [&](World& w) {
+        for (const World::SystemInfo& s : w.systems())
+            if (s.how_often.once) seen.push_back(s);
+    });
+    const std::string source = std::string(kHeaders) + "dv::code_process::print(\"compiled\\n\");\n" +
+                               "dv::code_process::once([](dv::World& w) { w.write<dv::StepRate>(" + id_of(b.counted) +
+                               ")->hz += 42; dv::code_process::print(\"set\\n\"); });\n" +
+                               "dv::code_process::once([](dv::World&) { dv::code_process::print(\"and again\\n\"); });\n";
+    CHECK(compile_as(b, 7, source).output == "compiled\nset\nand again\n");
+    CHECK(b.count() == 42);
+    REQUIRE(seen.size() == 2);
+    CHECK(seen[0].name == "once");
+    CHECK(seen[1].name == "once 2");
+    CHECK(seen[0].author.agent == 7);
+    CHECK_FALSE(b.world->has_system("once"));
+    CHECK_FALSE(b.world->has_system("once 2"));
+
+    reload(b);
+    steps(b, 10);
+    CHECK(b.count() == 42);
+}
+
+TEST_CASE("agent system: run-once code that crashes the process fails its snippet's answer, disables nothing and never runs again") {
+    std::vector<Crash> crashes;
+    AgentBoard b;
+    REQUIRE(b.attach());
+    b.code_process_controller->host().on_crash = [&](const Crash& c) { crashes.push_back(c); };
+    CompileResult r = b.compile("#include <cstdlib>\n" + std::string(kHeaders) + "dv::code_process::once([](dv::World& w) { w.write<dv::StepRate>(" + id_of(b.counted) +
+                                ")->hz += 1; std::abort(); });\n");
+    CHECK_FALSE(r.ok);
+    CHECK(r.diagnostics.find("run-once code did not finish") != std::string::npos);
+    REQUIRE(crashes.size() == 1);
+    CHECK((crashes[0].running & kOnceAction));
+    CHECK(b.code_process_controller->host().session().disabled.empty());
+    REQUIRE(b.attach());
+    steps(b, 10);
+    CHECK(b.count() == 1);
+}
+
+TEST_CASE("agent system: run-once code that throws says so in its snippet's answer") {
+    AgentBoard b;
+    REQUIRE(b.attach());
+    CompileResult r = b.compile("#include <stdexcept>\n" + std::string(kHeaders) +
+                                "dv::code_process::once([](dv::World&) { dv::code_process::print(\"so far\\n\"); throw std::runtime_error(\"nope\"); });\n");
+    CHECK(r.ok);
+    CHECK(r.output == "so far\nit threw: nope\n");
 }

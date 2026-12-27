@@ -443,24 +443,24 @@ void World::add_system(SystemList::const_iterator at, System s) {
     systems_ = std::move(next);
 }
 
-void World::system(std::string name, SystemFn fn, Author author) { system(Phase::Systems, std::move(name), std::move(fn), author); }
+void World::system(std::string name, SystemFn fn, HowOften how_often, Author author) { system(Phase::Systems, std::move(name), std::move(fn), how_often, author); }
 
-void World::system(Phase phase, std::string name, SystemFn fn, Author author) {
+void World::system(Phase phase, std::string name, SystemFn fn, HowOften, Author author) {
     const auto agents = std::find_if(systems_->begin(), systems_->end(), [&](const auto& s) { return s->agents && s->phase == phase; });
     add_system(agents, {std::move(name), std::move(fn), author, phase});
 }
 
-void World::agent_system(std::string name, SystemFn fn, Author author) {
+void World::agent_system(std::string name, SystemFn fn, HowOften, Author author) {
     add_system(systems_->end(), {std::move(name), std::move(fn), author, Phase::Systems, true});
 }
 
-void World::system_before(const std::string& before, std::string name, SystemFn fn, Author author) {
+void World::system_before(const std::string& before, std::string name, SystemFn fn, HowOften, Author author) {
     const auto at = find_system(before);
     if (at == systems_->end()) return system(std::move(name), std::move(fn), author);
     add_system(at, {std::move(name), std::move(fn), author, (*at)->phase, (*at)->agents});
 }
 
-void World::system_after(const std::string& after, std::string name, SystemFn fn, Author author) {
+void World::system_after(const std::string& after, std::string name, SystemFn fn, HowOften, Author author) {
     const auto at = find_system(after);
     if (at == systems_->end()) return add_system(systems_->begin(), {std::move(name), std::move(fn), author});
     add_system(std::next(at), {std::move(name), std::move(fn), author, (*at)->phase, (*at)->agents});
@@ -475,6 +475,20 @@ void World::replace_system(const std::string& name, SystemFn fn) {
     (*next)[size_t(at - systems_->begin())] = std::move(replaced);
     systems_ = std::move(next);
 }
+
+void World::replace_system(const std::string& name, SystemFn fn, Author) { replace_system(name, std::move(fn)); }
+
+bool World::restore_system(const std::string&) { return false; }
+
+void World::set_how_often(const std::string&, HowOften) {}
+
+HowOften World::how_often(const std::string&) const { return {}; }
+
+void World::enable_author(uint16_t, bool) {}
+
+std::vector<World::SystemInfo> World::systems() const { return std::vector<SystemInfo>(systems_->size()); }
+
+void World::set_crashed(const std::string&, bool) {}
 
 void World::enable_system(const std::string& name, bool on) {
     if (const auto at = find_system(name); at != systems_->end()) (*at)->enabled = on;

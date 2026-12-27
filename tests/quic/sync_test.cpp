@@ -2961,6 +2961,93 @@ TEST_CASE("sync: a change the main node makes while its dv.sync.send is off stil
     CHECK(note_of(t.w(), e) == 2);
 }
 
+TEST_CASE("sync: a change the main node makes while dv.sync and dv.sync.send are both off still wins over an iPad's that hadn't seen it") {
+    Two t;
+    std::vector<Id> many;
+    for (int i = 0; i < 20; ++i) many.push_back(make(t.w(), t.xe, 1));
+    const Id e = make(t.w(), t.xe, 1);
+    REQUIRE(t.forest.until([&] { return note_of(t.xw(), e) == 1; }));
+    const auto both = [&](bool on) {
+        for (const char* name : {"dv.sync", "dv.sync.send"}) t.w().enable_system(name, on);
+    };
+    both(false);
+    for (Id id : many) t.w().set(id, Note{2});
+    t.forest.step();
+    t.w().set(e, Note{2});
+    t.forest.step();
+    t.xw().set(e, Note{3});
+    t.forest.step();
+    both(true);
+    CHECK(t.forest.until([&] { return note_of(t.xw(), e) == 2; }));
+    CHECK(note_of(t.w(), e) == 2);
+}
+
+TEST_CASE("sync: what the main node changed, made and deleted while its dv.sync.send was off reaches the iPad once it is back on, and what it made goes on from there") {
+    Two t;
+    const Id kept = make(t.w(), t.xe, 1), gone = make(t.w(), t.xe, 1);
+    REQUIRE(t.forest.until([&] { return note_of(t.xw(), kept) == 1 && note_of(t.xw(), gone) == 1; }));
+    Id made, below;
+    const auto change = [&] {
+        t.w().set(kept, Note{2});
+        t.w().destroy(gone);
+        made = make(t.w(), t.xe, 3);
+        below = make(t.w(), made, 4);
+        t.forest.run(100);
+        CHECK(note_of(t.xw(), kept) == 1);
+        CHECK_FALSE(t.xw().alive(made));
+    };
+    SUBCASE("switched off") {
+        t.w().enable_system("dv.sync.send", false);
+        change();
+        t.w().enable_system("dv.sync.send", true);
+    }
+    SUBCASE("replaced by code that does nothing") {
+        t.w().replace_system("dv.sync.send", [](World&) {});
+        change();
+        t.w().replace_system("dv.sync.send", [&](World&) { t.main.sync->publish(); });
+    }
+    CHECK(t.forest.until([&] {
+        return note_of(t.xw(), kept) == 2 && !t.xw().alive(gone) && note_of(t.xw(), made) == 3 && note_of(t.xw(), below) == 4;
+    }));
+    CHECK(t.xw().parent(below) == made);
+
+    // The main node knows the iPad has them now: a later change goes with its step and not with the next comparison.
+    t.forest.run(100);
+    const uint64_t repairs = t.x.sync->repairs();
+    for (Id id : {made, below}) t.w().set(id, Note{5});
+    CHECK(t.forest.until([&] { return note_of(t.xw(), made) == 5 && note_of(t.xw(), below) == 5; }));
+    CHECK(t.x.sync->repairs() == repairs);
+}
+
+TEST_CASE("sync: an iPad that comes back catches up on what the main node changed while its dv.sync.send was off") {
+    ScratchDir dir;
+    Start x_start;
+    x_start.sync.session_file = dir.path + "/x.session";
+    Two t({}, std::move(x_start));
+    World& w = t.w();
+    const Id kept = make(w, t.xe, 1), gone = make(w, t.xe, 1);
+    REQUIRE(t.forest.until([&] { return note_of(t.xw(), kept) == 1 && note_of(t.xw(), gone) == 1; }));
+    t.forest.run(10);
+    t.forest.machines.clear();
+    Start again;
+    again.sync.session_file = dir.path + "/x.session";
+    again.world = t.x.leave();
+
+    w.enable_system("dv.sync.send", false);
+    w.set(kept, Note{2});
+    w.destroy(gone);
+    const Id made = make(w, t.xe, 3);
+    t.forest.run(10);
+    w.enable_system("dv.sync.send", true);
+    t.forest.run(10);
+
+    t.x = joining("n4-x", dv::MachineKind::IPad, t.main, std::move(again));
+    t.forest.machines.push_back(&t.x);
+    REQUIRE(t.forest.until([&] { return t.x.sync->joined() && note_of(t.xw(), kept) == 2 && note_of(t.xw(), made) == 3 && !t.xw().alive(gone); }));
+    CHECK(t.x.sync->caught_up());
+    CHECK(t.x.sync->repairs() == 0);
+}
+
 TEST_CASE("sync speed: a change reaches the other side within one sender step and the network and one receiver step") {
     constexpr int kSamples = 300;
     constexpr double kStepMs = 1000.0 / 60;

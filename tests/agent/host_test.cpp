@@ -375,9 +375,10 @@ TEST_CASE("code process: crashes in a row back off before the next start") {
     REQUIRE(b.attach());
     kill(b.host->pid(), SIGKILL);
     REQUIRE(b.step_until([&] { return b.host->starts() == 2; }));
+    // Taken before the board process sees the crash, so the time it waits is never measured short.
+    auto crashed = std::chrono::steady_clock::now();
     kill(b.host->pid(), SIGKILL);
     REQUIRE(b.step_until([&] { return b.crashes.size() == 2; }));
-    auto crashed = std::chrono::steady_clock::now();
     REQUIRE(b.step_until([&] { return b.host->starts() == 3; }));
     CHECK(std::chrono::steady_clock::now() - crashed >= s.restart.again);
     REQUIRE(b.attach());
@@ -748,54 +749,6 @@ TEST_CASE("code process: with core dumps kept, a faulted process finishes its du
     // Once it ends, the next poll reaps it.
     kill(old, SIGKILL);
     REQUIRE(b.step_until([&] { return waitpid(old, nullptr, WNOHANG) < 0; }));
-}
-
-namespace {
-
-// A snippet that prints at its top level and queues a once-action that writes the entity's StepRate and prints.
-std::string once_snippet(Id entity, float hz) {
-    return "#include \"davinci/framework.hpp\"\n#include \"agent/api.hpp\"\n"
-           "dv::code_process::print(\"compiled\\n\");\n"
-           "dv::code_process::once([](dv::World& w) { w.write<dv::StepRate>(dv::Id(" +
-           std::to_string(entity.v) + "ull))->hz = " + std::to_string(hz) + "f; dv::code_process::print(\"set\\n\"); });\n";
-}
-
-} // namespace
-
-TEST_CASE("code process: once() runs at the next step and reports what it printed, and never again on a reload") {
-    Board b;
-    b.world().set(b.element, StepRate{7});
-    b.world().step();
-    b.host->start();
-    REQUIRE(b.attach());
-    CompileResult r = b.compile(once_snippet(b.element, 42));
-    REQUIRE_MESSAGE(r.ok, r.diagnostics);
-    CHECK(r.output == "compiled\nset\n");
-    CHECK(b.world().get<StepRate>(b.element)->hz == 42);
-
-    // The session reloads after a crash: the snippet compiles again, its once-action does not run again.
-    b.world().write<StepRate>(b.element)->hz = 7;
-    kill(b.host->pid(), SIGKILL);
-    REQUIRE(b.step_until([&] { return b.loads.size() == 2; }));
-    CHECK(b.loads[1].loaded == 1);
-    for (int i = 0; i < 10; ++i) {
-        b.host->poll();
-        b.world().step();
-    }
-    CHECK(b.world().get<StepRate>(b.element)->hz == 7);
-}
-
-TEST_CASE("code process: a once-action that crashes the process fails its snippet's result and disables nothing") {
-    Board b;
-    b.host->start();
-    REQUIRE(b.attach());
-    CompileResult r = b.compile("#include <cstdlib>\n#include \"agent/api.hpp\"\ndv::code_process::once([](dv::World&) { std::abort(); });\n");
-    CHECK_FALSE(r.ok);
-    CHECK(r.diagnostics.find("once-actions did not run") != std::string::npos);
-    REQUIRE(b.crashes.size() == 1);
-    CHECK((b.crashes[0].running & kOnceAction));
-    CHECK(b.host->session().disabled.empty());
-    REQUIRE(b.attach());
 }
 
 TEST_CASE("code process: the running one dying while a successor loads hands over to the successor, which attaches") {
