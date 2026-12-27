@@ -14,8 +14,8 @@ CodeProcessController::CodeProcessController(SharedWorld& shared, World& w, Id b
         std::fputs("agent session: the saved one cannot be read; it is kept, and this run's is not saved\n", stderr);
         host_.notice("the saved agent session cannot be read; it is kept as it is, and this run's session is not saved");
     }
-    host_.on_session = [this, saving = saved.has_value()](const SessionState& s) {
-        if (saving) record_.write(s);
+    host_.on_session = [this, saving = saved.has_value()](const SessionState& s, SessionPart part) {
+        if (saving) record_.write(s, part);
     };
     host_.on_registered = [this](const Registered& r, uint16_t agent) {
         last_agent_ = agent;
@@ -72,9 +72,11 @@ void CodeProcessController::keep_session() {
 // A turn of its own, only when the list changed and there is agents' code to read it.
 void CodeProcessController::show_systems() {
     if (!host_.attached() || (systems_.empty() && observers_.empty())) return;
-    const std::pair<pid_t, uint64_t> now{host_.pid(), w_.systems_version()};
-    if (std::exchange(shown_, now) == now) return;
-    const std::vector<std::byte> list = encode(w_.systems());
+    const std::pair<pid_t, uint64_t> now{host_.pid(), w_.systems_version()}, last = std::exchange(shown_, now);
+    if (last == now) return;
+    std::vector<std::byte> list = encode(w_.systems());
+    // The version also moves when a system's seconds start again, which the list doesn't show.
+    if (last.first == now.first && list == shown_list_) return;
     const std::span<std::byte> message = host_.message();
     if (list.size() > message.size()) {
         if (!std::exchange(list_too_long_, true))
@@ -84,7 +86,8 @@ void CodeProcessController::show_systems() {
     }
     list_too_long_ = false;
     std::memcpy(message.data(), list.data(), list.size());
-    host_.call(kShowSystems, list.size());
+    shown_list_ = std::move(list);
+    host_.call(kShowSystems, shown_list_.size());
 }
 
 } // namespace dv::code_process

@@ -1,49 +1,41 @@
 #include "agent/host.hpp"
 
-#include <fcntl.h>
-#include <poll.h>
 #include <signal.h>
-#include <spawn.h>
-#include <sys/socket.h>
-#include <sys/syscall.h>
+#include <sys/mman.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
 #include <algorithm>
+#include <cerrno>
 #include <cstring>
+#include <utility>
 
-extern char** environ;
+#include "agent/program.hpp"
 
 namespace dv::code_process {
 
 namespace {
 
-// Handed descriptors are first copied above this, so moving one into place never overwrites another.
-constexpr int kStagingFd = 64;
 constexpr uint64_t kNsPerMs = 1000000;
 
-int open_pidfd(pid_t pid) { return int(syscall(SYS_pidfd_open, pid, 0)); }
-
-constexpr size_t kExitTextChars = 128;
-
-std::string exit_text(int status) {
-    char buf[kExitTextChars];
-    if (WIFSIGNALED(status)) std::snprintf(buf, sizeof(buf), "killed by signal %d (%s)", WTERMSIG(status), strsignal(WTERMSIG(status)));
-    else if (WIFEXITED(status)) std::snprintf(buf, sizeof(buf), "exited with status %d", WEXITSTATUS(status));
-    else std::snprintf(buf, sizeof(buf), "ended with status %#x", status);
-    return buf;
+// What starts `program`, with all that every program the board process starts is told.
+std::vector<std::string> command(const std::string& program, const HostSettings& settings) {
+    std::vector<std::string> c = {program, "--parent", std::to_string(getpid())};
+    if (settings.core_dumps) c.push_back("--core-dumps");
+    if (settings.memory_limit) c.insert(c.end(), {"--memory", std::to_string(settings.memory_limit)});
+    return c;
 }
 
 } // namespace
 
 // One code process and the channels to it.
 struct Host::Process {
-    pid_t pid = 0;
-    int pidfd = -1, control = -1;
+    std::unique_ptr<ChildProcess> child;
     std::unique_ptr<Turns> turns;
-    FrameReader reader;
-    FrameWriter writer;
-    Clock::time_point started;
+    // Where it finds the session's code; -1 once that is written.
+    int code_file = -1;
+    // Which build it is, once it said so.
+    std::string build;
     bool ready = false;
     LoadResult loaded;
     // The load marker last seen while it loads, and since when.
@@ -51,43 +43,35 @@ struct Host::Process {
     Clock::time_point load_since = Clock::now();
     // The snippets it was told to load, so blame names one by its text, not by an index into a session that moved on.
     std::vector<std::string> loading;
-    // A failed snippet left its session unlike any reload; it compiles nothing more and must be replaced.
-    bool damaged = false;
 
     ~Process() {
-        if (pid) end();
-        if (pidfd >= 0) close(pidfd);
-        if (control >= 0) close(control);
+        if (code_file >= 0) close(code_file);
     }
-    bool alive() const {
-        pollfd p{pidfd, POLLIN, 0};
-        return ::poll(&p, 1, 0) == 0;
-    }
-    // Kills it if it still runs and returns how it ended.
-    int end() {
-        int status = 0;
-        kill(pid, SIGKILL);
-        waitpid(pid, &status, 0);
-        pid = 0;
-        return status;
-    }
-    // Takes its frames; false once it has closed its end or broken the stream.
-    bool pump() { return writer.flush(control) && reader.pump(control); }
+    bool alive() const { return child->alive(); }
+    // It said which build it is, and has no code yet.
+    bool waits() const { return !build.empty() && code_file >= 0; }
 };
 
-Host::Host(SharedWorld& world, HostSettings settings) : world_(world), settings_(std::move(settings)) {}
+Host::Host(SharedWorld& world, HostSettings settings)
+    : world_(world), settings_(std::move(settings)), restarts_(settings_.restart),
+      agent_(command(settings_.agent_program, settings_), settings_.restart, settings_.compile_deadline, session_) {
+    agent_.on_compiled = [this](CompiledCode code) { compiled(std::move(code)); };
+    agent_.on_recompiled = [this](std::vector<CompiledCode> all) { recompiled(std::move(all)); };
+    agent_.on_crash = [this](const std::string& how) { notice("the agent process " + how); };
+}
 
 Host::~Host() { stop(); }
 
 void Host::start() {
     if (state_ != CodeProcessState::Stopped) return;
-    crashes_in_a_row_ = 0;
-    restart_at_ = Clock::now();
+    restarts_.reset();
     state_ = CodeProcessState::Waiting;
+    agent_.start();
     poll();
 }
 
 void Host::stop() {
+    agent_.stop();
     now_.reset();
     next_.reset();
     dying_.clear();
@@ -99,83 +83,75 @@ std::unique_ptr<Host::Process> Host::spawn() {
     std::string error;
     p->turns = Turns::create(settings_.turn_bytes, settings_.wait, &error);
     DV_CHECK(p->turns, "code process: %s", error.c_str());
-    int pair[2];
-    DV_CHECK(socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, pair) == 0, "code process: socketpair failed (%s)", std::strerror(errno));
-
-    const int handed[kHandedFds] = {world_.fd(), p->turns->fd(), pair[1]};
-    int staged[kHandedFds];
-    posix_spawn_file_actions_t actions;
-    posix_spawn_file_actions_init(&actions);
-    for (int i = 0; i < kHandedFds; ++i) {
-        staged[i] = fcntl(handed[i], F_DUPFD_CLOEXEC, kStagingFd);
-        DV_CHECK(staged[i] >= 0, "code process: cannot copy a descriptor (%s)", std::strerror(errno));
-        posix_spawn_file_actions_adddup2(&actions, staged[i], kFirstFd + i);
-    }
-    // Nothing else the node has open, such as its iPad listener and links, reaches agent code.
-    posix_spawn_file_actions_addclosefrom_np(&actions, kFirstFd + kHandedFds);
-    std::vector<std::string> args = {settings_.program, "--world", world_arg(world_.place()), "--parent", std::to_string(getpid())};
-    if (!settings_.engine.empty()) args.insert(args.end(), {"--engine", settings_.engine});
-    if (settings_.core_dumps) args.push_back("--core-dumps");
-    if (settings_.memory_limit) args.insert(args.end(), {"--memory", std::to_string(settings_.memory_limit)});
-    std::vector<char*> argv;
-    for (std::string& a : args) argv.push_back(a.data());
-    argv.push_back(nullptr);
-
-    int rc = posix_spawn(&p->pid, settings_.program.c_str(), &actions, nullptr, argv.data(), environ);
-    posix_spawn_file_actions_destroy(&actions);
-    for (int fd : staged) close(fd);
-    close(pair[1]);
-    p->control = pair[0];
+    p->code_file = memfd_create("davinci-code", MFD_CLOEXEC);
+    DV_CHECK(p->code_file >= 0, "code process: no file for its code (%s)", std::strerror(errno));
+    std::vector<std::string> c = command(settings_.program, settings_);
+    c.insert(c.end(), {"--world", world_arg(world_.place())});
+    const int files[] = {world_.fd(), p->turns->fd(), p->code_file};
     ++starts_;
-    if (rc != 0) {
-        p->pid = 0;
-        Crash c;
-        c.what = "cannot start " + settings_.program + ": " + std::strerror(rc);
-        notice(c.what);
-        if (on_crash) on_crash(c);
-        return nullptr;
-    }
-    p->pidfd = open_pidfd(p->pid);
-    DV_CHECK(p->pidfd >= 0, "code process: pidfd_open failed (%s)", std::strerror(errno));
-    p->started = Clock::now();
-    p->loading = session_.snippets;
-    p->writer.add(uint32_t(Msg::Load), encode(LoadRequest{session_.snippets}));
-    p->writer.flush(p->control);
-    return p;
+    p->child = ChildProcess::start(std::move(c), files, &error);
+    if (p->child) return p;
+    Crash crash;
+    crash.what = error;
+    notice(error);
+    if (on_crash) on_crash(crash);
+    return nullptr;
 }
 
 void Host::read(Process& p) {
-    Frame f;
-    while (p.reader.next(f)) {
+    for (Frame f; p.child->next(f);) {
+        if (Hello hello; f.kind == uint32_t(Msg::Hello) && decode(f.body, hello)) meet(p, hello);
         if (f.kind == uint32_t(Msg::Ready)) {
             p.ready = decode(f.body, p.loaded);
-            if (p.ready && p.loaded.failed) notice("loading the session, " + std::to_string(p.loaded.failed) + " snippets failed:\n" + p.loaded.diagnostics);
+            if (p.ready && !p.loaded.diagnostics.empty()) notice("loading the session, " + std::to_string(p.loaded.failed) + " snippets failed:\n" + p.loaded.diagnostics);
             if (p.ready && &p == now_.get()) attach();
-            continue;
         }
-        CompileResult r;
-        if (f.kind != uint32_t(Msg::Compiled) || !decode(f.body, r) || sent_.empty() || sent_.front().id != r.id) continue;
-        if (r.not_compiled) {
-            requeue(std::move(sent_.front()));
-            sent_.pop_front();
-            continue;
-        }
-        // A fresh process replays what compiled; everything sent after this waits for it.
-        if (r.damaged && !p.damaged) {
-            notice("a failed snippet damaged the session; a fresh code process is loading it again");
-            p.damaged = true;
-            retiring_ = true;
-        }
-        Pending done = std::move(sent_.front());
-        sent_.pop_front();
-        if (r.ok && r.once) awaiting_once_.push_back({r, r.once});
-        if (r.ok) {
-            session_.snippets.push_back(std::move(done.source));
-            if (!r.registered.empty() && on_registered) on_registered(r.registered, done.agent);
-            session_changed();
-        }
-        if ((!r.ok || !r.once) && on_compiled) on_compiled(r);
+        if (CompileResult r; f.kind == uint32_t(Msg::Compiled) && decode(f.body, r)) started(std::move(r));
     }
+}
+
+// Code compiled for its build is loaded; for any other the sources are compiled again first, while the board steps.
+void Host::meet(Process& p, const Hello& hello) {
+    p.build = hello.build;
+    if (p.build == session_.build) {
+        agent_.open(hello.exports);
+        load(p);
+    } else if (!agent_.recompiling()) {
+        next_build_ = p.build;
+        // The compiler is a new one, so what the last one was asked for goes to it.
+        if (under_way_) under_way_->code.reset();
+        agent_.recompile(hello.exports);
+        if (under_way_) agent_.compile(under_way_->what.source);
+    }
+}
+
+void Host::load(Process& p) {
+    Writer all;
+    p.loading.clear();
+    for (const KeptSnippet& s : session_.snippets) {
+        all.bytes(s.code.data(), s.code.size());
+        p.loading.push_back(s.source);
+    }
+    const bool whole = write(p.code_file, all.buf().data(), all.size()) == ssize_t(all.size());
+    DV_CHECK(whole, "code process: the session's code could not be written (%s)", std::strerror(errno));
+    close(std::exchange(p.code_file, -1));
+    p.load_since = Clock::now();
+    p.child->send(Msg::Load, {});
+}
+
+// Every snippet has its code for this build, or an author who is told that it doesn't compile any more.
+void Host::recompiled(std::vector<CompiledCode> all) {
+    for (size_t i = 0; i < all.size(); ++i) {
+        KeptSnippet& s = session_.snippets[i];
+        s.code = std::move(all[i].code);
+        if (!all[i].ok) tell(s.agent, "a snippet no longer compiles, so nothing of it runs:\n" + all[i].diagnostics + "It was:\n" + s.source);
+    }
+    session_.build = next_build_;
+    if (!all.empty()) session_changed(SessionPart::Snippets);
+    // The running one has the code from before, so its successor takes over at once.
+    if (next_ && now_ && !now_->waits()) become_running(std::move(next_));
+    for (Process* p : {now_.get(), next_.get()})
+        if (p && p->waits()) load(*p);
 }
 
 void Host::wake() {
@@ -184,44 +160,46 @@ void Host::wake() {
 }
 
 void Host::poll() {
-    reap();
+    std::erase_if(dying_, [](const std::unique_ptr<Process>& p) { return !p->alive(); });
     answer_ran();
-    if (state_ == CodeProcessState::Waiting && Clock::now() >= restart_at_) restart();
+    agent_.poll();
+    if (state_ == CodeProcessState::Waiting && restarts_.due()) restart();
     if (now_) pump_running();
     if (next_) pump_successor();
-    // The successor loads the session once every snippet sent before the retire has its answer.
-    if (retiring_ && !next_ && sent_.empty() && now_) {
+    // The successor loads the session once the snippet under way has its answer.
+    if (retiring_ && !next_ && !under_way_ && now_) {
         next_ = spawn();
-        if (!next_) no_successor();
+        retiring_ = next_ != nullptr;
     }
+    go_on();
 }
 
 void Host::restart() {
     if (auto p = spawn()) return become_running(std::move(p));
-    restart_at_ = Clock::now() + restart_delay();
-    ++crashes_in_a_row_;
+    restarts_.ended(Clock::now());
 }
 
-// What it loaded takes effect before what it compiled after that.
 void Host::attach() {
     state_ = CodeProcessState::Attached;
     if (on_loaded) on_loaded(now_->loaded);
 }
 
-// Its frames; it attaches once loaded, and its end or a compile past the deadline is handled.
+// Its frames; it attaches once loaded, and its end or a snippet that takes too long to start is handled.
 void Host::pump_running() {
-    bool open = now_->pump();
+    bool open = now_->child->pump();
     read(*now_);
     if (!open || !now_->alive()) ended(false, Ending::Died);
-    else if (compile_overdue(*now_)) ended(false, Ending::CompileOverdue);
+    else if (load_overdue(*now_)) ended(false, Ending::LoadOverdue);
 }
 
 // It takes over once loaded, or is ended if it died or hung while loading.
 void Host::pump_successor() {
-    bool open = next_->pump();
+    bool open = next_->child->pump();
     read(*next_);
+    // It may have taken over already, to load code the running one can't go on from.
+    if (!next_) return;
     bool alive = open && next_->alive();
-    bool overdue = alive && compile_overdue(*next_);
+    bool overdue = alive && load_overdue(*next_);
     if (!alive || overdue) successor_ended(overdue);
     else if (next_->ready) become_running(std::move(next_));
 }
@@ -262,27 +240,18 @@ void Host::answer_ran() {
         if (on_compiled) on_compiled(r);
 }
 
-pid_t Host::pid() const { return now_ ? now_->pid : 0; }
+pid_t Host::pid() const { return now_ ? now_->child->pid() : 0; }
 
 // Killed and reaped at once, or left to finish the core dump the node keeps and reaped later: the step never waits.
 std::string Host::finish(std::unique_ptr<Process>& p, Faulted faulted, int& status) {
     status = 0;
     if (settings_.core_dumps && faulted != Faulted::None) {
         dying_.push_back(std::move(p));
-        return std::string("faulted on its ") + (faulted == Faulted::Compile ? "compile" : "turn") + " thread; its core dump is being written";
+        return std::string("faulted on its ") + (faulted == Faulted::Load ? "load" : "turn") + " thread; its core dump is being written";
     }
-    status = p->end();
+    status = p->child->end();
     p.reset();
     return exit_text(status);
-}
-
-void Host::reap() {
-    std::erase_if(dying_, [](std::unique_ptr<Process>& p) {
-        if (p->alive()) return false;
-        waitpid(p->pid, nullptr, WNOHANG);
-        p->pid = 0;
-        return true;
-    });
 }
 
 std::span<std::byte> Host::message() { return now_->turns->message(); }
@@ -301,7 +270,9 @@ bool Host::disabled(uint64_t behavior) const {
 }
 
 StatusReport Host::look(uint16_t agent) {
-    StatusReport s{uint8_t(state_), pid(), starts_, session_, {}, now_ ? now_->turns->resident() : 0};
+    StatusReport s{uint8_t(state_), pid(), starts_, {}, {}, now_ ? now_->turns->resident() : 0};
+    for (const KeptSnippet& k : session_.snippets) s.session.snippets.push_back({k.source, k.agent, {}});
+    s.session.disabled = session_.disabled;
     uint64_t& from = seen_notices_[agent];
     for (const Notice& n : notices_)
         if (n.seq >= from) s.notices.push_back(n.text);
@@ -316,8 +287,8 @@ void Host::notice(std::string text) {
 
 void Host::tell(uint16_t agent, const std::string& text) { notice((agent ? "for agent " + std::to_string(agent) + ": " : "") + text); }
 
-void Host::session_changed() {
-    if (on_session) on_session(session_);
+void Host::session_changed(SessionPart part) {
+    if (on_session) on_session(session_, part);
 }
 
 void Host::keep_observer(uint64_t behavior, uint16_t agent) {
@@ -330,7 +301,7 @@ void Host::keep(std::vector<KeptSystem> systems, std::vector<std::string> gone, 
     session_.systems = std::move(systems);
     session_.gone = std::move(gone);
     session_.authors_off = std::move(authors_off);
-    session_changed();
+    session_changed(SessionPart::Systems);
 }
 
 std::string Host::describe(Ending why, int status) const {
@@ -338,20 +309,18 @@ std::string Host::describe(Ending why, int status) const {
     case Ending::TurnOverdue: return "ran past the turn deadline of " + std::to_string(settings_.wait.deadline_ns / kNsPerMs) + " ms and was ended";
     case Ending::Broken: return "broke the turn protocol and was ended";
     case Ending::Oversize: return "answered a turn with more than " + std::to_string(settings_.answer_limit) + " bytes and was ended";
-    case Ending::CompileOverdue:
+    case Ending::LoadOverdue:
         return "ran past the compile deadline of " + std::to_string(settings_.compile_deadline.count()) + " ms and was ended";
-    case Ending::Damaged: return "was ended: a failed snippet damaged its session and no fresh process took over";
     case Ending::Died: break;
     }
     return exit_text(status);
 }
 
-// A compile in flight past the deadline, or a new process stuck on one snippet of its load as long.
-bool Host::compile_overdue(Process& p) {
+bool Host::load_overdue(Process& p) {
     Clock::time_point now = Clock::now();
-    if (&p == now_.get() && !sent_.empty() && now - sent_.front().sent_at > settings_.compile_deadline) return true;
-    if (p.ready) return false;
-    uint64_t marker = p.turns->compiling();
+    if (p.ready) return &p == now_.get() && under_way_ && under_way_->sent && now - *under_way_->sent > settings_.compile_deadline;
+    if (p.waits()) return false;
+    uint64_t marker = p.turns->loading();
     if (marker != p.load_marker) {
         p.load_marker = marker;
         p.load_since = now;
@@ -359,24 +328,12 @@ bool Host::compile_overdue(Process& p) {
     return now - p.load_since > settings_.compile_deadline;
 }
 
-// A new running process: the one it replaces is killed, and compiles held for it go out.
+// A new running process; the one it replaces is killed.
 void Host::become_running(std::unique_ptr<Process> p) {
     now_ = std::move(p);
     retiring_ = false;
     state_ = CodeProcessState::Starting;
     if (now_->ready) attach();
-    send_held();
-}
-
-// Sent before anything held now, so they go ahead of it, in the order they were sent.
-void Host::requeue(Pending p) { held_.insert(held_.begin() + ptrdiff_t(requeued_++), std::move(p)); }
-
-void Host::send_held() {
-    while (!held_.empty() && now_ && !retiring_) {
-        send_compile(held_.front());
-        held_.pop_front();
-        if (requeued_) --requeued_;
-    }
 }
 
 Waited Host::turn(Process& p, uint32_t kind, size_t bytes, uint64_t until) {
@@ -421,29 +378,69 @@ Waited Host::call(uint32_t kind, size_t bytes) {
 uint64_t Host::compile(std::string source, uint16_t agent) {
     uint64_t id = next_compile_++;
     held_.push_back(Pending{id, std::move(source), agent});
-    send_held();
+    go_on();
     return id;
 }
 
-void Host::send_compile(const Pending& c) {
-    now_->writer.add(uint32_t(Msg::Compile), encode(CompileRequest{c.id, c.agent, c.source}));
-    now_->writer.flush(now_->control);
-    sent_.push_back(c);
-    sent_.back().sent_at = Clock::now();
+void Host::go_on() {
+    if (!under_way_ && !held_.empty() && !retiring_) {
+        under_way_ = UnderWay{std::move(held_.front()), {}, {}};
+        held_.pop_front();
+        agent_.compile(under_way_->what.source);
+    }
+    if (!under_way_ || !under_way_->code || under_way_->sent || !attached()) return;
+    now_->child->send(Msg::Start, encode(StartRequest{under_way_->what.id, under_way_->code->code}));
+    under_way_->sent = Clock::now();
+}
+
+void Host::compiled(CompiledCode code) {
+    if (code.ok) {
+        under_way_->code = std::move(code);
+        return;
+    }
+    // Without a build that counts, the next code process has everything compiled again.
+    if (code.lost) {
+        session_.build.clear();
+        retire();
+    }
+    failed(code.diagnostics);
+}
+
+// The code process's answer for the snippet under way.
+void Host::started(CompileResult r) {
+    if (!under_way_ || !under_way_->sent || r.id != under_way_->what.id) return;
+    if (!r.ok) return failed(under_way_->code->diagnostics + r.diagnostics, r.output);
+    UnderWay done = std::move(*under_way_);
+    under_way_.reset();
+    r.diagnostics = done.code->diagnostics;
+    if (r.once) awaiting_once_.push_back({r, r.once});
+    session_.snippets.push_back({std::move(done.what.source), done.what.agent, std::move(done.code->code)});
+    agent_.started(true);
+    if (!r.registered.empty() && on_registered) on_registered(r.registered, done.what.agent);
+    session_changed(SessionPart::Snippets);
+    if (!r.registered.observers.empty()) session_changed(SessionPart::Systems);
+    if (!r.once && on_compiled) on_compiled(r);
+}
+
+void Host::failed(const std::string& why, const std::string& output) {
+    const uint64_t id = under_way_->what.id;
+    if (under_way_->code) agent_.started(false);
+    under_way_.reset();
+    if (on_compiled) on_compiled(CompileResult{id, false, why, output});
 }
 
 void Host::retire() {
     if (now_) retiring_ = true;
 }
 
-// The ended process's compiles in flight go again to the next one, except one that is to blame. Returns why it ended.
+// The snippet that was starting goes to the next one, unless it is to blame. Returns why it ended.
 Waited Host::ended(bool in_turn, Ending why) {
     Crash c;
     c.in_turn = in_turn;
     const std::unique_ptr<Turns> turns = std::move(now_->turns);
-    c.compiling = turns->compiling();
+    c.loading = turns->loading();
     c.faulted = turns->faulted();
-    Clock::time_point started = now_->started;
+    Clock::time_point started = now_->child->started();
     std::vector<std::string> loading = std::move(now_->loading);
     if (c.faulted != Faulted::None) why = Ending::Died;
     c.what = finish(now_, c.faulted, c.status);
@@ -454,21 +451,18 @@ Waited Host::ended(bool in_turn, Ending why) {
     if (why != Ending::Died && !(WIFSIGNALED(c.status) && WTERMSIG(c.status) == SIGKILL)) why = Ending::Died;
     c.overdue = why == Ending::TurnOverdue;
     c.broken = why == Ending::Broken || why == Ending::Oversize;
-    c.compile_overdue = why == Ending::CompileOverdue;
+    c.load_overdue = why == Ending::LoadOverdue;
     if (why != Ending::Died) c.what = describe(why, c.status);
     blame(c, loading);
     last_end_ = c.what;
-    for (Pending& p : sent_) requeue(std::move(p));
-    sent_.clear();
-    if (Clock::now() - started >= settings_.restart.healthy) crashes_in_a_row_ = 0;
+    if (under_way_) under_way_->sent.reset();
     if (on_crash) on_crash(c);
     Waited as_turn = why == Ending::TurnOverdue ? Waited::Overdue : c.broken ? Waited::Broken : Waited::Gone;
     if (next_) {
         become_running(std::move(next_));
         return as_turn;
     }
-    restart_at_ = Clock::now() + restart_delay();
-    ++crashes_in_a_row_;
+    restarts_.ended(started);
     state_ = CodeProcessState::Waiting;
     return as_turn;
 }
@@ -477,25 +471,15 @@ void Host::successor_ended(bool overdue) {
     Crash c;
     c.successor = true;
     c.running = next_->turns->running();
-    c.compiling = next_->turns->compiling();
+    c.loading = next_->turns->loading();
     c.faulted = next_->turns->faulted();
     std::vector<std::string> loading = std::move(next_->loading);
-    c.compile_overdue = overdue && c.faulted == Faulted::None;
+    c.load_overdue = overdue && c.faulted == Faulted::None;
     c.what = finish(next_, c.faulted, c.status);
-    if (c.compile_overdue) c.what = describe(Ending::CompileOverdue, c.status);
+    if (c.load_overdue) c.what = describe(Ending::LoadOverdue, c.status);
     blame(c, loading);
-    if (on_crash) on_crash(c);
-    no_successor();
-}
-
-// Without a successor the running process goes on, unless it is damaged: then it is replaced the way a crashed one is.
-void Host::no_successor() {
     retiring_ = false;
-    if (now_ && now_->damaged) {
-        ended(false, Ending::Damaged);
-        return;
-    }
-    send_held();
+    if (on_crash) on_crash(c);
 }
 
 namespace {
@@ -515,21 +499,21 @@ bool own_fault(int status) {
     }
 }
 
-enum class Culprit : uint8_t { None, Turn, Compile };
+enum class Culprit : uint8_t { None, Turn, Load };
 
 Culprit culprit(const Crash& c) {
     if (c.overdue || c.broken) return Culprit::Turn;
-    if (c.compile_overdue) return Culprit::Compile;
-    if (c.faulted != Faulted::None) return c.faulted == Faulted::Compile ? Culprit::Compile : Culprit::Turn;
+    if (c.load_overdue) return Culprit::Load;
+    if (c.faulted != Faulted::None) return c.faulted == Faulted::Load ? Culprit::Load : Culprit::Turn;
     if (!own_fault(c.status)) return Culprit::None;
-    if (c.running && !c.compiling) return Culprit::Turn;
-    if (c.compiling && !c.running) return Culprit::Compile;
+    if (c.running && !c.loading) return Culprit::Turn;
+    if (c.loading && !c.running) return Culprit::Load;
     return Culprit::None;
 }
 
 } // namespace
 
-// Never restart into the same failure: the behavior that ran is disabled, a snippet that crashed compiling or loading goes.
+// Never restart into the same failure: the behavior that ran is disabled, a snippet that crashed as it started goes.
 void Host::blame(const Crash& c, const std::vector<std::string>& loaded) {
     notice("the code process " + c.what);
     switch (culprit(c)) {
@@ -539,35 +523,22 @@ void Host::blame(const Crash& c, const std::vector<std::string>& loaded) {
         if (!c.running || (c.running & kOnceAction) || disabled(c.running)) return;
         session_.disabled.push_back(c.running);
         notice("behavior " + std::to_string(c.running) + " is disabled: the code process ended while it ran");
-        session_changed();
+        session_changed(SessionPart::Disabled);
         return;
-    case Culprit::Compile: break;
+    case Culprit::Load: break;
     }
-    // A compile past its deadline is the oldest one sent, even if the code process never marked it.
-    uint64_t marker = c.compiling;
-    if (!marker && c.compile_overdue && !sent_.empty()) marker = kCompilingSnippet | sent_.front().id;
-    uint64_t which = marker & kMarkerValue;
-    if (marker & kCompilingSnippet) return fail_compile(which, "the code process ended while compiling it: " + c.what + "\n");
-    if (!(marker & kLoadingSnippet) || which >= loaded.size()) return;
-    auto it = std::find(session_.snippets.begin(), session_.snippets.end(), loaded[size_t(which)]);
+    // One past its deadline is to blame even if the code process never marked it.
+    const bool starting = under_way_ && under_way_->sent && ((c.loading & kStartingSnippet) || (c.load_overdue && !c.loading));
+    if (starting) return failed("the code process ended while compiling it: " + c.what + "\n");
+    const uint64_t which = c.loading & kMarkerValue;
+    if (!(c.loading & kLoadingSnippet) || which >= loaded.size()) return;
+    auto it = std::find_if(session_.snippets.begin(), session_.snippets.end(), [&](const KeptSnippet& s) { return s.source == loaded[size_t(which)]; });
     if (it == session_.snippets.end()) return;
-    notice("a snippet left the session: the code process ended while loading it:\n" + *it);
+    notice("a snippet left the session: the code process ended while loading it:\n" + it->source);
     session_.snippets.erase(it);
-    session_changed();
-}
-
-void Host::fail_compile(uint64_t id, const std::string& why) {
-    auto it = std::find_if(sent_.begin(), sent_.end(), [&](const Pending& p) { return p.id == id; });
-    if (it == sent_.end()) return;
-    sent_.erase(it);
-    if (on_compiled) on_compiled(CompileResult{id, false, why});
-}
-
-std::chrono::milliseconds Host::restart_delay() const {
-    if (crashes_in_a_row_ == 0) return std::chrono::milliseconds(0);
-    auto d = settings_.restart.again;
-    for (uint32_t i = 1; i < crashes_in_a_row_ && d < settings_.restart.most; ++i) d *= 2;
-    return std::min(d, settings_.restart.most);
+    // The names of all that was compiled after it contain its place, so no code counts any more.
+    session_.build.clear();
+    session_changed(SessionPart::Snippets);
 }
 
 } // namespace dv::code_process

@@ -10,6 +10,28 @@ namespace dv::code_process {
 
 namespace {
 
+void put_snippets(Writer& w, const SessionState& s) {
+    if (s.snippets.empty()) return;
+    w.str(s.build);
+    for (const KeptSnippet& k : s.snippets) {
+        w.str(k.source);
+        w.u16(k.agent);
+        w.bytes(k.code.data(), k.code.size());
+    }
+}
+
+bool get_snippets(Reader r, SessionState& s) {
+    s.build = r.str();
+    while (!r.done()) {
+        KeptSnippet& k = s.snippets.emplace_back();
+        k.source = r.str();
+        k.agent = r.u16();
+        const auto [code, size] = r.bytes();
+        k.code.assign(code, code + size);
+    }
+    return !r.failed();
+}
+
 Hash128 store(World& w, const Writer& bytes) {
     if (!bytes.size()) return {};
     return w.payloads().put(bytes.buf().data(), bytes.size(), w.board_step());
@@ -86,12 +108,7 @@ std::optional<SessionState> SessionRecord::read() {
     const PayloadBytes* disabled = fetch(w_, a->disabled);
     const PayloadBytes* systems = fetch(w_, a->systems);
     if ((a->snippets && !snippets) || (a->disabled && !disabled) || (a->systems && !systems)) return std::nullopt;
-    if (snippets)
-        for (Reader r(*snippets); !r.done();) {
-            std::string src = r.str();
-            if (r.failed()) return std::nullopt;
-            s.snippets.push_back(std::move(src));
-        }
+    if (snippets && !get_snippets(Reader(*snippets), s)) return std::nullopt;
     if (disabled)
         for (Reader r(*disabled); !r.done();) {
             uint64_t behavior = r.u64();
@@ -102,15 +119,27 @@ std::optional<SessionState> SessionRecord::read() {
     return s;
 }
 
-void SessionRecord::write(const SessionState& s) {
-    Writer snippets, disabled, systems;
-    for (const std::string& src : s.snippets) snippets.str(src);
-    for (uint64_t b : s.disabled) disabled.u64(b);
-    put_systems(systems, s);
+void SessionRecord::write(const SessionState& s, SessionPart part) {
     Id e = find();
+    AgentSession kept = e ? *w_.get<AgentSession>(e) : AgentSession{};
+    Writer bytes;
+    switch (part) {
+    case SessionPart::Snippets:
+        put_snippets(bytes, s);
+        kept.snippets = store(w_, bytes);
+        break;
+    case SessionPart::Disabled:
+        for (uint64_t b : s.disabled) bytes.u64(b);
+        kept.disabled = store(w_, bytes);
+        break;
+    case SessionPart::Systems:
+        put_systems(bytes, s);
+        kept.systems = store(w_, bytes);
+        break;
+    }
     // Under the board's root, in the main node's own tree, which no machine's sync carries.
     if (!e) e = w_.create(board_);
-    w_.set(e, AgentSession{store(w_, snippets), store(w_, disabled), store(w_, systems)});
+    w_.set(e, kept);
 }
 
 } // namespace dv::code_process

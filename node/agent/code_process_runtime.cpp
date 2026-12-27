@@ -1,20 +1,12 @@
 #include "agent/code_process_runtime.hpp"
 
-#include <poll.h>
 #include <signal.h>
 #include <sys/mman.h>
-#include <sys/prctl.h>
-#include <sys/resource.h>
-#include <sys/syscall.h>
 #include <unistd.h>
 
 #include <algorithm>
-#include <cerrno>
-#include <cstdarg>
 #include <cstdio>
-#include <cstdlib>
 #include <cstring>
-#include <thread>
 #include <vector>
 
 #include "agent/wire.hpp"
@@ -53,18 +45,6 @@ void catch_faults(Turns& t) {
     for (int sig : kFaults) sigaction(sig, &sa, nullptr);
 }
 
-// The process ends with the board process, whichever thread started it; the pidfd is taken before the check.
-void watch_parent(pid_t parent) {
-    int fd = int(syscall(SYS_pidfd_open, parent, 0));
-    if (fd < 0 || getppid() != parent) quit("the board process is gone");
-    std::thread([fd] {
-        pollfd p{fd, POLLIN, 0};
-        while (::poll(&p, 1, -1) < 0 && errno == EINTR) {
-        }
-        quit("the board process is gone");
-    }).detach();
-}
-
 } // namespace
 
 void CodeProcessRuntime::as_thread(Faulted role) {
@@ -72,31 +52,14 @@ void CodeProcessRuntime::as_thread(Faulted role) {
     fault_stack();
 }
 
-void quit(const char* fmt, ...) {
-    va_list ap;
-    va_start(ap, fmt);
-    std::fputs("davinci-code-process: ", stderr);
-    std::vfprintf(stderr, fmt, ap);
-    std::fputc('\n', stderr);
-    va_end(ap);
-    std::_Exit(1);
-}
-
-CodeProcessRuntime::CodeProcessRuntime(int argc, char** argv) : args_(parse_code_process_args(argc, argv)) {
-    if (!args_.error.empty()) quit("%s", args_.error.c_str());
+CodeProcessRuntime::CodeProcessRuntime(int argc, char** argv) {
+    const ProgramArgs args = parse_program_args(argc, argv);
     std::string error;
-    shared_ = SharedWorld::map(kWorldFd, args_.place, &error);
+    shared_ = SharedWorld::map(kWorldFd, args.place, &error);
     if (!shared_) quit("%s", error.c_str());
     world_ = shared_->make_world();
     commands_ = std::make_unique<TurnCommands>(*world_);
-    watch_parent(args_.parent);
-    // A crash in agent code is expected; a core dump of the code process holding Clang delays restart by seconds.
-    if (!args_.core_dumps) prctl(PR_SET_DUMPABLE, 0);
-    // Set before Clang loads, so a compile that runs away with memory fails here, not in the node.
-    if (args_.memory_limit) {
-        rlimit lim{rlim_t(args_.memory_limit), rlim_t(args_.memory_limit)};
-        if (setrlimit(RLIMIT_DATA, &lim) != 0) quit("cannot limit memory to %llu bytes", (unsigned long long)args_.memory_limit);
-    }
+    begin_program(args);
     turns_ = Turns::map(kTurnsFd, &error);
     if (!turns_) quit("%s", error.c_str());
     catch_faults(*turns_);

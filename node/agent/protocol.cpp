@@ -1,9 +1,6 @@
 #include "agent/protocol.hpp"
 
 #include <algorithm>
-#include <cinttypes>
-#include <cstdio>
-#include <cstring>
 #include <iterator>
 
 #include "davinci/bytes.hpp"
@@ -88,7 +85,8 @@ std::vector<std::byte> encode(const StatusReport& m) {
     w.u8(m.state);
     w.put(m.pid);
     w.u64(m.starts);
-    put_strings(w, m.session.snippets);
+    w.var(m.session.snippets.size());
+    for (const KeptSnippet& s : m.session.snippets) w.str(s.source);
     w.var(m.session.disabled.size());
     for (uint64_t b : m.session.disabled) w.u64(b);
     put_strings(w, m.notices);
@@ -101,8 +99,9 @@ bool decode(std::span<const std::byte> b, StatusReport& m) {
     m.state = r.u8();
     m.pid = r.get<int32_t>();
     m.starts = r.u64();
-    m.session.snippets = get_strings(r);
-    m.session.disabled.resize(size_t(std::min<uint64_t>(r.var(), r.left())));
+    m.session.snippets.resize(count_of(r));
+    for (KeptSnippet& s : m.session.snippets) s.source = r.str();
+    m.session.disabled.resize(count_of(r));
     for (uint64_t& d : m.session.disabled) d = r.u64();
     m.notices = get_strings(r);
     m.resident = r.u64();
@@ -127,10 +126,68 @@ bool decode(std::span<const std::byte> b, AskRequest& m) {
     return finished(r);
 }
 
-std::vector<std::byte> encode(const LoadRequest& m) {
+std::vector<std::byte> encode(const Hello& m) {
     Writer w;
-    put_strings(w, m.sources);
+    w.str(m.build);
+    put_strings(w, m.exports);
     return std::move(w.buf());
+}
+
+bool decode(std::span<const std::byte> b, Hello& m) {
+    Reader r = reader_of(b);
+    m.build = r.str();
+    m.exports = get_strings(r);
+    return finished(r);
+}
+
+std::vector<std::byte> encode(const OpenRequest& m) {
+    Writer w;
+    put_strings(w, m.exports);
+    w.u32(m.deadline_ms);
+    return std::move(w.buf());
+}
+
+bool decode(std::span<const std::byte> b, OpenRequest& m) {
+    Reader r = reader_of(b);
+    m.exports = get_strings(r);
+    m.deadline_ms = r.u32();
+    return finished(r);
+}
+
+std::vector<std::byte> encode(const CompiledCode& m) {
+    Writer w;
+    w.u64(m.id);
+    w.u8(m.ok);
+    w.str(m.diagnostics);
+    w.bytes(m.code.data(), m.code.size());
+    w.u8(m.lost);
+    return std::move(w.buf());
+}
+
+bool decode(std::span<const std::byte> b, CompiledCode& m) {
+    Reader r = reader_of(b);
+    m.id = r.u64();
+    m.ok = r.u8() != 0;
+    m.diagnostics = r.str();
+    std::span<const std::byte> code = bytes_of(r);
+    m.code.assign(code.begin(), code.end());
+    m.lost = r.u8() != 0;
+    return finished(r);
+}
+
+std::vector<std::byte> encode(const StartRequest& m) {
+    Writer w;
+    w.u64(m.id);
+    w.bytes(m.code.data(), m.code.size());
+    return std::move(w.buf());
+}
+
+bool decode(std::span<const std::byte> b, StartRequest& m) {
+    Reader r = reader_of(b);
+    m.id = r.u64();
+    std::span<const std::byte> code = bytes_of(r);
+    m.code.assign(code.begin(), code.end());
+    return finished(r);
 }
 
 std::vector<std::byte> encode(const LoadResult& m) {
@@ -157,16 +214,8 @@ std::vector<std::byte> encode(const CompileResult& m) {
     w.str(m.diagnostics);
     w.str(m.output);
     w.u32(m.once);
-    w.u8(m.damaged);
-    w.u8(m.not_compiled);
     put_registered(w, m.registered);
     return std::move(w.buf());
-}
-
-bool decode(std::span<const std::byte> b, LoadRequest& m) {
-    Reader r = reader_of(b);
-    m.sources = get_strings(r);
-    return finished(r);
 }
 
 bool decode(std::span<const std::byte> b, LoadResult& m) {
@@ -193,8 +242,6 @@ bool decode(std::span<const std::byte> b, CompileResult& m) {
     m.diagnostics = r.str();
     m.output = r.str();
     m.once = r.u32();
-    m.damaged = r.u8() != 0;
-    m.not_compiled = r.u8() != 0;
     m.registered = get_registered(r);
     return finished(r);
 }
@@ -298,49 +345,6 @@ bool decode(std::span<const std::byte> b, ObserversOutcome& m) {
     return finished(r);
 }
 
-void put_desc(Writer& w, const TypeDesc& d) {
-    w.str(d.name);
-    w.u32(d.version);
-    w.u32(d.size);
-    w.u32(d.align);
-    w.u32(d.flags);
-    w.u8(uint8_t(d.storage));
-    w.var(d.fields.size());
-    for (const FieldDesc& f : d.fields) {
-        w.str(f.name);
-        w.u32(f.offset);
-        w.u32(f.size);
-        w.u32(f.count);
-        w.u8(uint8_t(f.kind));
-        w.u8(uint8_t(f.delivery));
-    }
-    w.str(d.source);
-    w.bytes(d.defaults.data(), d.defaults.size());
-}
-
-TypeDesc get_desc(Reader& r) {
-    TypeDesc d;
-    d.name = r.str();
-    d.version = r.u32();
-    d.size = r.u32();
-    d.align = r.u32();
-    d.flags = r.u32();
-    d.storage = Storage(r.u8());
-    d.fields.resize(size_t(std::min<uint64_t>(r.var(), r.left())));
-    for (FieldDesc& f : d.fields) {
-        f.name = r.str();
-        f.offset = r.u32();
-        f.size = r.u32();
-        f.count = r.u32();
-        f.kind = Scalar(r.u8());
-        f.delivery = Delivery(r.u8());
-    }
-    d.source = r.str();
-    std::span<const std::byte> defaults = bytes_of(r);
-    d.defaults.assign(defaults.begin(), defaults.end());
-    return d;
-}
-
 void put_how_often(Writer& w, HowOften h) {
     w.u8(h.once);
     w.put(h.seconds);
@@ -354,38 +358,5 @@ HowOften get_how_often(Reader& r) {
 std::string cli_dir(const std::string& board) { return board + "/" + kClangCliDirName; }
 
 std::string cli_socket(const std::string& board) { return cli_dir(board) + "/" + kCliSocketName; }
-
-std::string world_arg(const WorldPlace& p) {
-    char buf[64];
-    std::snprintf(buf, sizeof(buf), "%#" PRIxPTR ":%zu", p.address, p.reserve);
-    return buf;
-}
-
-CodeProcessArgs parse_code_process_args(int argc, char** argv) {
-    CodeProcessArgs a;
-    bool world = false;
-    for (int i = 1; i < argc; ++i) {
-        const char* k = argv[i];
-        const char* v = i + 1 < argc ? argv[i + 1] : nullptr;
-        if (std::strcmp(k, "--world") == 0 && v) {
-            world = std::sscanf(v, "%" SCNxPTR ":%zu", &a.place.address, &a.place.reserve) == 2;
-            ++i;
-        } else if (std::strcmp(k, "--parent") == 0 && v) {
-            a.parent = pid_t(std::atol(v));
-            ++i;
-        } else if (std::strcmp(k, "--engine") == 0 && v) {
-            a.engine = v;
-            ++i;
-        } else if (std::strcmp(k, "--memory") == 0 && v) {
-            a.memory_limit = std::strtoull(v, nullptr, 10);
-            ++i;
-        } else if (std::strcmp(k, "--core-dumps") == 0) {
-            a.core_dumps = true;
-        }
-    }
-    if (!world) a.error = "--world ADDRESS:RESERVE is missing or malformed";
-    else if (!a.parent) a.error = "--parent PID is missing";
-    return a;
-}
 
 } // namespace dv::code_process

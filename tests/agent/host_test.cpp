@@ -71,7 +71,7 @@ struct Board {
         host->on_crash = [this](const Crash& c) { crashes.push_back(c); };
         host->on_loaded = [this](const LoadResult& r) { loads.push_back(r); };
         host->on_compiled = [this](const CompileResult& r) { compiled.push_back(r); };
-        host->on_session = [this](const SessionState& s) { sessions.push_back(s); };
+        host->on_session = [this](const SessionState& s, SessionPart) { sessions.push_back(s); };
     }
     World& world() { return *board; }
 
@@ -172,7 +172,7 @@ TEST_CASE("code process: memory past the cap fails the snippet that asked for it
     REQUIRE(b.attach());
     CompileResult after = b.compile(extern_c("dv_after_huge", 5));
     CHECK_MESSAGE(after.ok, after.diagnostics);
-    CHECK(b.host->session().snippets == std::vector<std::string>{extern_c("dv_after_huge", 5)});
+    CHECK(sources_of(b.host->session()) == std::vector<std::string>{extern_c("dv_after_huge", 5)});
 }
 
 TEST_CASE("code process: it says how much memory it holds, which the board process cannot read from /proc") {
@@ -290,13 +290,13 @@ TEST_CASE("code process: a turn past its deadline ends the process, disables wha
 TEST_CASE("code process: a snippet that kills the process while loading leaves the session, so the next start loads") {
     Board b;
     std::string fatal = "#include <cstdlib>\nint crash_on_load = (std::abort(), 0);\n";
-    b.host->set_session({{extern_c("dv_load_one", 1), fatal, extern_c("dv_load_two", 2)}, {}});
+    b.host->set_session(session_of({extern_c("dv_load_one", 1), fatal, extern_c("dv_load_two", 2)}));
     b.host->start();
     REQUIRE(b.attach());
     REQUIRE(b.crashes.size() == 1);
-    CHECK(b.crashes[0].compiling == (kLoadingSnippet | 1));
-    CHECK(b.crashes[0].faulted == Faulted::Compile);
-    CHECK(b.host->session().snippets == std::vector<std::string>{extern_c("dv_load_one", 1), extern_c("dv_load_two", 2)});
+    CHECK(b.crashes[0].loading == (kLoadingSnippet | 1));
+    CHECK(b.crashes[0].faulted == Faulted::Load);
+    CHECK(sources_of(b.host->session()) == std::vector<std::string>{extern_c("dv_load_one", 1), extern_c("dv_load_two", 2)});
     REQUIRE(!b.sessions.empty());
     CHECK(b.sessions.back() == b.host->session());
     REQUIRE(!b.loads.empty());
@@ -384,27 +384,36 @@ TEST_CASE("code process: crashes in a row back off before the next start") {
     REQUIRE(b.attach());
 }
 
-TEST_CASE("code process: the session's snippets are compiled before it attaches, every time it starts") {
+TEST_CASE("code process: the session's snippets are loaded before it attaches, every time it starts, and compiled only once") {
     Board b;
-    b.host->set_session({{extern_c("dv_loaded_one", 1), extern_c("dv_loaded_two", 2)}, {}});
+    b.host->set_session(session_of({extern_c("dv_loaded_one", 1), extern_c("dv_loaded_two", 2)}));
     b.host->start();
     REQUIRE(b.attach());
     REQUIRE(b.loads.size() == 1);
     CHECK(b.loads[0].loaded == 2);
     CHECK(b.loads[0].failed == 0);
+    CHECK(b.host->agent_process().compiles() == 2);
 
     kill(b.host->pid(), SIGKILL);
     REQUIRE(b.step_until([&] { return b.loads.size() == 2; }));
     CHECK(b.loads[1].loaded == 2);
+    CHECK(b.host->agent_process().compiles() == 2);
 }
 
-TEST_CASE("code process: a snippet that fails to load again is named in notices the Clang CLI reads") {
+TEST_CASE("code process: a source that no longer compiles gives its author a notice, and the others go on") {
     Board b;
-    b.host->set_session({{"int loads_no_more = no_such_name;\n"}, {}});
+    SessionState session = session_of({"int loads_no_more = no_such_name;\n", extern_c("dv_goes_on", 1)});
+    session.snippets[0].agent = 7;
+    b.host->set_session(session);
     b.host->start();
     REQUIRE(b.attach());
     CHECK(b.loads[0].failed == 1);
-    CHECK(told(*b.host, "no_such_name"));
+    CHECK(b.loads[0].loaded == 1);
+    const StatusReport status = b.host->look();
+    REQUIRE(status.notices.size() == 1);
+    CHECK(status.notices[0].starts_with("for agent 7: "));
+    CHECK(status.notices[0].find("no_such_name") != std::string::npos);
+    CHECK_MESSAGE(b.compile("extern \"C\" int dv_uses_it() { return dv_goes_on(); }\n").ok, b.compiled.back().diagnostics);
 }
 
 TEST_CASE("code process: a failed snippet is undone entirely, its #include lines included") {
@@ -412,12 +421,12 @@ TEST_CASE("code process: a failed snippet is undone entirely, its #include lines
     b.host->start();
     REQUIRE(b.attach());
     CHECK_FALSE(b.compile("#include <regex>\nint broken = ;\n").ok);
-    // The fresh session never saw <regex>: code leaning on it fails, as it would after any reload.
+    // The session never saw <regex>, so code leaning on it fails.
     CompileResult leaning = b.compile("using Re = std::regex;\n");
     CHECK_FALSE(leaning.ok);
     CHECK(leaning.diagnostics.find("regex") != std::string::npos);
     CHECK(b.host->session().snippets.empty());
-    CHECK(b.host->starts() >= 2);
+    CHECK(b.host->starts() == 1);
 }
 
 TEST_CASE("code process: what compiles joins the session; an error reports Clang's message and the session goes on") {
@@ -429,7 +438,7 @@ TEST_CASE("code process: what compiles joins the session; an error reports Clang
     CompileResult good = b.compile(extern_c("dv_after_error", 3));
     CHECK(good.ok);
     REQUIRE(b.host->session().snippets.size() == 1);
-    CHECK(b.host->session().snippets[0] == extern_c("dv_after_error", 3));
+    CHECK(b.host->session().snippets[0].source == extern_c("dv_after_error", 3));
 
     // A new process after a crash loads exactly what compiled.
     size_t loads = b.loads.size();
@@ -439,23 +448,7 @@ TEST_CASE("code process: what compiles joins the session; an error reports Clang
     CHECK(b.loads.back().failed == 0);
 }
 
-TEST_CASE("code process: a failed snippet renews the session, so what was sent after it still sees earlier definitions") {
-    Board b;
-    b.host->start();
-    REQUIRE(b.compile("int seen_before = 5;\n").ok);
-    uint64_t bad = b.host->compile("int broken = no_such_name;\n", 0);
-    uint64_t later = b.host->compile("extern \"C\" int dv_uses_seen() { return seen_before; }\n", 0);
-    REQUIRE(b.step_until([&] { return b.compiled.size() == 3; }));
-    CHECK(b.compiled[1].id == bad);
-    CHECK_FALSE(b.compiled[1].ok);
-    CHECK(b.compiled[2].id == later);
-    CHECK_MESSAGE(b.compiled[2].ok, b.compiled[2].diagnostics);
-    CHECK(b.host->starts() == 2);
-    CHECK(told(*b.host, "damaged the session"));
-    CHECK(b.host->session().snippets.size() == 2);
-}
-
-TEST_CASE("code process: a damaged session whose fresh process cannot load it is replaced the way a crashed one is") {
+TEST_CASE("code process: a snippet that kills the successor as it loads is dropped, the running one goes on, and what comes next compiles") {
     Board b;
     b.host->start();
     REQUIRE(b.attach());
@@ -468,17 +461,22 @@ TEST_CASE("code process: a damaged session whose fresh process cannot load it is
     std::FILE* f = std::fopen(flag.c_str(), "w");
     REQUIRE(f);
     std::fclose(f);
-    b.host->compile("int broken = no_such_name;\n", 0);
-    uint64_t later = b.host->compile(extern_c("dv_after_replaced", 4), 0);
-    bool done = b.step_until([&] { return b.compiled.size() == 3; });
+    const pid_t running = b.host->pid();
+    b.host->retire();
+    uint64_t later = b.host->compile(extern_c("dv_after_trap", 4), 0);
+    bool done = b.step_until([&] { return b.compiled.size() == 2; });
     std::remove(flag.c_str());
     REQUIRE(done);
-    CHECK(b.compiled[2].id == later);
-    CHECK_MESSAGE(b.compiled[2].ok, b.compiled[2].diagnostics);
-    REQUIRE(b.crashes.size() == 2);
+    CHECK(b.compiled[1].id == later);
+    CHECK_MESSAGE(b.compiled[1].ok, b.compiled[1].diagnostics);
+    REQUIRE(b.crashes.size() == 1);
     CHECK(b.crashes[0].successor);
-    CHECK(b.crashes[1].what.find("damaged its session") != std::string::npos);
-    CHECK(b.host->session().snippets == std::vector<std::string>{extern_c("dv_after_replaced", 4)});
+    CHECK(b.host->pid() == running);
+    CHECK(sources_of(b.host->session()) == std::vector<std::string>{extern_c("dv_after_trap", 4)});
+    // The next one has everything compiled again, without the snippet that went.
+    kill(running, SIGKILL);
+    REQUIRE(b.step_until([&] { return b.host->attached() && b.host->pid() != running; }));
+    CHECK(b.loads.back().loaded == 1);
 }
 
 TEST_CASE("code process: a snippet that kills the process fails, stays out of the session, and the next one compiles") {
@@ -578,19 +576,25 @@ TEST_CASE("code process: inherits only the world, the turn block and its control
     close(pipe_fds[1]);
 }
 
-TEST_CASE("code process: a crash on the compile thread during a turn fails that snippet and disables no behavior") {
+TEST_CASE("code process: a crash on the load thread during a turn fails that snippet and disables no behavior") {
     HostSettings s = test_settings();
     s.wait.deadline_ns = 60'000'000'000;
     Board b(s);
     b.host->start();
     REQUIRE(b.attach());
-    uint64_t id = b.host->compile("#include <cstdlib>\nint crash_while_compiling = (std::abort(), 0);\n", 0);
+    const std::string flag = "/tmp/dv-code-process-starting-" + std::to_string(getpid());
+    // It says that it starts, and crashes once the turn below runs.
+    uint64_t id = b.host->compile("#include <cstdio>\n#include <cstdlib>\n#include <unistd.h>\nint crash_as_it_starts = (std::fclose(std::fopen(\"" + flag +
+                                      "\", \"w\")), usleep(500000), std::abort(), 0);\n",
+                                  0);
+    REQUIRE(b.step_until([&] { return std::filesystem::exists(flag); }));
+    std::filesystem::remove(flag);
     Writer busy;
     busy.u64(kCrashingBehavior);
     busy.u32(30'000);
     CHECK(b.call(agent_test::kSleep, busy) == Waited::Gone);
     REQUIRE(b.crashes.size() == 1);
-    CHECK(b.crashes[0].faulted == Faulted::Compile);
+    CHECK(b.crashes[0].faulted == Faulted::Load);
     CHECK_FALSE(b.host->disabled(kCrashingBehavior));
     REQUIRE(b.step_until([&] { return !b.compiled.empty(); }));
     CHECK(b.compiled[0].id == id);
@@ -623,31 +627,32 @@ TEST_CASE("code process: a kill from outside blames nothing: no behavior disable
 TEST_CASE("code process: a kill from outside while a snippet loads leaves the snippet in the session") {
     Board b;
     std::string slow = "#include <unistd.h>\nint slow_to_load = (sleep(3), 0);\n";
-    b.host->set_session({{slow}, {}});
+    b.host->set_session(session_of({slow}));
     b.host->start();
+    // Compiled, then loading.
+    REQUIRE(b.step_until([&] { return !b.sessions.empty(); }));
     std::this_thread::sleep_for(std::chrono::milliseconds(800));
     kill(b.host->pid(), SIGKILL);
     REQUIRE(b.step_until([&] { return !b.crashes.empty(); }));
     CHECK(b.crashes[0].faulted == Faulted::None);
-    CHECK(b.host->session().snippets == std::vector<std::string>{slow});
+    CHECK(sources_of(b.host->session()) == std::vector<std::string>{slow});
 }
 
-TEST_CASE("code process: a compile that never ends is stopped at its deadline, and the next one compiles") {
+TEST_CASE("code process: a snippet that never finishes starting is stopped at the compile deadline, and the next one compiles") {
     Board b(hang_settings());
     b.host->start();
     REQUIRE(b.attach());
     auto before = std::chrono::steady_clock::now();
-    // An unbalanced brace: Clang 18 never returns from it.
-    CompileResult hung = b.compile("int broken( {\n");
+    CompileResult hung = b.compile("#include <unistd.h>\nint never = (sleep(1000), 0);\n");
     CHECK(std::chrono::steady_clock::now() - before < kHangDeadline * 5);
     CHECK_FALSE(hung.ok);
     CHECK(hung.diagnostics.find("compile deadline") != std::string::npos);
     REQUIRE(b.crashes.size() == 1);
-    CHECK(b.crashes[0].compile_overdue);
+    CHECK(b.crashes[0].load_overdue);
     CHECK(told(*b.host, "compile deadline"));
     CompileResult fine = b.compile(extern_c("dv_after_hang", 1));
     CHECK(fine.ok);
-    CHECK(b.host->session().snippets == std::vector<std::string>{extern_c("dv_after_hang", 1)});
+    CHECK(sources_of(b.host->session()) == std::vector<std::string>{extern_c("dv_after_hang", 1)});
 }
 
 TEST_CASE("code process: compiles queued behind a hung one go to the next process") {
@@ -666,12 +671,12 @@ TEST_CASE("code process: compiles queued behind a hung one go to the next proces
 TEST_CASE("code process: a snippet that never finishes loading is dropped, and the process attaches without it") {
     Board b(hang_settings());
     std::string hang = "#include <unistd.h>\nint never_loads = (sleep(1000), 0);\n";
-    b.host->set_session({{extern_c("dv_loads_fine", 1), hang}, {}});
+    b.host->set_session(session_of({extern_c("dv_loads_fine", 1), hang}));
     b.host->start();
     REQUIRE(b.attach());
     REQUIRE(b.crashes.size() == 1);
-    CHECK(b.crashes[0].compile_overdue);
-    CHECK(b.host->session().snippets == std::vector<std::string>{extern_c("dv_loads_fine", 1)});
+    CHECK(b.crashes[0].load_overdue);
+    CHECK(sources_of(b.host->session()) == std::vector<std::string>{extern_c("dv_loads_fine", 1)});
     CHECK(told(*b.host, "never_loads"));
 }
 
@@ -775,7 +780,7 @@ TEST_CASE("code process: the running one dying while a successor loads hands ove
     CHECK_FALSE(b.crashes[0].successor);
     CHECK_FALSE(b.host->retiring());
     CHECK(b.host->starts() == 2);
-    CHECK(b.host->session().snippets == std::vector<std::string>{slow});
+    CHECK(sources_of(b.host->session()) == std::vector<std::string>{slow});
     CHECK(b.host->session().disabled.empty());
 }
 

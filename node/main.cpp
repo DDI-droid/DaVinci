@@ -106,9 +106,13 @@ std::string link_address(const std::string& host) {
 Args parse(int argc, char** argv) {
     Args a;
 #if DV_CODE_PROCESS
-    // A build tree keeps the code process in a directory of its own.
-    a.code_process.program = beside("davinci-code-process");
-    if (access(a.code_process.program.c_str(), X_OK) != 0) a.code_process.program = DV_CODE_PROCESS_PROGRAM;
+    // A build tree keeps each program in a directory of its own.
+    const auto program = [](const char* name, const char* built) {
+        const std::string here = beside(name);
+        return access(here.c_str(), X_OK) == 0 ? here : std::string(built);
+    };
+    a.code_process.program = program("davinci-code-process", DV_CODE_PROCESS_PROGRAM);
+    a.code_process.agent_program = program("davinci-agent-process", DV_AGENT_PROCESS_PROGRAM);
 #endif
     for (int i = 1; i < argc; ++i) {
         std::string k = argv[i];

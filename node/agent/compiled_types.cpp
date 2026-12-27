@@ -8,7 +8,7 @@ namespace dv::code_process {
 
 namespace {
 
-// Kept on the compile thread, found on the turn thread. An entry never changes once kept, so its address can be handed out.
+// Kept on the load thread, found on the turn thread. An entry never changes once kept, so its address can be handed out.
 struct Layouts {
     std::mutex mu;
     std::unordered_map<std::string, TypeDesc> by_name;
@@ -28,10 +28,10 @@ const TypeDesc* find(std::string_view cxx_name) {
 
 } // namespace
 
-void keep_records(const std::vector<Record>& records) {
+void keep_records(const std::vector<compiler::Record>& records) {
     Layouts& l = layouts();
     std::lock_guard lock(l.mu);
-    for (const Record& r : records) l.by_name.emplace(r.cxx_name, r.desc);
+    for (const compiler::Record& r : records) l.by_name.emplace(r.cxx_name, r.desc);
 }
 
 void use_compiled_layouts() { set_compiled_layouts(find); }

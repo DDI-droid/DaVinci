@@ -86,16 +86,18 @@ if(DV_BUILD_COMPOSITOR)
   target_link_libraries(davinci-compositor PRIVATE dv_wlroots dv_warnings)
 endif()
 
-# With agent code, the node runs a code process per board and serves the Clang CLI.
+# With agents' code, the node runs a code process and an agent process per board and serves the Clang CLI.
+add_subdirectory(compiler)
 if(DV_BUILD_CODE_PROCESS)
   add_subdirectory(agent)
+  add_subdirectory(agent_process)
   if(TARGET davinci-node)
     target_link_libraries(davinci-node PRIVATE dv_code_process)
-    target_compile_definitions(davinci-node PRIVATE DV_CODE_PROCESS=1 DV_CODE_PROCESS_PROGRAM="$<TARGET_FILE:davinci-code-process>")
-    add_dependencies(davinci-node davinci-code-process davinci-clang)
+    target_compile_definitions(davinci-node PRIVATE DV_CODE_PROCESS=1 DV_CODE_PROCESS_PROGRAM="$<TARGET_FILE:davinci-code-process>"
+                               DV_AGENT_PROCESS_PROGRAM="$<TARGET_FILE:davinci-agent-process>")
+    add_dependencies(davinci-node davinci-code-process davinci-agent-process davinci-clang)
   endif()
 endif()
-add_subdirectory(compiler)
 
 # The shader compiler: Slang, then SPIRV-Cross for Metal source. Both versions are pinned; every shader record names them.
 set(DV_SLANG_DIR "" CACHE PATH "A Slang release unpacked here (it holds lib64/cmake/slang)")

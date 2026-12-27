@@ -183,7 +183,7 @@ double cpu_us(pid_t pid) {
 // A board as the node opens it: the library's systems, then agent code's, in a world shared with its code process.
 class PacedBoard {
 public:
-    PacedBoard(int place, const std::string& engine, const WaitSettings& wait) : dir_("paced-board-" + std::to_string(place)) {
+    PacedBoard(int place, const std::string& agent_program, const WaitSettings& wait) : dir_("paced-board-" + std::to_string(place)) {
         std::string error;
         shared_ = SharedWorld::create(0, WorldPlace{WorldPlace::kDefaultAddress + size_t(place) * kPacedReserve, kPacedReserve}, &error);
         if (!shared_) fail(error);
@@ -201,7 +201,7 @@ public:
         std::filesystem::create_directories(dir_);
         HostSettings s;
         s.program = "/proc/self/exe";
-        s.engine = engine;
+        s.agent_program = agent_program;
         s.wait = wait;
         controller_ = CodeProcessController::open(*shared_, *world_, root, dir_, s, &error);
         if (!controller_) fail(error);
@@ -302,7 +302,7 @@ void print_paced(const Asked& a, const Waiting& w, const std::vector<Costs>& rep
 }
 
 // Every way of waiting takes its turn within each repeat, so a runner's slow spell falls on all of them.
-void measure_paced(const std::string& engine, bool all) {
+void measure_paced(const std::string& agent_program, bool all) {
     std::vector<Waiting> waits = {{"turn 20, no early wake", WaitSettings{.turn_spin_ns = 20000, .awake_ns = 0}}, {"as built", WaitSettings{}}};
     // The first shows a late first turn and a code process that stays awake after its turns, the second a board process that sleeps during them.
     std::vector<Asked> asked = {{1, 0, 100}, {100, 30, 0}};
@@ -313,7 +313,7 @@ void measure_paced(const std::string& engine, bool all) {
                  {10, 0, 0}, {10, 30, 0}, {10, 100, 0}, {100, 0, 0}, {100, 30, 0}, {100, 100, 0}};
     }
     std::vector<std::unique_ptr<PacedBoard>> boards;
-    for (size_t i = 0; i < waits.size(); ++i) boards.push_back(std::make_unique<PacedBoard>(int(i), engine, waits[i].wait));
+    for (size_t i = 0; i < waits.size(); ++i) boards.push_back(std::make_unique<PacedBoard>(int(i), agent_program, waits[i].wait));
     print_paced_header();
     int systems = 0;
     for (const Asked& a : asked) {
@@ -327,10 +327,10 @@ void measure_paced(const std::string& engine, bool all) {
     }
 }
 
-std::unique_ptr<Host> attached_host(SharedWorld& shared, const std::string& engine, WaitSettings wait) {
+std::unique_ptr<Host> attached_host(SharedWorld& shared, const std::string& agent_program, WaitSettings wait) {
     HostSettings s;
     s.program = "/proc/self/exe";
-    s.engine = engine;
+    s.agent_program = agent_program;
     s.wait = wait;
     auto host = std::make_unique<Host>(shared, s);
     host->start();
@@ -366,14 +366,14 @@ int main(int argc, char** argv) {
         if (std::strcmp(argv[i], "--paced") == 0) paced = true;
         if (std::strcmp(argv[i], "--all") == 0) all = true;
     }
-    std::string engine;
+    std::string agent_program;
     int iters = 20000;
     for (int i = 1; i + 1 < argc; ++i) {
-        if (std::strcmp(argv[i], "--engine") == 0) engine = argv[i + 1];
+        if (std::strcmp(argv[i], "--agent-process") == 0) agent_program = argv[i + 1];
         if (std::strcmp(argv[i], "--steps") == 0) iters = std::atoi(argv[i + 1]);
     }
     if (paced) {
-        measure_paced(engine, all);
+        measure_paced(agent_program, all);
         return 0;
     }
     std::string error;
@@ -385,9 +385,9 @@ int main(int argc, char** argv) {
     w.step();
 
     WaitSettings spin;
-    measure_turns(*attached_host(*shared, engine, spin), w, "spin_then_sleep", iters);
+    measure_turns(*attached_host(*shared, agent_program, spin), w, "spin_then_sleep", iters);
     WaitSettings sleep_at_once{.spin_ns = 0, .turn_spin_ns = 0};
-    measure_turns(*attached_host(*shared, engine, sleep_at_once), w, "sleep_at_once", iters);
+    measure_turns(*attached_host(*shared, agent_program, sleep_at_once), w, "sleep_at_once", iters);
     measure_in_process(w, iters);
     return 0;
 }

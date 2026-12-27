@@ -1,0 +1,106 @@
+#include "agent/load_service.hpp"
+
+#include <sys/stat.h>
+#include <unistd.h>
+
+#include <cstdlib>
+
+#include "agent/behaviors.hpp"
+#include "agent/compiled_types.hpp"
+#include "agent/once.hpp"
+#include "agent/wire.hpp"
+#include "compiler/loader.hpp"
+
+namespace dv::code_process {
+
+namespace {
+
+using compiler::Loader;
+
+// What the board process left in the file, whose memory is then given back.
+std::vector<std::byte> take_code_file() {
+    struct stat file{};
+    if (fstat(kCodeFd, &file) != 0) quit("the board process gave no file with the session's code");
+    std::vector<std::byte> bytes(size_t(file.st_size));
+    for (size_t at = 0; at < bytes.size();) {
+        const ssize_t n = pread(kCodeFd, bytes.data() + at, bytes.size() - at, off_t(at));
+        if (n <= 0) quit("the session's code cannot be read");
+        at += size_t(n);
+    }
+    close(kCodeFd);
+    return bytes;
+}
+
+// Loads one snippet's code and runs its top-level code; what that registered is kept only if it ran through.
+Loader::Started start(Loader& loader, std::span<const std::byte> bytes, Registered& registered) {
+    compiler::Code code;
+    if (!compiler::decode(bytes, code)) return {false, "its saved code is broken"};
+    Behaviors::Scope registering(code.source);
+    Loader::Started started = loader.start(code);
+    if (!started.ok) {
+        Behaviors::get().drop();
+        return started;
+    }
+    keep_records(code.records);
+    Registered now = Behaviors::get().commit();
+    for (SystemEntry& s : now.systems) registered.systems.push_back(std::move(s));
+    for (ObserverEntry& o : now.observers) registered.observers.push_back(std::move(o));
+    return started;
+}
+
+LoadResult load_session(CodeProcessRuntime& rt, Loader& loader) {
+    const std::vector<std::byte> all = take_code_file();
+    OnceQueue::Scope replay(OnceQueue::kReplay, nullptr);
+    LoadResult result;
+    Reader r(all);
+    for (uint64_t i = 0; !r.done(); ++i) {
+        const auto [code, size] = r.bytes();
+        // It didn't compile for this build, as its author knows.
+        if (!size) {
+            ++result.failed;
+            continue;
+        }
+        rt.turns().set_loading(kLoadingSnippet | i);
+        const Loader::Started started = start(loader, {code, size}, result.registered);
+        if (!started.ok) result.diagnostics += "snippet " + std::to_string(i + 1) + ": " + started.what + "\n";
+        ++(started.ok ? result.loaded : result.failed);
+    }
+    rt.turns().set_loading(0);
+    return result;
+}
+
+CompileResult start_one(CodeProcessRuntime& rt, Loader& loader, const StartRequest& req) {
+    CompileResult result{req.id};
+    OnceQueue::Scope scope(req.id, &result.output);
+    rt.turns().set_loading(kStartingSnippet | req.id);
+    const Loader::Started started = start(loader, req.code, result.registered);
+    rt.turns().set_loading(0);
+    result.ok = started.ok;
+    if (started.ok) result.once = uint32_t(OnceQueue::get().queued(req.id));
+    else result.diagnostics = "compiled, but it did not start: " + started.what + "\n";
+    return result;
+}
+
+} // namespace
+
+void serve_loads(CodeProcessRuntime& rt) {
+    CodeProcessRuntime::as_thread(Faulted::Load);
+    // First of all, so that none of agents' own libraries are on the list.
+    rt.send(uint32_t(Msg::Hello), encode(Hello{compiler::build(), compiler::exporting_files()}));
+    Loader loader;
+    Frame f;
+    if (!recv_frame(rt.control(), f) || f.kind != uint32_t(Msg::Load)) quit("the board process sent no Load first");
+    const LoadResult loaded = load_session(rt, loader);
+    rt.turns().set_resident(resident_bytes());
+    rt.send(uint32_t(Msg::Ready), encode(loaded));
+    while (recv_frame(rt.control(), f)) {
+        StartRequest req;
+        if (f.kind != uint32_t(Msg::Start) || !decode(f.body, req)) quit("unexpected control frame %u", f.kind);
+        const CompileResult result = start_one(rt, loader, req);
+        rt.turns().set_resident(resident_bytes());
+        rt.send(uint32_t(Msg::Compiled), encode(result));
+    }
+    std::_Exit(0);
+}
+
+} // namespace dv::code_process

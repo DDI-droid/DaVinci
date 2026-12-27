@@ -195,15 +195,15 @@ void Turns::set_begun(uint32_t events) { b_->begun.store(events, std::memory_ord
 
 uint32_t Turns::begun() const { return b_->begun.load(std::memory_order_acquire); }
 
-void Turns::set_compiling(uint64_t what) { b_->compiling.store(what, std::memory_order_release); }
+void Turns::set_loading(uint64_t what) { b_->loading.store(what, std::memory_order_release); }
 
-uint64_t Turns::compiling() const { return b_->compiling.load(std::memory_order_acquire); }
+uint64_t Turns::loading() const { return b_->loading.load(std::memory_order_acquire); }
 
 void Turns::set_faulted(Faulted f) { b_->faulted.store(uint32_t(f), std::memory_order_release); }
 
 Faulted Turns::faulted() const {
     uint32_t f = b_->faulted.load(std::memory_order_acquire);
-    return f <= uint32_t(Faulted::Compile) ? Faulted(f) : Faulted::Turn;
+    return f <= uint32_t(Faulted::Load) ? Faulted(f) : Faulted::Turn;
 }
 
 void Turns::set_resident(uint64_t bytes) { b_->resident.store(bytes, std::memory_order_relaxed); }
