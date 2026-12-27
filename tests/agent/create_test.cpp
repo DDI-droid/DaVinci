@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cstring>
 #include <map>
+#include <span>
 #include <string>
 #include <tuple>
 #include <vector>
@@ -148,6 +149,43 @@ TEST_CASE("turn commands: of an entity's values only those that fit their type a
     });
     CHECK(apply_commands(board, cb.take()).error.find("malformed") != std::string::npos);
     CHECK_FALSE(board.alive(cut));
+}
+
+TEST_CASE("turn commands: a component sent twice for one entity is added once and has its last value") {
+    Turn t;
+    World& board = *t.board;
+    int added = 0;
+    board.on_add<Weight>([&](World&, Id) { ++added; });
+    const TypeId kept = board.type<Weight>();
+    const Id e = board.store().new_id();
+    CommandBuffer cb;
+    put_create(cb, e, t.root, {{kept, bytes_of(Weight{1})}, {kept, bytes_of(Weight{2})}});
+    const CommandsApplied r = apply_commands(board, cb.take());
+    CHECK(r.error.empty());
+    CHECK(r.refused == 0);
+    const std::span<const LoggedOp> ops = board.step_ops();
+    CHECK(std::count_if(ops.begin(), ops.end(), [&](const LoggedOp& l) { return l.op.op == Op::Add && l.op.id == e; }) == 1);
+    REQUIRE(board.has<Weight>(e));
+    CHECK(board.get<Weight>(e)->n == 2);
+    board.step();
+    CHECK(added == 1);
+}
+
+TEST_CASE("turn commands: a component that agents' code gives without a value is zero on the board, also in the row a deleted entity left") {
+    Turn t;
+    World& board = *t.board;
+    board.create({}, Weight{1}, StepRate{1});
+    board.destroy(board.create({}, Weight{2}, StepRate{2}));
+    const StepRate rate{5};
+    const ComponentValue values[] = {{t.code.type<Weight>(), nullptr}, {t.code.type<StepRate>(), &rate}};
+    const Id e = t.code.create_raw(t.root, values);
+    const CommandsApplied r = t.apply();
+    CHECK(r.error.empty());
+    CHECK(r.refused == 0);
+    REQUIRE(board.has<Weight>(e));
+    CHECK(board.get<Weight>(e)->n == 0);
+    REQUIRE(board.has<StepRate>(e));
+    CHECK(board.get<StepRate>(e)->hz == 5);
 }
 
 TEST_CASE("agent code: a compiled snippet makes entities with their values in one call, also inside a loop and with a struct of its own") {
