@@ -240,6 +240,8 @@ Id World::create(Id parent) {
     return id;
 }
 
+Id World::create_raw(Id parent, std::span<const ComponentValue>) { return create(parent); }
+
 bool World::create_with_id(Id id, Id parent) {
     if (!id.counter() || s_->alive(id)) return false;
     if (!deferred_ && !iterating_) return s_->create_with_id(id, parent);
