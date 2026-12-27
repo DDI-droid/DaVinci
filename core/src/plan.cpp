@@ -232,9 +232,9 @@ uint32_t World::helpers(double seconds, size_t pieces) const {
 }
 
 // Those of other phases stand between them and are left out.
-const World::Stretch& World::planned(const std::shared_ptr<const SystemList>& systems, size_t first) {
+World::Stretch& World::planned(const std::shared_ptr<const SystemList>& systems, size_t first) {
     if (plan_.systems != systems || plan_.code_version != code_version_) plan_ = {systems, code_version_, {}};
-    for (const Stretch& s : plan_.stretches)
+    for (Stretch& s : plan_.stretches)
         if (s.first == first) return s;
     Stretch s{first, first, {}};
     std::vector<System*> found;
@@ -249,45 +249,23 @@ const World::Stretch& World::planned(const std::shared_ptr<const SystemList>& sy
     }
     const std::vector<uint32_t> groups = groups_of(access);
     s.groups.resize(size_t(*std::ranges::max_element(groups)) + 1);
-    for (size_t i = 0; i < found.size(); ++i) s.groups[groups[i]].push_back(found[i]);
+    for (size_t i = 0; i < found.size(); ++i) s.groups[groups[i]].systems.push_back(found[i]);
     return plan_.stretches.emplace_back(std::move(s));
 }
 
 // Marks don't say whose they are: with several authors, those from before are collected first and each system's own after.
-void World::run_group(const std::vector<System*>& group) {
-    const bool one_author = std::ranges::all_of(group, [&](const System* s) { return s->author == group[0]->author; });
-    if (one_author) write_as(group[0]->author);
+void World::run_group(const std::vector<System*>& systems, double& took) {
+    const bool one_author = std::ranges::all_of(systems, [&](const System* s) { return s->author == systems[0]->author; });
+    if (one_author) write_as(systems[0]->author);
     else collect(author_);
-    double all = 0, longest = 0;
-    for (System* s : group) {
-        s->queries->prepare(*this, code_version_);
-        all += s->took;
-        longest = std::max(longest, s->took);
-    }
+    for (System* s : systems) s->queries->prepare(*this, code_version_);
     {
         together_ = true;
         const detail::AtEnd end([this] { together_ = false; });
-        const uint32_t more = helpers(all - longest, group.size() - 1);
-        if (group.size() == 1 || most_threads_ == 1) {
-            for (System* s : group) s->queries->run();
-        } else if (more) {
-            threads().run(uint32_t(group.size()), more, [&](uint32_t i) {
-                const double from = seconds();
-                group[i]->queries->run();
-                group[i]->took = seconds() - from;
-            });
-        } else {
-            double from = seconds();
-            for (System* s : group) {
-                s->queries->run();
-                const double to = seconds();
-                s->took = to - from;
-                from = to;
-            }
-        }
+        run_beside(systems, took);
     }
     // Only the last of a group takes Commands, so nothing of an earlier one is left to collect.
-    for (System* s : group) {
+    for (System* s : systems) {
         if (!one_author) collect_writes(*s);
         author_ = s->author;
         s->queries->apply(*this);
@@ -295,10 +273,35 @@ void World::run_group(const std::vector<System*>& group) {
     }
 }
 
+// Each is timed by itself only once all of them are long enough to share, so that short ones cost no more than before.
+void World::run_beside(const std::vector<System*>& systems, double& took) {
+    const bool may_share = systems.size() > 1 && most_threads_ > 1;
+    if (!may_share || took < worth_waking_) {
+        const double from = may_share ? seconds() : 0;
+        for (System* s : systems) s->queries->run();
+        if (may_share) took = seconds() - from;
+        return;
+    }
+    double all = 0, longest = 0;
+    for (const System* s : systems) {
+        all += s->took;
+        longest = std::max(longest, s->took);
+    }
+    const auto run = [&](uint32_t i) {
+        const double began = seconds();
+        systems[i]->queries->run();
+        systems[i]->took = seconds() - began;
+    };
+    if (const uint32_t more = helpers(all - longest, systems.size() - 1)) threads().run(uint32_t(systems.size()), more, run);
+    else for (uint32_t i = 0; i < systems.size(); ++i) run(i);
+    took = 0;
+    for (const System* s : systems) took += s->took;
+}
+
 void World::collect_writes(const System& s) {
     const Author author{s.author.device == kLocalDevice ? s_->device : s.author.device, s.author.agent};
     for (const TypeId t : s.queries->access().writes)
-        if (t < s_->meta.n && get_bit(s_->changed_types.data, t))
+        if (t < s_->meta.n && s_->changed_types[t])
             s_->drain_changes_of(t, [&](Id id, TypeId type, const void*) { changes_.push_back({id, type, author}); });
 }
 
