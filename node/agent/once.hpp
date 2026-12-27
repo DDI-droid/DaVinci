@@ -24,14 +24,11 @@ public:
 
     void add();
     void print(std::string_view text);
-    // How many once() calls `request`, the last to compile, made; none when its snippet failed.
+    // How many once() calls `request`, the last to start, made.
     size_t queued(uint64_t request) const { return request == request_ ? calls_ : 0; }
-    void drop(uint64_t request) {
-        if (request == request_) calls_ = 0;
-    }
 
 private:
-    // Only the compile thread's.
+    // Only the load thread's.
     uint64_t request_ = kReplay;
     size_t calls_ = 0;
 };
