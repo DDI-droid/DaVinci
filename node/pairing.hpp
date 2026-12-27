@@ -34,6 +34,7 @@ public:
 
     bool has(const std::string& key) const override;
     bool expects_one() const override;
+    bool refresh() override { return true; }
     bool pair(const std::string& key, MachineKind kind, const net::PairingCode& code) override;
 
 private:

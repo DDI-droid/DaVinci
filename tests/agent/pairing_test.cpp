@@ -3,6 +3,7 @@
 
 #include <arpa/inet.h>
 #include <doctest/doctest.h>
+#include <fcntl.h>
 #include <mdns.h>
 #include <unistd.h>
 
@@ -10,6 +11,7 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
@@ -130,6 +132,21 @@ std::string text_in(const std::string& path) {
     return std::string(std::istreambuf_iterator<char>(in), {});
 }
 
+// What this program prints while the work runs.
+template <class Work> std::string printed(const std::string& into, Work&& work) {
+    std::fflush(stdout);
+    const int was = dup(STDOUT_FILENO), file = open(into.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+    REQUIRE(was >= 0);
+    REQUIRE(file >= 0);
+    dup2(file, STDOUT_FILENO);
+    close(file);
+    work();
+    std::fflush(stdout);
+    dup2(was, STDOUT_FILENO);
+    close(was);
+    return text_in(into);
+}
+
 dv::net::PairingCode bytes_of_code(const std::string& hex) {
     dv::net::PairingCode code{};
     REQUIRE(hex.size() == 2 * code.size());
@@ -200,13 +217,36 @@ TEST_CASE("pairing: a code is sixteen random bytes, good for one device and for 
     CHECK_FALSE(paired.pair(std::string(64, 'a'), dv::MachineKind::IPad, bytes_of_code(third)));
 }
 
-TEST_CASE("pairing: the list is a file with a device a line: its key, its kind and the day; it never holds a code, and what one program changes counts for every other at once") {
+TEST_CASE("pairing: when a code's fifteen minutes are over the node says so, once; of a code that was used it says nothing more") {
+    Cluster cluster;
+    Paired paired = cluster.list();
+    const std::string into = cluster.dir.path + "/printed", another = "davinci-node pair";
+    const auto second_later = [&] { return printed(into, [&] { paired.refresh(); }); };
+    CHECK(second_later().empty());
+    paired.new_code();
+    CHECK(second_later().empty());
+    cluster.now = cluster.now.load() + std::chrono::minutes(15);
+    const std::string said = second_later();
+    CHECK_MESSAGE(said.find(another) != std::string::npos, said);
+    CHECK(std::count(said.begin(), said.end(), '\n') == 1);
+    CHECK(second_later().empty());
+
+    REQUIRE(paired.pair(kKey, dv::MachineKind::IPad, bytes_of_code(paired.new_code())));
+    cluster.now = cluster.now.load() + std::chrono::minutes(15);
+    CHECK(second_later().empty());
+}
+
+TEST_CASE("pairing: the list is a file with a device a line: its key, its kind and the day; it never holds a code, and what one program changes counts for another once that reads it again") {
     Cluster cluster;
     Paired paired = cluster.list(), other = cluster.list();
     const std::string code = paired.new_code(), node = std::string(64, 'b');
     REQUIRE(paired.pair(kKey, dv::MachineKind::IPad, bytes_of_code(code)));
+    // It answers from memory, as handshakes wait for the answer.
+    CHECK_FALSE(other.has(kKey));
+    CHECK(other.refresh());
     CHECK(other.has(kKey));
     REQUIRE(other.pair(node, dv::MachineKind::Node, bytes_of_code(other.new_code())));
+    CHECK(paired.refresh());
     const std::vector<Device> devices = paired.list();
     REQUIRE(devices.size() == 2);
     CHECK(devices[0].key == kKey);
@@ -216,8 +256,30 @@ TEST_CASE("pairing: the list is a file with a device a line: its key, its kind a
     CHECK(devices[1].kind == "node");
     CHECK(text_in(cluster.dir.path + "/paired") == kKey + " iPad " + devices[0].since + "\n" + node + " node " + devices[1].since + "\n");
     CHECK(other.remove(kKey));
+    CHECK_FALSE(other.has(kKey));
+    CHECK(paired.refresh());
     CHECK_FALSE(paired.has(kKey));
     CHECK(paired.has(node));
+}
+
+TEST_CASE("pairing: while the list cannot be read whole, the devices known from it stay paired and nothing is written over it") {
+    Cluster cluster;
+    Paired paired = cluster.list();
+    REQUIRE(paired.pair(kKey, dv::MachineKind::IPad, bytes_of_code(paired.new_code())));
+    const std::string file = cluster.dir.path + "/paired", whole = text_in(file), torn = whole + std::string(20, 'c') + "\n", node = std::string(64, 'b');
+    std::ofstream(file) << torn;
+    CHECK_FALSE(paired.refresh());
+    CHECK(paired.has(kKey));
+    const std::string code = paired.new_code();
+    CHECK_FALSE(paired.pair(node, dv::MachineKind::Node, bytes_of_code(code)));
+    CHECK_FALSE(paired.remove(kKey));
+    CHECK(paired.has(kKey));
+    CHECK(text_in(file) == torn);
+
+    std::ofstream(file) << whole;
+    CHECK(paired.refresh());
+    CHECK(paired.pair(node, dv::MachineKind::Node, bytes_of_code(code)));
+    CHECK(paired.list().size() == 2);
 }
 
 TEST_CASE("pairing: a key that cannot be saved is not let in, and the code goes on waiting") {

@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "davinci/net/sources.hpp"
+#include "davinci/net/wire.hpp"
 #include "forest.hpp"
 
 namespace quic_test {
@@ -33,6 +34,7 @@ public:
         const std::lock_guard<std::mutex> guard(lock_);
         return waiting_;
     }
+    bool refresh() override { return true; }
     bool pair(const std::string& key, dv::MachineKind, const PairingCode& code) override {
         const std::lock_guard<std::mutex> guard(lock_);
         for (size_t i = 0; i < code.size(); ++i)
@@ -98,6 +100,33 @@ Record first_message(const std::string& code) {
     record.source = std::make_shared<ResidentSource>(std::make_shared<const Buffer>(std::move(bytes), view));
     return record;
 }
+
+// A device that is only a stack, so it sends just what a test makes it send, and drops nothing it gets.
+struct Raw {
+    Raw(const std::string& name, Machine& to) : main(to), stack(make_config(make_identity(name))), side(stack, kLink) {
+        REQUIRE(stack.error().empty());
+        const std::vector<std::byte> endpoint = bytes_of(address_of(*main.stack) + "#" + main.stack->key());
+        REQUIRE(stack.apply(LinkIntent{LinkIntentKind::Open, kLink, std::span<const std::byte>(endpoint)}) == IntentResult::Accepted);
+    }
+    void step() {
+        main.world->step();
+        side.pump();
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    template <class Done> bool until(Done&& done) {
+        return wait_until(
+            [&] {
+                step();
+                return done();
+            },
+            kJoinMs);
+    }
+    bool send(const Record& record) { return stack.send(kLink, std::span<const Record>(&record, 1)).accepted_records == 1; }
+
+    Machine& main;
+    QuicStack stack;
+    Side side;
+};
 
 } // namespace
 
@@ -179,7 +208,8 @@ TEST_CASE("network: a device taken off the list loses its link within a second a
     CHECK(forest.until([&] { return dials(pad, main) >= before + 2; }));
     CHECK(list.expects_one());
     CHECK_FALSE(pad.world->alive(later));
-    CHECK_FALSE(up(*main.world, kMainMachine, entity));
+    CHECK(state_of(*main.world, kMainMachine, entity)->status == dv::ConnectionStatus::Failed);
+    CHECK(std::string(state_of(*main.world, kMainMachine, entity)->reason) == "the device is not paired");
 
     list.put(pad.stack->key());
     CHECK(forest.until([&] { return pad.world->alive(later) && up(*main.world, kMainMachine, entity); }));
@@ -208,35 +238,102 @@ TEST_CASE("network: what a device sends ahead of its first message waits until i
         std::vector<size_t> got;
         main.network->handle(TrafficKind::Stream, [&](Arrival&& arrival) { got.push_back(arrival.bytes.size()); });
         list.expect_one(true);
-        QuicStack device(make_config(make_identity("pair-raw")));
-        REQUIRE(device.error().empty());
-        Side side(device, kLink);
-        const std::vector<std::byte> endpoint = bytes_of(address_of(*main.stack) + "#" + main.stack->key());
-        REQUIRE(device.apply(LinkIntent{LinkIntentKind::Open, kLink, std::span<const std::byte>(endpoint)}) == IntentResult::Accepted);
-        const auto step = [&] {
-            main.world->step();
-            side.pump();
-            std::this_thread::sleep_for(std::chrono::milliseconds(1));
-        };
-        const auto until = [&](auto&& done) {
-            return wait_until(
-                [&] {
-                    step();
-                    return done();
-                },
-                kJoinMs);
-        };
-        REQUIRE(until([&] { return side.ups >= 1; }));
-        const Record early = data_record(1, 1, 100);
-        REQUIRE(device.send(kLink, std::span<const Record>(&early, 1)).accepted_records == 1);
-        for (int i = 0; i < 200; ++i) step();
+        Raw device("pair-raw", main);
+        REQUIRE(device.until([&] { return device.side.ups >= 1; }));
+        REQUIRE(device.send(data_record(1, 1, 100)));
+        for (int i = 0; i < 200; ++i) device.step();
         CHECK(got.empty());
 
-        const Record first = first_message(right ? kRight : kWrong);
-        REQUIRE(device.send(kLink, std::span<const Record>(&first, 1)).accepted_records == 1);
-        CHECK(until([&] { return right ? !got.empty() : side.last_error == LinkError::KeyProofFailed; }));
+        REQUIRE(device.send(first_message(right ? kRight : kWrong)));
+        CHECK(device.until([&] { return right ? !got.empty() : device.side.last_error == LinkError::KeyProofFailed; }));
         CHECK(got == (right ? std::vector<size_t>{100} : std::vector<size_t>{}));
     }
+}
+
+TEST_CASE("network: a device taken off the list, also while it was away, gets no record when it connects while a code waits and says nothing") {
+    for (const bool away : {false, true}) {
+        CAPTURE(away);
+        List list;
+        Machine main = main_with(list);
+        list.expect_one(true);
+        Machine pad = pad_with(kRight, main);
+        Forest forest{main, {&pad}};
+        const Id entity = join(forest, pad);
+        const std::string key = pad.stack->key();
+        const auto leave = [&] {
+            forest.machines.clear();
+            pad.stop();
+            REQUIRE(forest.until([&] { return !up(*main.world, kMainMachine, entity); }));
+        };
+        if (away) leave();
+        list.take_off(key);
+        CHECK(forest.until([&] { return !main.stack->link_stats(QuicStack::reach_link(key, false)); }));
+        if (!away) leave();
+
+        list.expect_one(true);
+        Raw same("pair-pad", main);
+        REQUIRE(same.stack.key() == key);
+        REQUIRE(same.until([&] { return same.side.ups >= 1; }));
+        for (int i = 0; i < 300; ++i) {
+            main.world->create(entity);
+            same.step();
+        }
+        CHECK(same.side.sink.done.empty());
+        CHECK(same.side.sink.channel_bytes.empty());
+    }
+}
+
+TEST_CASE("network: a device that was taken off gets in with its new code every time, though it steps sixty times a second and its tree is changing") {
+    List list;
+    Machine main = main_with(list);
+    list.expect_one(true);
+    Machine pad = pad_with(kRight, main);
+    Forest forest{main, {&pad}};
+    const Id entity = join(forest, pad);
+    const std::string key = pad.stack->key();
+    forest.machines.clear();
+    Id changing;
+    for (int round = 0; round < 50; ++round) {
+        CAPTURE(round);
+        pad.stop();
+        REQUIRE(forest.until([&] { return !up(*main.world, kMainMachine, entity); }));
+        list.take_off(key);
+        list.expect_one(true);
+        pad = pad_with(kRight, main);
+        auto next = std::chrono::steady_clock::now();
+        REQUIRE(forest.until([&] {
+            if (changing) main.world->destroy(changing);
+            changing = main.world->create(entity);
+            if (std::chrono::steady_clock::now() < next) return false;
+            next += std::chrono::microseconds(16667);
+            pad.world->step();
+            return pad.sync->joined();
+        }));
+    }
+}
+
+TEST_CASE("network: a record whose header claims more than any memory costs the main node nothing: sent before a code it turns the device away, and the right device still gets in") {
+    List list;
+    Machine main = main_with(list);
+    list.expect_one(true);
+    Raw device("pair-raw", main);
+    REQUIRE(device.until([&] { return device.side.ups >= 1; }));
+    REQUIRE(device.send(data_record(1, 1, wire::kMaxVarint)));
+    REQUIRE_NOTHROW(device.until([&] { return device.side.last_error == LinkError::KeyProofFailed; }));
+    CHECK(device.side.last_error == LinkError::KeyProofFailed);
+    CHECK(list.expects_one());
+    Machine pad = pad_with(kRight, main);
+    Forest forest{main, {&pad}};
+    join(forest, pad);
+
+    // Paired, it stays connected, and only what has arrived takes memory.
+    list.put(device.stack.key());
+    const int ups = device.side.ups;
+    REQUIRE(device.until([&] { return device.side.ups > ups; }));
+    const int downs = device.side.downs;
+    REQUIRE(device.send(data_record(1, 1, wire::kMaxVarint)));
+    for (int i = 0; i < 50; ++i) REQUIRE_NOTHROW(device.step());
+    CHECK(device.side.downs == downs);
 }
 
 } // namespace quic_test

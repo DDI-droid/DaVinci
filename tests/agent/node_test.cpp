@@ -244,6 +244,26 @@ TEST_CASE("node: davinci-node unpair lists the paired devices, and takes one off
     CHECK(node_command("forget ab11").code == 2);
 }
 
+TEST_CASE("node: with a list of paired devices it cannot read, davinci-node says so instead of starting with none, and unpair changes nothing") {
+    ScratchDir dir;
+    const Variable data("XDG_DATA_HOME", dir.path + "/data");
+    const std::string list = dir.path + "/data/davinci/paired", torn = "ab" + std::string(62, '1') + " iPad 2026-12-27\nac22\n";
+    const std::string problem = "cannot read the list of paired devices " + list;
+    REQUIRE(node_command("unpair").code == 0);
+    std::ofstream(list) << torn;
+    for (const char* command : {"unpair", "unpair ab11"}) {
+        const Run run = node_command(command);
+        CHECK(run.code == 1);
+        CHECK_MESSAGE(run.output.find(problem) != std::string::npos, run.output);
+    }
+    CHECK(text_of(list) == torn);
+
+    const std::string log = dir.path + "/node.log";
+    Node node(dir.path + "/board", log, kCompileMs, {"--all-interfaces"});
+    CHECK_MESSAGE(within(kPatience, [&] { return ended(node.pid); }), text_of(log));
+    CHECK_MESSAGE(text_of(log).find(problem) != std::string::npos, text_of(log));
+}
+
 TEST_CASE("node: --address says what goes into the pairing link, with the port the node listens on; one no iPad could dial stops the start before the board opens") {
     ScratchDir dir;
     const std::string board = dir.path + "/board", log = dir.path + "/node.log";
