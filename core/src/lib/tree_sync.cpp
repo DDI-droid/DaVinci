@@ -1191,15 +1191,13 @@ Id TreeSync::place_of(Id id) const {
     return hid == hidden_.end() ? s_.parent(id) : hid->second.parent;
 }
 
-bool TreeSync::own_under(Id id) const {
-    for (const auto& [v, o] : own_) {
-        if (!o.structure || v == id.v) continue;
-        // Hidden entities can name each other round a loop.
-        std::unordered_set<uint64_t> met;
-        for (Id up = place_of(Id(v)); up && met.insert(up.v).second; up = place_of(up))
-            if (up == id) return true;
-    }
-    return false;
+// What has something under it whose place is the machine's own pending change; hidden entities can name each other round a loop.
+std::unordered_set<uint64_t> TreeSync::above_own() const {
+    std::unordered_set<uint64_t> above;
+    for (const auto& [v, o] : own_)
+        if (o.structure)
+            for (Id up = place_of(Id(v)); up && above.insert(up.v).second;) up = place_of(up);
+    return above;
 }
 
 void TreeSync::keep_place(Id id, Id place, bool gone) {
@@ -1266,10 +1264,12 @@ void TreeSync::apply_kept() {
 
 // The main node's deletes, each with what is under it, last of a step, so what it moved out of a deleted entity stays; one waits while the machine's own pending changes are on it or place anything under it.
 void TreeSync::delete_kept() {
+    const bool any = std::any_of(kept_.begin(), kept_.end(), [](const auto& k) { return k.second.gone; });
+    const std::unordered_set<uint64_t> above = any ? above_own() : std::unordered_set<uint64_t>();
     for (auto it = kept_.begin(); it != kept_.end();) {
         const Id id(it->first);
         Kept& k = it->second;
-        if (k.gone && !own_place(id) && !own_under(id)) {
+        if (k.gone && !own_place(id) && !above.count(id.v)) {
             drop_hidden(id);
             drop_hidden_under(id);
             if (s_.alive(id)) destroy_tree(id);
@@ -1340,10 +1340,12 @@ void TreeSync::show(Id id) {
 
 // Once a place is back what was hidden under it shows; once the machine's delete of it is decided and it did not come back, what was hidden under it goes.
 void TreeSync::show_hidden() {
+    if (hidden_.empty()) return;
+    const std::unordered_set<uint64_t> above = above_own();
     std::vector<Id> ready, gone;
     for (const auto& [v, h] : hidden_) {
         if (!h.parent || s_.alive(h.parent)) ready.push_back(Id(v));
-        else if (!hidden_.count(h.parent.v) && !own_place(h.parent) && !waiting_.count(h.parent.v) && !own_under(Id(v))) gone.push_back(Id(v));
+        else if (!hidden_.count(h.parent.v) && !own_place(h.parent) && !waiting_.count(h.parent.v) && !above.count(v)) gone.push_back(Id(v));
     }
     for (Id id : ready) show(id);
     for (Id id : gone) drop_hidden(id);
