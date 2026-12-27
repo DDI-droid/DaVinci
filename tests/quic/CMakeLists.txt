@@ -5,6 +5,7 @@ add_executable(dv_quic_tests
   app_test.cpp
   basic_test.cpp
   board_id_test.cpp
+  create_test.cpp
   drop_test.cpp
   fit_test.cpp
   held_test.cpp

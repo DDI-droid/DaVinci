@@ -320,6 +320,12 @@ struct StructOp {
     Id other;
 };
 
+// A component's type and its value, which stands outside the store.
+struct ComponentValue {
+    TypeId type = kNoType;
+    const void* value = nullptr;
+};
+
 // A type's values in one block of rows and the marks of those rows; both null when the block's table has no such type.
 struct TypeBlock {
     std::byte* values;

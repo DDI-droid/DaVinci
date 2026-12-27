@@ -191,6 +191,8 @@ template <class T> uint32_t type_key() {
     static const uint32_t key = next_type_key();
     return key;
 }
+template <class... Ts> constexpr bool kAllDifferent = true;
+template <class T, class... Ts> constexpr bool kAllDifferent<T, Ts...> = !(std::is_same_v<T, Ts> || ...) && kAllDifferent<Ts...>;
 } // namespace detail
 
 class QueryBase {
@@ -294,6 +296,13 @@ public:
     bool convert_values(TypeId from, TypeId to);
 
     Id create(Id parent = {});
+    // As create() and then set() for each value, with the entity's row written once. By value, as they may be read from rows that move.
+    template <class T, class... Ts> Id create(Id parent, T first, Ts... rest) {
+        static_assert(detail::kAllDifferent<T, Ts...>, "create: each component once");
+        const ComponentValue values[] = {{type<T>(), &first}, {type<Ts>(), &rest}...};
+        return create_raw(parent, values);
+    }
+    Id create_raw(Id parent, std::span<const ComponentValue> values);
     // As create(), with an id reserved elsewhere; false if the id is taken.
     bool create_with_id(Id id, Id parent = {});
 

@@ -519,7 +519,19 @@ INDEX_CASE("model check: a value written in a step, in whatever way, is collecte
     Store& s = w->store();
     const TypeId pos = w->type<t::Pos>(), vel = w->type<t::Vel>(), big = w->type<t::Big>(), frozen = w->type<t::Frozen>(),
                  sel = w->type<t::Selected>(), hit = w->component<t::Hit>(Storage::Sparse);
-    const std::vector<TypeId> types{pos, vel, big, frozen, sel, hit};
+    uint32_t layouts = 0;
+    // A type of so many numbers, known by its description alone, so its layout can change.
+    auto described = [&](Storage storage) {
+        ++layouts;
+        TypeDesc d;
+        d.name = storage == Storage::Sparse ? "model::Pooled" : "model::Rowed";
+        d.storage = storage;
+        d.size = 4 * layouts;
+        d.align = 4;
+        for (uint32_t i = 0; i < layouts; ++i) d.fields.push_back({"v" + std::to_string(i), 4 * i, 4, 1, Scalar::F32});
+        return w->component(d);
+    };
+    std::vector<TypeId> types{pos, vel, big, frozen, sel, hit, described(Storage::Table), described(Storage::Sparse)};
     std::mt19937_64 rng(2);
     std::vector<Id> ids;
     std::map<Id, std::set<TypeId>> has;
@@ -556,8 +568,26 @@ INDEX_CASE("model check: a value written in a step, in whatever way, is collecte
             else if (t == big) w->write<t::Big>(e)->m[63] = 1;
             else if (t == sel) w->write<t::Selected>(e)->by += 1;
             else if (t == hit) w->write<t::Hit>(e)->force = 1;
+            else w->set_raw(e, t, &value);
         }
         wrote(e, t);
+    };
+    auto copy_one = [&](Id e) {
+        const Id twin = w->copy(e);
+        ids.push_back(twin);
+        has[twin] = has[e];
+        for (TypeId t : has[twin]) wrote(twin, t);
+    };
+    // Every value of the type moves to a new one.
+    auto change_layout = [&](TypeId& t) {
+        const TypeId next = described(s.type(t).storage);
+        for (auto& [e, held] : has)
+            if (held.erase(t)) {
+                held.insert(next);
+                written.erase({e, t});
+                wrote(e, next);
+            }
+        t = next;
     };
     // One loop over a query, of a kind chosen at random.
     auto write_many = [&] {
@@ -567,7 +597,7 @@ INDEX_CASE("model check: a value written in a step, in whatever way, is collecte
                     for (TypeId t : writable) wrote(e, t);
         };
         size_t n = 0;
-        switch (rng() % 6) {
+        switch (rng() % 7) {
         case 0:
             w->query<t::Pos, const t::Vel>().each([](Id, t::Pos& p, const t::Vel& v) { p.x += v.x; });
             return expect({pos, vel}, {pos});
@@ -590,6 +620,17 @@ INDEX_CASE("model check: a value written in a step, in whatever way, is collecte
                     by->by = 2;
                     wrote(e, sel);
                 }
+            });
+            return;
+        case 5:
+            w->query<const t::Vel>().each([&](Id, const t::Vel&) {
+                if (n++ % 50) return;
+                static const t::Big value{};
+                const Id e = ids[rng() % ids.size()];
+                const TypeId t = types[rng() % types.size()];
+                w->set_raw(e, t, &value);
+                has[e].insert(t);
+                wrote(e, t);
             });
             return;
         default:
@@ -615,7 +656,8 @@ INDEX_CASE("model check: a value written in a step, in whatever way, is collecte
             const TypeId t = types[rng() % types.size()];
             const uint64_t what = rng() % 8;
             if (what == 0) {
-                destroy(at);
+                if (rng() % 4) destroy(at);
+                else copy_one(e);
             } else if (what < 3 && has[e].count(t)) {
                 w->remove_raw(e, t);
                 has[e].erase(t);
@@ -629,6 +671,7 @@ INDEX_CASE("model check: a value written in a step, in whatever way, is collecte
             }
         }
         for (uint64_t i = rng() % 3; i > 0; --i) write_many();
+        if (round % 6 == 5) change_layout(types[6 + rng() % 2]);
         const bool shrink = round % 16 == 15;
         while (shrink && ids.size() > 50) destroy(rng() % ids.size());
 
@@ -911,6 +954,43 @@ TEST_CASE("changes: what another process writes in a shared arena is collected h
         CHECK(w.get<t::Pos>(ids[2])->x == 7);
         CHECK(w.get<t::Vel>(ids[1])->x == 7);
         CHECK(w.get<t::Selected>(ids[3])->by == 7);
+    }
+    Arena::destroy(a);
+    close(fd);
+}
+
+TEST_CASE("changes: a process that dies as it marks a block hides nothing written there afterwards") {
+    void* addr = reinterpret_cast<void*>(uintptr_t(0x7c0000000000));
+    int fd = -1;
+    Arena* a = Arena::create_shared(size_t(1) << 32, addr, &fd);
+    Store* s = Store::create(a, 0);
+    {
+        World w(s);
+        const Id row = w.create(), next = w.create();
+        for (Id e : {row, next}) {
+            w.set(e, t::Pos{1, 2});
+            w.set(e, t::Selected{1});
+        }
+        for (TypeId t : {w.type<t::Pos>(), w.type<t::Selected>()}) {
+            CAPTURE(t);
+            take_marks(w);
+            uint64_t* const types = s->changed_types.data;
+            // Whoever marks a type next dies there.
+            s->changed_types.data = nullptr;
+            const pid_t pid = fork();
+            if (pid == 0) {
+                std::signal(SIGSEGV, SIG_DFL);
+                s->mark(row, t);
+                _exit(0);
+            }
+            int status = 0;
+            waitpid(pid, &status, 0);
+            s->changed_types.data = types;
+            REQUIRE(!(WIFEXITED(status) && WEXITSTATUS(status) == 0));
+            s->mark(next, t);
+            const Marks marks = take_marks(w);
+            CHECK(std::find(marks.begin(), marks.end(), std::pair(next, t)) != marks.end());
+        }
     }
     Arena::destroy(a);
     close(fd);
