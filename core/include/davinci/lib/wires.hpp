@@ -1,6 +1,10 @@
 #pragma once
+#include <cstdint>
+#include <deque>
 #include <string>
 #include <string_view>
+#include <unordered_map>
+#include <vector>
 
 #include "davinci/net/links.hpp"
 #include "davinci/world.hpp"
@@ -21,6 +25,15 @@ inline std::string wire_name(std::string_view event) { return "dv::SendTo<" + st
 // Registers the wires of the library's own events, so every machine can add one.
 void register_types(World& w);
 
+// An event on its way to the machine its wire names.
+struct Event {
+    Id to;
+    TypeId type = kNoType;
+    Id id;
+    uint64_t step = 0;
+    std::vector<std::byte> bytes;
+};
+
 // Takes wired events across: dv.send_events sends this step's, dv.receive_events raises those that arrived, right after dv.sync.
 class Wires {
 public:
@@ -34,8 +47,18 @@ public:
     void send();
 
 private:
+    void queue(Event e);
+    bool merged(Event& last, const Event& next);
+    void flush(net::LinkId link, std::deque<Event>& waiting);
+
     World& w_;
     net::Links& links_;
+    // What arrived in one step; if dv.receive_events did not run in it, it is lost.
+    std::vector<net::Arrival> arrived_;
+    uint64_t arrived_in_ = 0;
+    // On the main node: what this step's arrivals hold for other machines.
+    std::vector<Event> passing_;
+    std::unordered_map<net::LinkId, std::deque<Event>> waiting_;
 };
 
 } // namespace wires

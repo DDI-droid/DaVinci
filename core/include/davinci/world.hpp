@@ -144,6 +144,14 @@ struct LoggedOp {
     Author author;
 };
 
+// An event as it was raised; its bytes are valid while it is being read.
+struct RaisedEvent {
+    TypeId type = kNoType;
+    Id id;
+    uint64_t step = 0;
+    std::span<const std::byte> bytes;
+};
+
 // A change to the store's structure a deferred world queued instead of making, for the process that owns the store; an event, for it to emit.
 struct StructChange {
     enum class Kind : uint8_t { Create, Destroy, Set, Remove, Parent, Copy, Register, Event };
@@ -371,6 +379,8 @@ public:
     // This step's changes and structural ops so far, pending ones collected first; in Publish the step's final lists.
     std::span<const Change> step_changes();
     std::span<const LoggedOp> step_ops();
+    // f(const RaisedEvent&) for each event heard since the last Publish, in the order they were raised.
+    template <class F> void step_events(F&& f) const { each_event(heard_, f); }
     void flush() {
         if (!cmds_.empty() && !iterating_) apply_commands();
     }
@@ -436,6 +446,17 @@ private:
     void run_phase(Phase phase);
     void write_as(Author author);
     void dispatch_observers();
+    void keep_for_publish(std::vector<std::byte>& heard);
+    // Calls f(const RaisedEvent&) for each packed event.
+    template <class F> static void each_event(const std::vector<std::byte>& packed, F&& f) {
+        for (size_t at = 0; at < packed.size();) {
+            EventHdr h;
+            std::memcpy(&h, packed.data() + at, sizeof(h));
+            const std::byte* bytes = packed.data() + at + sizeof(h);
+            at += sizeof(h) + align_up(h.size, 8);
+            f(RaisedEvent{h.type, h.id, h.step, {bytes, h.size}});
+        }
+    }
     void run_observers(std::unordered_map<TypeId, std::deque<Observer>>& map, TypeId t, Id id, const void* data);
     void run_list(std::deque<Observer>& list, Id id, const void* data);
 
@@ -462,7 +483,7 @@ private:
     // Each queued type's placeholder and its Register in structure_.
     std::vector<std::pair<TypeId, size_t>> queued_types_;
     std::vector<std::vector<std::byte>> reshape_defaults_;
-    std::vector<std::byte> events_, events_work_;
+    std::vector<std::byte> events_, events_work_, heard_;
     uint64_t event_step_ = kNoEventStep;
     std::vector<Change> changes_, published_changes_;
     std::vector<LoggedOp> ops_, published_ops_;
