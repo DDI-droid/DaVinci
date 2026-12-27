@@ -93,7 +93,7 @@ private:
     void store_payload(Hash128 h);
     void write_again(const std::vector<Hash128>& hashes, const char* why);
     void report_lost(Hash128 h, const char* why);
-    void extension_base(Hash128 h, const std::vector<std::byte>& data, Hash128& base, size_t& base_len);
+    void extension_base(Hash128 h, const PayloadBytes& data, Hash128& base, size_t& base_len);
     void take_disk_news();
     bool saved_element(Id id) const;
     void bind_types();

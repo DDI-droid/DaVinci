@@ -677,7 +677,7 @@ void register_types(World& w) {
 
 std::vector<TypeId> held_components(World& w, Hash128 list, TypeId fallback) {
     std::vector<TypeId> out;
-    const std::vector<std::byte>* bytes = list ? w.payloads().held(list, w.step_number()) : nullptr;
+    const PayloadBytes* bytes = list ? w.payloads().held(list, w.step_number()) : nullptr;
     if (bytes)
         for (size_t i = 0; i + sizeof(uint64_t) <= bytes->size(); i += sizeof(uint64_t)) {
             uint64_t t;

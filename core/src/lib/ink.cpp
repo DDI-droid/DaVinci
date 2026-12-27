@@ -109,7 +109,7 @@ std::unique_ptr<Shaping> resume(World& w, const Stroke& s, float step) {
     Points lanes;
     packed::State at;
     if (!d || !unpack_points(*d, lanes, &at) || !lanes[kBefore].empty() || !lanes[kAfter].empty()) return sh;
-    sh->bytes = *d;
+    sh->bytes.assign(d->begin(), d->end());
     sh->packer = at;
     sh->sealed[kLeft] = lanes[kLeft].size();
     sh->sealed[kRight] = lanes[kRight].size();
@@ -192,7 +192,7 @@ bool seal_samples(World& w, Id id, bool all) {
     if (s.samples) {
         const auto* d = w.payloads().fetch(s.samples, w.step_number());
         if (!d) return false;
-        bytes = *d;
+        bytes.assign(d->begin(), d->end());
     }
     {
         Mut<Input> in = w.write<Input>(id);

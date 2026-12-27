@@ -303,7 +303,7 @@ TEST_CASE("app: agent code sent through the Clang CLI puts ink, text and an imag
         // Agent code gives the text no layout; the iPad, whose tree holds it, lays it out.
         CHECK(pad.until([&] { return dv::text::glyph_runs(w, words).glyphs.size() == std::string("hello iPad").size(); }));
         CHECK(pad.until([&] {
-            const std::vector<std::byte>* bytes = w.payloads().fetch(w.get<dv::image::Image>(shown)->encoded, w.step_number());
+            const auto* bytes = w.payloads().fetch(w.get<dv::image::Image>(shown)->encoded, w.step_number());
             return bytes && bytes->size() == sizeof(kRedPng);
         }));
 

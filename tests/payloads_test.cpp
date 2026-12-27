@@ -46,3 +46,21 @@ TEST_CASE("payloads: bytes another thread still reads outlive the board's hold o
     CHECK(whole);
     CHECK(w->store().arena->used() < before + kSlack);
 }
+
+TEST_CASE("payloads: once most of very many are freed, the table that found them shrinks, and the board has that memory back too") {
+    auto w = test_world(0, kReserve);
+    Payloads& p = w->payloads();
+    const Arena& memory = *w->store().arena;
+    const size_t before = memory.used();
+    constexpr uint64_t kMany = 60000;
+    const Hash128 kept = p.put("kept", 4, kGrace);
+    for (uint64_t k = 0; k < kMany; ++k) p.put(&k, sizeof(k), 0);
+    CHECK(memory.used() - before > Arena::kHuge);
+    CHECK(p.sweep(kGrace, kGrace) == kMany);
+    constexpr int kSettled = 10000;
+    for (int i = 0; i < kSettled && memory.used() > before + kSlack; ++i) w->step();
+    CHECK(memory.used() <= before + kSlack);
+    CHECK(memory.check());
+    CHECK(p.count() == 1);
+    CHECK(p.has(kept));
+}

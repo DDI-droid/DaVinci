@@ -69,7 +69,7 @@ dv::Hash128 stored_shader(World& w, const std::string& entry) {
     return put(w, s);
 }
 
-std::string text_of(const std::vector<std::byte>* bytes) {
+std::string text_of(const dv::PayloadBytes* bytes) {
     return bytes ? std::string(reinterpret_cast<const char*>(bytes->data()), bytes->size()) : std::string();
 }
 

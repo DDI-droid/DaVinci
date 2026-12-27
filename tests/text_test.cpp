@@ -606,7 +606,8 @@ TEST_CASE("text: a layout payload that does not check out reads as no layout") {
     Board b;
     Id t = text::create(*b.w, "Hello", b.font, sized(), Placement{}, b.root);
     text::Text stored = *b.w->get<text::Text>(t);
-    std::vector<std::byte> bytes = *b.w->payloads().fetch(stored.layout);
+    const auto* laid_out = b.w->payloads().fetch(stored.layout);
+    std::vector<std::byte> bytes(laid_out->begin(), laid_out->end());
     REQUIRE(!text::glyph_runs(*b.w, t).glyphs.empty());
     for (std::vector<std::byte> bad : {std::vector<std::byte>(bytes.begin(), bytes.end() - 1), std::vector<std::byte>(bytes.size() + 1)}) {
         std::copy(bytes.begin(), bytes.begin() + long(std::min(bytes.size(), bad.size())), bad.begin());

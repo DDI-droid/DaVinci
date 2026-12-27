@@ -48,9 +48,9 @@ struct Wired {
         world().on<Tap>([this](World&, Id id, const Tap&) { taps.push_back(id); });
         world().on<Ping>([this](World&, Id, const Ping& ping) { pings.push_back(ping.number); });
         world().on<Said>([this](World& w, Id, const Said& what) {
-            const Bytes* found = w.payloads().get(what.words);
+            const dv::PayloadBytes* found = w.payloads().get(what.words);
             said.push_back(what.number);
-            words.push_back(found ? *found : Bytes{});
+            words.push_back(found ? Bytes(found->begin(), found->end()) : Bytes{});
         });
     }
     World& world() { return *machine.world; }

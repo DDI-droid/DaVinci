@@ -11,7 +11,7 @@ namespace dv::code_process {
 
 enum class Command : uint16_t { Payload = 1, Register, Create, Destroy, Set, Remove, Parent, Copy, Event };
 
-// The code process's side: its world is deferred, and the payloads agent code stores are kept for the turn's answer.
+// The code process's side: its world is deferred; the payloads agents' code puts wait for the turn's end.
 class TurnCommands {
 public:
     explicit TurnCommands(World& w);
@@ -23,7 +23,7 @@ public:
 
 private:
     World& w_;
-    std::vector<std::vector<std::byte>> payloads_;
+    std::vector<std::span<const std::byte>> puts_;
 };
 
 // The board process's side: each command is a write of the board's world; what does not fit is refused.

@@ -90,10 +90,10 @@ Writer headed(Kind kind, Hash128 named) {
     return out;
 }
 
-// The bytes stay where they are stored and are copied chunk by chunk, as the network sends them.
-net::Record record_of(Hash128 named, std::shared_ptr<const std::vector<std::byte>> bytes, Lost lost) {
+// The bytes stay where they are stored and are copied chunk by chunk, as the network sends them; null says they aren't here.
+net::Record record_of(Hash128 named, std::shared_ptr<const PayloadBytes> bytes, Lost lost) {
     const std::vector<std::byte> head = headed(Kind::Bytes, named).buf();
-    const std::uint64_t size = head.size() + bytes->size();
+    const std::uint64_t size = head.size() + (bytes ? bytes->size() : 0);
     const auto fill = [head, bytes = std::move(bytes)](std::uint64_t offset, std::span<std::byte> out) {
         const size_t of_head = offset < head.size() ? std::min(out.size(), head.size() - size_t(offset)) : 0;
         if (of_head) std::memcpy(out.data(), head.data() + offset, of_head);
@@ -165,9 +165,7 @@ void Wires::store(Link& link, Reader& in) {
 
 net::Record Wires::bytes_of(Hash128 named, const Link& link) {
     w_.payloads().held(named, w_.step_number());
-    std::shared_ptr<const std::vector<std::byte>> bytes = w_.payloads().share(named);
-    if (!bytes) bytes = std::make_shared<const std::vector<std::byte>>();
-    return record_of(named, std::move(bytes), link.lost);
+    return record_of(named, w_.payloads().share(named), link.lost);
 }
 
 void Wires::receive() {

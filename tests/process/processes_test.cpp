@@ -293,7 +293,7 @@ TEST_CASE("programs: a launch spec reads back from its payload as it was") {
     spec.limits = {uint64_t(1) << 40, 7, 1.5, 200, 64};
     spec.outlives_main = true;
     spec.stop_grace_ms = 5;
-    const std::vector<std::byte>* payload = w->payloads().get(store(*w, spec));
+    const PayloadBytes* payload = w->payloads().get(store(*w, spec));
     REQUIRE(payload);
     CHECK(launch_spec(*payload) == spec);
     CHECK_FALSE(launch_spec(std::span(*payload).first(payload->size() - 1)));

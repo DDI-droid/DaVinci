@@ -917,7 +917,7 @@ bool Router::apply_actions(const Input& in, const std::vector<Id>& under, std::v
     });
     std::stable_sort(contexts.begin(), contexts.end(), [](const Ctx& a, const Ctx& b) { return a.c.priority > b.c.priority; });
     for (const Ctx& ctx : contexts) {
-        const std::vector<std::byte>* list = ctx.c.bindings ? w_.payloads().held(ctx.c.bindings, w_.step_number()) : nullptr;
+        const PayloadBytes* list = ctx.c.bindings ? w_.payloads().held(ctx.c.bindings, w_.step_number()) : nullptr;
         if (!list) continue;
         bool matched = false;
         for (size_t i = 0; i + sizeof(Binding) <= list->size(); i += sizeof(Binding)) {

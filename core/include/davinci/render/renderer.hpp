@@ -114,7 +114,7 @@ private:
     std::shared_ptr<const Description> description(Hash128 h, std::string& error);
     struct ShaderEntry {
         Shader shader;
-        std::vector<std::shared_ptr<const std::vector<std::byte>>> code;
+        std::vector<std::shared_ptr<const PayloadBytes>> code;
         uint64_t used = 0;
     };
     const ShaderEntry* shader(Hash128 h, std::string& error);

@@ -15,7 +15,7 @@ Hash128 store(World& w, const Writer& bytes) {
     return w.payloads().put(bytes.buf().data(), bytes.size(), w.board_step());
 }
 
-const std::vector<std::byte>* fetch(World& w, Hash128 h) { return h ? w.payloads().fetch(h, w.board_step()) : nullptr; }
+const PayloadBytes* fetch(World& w, Hash128 h) { return h ? w.payloads().fetch(h, w.board_step()) : nullptr; }
 
 void put_systems(Writer& w, const SessionState& s) {
     if (s.systems.empty() && s.gone.empty() && s.observers.empty() && s.authors_off.empty()) return;
@@ -80,9 +80,9 @@ std::optional<SessionState> SessionRecord::read() {
     Id e = find();
     if (!e) return s;
     const AgentSession* a = w_.get<AgentSession>(e);
-    const std::vector<std::byte>* snippets = fetch(w_, a->snippets);
-    const std::vector<std::byte>* disabled = fetch(w_, a->disabled);
-    const std::vector<std::byte>* systems = fetch(w_, a->systems);
+    const PayloadBytes* snippets = fetch(w_, a->snippets);
+    const PayloadBytes* disabled = fetch(w_, a->disabled);
+    const PayloadBytes* systems = fetch(w_, a->systems);
     if ((a->snippets && !snippets) || (a->disabled && !disabled) || (a->systems && !systems)) return std::nullopt;
     if (snippets)
         for (Reader r(*snippets); !r.done();) {

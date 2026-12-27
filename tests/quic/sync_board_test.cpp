@@ -153,7 +153,8 @@ TEST_CASE("sync: when the finished polygon no longer starts with the sealed bloc
         b.forest.run(1);
     }
     REQUIRE(xw.get<ink::Stroke>(s)->noutline > 0);
-    const std::vector<std::byte> drawn = *xw.payloads().get(xw.get<ink::Stroke>(s)->outline);
+    const auto* outline = xw.payloads().get(xw.get<ink::Stroke>(s)->outline);
+    const std::vector<std::byte> drawn(outline->begin(), outline->end());
     ink::Brush wider;
     wider.size = 9;
     xw.write<ink::Stroke>(s)->brush = wider;
@@ -162,7 +163,7 @@ TEST_CASE("sync: when the finished polygon no longer starts with the sealed bloc
         const ink::Stroke* done = w.get<ink::Stroke>(s);
         return done && done->complete == 1 && w.payloads().get(done->outline);
     }));
-    const std::vector<std::byte>& there = *w.payloads().get(w.get<ink::Stroke>(s)->outline);
+    const auto& there = *w.payloads().get(w.get<ink::Stroke>(s)->outline);
     CHECK(!(there.size() >= drawn.size() && std::equal(drawn.begin(), drawn.end(), there.begin())));
     CHECK(same(ink::outline(w, s), ink::outline(xw, ink::create(xw, pts, wider))));
 }
@@ -430,7 +431,7 @@ TEST_CASE("sync: device components the main node puts in an iPad's tree reach it
     const dv::input::HidDescription* got = xw.get<dv::input::HidDescription>(controller);
     CHECK((got->version == 3 && got->vendor == 0x1209 && got->product == 0x0001));
     CHECK(std::strcmp(got->name, "DaVinci pad") == 0);
-    const std::vector<std::byte>* bytes = nullptr;
+    const dv::PayloadBytes* bytes = nullptr;
     REQUIRE(forest.until([&] { return (bytes = xw.payloads().fetch(got->descriptor, xw.step_number())) != nullptr; }));
     REQUIRE(bytes->size() == descriptor.size());
     CHECK(std::memcmp(bytes->data(), descriptor.data(), descriptor.size()) == 0);
