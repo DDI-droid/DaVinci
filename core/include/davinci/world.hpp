@@ -397,6 +397,8 @@ public:
     void mirror_systems(std::vector<SystemInfo> systems) { mirrored_ = std::move(systems); }
     // Called by a running system that couldn't do its work now: it stays due and runs again in the next step.
     void still_due() { still_due_ = true; }
+    // Whether the system that is running runs once.
+    bool runs_once() const { return runs_once_; }
     void set_crashed(const std::string& name, bool crashed);
 
     using ObserverFn = std::function<void(World&, Id, const void*)>;
@@ -559,6 +561,7 @@ private:
     std::vector<uint16_t> authors_off_;
     std::vector<SystemInfo> mirrored_;
     bool still_due_ = false;
+    bool runs_once_ = false;
     std::unordered_map<TypeId, std::deque<Observer>> on_event_, on_add_, on_remove_, on_set_;
     std::vector<Cmd> cmds_;
     std::vector<std::byte> cmd_data_;

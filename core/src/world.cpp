@@ -637,6 +637,7 @@ void World::run_one(System& s) {
     const auto run = [&](std::shared_ptr<const SystemFn> code, Author author) {
         write_as(author);
         still_due_ = false;
+        runs_once_ = s.how_often.once;
         (*code)(*this);
         flush();
         return !still_due_;
