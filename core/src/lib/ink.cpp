@@ -119,14 +119,14 @@ std::unique_ptr<Shaping> resume(World& w, const Stroke& s, float step) {
 Vec3 point(const Sample& s) { return {s.x, s.y, s.pressure}; }
 
 // Pen samples from a samples payload, and the stream they were packed in; false when it is not a pen stream.
-bool unpack_samples(const std::vector<std::byte>& bytes, std::vector<Sample>& out, packed::State& at) {
+bool unpack_samples(std::span<const std::byte> bytes, std::vector<Sample>& out, packed::State& at) {
     std::vector<Sample> lanes[packed::kLanes];
     if (!packed::unpack(bytes, sample_schema(), lanes, &at) || (at.fields & kPenFields) != kPenFields) return false;
     out = std::move(lanes[0]);
     return true;
 }
 
-bool unpack_samples(const std::vector<std::byte>& bytes, std::vector<Sample>& out, float& step) {
+bool unpack_samples(std::span<const std::byte> bytes, std::vector<Sample>& out, float& step) {
     packed::State at;
     if (!unpack_samples(bytes, out, at)) return false;
     step = at.step;

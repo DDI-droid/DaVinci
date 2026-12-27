@@ -42,8 +42,8 @@ Cache& cache() {
 }
 
 // The blob owns its copy of the bytes, so fonts users still hold outlive the face leaving the cache.
-hb_face_t* make_face(const std::vector<std::byte>& data) {
-    auto* copy = new std::vector<std::byte>(data);
+hb_face_t* make_face(std::span<const std::byte> data) {
+    auto* copy = new std::vector<std::byte>(data.begin(), data.end());
     hb_blob_t* blob = hb_blob_create(reinterpret_cast<const char*>(copy->data()), unsigned(copy->size()), HB_MEMORY_MODE_READONLY, copy,
                                      [](void* bytes) { delete static_cast<std::vector<std::byte>*>(bytes); });
     hb_face_t* face = hb_face_create(blob, 0);

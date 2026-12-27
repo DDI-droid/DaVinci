@@ -1,5 +1,6 @@
 #pragma once
 #include <cstring>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -63,7 +64,7 @@ private:
 class Reader {
 public:
     Reader(const std::byte* p, size_t n) : p_(p), end_(p + n) {}
-    explicit Reader(const std::vector<std::byte>& v) : Reader(v.data(), v.size()) {}
+    explicit Reader(std::span<const std::byte> v) : Reader(v.data(), v.size()) {}
 
     bool failed() const { return failed_; }
     size_t left() const { return size_t(end_ - p_); }

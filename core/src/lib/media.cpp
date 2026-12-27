@@ -29,7 +29,7 @@ bool bounds(World& w, Id id, Bounds& out) {
     return true;
 }
 
-bool decode_rgba(const std::vector<std::byte>& encoded, std::vector<uint8_t>& rgba, uint32_t& width, uint32_t& height) {
+bool decode_rgba(std::span<const std::byte> encoded, std::vector<uint8_t>& rgba, uint32_t& width, uint32_t& height) {
     int iw = 0, ih = 0, comp = 0;
     stbi_uc* px = stbi_load_from_memory(reinterpret_cast<const stbi_uc*>(encoded.data()), int(encoded.size()), &iw, &ih, &comp, 4);
     if (!px) return false;

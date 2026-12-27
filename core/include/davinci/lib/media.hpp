@@ -1,4 +1,5 @@
 #pragma once
+#include <span>
 #include <vector>
 
 #include "davinci/framework.hpp"
@@ -18,7 +19,7 @@ void register_types(World& w);
 // From any format stb_image reads. Returns no element if the bytes are not an image.
 Id create(World& w, const void* data, size_t n, const Placement& at = {}, Id parent = {});
 // Straight-alpha RGBA8 pixels in the file's own colour space.
-bool decode_rgba(const std::vector<std::byte>& encoded, std::vector<uint8_t>& rgba, uint32_t& width, uint32_t& height);
+bool decode_rgba(std::span<const std::byte> encoded, std::vector<uint8_t>& rgba, uint32_t& width, uint32_t& height);
 // Its pixel size, one point per pixel.
 bool bounds(World& w, Id id, Bounds& out);
 
