@@ -144,7 +144,7 @@ class AsyncRun;
 class AsyncSystems;
 class Copy;
 struct CopyStart;
-// Makes an asynchronous system run (copy.hpp).
+// Makes an asynchronous system run (copy.hpp); none while it can't, and then it is asked again in the next step.
 using AsyncStart = std::function<std::unique_ptr<AsyncRun>(const CopyStart&)>;
 
 namespace detail {
