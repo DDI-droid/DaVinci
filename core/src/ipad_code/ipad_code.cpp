@@ -57,12 +57,17 @@ bool Code::load(std::span<const std::byte> wasm) {
     return loaded;
 }
 
+// The agent's own local ones last: only they can change the board, and by then the others have shown that the code fits it.
 bool Code::bind() {
-    for (const TypeDesc& component : components) {
-        types_.push_back(register_agent_type(world, component));
-        if (types_.back() != kNoType) continue;
-        why = misfit(world.store(), component);
-        return false;
+    types_.assign(components.size(), kNoType);
+    for (const uint32_t local : {uint32_t(0), uint32_t(kTypeNoSync)}) {
+        for (size_t i = 0; i < components.size(); ++i) {
+            if ((components[i].flags & kTypeNoSync) != local) continue;
+            types_[i] = register_agent_type(world, components[i]);
+            if (types_[i] != kNoType) continue;
+            why = misfit(world.store(), components[i]);
+            return false;
+        }
     }
     return true;
 }
