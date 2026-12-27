@@ -1,6 +1,7 @@
 #include "davinci/lib/order.hpp"
 
 #include <algorithm>
+#include <cstring>
 #include <vector>
 
 namespace dv::order {
@@ -146,20 +147,8 @@ std::vector<Entry> others(const Index& index, Id parent, Id id) {
 std::vector<Entry> in_order(World& w, Id parent) {
     std::vector<Entry> s;
     for (Id kid : w.kids(parent))
-        if (const Placement* p = w.has<Root>(kid) ? nullptr : w.get<Placement>(kid)) s.push_back({key_of(*p), kid});
+        if (const Placement* p = w.get<Placement>(kid)) s.push_back({key_of(*p), kid});
     std::sort(s.begin(), s.end(), [](const Entry& a, const Entry& b) { return !a.key != !b.key ? a.key != 0 : a < b; });
-    return s;
-}
-
-// The same without `id`; those that have no key get theirs, so they stay on top of what is there.
-std::vector<Entry> keyed_others(World& w, Id id) {
-    std::vector<Entry> s = in_order(w, w.parent(id));
-    std::erase_if(s, [&](const Entry& e) { return e.id == id; });
-    Key last = 0;
-    for (Entry& e : s) {
-        if (!e.key) write_key(w, nullptr, e.id, e.key = on_top(last, e.id));
-        last = e.key;
-    }
     return s;
 }
 
@@ -174,6 +163,47 @@ bool place_among(World& w, Index* index, const std::vector<Entry>& s, Id id, Id 
     return settle(w, index, s, p, id, may_change);
 }
 
+// Keys new siblings in id order, on top of the one that has `last`.
+void key_new(World& w, std::vector<Id> siblings, Key last) {
+    std::sort(siblings.begin(), siblings.end());
+    for (Id id : siblings) write_key(w, nullptr, id, last = on_top(last, id));
+}
+
+// Above every sibling.
+constexpr Entry kTop{kMaxKey, Id(UINT64_MAX)};
+
+// Puts id right above `below`, in one pass over its siblings, which can be nearly the whole board; they are sorted only when there is no room.
+bool put(World& w, Id id, Id below) {
+    const Entry place = below == kTop.id ? kTop : Entry{below ? key_of(*w.get<Placement>(below)) : 0, below};
+    Entry under, over = kTop;
+    Key last = 0;
+    std::vector<Id> unkeyed;
+    for (Id kid : w.kids(w.parent(id))) {
+        const Placement* p = kid == id ? nullptr : w.get<Placement>(kid);
+        if (!p) continue;
+        const Entry e{key_of(*p), kid};
+        if (!e.key) unkeyed.push_back(kid);
+        else if (place < e) over = std::min(over, e);
+        else under = std::max(under, e);
+        last = std::max(last, e.key);
+    }
+    if (!unkeyed.empty()) {
+        key_new(w, std::move(unkeyed), last);
+        return put(w, id, below);
+    }
+    std::vector<Entry> beside;
+    if (under.key) beside.push_back(under);
+    const long at = long(beside.size());
+    if (over.id != kTop.id) beside.push_back(over);
+    if (const std::optional<Key> key = direct(beside, at, id)) {
+        write_key(w, nullptr, id, *key);
+        return true;
+    }
+    std::vector<Entry> all = in_order(w, w.parent(id));
+    std::erase_if(all, [&](const Entry& e) { return e.id == id; });
+    return settle(w, nullptr, all, std::upper_bound(all.begin(), all.end(), place) - all.begin(), id, any_may_change);
+}
+
 bool has_place(World& w, Id id) {
     if (w.get<Placement>(id)) return true;
     w.report("entity %llu has no Placement, so it has no place among its siblings", (unsigned long long)id.v);
@@ -183,9 +213,10 @@ bool has_place(World& w, Id id) {
 } // namespace
 
 Key key_of(const Placement& p) {
-    Key k = 0;
-    for (int i = 0; i < kKeyBytes; ++i) k = (k << 8) | p.order[i];
-    return k;
+    uint64_t high, low;
+    std::memcpy(&high, p.order, sizeof(high));
+    std::memcpy(&low, p.order + sizeof(high), sizeof(low));
+    return Key(__builtin_bswap64(high)) << 64 | __builtin_bswap64(low);
 }
 
 void set_key(Placement& p, Key k) {
@@ -303,9 +334,7 @@ bool to_back(World& w, Index& index, Id id, const MayChange& may_change) { retur
 
 bool to_front(World& w, Id id) {
     if (w.deferred()) return w.reorder(StructChange::Kind::ToFront, id);
-    if (!has_place(w, id)) return false;
-    const std::vector<Entry> s = keyed_others(w, id);
-    return place_among(w, nullptr, s, id, s.empty() ? Id{} : s.back().id, any_may_change);
+    return has_place(w, id) && put(w, id, kTop.id);
 }
 
 bool to_back(World& w, Id id) { return place_above(w, id, Id{}); }
@@ -313,7 +342,9 @@ bool to_back(World& w, Id id) { return place_above(w, id, Id{}); }
 bool place_above(World& w, Id id, Id below) {
     if (w.deferred()) return w.reorder(StructChange::Kind::PlaceAbove, id, below);
     if (!has_place(w, id)) return false;
-    if (place_among(w, nullptr, keyed_others(w, id), id, below, any_may_change)) return true;
+    const Id parent = w.parent(id);
+    const bool siblings = parent && below != id && w.parent(below) == parent && w.get<Placement>(below);
+    if (!below || siblings) return put(w, id, below);
     w.report("entity %llu is not placed above %llu: they aren't siblings that both have a Placement", (unsigned long long)id.v, (unsigned long long)below.v);
     return false;
 }
