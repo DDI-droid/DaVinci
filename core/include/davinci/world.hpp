@@ -169,7 +169,7 @@ struct RaisedEvent {
 struct StructChange {
     enum class Kind : uint8_t { Create, Destroy, Set, Remove, Parent, Copy, Register, Event };
     Kind kind = Kind::Create;
-    // The element; Create, Copy: the id reserved for the new one.
+    // The entity; Create, Copy: the id reserved for the new one.
     Id id;
     // Create, Parent, Copy.
     Id parent;
@@ -179,6 +179,7 @@ struct StructChange {
     TypeId type = kNoType;
     // Set: false adds with defaults; Event: the event's bytes are in value.
     bool has_value = false;
+    // Create: each component's type and value, as a Writer's u32 and bytes.
     std::vector<std::byte> value;
     TypeDesc desc;
 };
@@ -295,7 +296,7 @@ public:
     // Converts the values of an older layout to a newer one by field name; false if any cannot convert.
     bool convert_values(TypeId from, TypeId to);
 
-    Id create(Id parent = {});
+    Id create(Id parent = {}) { return create_raw(parent, {}); }
     // As create() and then set() for each value, with the entity's row written once. By value, as they may be read from rows that move.
     template <class T, class... Ts> Id create(Id parent, T first, Ts... rest) {
         static_assert(detail::kAllDifferent<T, Ts...>, "create: each component once");
@@ -304,7 +305,7 @@ public:
     }
     Id create_raw(Id parent, std::span<const ComponentValue> values);
     // As create(), with an id reserved elsewhere; false if the id is taken.
-    bool create_with_id(Id id, Id parent = {});
+    bool create_with_id(Id id, Id parent = {}, std::span<const ComponentValue> values = {});
 
     // Deferred, as agent code's world is: reads and value writes in place, structural changes queued for the owner.
     void set_deferred(bool on);
@@ -519,9 +520,10 @@ private:
     const TypeDesc* queued_type(TypeId t) const;
     // A value's size for a type this world can write: bound, or queued by this deferred world.
     bool sized(TypeId t, uint32_t& size) const;
+    bool all_sized(std::span<const ComponentValue> values) const;
     StructChange& queue(StructChange::Kind kind, Id id, Id parent = {}, TypeId type = kNoType);
     bool set_in_turn(Handle h, Store::Seat seat, TypeId t, const void* value, uint32_t size);
-    void create_later(Id id, Id parent);
+    void create_later(Id id, Id parent, std::span<const ComponentValue> values);
     Id copy_later(Id source, Id parent, Id root);
     void move_observers(TypeId from, TypeId to);
     bool reshape(TypeId from, TypeId to, const std::vector<std::byte>& defaults);

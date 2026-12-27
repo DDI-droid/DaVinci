@@ -811,9 +811,17 @@ void Store::set_next_counter(uint16_t d, uint64_t next) {
     if (next > next_counters[d]) next_counters[d] = next;
 }
 
-Id Store::create(Id parent) { return create_in(1, parent); }
+Id Store::create(Id parent, std::span<const ComponentValue> values) {
+    const Id id = new_id();
+    place(id, parent, values);
+    return id;
+}
 
-bool Store::create_with_id(Id id, Id parent) { return create_in_with_id(id, 1, parent); }
+bool Store::create_with_id(Id id, Id parent, std::span<const ComponentValue> values) {
+    if (!claim(id)) return false;
+    place(id, parent, values);
+    return true;
+}
 
 Id Store::create_in(uint32_t table, Id parent) {
     DV_CHECK(table > 0 && table < tables.n, "store: bad create");
@@ -823,18 +831,22 @@ Id Store::create_in(uint32_t table, Id parent) {
 }
 
 bool Store::create_in_with_id(Id id, uint32_t table, Id parent) {
-    DV_CHECK(id.counter() != 0 && table > 0 && table < tables.n, "store: bad create");
-    if (alive(id)) return false;
-    set_next_counter(id.device(), id.counter() + 1);
+    DV_CHECK(table > 0 && table < tables.n, "store: bad create");
+    if (!claim(id)) return false;
     place(id, table, parent);
     return true;
 }
 
+bool Store::claim(Id id) {
+    DV_CHECK(id.counter() != 0, "store: bad create");
+    if (alive(id)) return false;
+    set_next_counter(id.device(), id.counter() + 1);
+    return true;
+}
+
 void Store::place(Id id, uint32_t table, Id parent) {
-    const Seat seat = take_seat(id);
-    const uint32_t at = table_push(table, id, Link{});
-    *seat.place = at;
-    Table& tb = tables[table];
+    const uint32_t at = *place_row(id, table, parent, table).place;
+    const Table& tb = tables[table];
     const uint32_t row = tb.rows - 1;
     for (uint32_t i = 0; i < tb.ntypes; ++i) {
         const Column& c = tb.cols[i];
@@ -843,11 +855,30 @@ void Store::place(Id id, uint32_t table, Id parent) {
         set_bit(c.dirty, row);
         mark_block(at >> kBlockShift, tb.types[i]);
     }
+}
+
+void Store::place(Id id, Id parent, std::span<const ComponentValue> values) {
+    uint32_t table = 1;
+    for (const ComponentValue& v : values) {
+        DV_CHECK(v.type < meta.n, "store: unknown type %u", v.type);
+        if (meta[v.type].pool < 0 && !table_has(table, v.type)) table = table_with(table, v.type);
+    }
+    const Seat seat = place_row(id, table, parent, 1);
+    for (const ComponentValue& v : values) {
+        if (meta[v.type].pool < 0) push_log(Op::Add, id, v.type);
+        add(id, seat, v.type, v.value);
+    }
+}
+
+Store::Seat Store::place_row(Id id, uint32_t table, Id parent, uint32_t made_in) {
+    const Seat seat = take_seat(id);
+    *seat.place = table_push(table, id, Link{});
     // A new entity has no children, so no parent but itself can close a cycle.
     const Seat above = seat_of(parent);
     const bool under = *above.place && parent != id;
-    if (under) attach(seat.slot, tb.links[row], above.slot, link_of(*above.place));
-    push_log(Op::Create, id, table, under ? parent : Id{});
+    if (under) attach(seat.slot, link_of(*seat.place), above.slot, link_of(*above.place));
+    push_log(Op::Create, id, made_in, under ? parent : Id{});
+    return seat;
 }
 
 void Store::destroy(Id id) {

@@ -6,6 +6,7 @@
 #include <cstdio>
 #include <cstdlib>
 
+#include "davinci/bytes.hpp"
 #include "davinci/framework.hpp"
 #include "davinci/payloads.hpp"
 
@@ -233,25 +234,45 @@ bool World::reshape(TypeId from, TypeId to, const std::vector<std::byte>& defaul
     return true;
 }
 
-Id World::create(Id parent) {
-    if (!deferred_ && !iterating_) return s_->create(parent);
-    Id id = s_->new_id();
-    create_later(id, parent);
+Id World::create_raw(Id parent, std::span<const ComponentValue> values) {
+    if (!deferred_ && !iterating_ && all_sized(values)) return s_->create(parent, values);
+    const Id id = s_->new_id();
+    create_with_id(id, parent, values);
     return id;
 }
 
-Id World::create_raw(Id parent, std::span<const ComponentValue>) { return create(parent); }
-
-bool World::create_with_id(Id id, Id parent) {
+bool World::create_with_id(Id id, Id parent, std::span<const ComponentValue> values) {
     if (!id.counter() || s_->alive(id)) return false;
-    if (!deferred_ && !iterating_) return s_->create_with_id(id, parent);
-    create_later(id, parent);
+    if (!all_sized(values)) {
+        create_with_id(id, parent);
+        for (const ComponentValue& v : values) set_raw(id, v.type, v.value);
+        return true;
+    }
+    if (!deferred_ && !iterating_) return s_->create_with_id(id, parent, values);
+    create_later(id, parent, values);
     return true;
 }
 
-void World::create_later(Id id, Id parent) {
-    if (deferred_) queue(StructChange::Kind::Create, id, parent);
-    else cmds_.push_back({CmdKind::Create, kNoType, id, parent, {}, 0, 0, false});
+bool World::all_sized(std::span<const ComponentValue> values) const {
+    uint32_t size = 0;
+    return std::all_of(values.begin(), values.end(), [&](const ComponentValue& v) { return sized(v.type, size); });
+}
+
+// Mid-iteration the values are queued as sets right after the entity, which is made with them.
+void World::create_later(Id id, Id parent, std::span<const ComponentValue> values) {
+    if (!deferred_) {
+        cmds_.push_back({CmdKind::Create, kNoType, id, parent, {}, 0, uint32_t(values.size()), false});
+        for (const ComponentValue& v : values) set_raw(id, v.type, v.value);
+        return;
+    }
+    Writer w;
+    for (const ComponentValue& v : values) {
+        uint32_t size = 0;
+        sized(v.type, size);
+        w.u32(v.type);
+        w.bytes(v.value, size);
+    }
+    queue(StructChange::Kind::Create, id, parent).value = std::move(w.buf());
 }
 
 void World::set_deferred(bool on) {
@@ -387,13 +408,25 @@ void World::apply_commands() {
         std::vector<std::vector<std::byte>>& v;
         ~ClearDefaults() { v.clear(); }
     } clear{reshape_defaults_};
-    for (const Cmd& c : cmds) {
+    // The value of a queued set; none, with a report, when its type died in the meantime.
+    auto value_of = [&](const Cmd& c) -> std::optional<ComponentValue> {
+        if (!dead(c.type)) return ComponentValue{c.type, c.has_value ? data.data() + c.off : nullptr};
+        report("write of %s to %llx ignored: its layout could not be installed", s_->type(c.type).name.p, (unsigned long long)c.id.v);
+        return std::nullopt;
+    };
+    std::vector<ComponentValue> values;
+    for (size_t i = 0; i < cmds.size(); ++i) {
+        const Cmd& c = cmds[i];
         switch (c.kind) {
-        case CmdKind::Create: s_->create_with_id(c.id, s_->alive(c.other) ? c.other : Id{}); break;
+        case CmdKind::Create:
+            values.clear();
+            for (uint32_t n = c.size; n > 0; --n)
+                if (const auto v = value_of(cmds[++i])) values.push_back(*v);
+            s_->create_with_id(c.id, s_->alive(c.other) ? c.other : Id{}, values);
+            break;
         case CmdKind::Destroy: s_->destroy(c.id); break;
         case CmdKind::Set:
-            if (dead(c.type)) report("write of %s to %llx ignored: its layout could not be installed", s_->type(c.type).name.p, (unsigned long long)c.id.v);
-            else if (s_->alive(c.id)) s_->add(c.id, c.type, c.has_value ? data.data() + c.off : nullptr);
+            if (const auto v = value_of(c); v && s_->alive(c.id)) s_->add(c.id, v->type, v->value);
             break;
         case CmdKind::Remove:
             if (!dead(c.type)) s_->remove(c.id, c.type);
