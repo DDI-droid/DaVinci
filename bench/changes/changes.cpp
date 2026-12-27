@@ -68,9 +68,24 @@ template <class W> void end_turn(W& w) {
     if constexpr (requires { w.end_turn(); }) w.end_turn();
 }
 
-// By itself, so that its machine code can be read.
+// By themselves, so that their machine code can be read.
 __attribute__((noinline)) void write_each(World& w, const std::vector<Id>& ids) {
     for (Id e : ids) change(*w.write<Placement>(e));
+}
+__attribute__((noinline)) void visit_each(World& w) {
+    w.query<const In10000, Placement>().each([](Id, const In10000&, Placement& p) { change(p); });
+}
+__attribute__((noinline)) void visit_tracked(World& w) {
+    uint32_t n = 0;
+    w.query<const In10000, Placement>().each_tracked([&](Id, const In10000&, Mut<Placement> p) { if (++n % 64 == 0) change(*p); });
+}
+__attribute__((noinline)) void visit_chunk(World& w) {
+    w.query<const In10000, Placement>().each_chunk([](size_t n, const Id*, const In10000*, Placement* p) {
+        for (size_t i = 0; i < n; ++i) change(p[i]);
+    });
+}
+__attribute__((noinline)) void visit_sparse(World& w) {
+    w.query<const In10000, Loose>().each([](Id, const In10000&, Loose& l) { change(l); });
 }
 
 // The code process: the loop's turn times its behavior with everything a turn's end does.
@@ -219,12 +234,13 @@ dv::board_process::system("bench.loop", [](dv::World& w) {
             drain();
         };
         for (int i = 0; i < 15; ++i) {
-            timed("each_us", [&] { w_->query<const In10000, Placement>().each([](Id, const In10000&, Placement& p) { change(p); }); });
+            timed("each_us", [&] { visit_each(*w_); });
             finish("collect_us", "step_us");
-            uint32_t n = 0;
-            timed("each_tracked_us", [&] {
-                w_->query<const In10000, Placement>().each_tracked([&](Id, const In10000&, Mut<Placement> p) { if (++n % 64 == 0) change(*p); });
-            });
+            timed("each_tracked_us", [&] { visit_tracked(*w_); });
+            finish(nullptr, nullptr);
+            timed("each_chunk_us", [&] { visit_chunk(*w_); });
+            finish(nullptr, nullptr);
+            timed("sparse_each_us", [&] { visit_sparse(*w_); });
             finish(nullptr, nullptr);
             timed("write_us", [&] { write_each(*w_, ids_); });
             finish(nullptr, nullptr);

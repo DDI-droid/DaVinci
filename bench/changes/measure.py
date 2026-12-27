@@ -12,7 +12,7 @@ PATIENCE = 600
 KINDS = {"Placement, 88 bytes": 0, "4 bytes": 1, "256 bytes": 2, "4 bytes, sparse": 3}
 CHANGES = ["none", "one", "1 in 64", "all"]
 SIZES = {1000: 9, 10000: 5, 100000: 3}
-PLAIN = ["idle_step_us", "each_us", "collect_us", "step_us", "each_tracked_us", "write_us", "set_us", "make_and_delete_us", "attach_and_detach_us"]
+PLAIN = ["idle_step_us", "each_us", "collect_us", "step_us", "each_tracked_us", "each_chunk_us", "sparse_each_us", "write_us", "set_us", "make_and_delete_us", "attach_and_detach_us"]
 
 
 class Program:

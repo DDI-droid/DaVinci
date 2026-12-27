@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Copies this tree to be built: "main" with main's own core and node, "pr" as it is, "eager" keeping a value written by id before it is handed out.
+# Copies this tree to be built: "main" with main's own core and node, "pr" as it is.
 set -euo pipefail
-way=$1 to=$2 main=c6a70aa1f259aa230bc1a22cc9a260b27ae79b44
+way=$1 to=$2 main=3ab294d39bc7171501256ec5bca3716b57cc4600
 cp -a . "$to"
 cd "$to"
 if [ "$way" = main ]; then
@@ -10,4 +10,3 @@ if [ "$way" = main ]; then
   git diff --stat "$main" -- core node
   test ! -e core/src/kept.cpp
 fi
-if [ "$way" = eager ]; then git apply bench/changes/eager.patch; fi
