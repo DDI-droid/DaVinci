@@ -58,6 +58,7 @@ private:
     uint64_t arrived_in_ = 0;
     // On the main node: what this step's arrivals hold for other machines.
     std::vector<Event> passing_;
+    // By link: what its send queue has not taken yet.
     std::unordered_map<net::LinkId, std::deque<Event>> waiting_;
 };
 

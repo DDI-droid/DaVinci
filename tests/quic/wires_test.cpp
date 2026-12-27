@@ -131,6 +131,23 @@ TEST_CASE("wire: an event goes from one iPad to another through the main node, w
     CHECK(r.main.taps.empty());
 }
 
+TEST_CASE("wire: an iPad adds a wire to an entity and takes it off again as well as the main node") {
+    Rig r;
+    const Id button = r.w().create(dv::machines::board_of(r.w(), r.pad_machine));
+    const Id other = r.wired<Ping>(kMainMachine);
+    REQUIRE(r.pw().alive(button));
+    r.pw().set(button, SendTo<Tap>{kMainMachine});
+    REQUIRE(r.forest.until([&] { return r.w().has<SendTo<Tap>>(button); }));
+    r.pw().emit(button, Tap{});
+    r.settled([&] { return !r.main.taps.empty(); });
+    r.pw().remove<SendTo<Tap>>(button);
+    r.pw().emit(button, Tap{});
+    r.pw().emit(other, Ping{1});
+    r.settled([&] { return !r.main.pings.empty(); });
+    CHECK(r.pad.taps == std::vector<Id>{button, button});
+    CHECK(r.main.taps == std::vector<Id>{button});
+}
+
 TEST_CASE("wire: a tap on its way does nothing once the main node has deleted its entity or taken the wire off it") {
     Rig r;
     const Id deleted = r.wired<Tap>(kMainMachine);
