@@ -15,9 +15,10 @@ bool same_value(const TypeInfo& type, const void* a, const void* b);
 class Kept {
 public:
     explicit Kept(Store* s) : s_(s) {}
-    // Before the first n rows of a block, or one row, are handed out: copies them, and marks them in case the process dies.
-    void rows(TypeId t, uint32_t block, uint32_t n);
+    // Before a row is handed out: copies it, and marks it in case the process dies.
     void row(TypeId t, uint32_t block, uint32_t row);
+    // The same for n rows of a table, from the first of a block on; nothing where nothing is kept, in the process that owns the store.
+    static void rows(Kept* kept, const Table& tb, TypeId t, uint32_t first, uint32_t n);
     // Takes back the marks of what is the same as before, and starts afresh.
     void compare();
 

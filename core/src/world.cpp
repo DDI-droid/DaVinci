@@ -287,25 +287,32 @@ bool World::set_raw(Handle h, TypeId t, const void* value) {
         return false;
     }
     const Store::Seat seat = s_->seat_of(h);
-    if (!deferred_ && !iterating_) {
+    if (deferred_) return set_in_turn(h, seat, t, value, size);
+    if (!iterating_) {
         if (!*seat.place) return false;
         s_->add(h, seat, t, value);
         return true;
     }
-    if (const void* now = deferred_ || cmds_.empty() ? s_->get(seat, t) : nullptr) {
-        if (!deferred_ || (value && !same_value(s_->type(t), now, value))) s_->add(h, seat, t, value);
+    if (cmds_.empty() && s_->get(seat, t)) {
+        s_->add(h, seat, t, value);
         return true;
     }
     const auto* bytes = static_cast<const std::byte*>(value);
-    if (deferred_) {
-        StructChange& c = queue(StructChange::Kind::Set, h.id, {}, t);
-        c.has_value = value != nullptr;
-        if (value) c.value.assign(bytes, bytes + size);
-        return true;
-    }
     Cmd c{CmdKind::Set, t, h.id, {}, {}, uint32_t(cmd_data_.size()), size, value != nullptr};
     if (value && size) cmd_data_.insert(cmd_data_.end(), bytes, bytes + size);
     cmds_.push_back(c);
+    return true;
+}
+
+// Agents' code: a value the entity has is written in place, if it is different; a new component is queued.
+bool World::set_in_turn(Handle h, Store::Seat seat, TypeId t, const void* value, uint32_t size) {
+    if (const void* now = s_->get(seat, t)) {
+        if (value && !same_value(s_->type(t), now, value)) s_->add(h, seat, t, value);
+        return true;
+    }
+    StructChange& c = queue(StructChange::Kind::Set, h.id, {}, t);
+    c.has_value = value != nullptr;
+    if (const auto* bytes = static_cast<const std::byte*>(value)) c.value.assign(bytes, bytes + size);
     return true;
 }
 
