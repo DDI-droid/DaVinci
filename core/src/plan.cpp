@@ -1,0 +1,292 @@
+#include "davinci/plan.hpp"
+
+#include <algorithm>
+#include <chrono>
+
+#include "davinci/world.hpp"
+
+namespace dv {
+
+namespace {
+
+// How long a thread that ran out of work stays awake: the next group of a step comes within microseconds.
+constexpr double kAwake = 50e-6;
+
+double seconds() { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
+
+void relax() {
+#if defined(__x86_64__)
+    __builtin_ia32_pause();
+#elif defined(__aarch64__)
+    asm volatile("yield");
+#endif
+}
+
+// Returns once the number is another one: awake for a while, then asleep.
+void wait_beyond(const std::atomic<uint32_t>& number, uint32_t seen) {
+    const double until = seconds() + kAwake;
+    do {
+        for (int i = 0; i < 64; ++i) {
+            if (number.load() != seen) return;
+            relax();
+        }
+    } while (seconds() < until);
+    number.wait(seen);
+}
+
+// Whether two ordered lists share a type.
+bool meet(const std::vector<TypeId>& a, const std::vector<TypeId>& b) {
+    return std::ranges::any_of(a, [&](TypeId t) { return std::ranges::binary_search(b, t); });
+}
+
+} // namespace
+
+bool SystemAccess::clashes(const SystemAccess& other) const { return meet(writes, other.writes) || meet(writes, other.reads) || meet(other.writes, reads); }
+
+std::vector<uint32_t> groups_of(std::span<const SystemAccess* const> systems) {
+    std::vector<uint32_t> group(systems.size());
+    for (size_t i = 0; i < systems.size(); ++i) group[i] = uint32_t(i);
+    return group;
+}
+
+Commands::Part& Commands::part() {
+    static thread_local Part part;
+    return part;
+}
+
+// The ids of earlier rows come first, so that they are the same on every run.
+Id Commands::new_id() {
+    if (Part& in = part(); in.of)
+        for (; in.before < in.index; ++in.before)
+            while (!in.of->ended[in.before].load(std::memory_order_acquire)) std::this_thread::yield();
+    return w_->store().new_id();
+}
+
+Id Commands::create(Id parent) {
+    const Id id = new_id();
+    write_down({[](World& w, const Command& c, const std::byte*) { w.create_with_id(c.id, c.other); }, id, parent});
+    return id;
+}
+
+void Commands::destroy(Id id) {
+    write_down({[](World& w, const Command& c, const std::byte*) { w.destroy(c.id); }, id});
+}
+
+void Commands::set_parent(Id id, Id parent) {
+    write_down({[](World& w, const Command& c, const std::byte*) { w.set_parent(c.id, c.other); }, id, parent});
+}
+
+std::byte* Commands::room(Command c, size_t bytes) {
+    const Part& in = part();
+    Queue& q = in.of ? in.of->queues[in.index] : queue_;
+    c.values = q.values.size();
+    q.commands.push_back(c);
+    q.values.resize(c.values + bytes);
+    return q.values.data() + c.values;
+}
+
+void Commands::Queue::append(const Queue& other) {
+    const size_t before = values.size();
+    values.insert(values.end(), other.values.begin(), other.values.end());
+    for (Command c : other.commands) {
+        c.values += before;
+        commands.push_back(c);
+    }
+}
+
+void Commands::in_part(Parts& parts, uint32_t index, const std::function<void()>& run) {
+    part() = {&parts, index};
+    const detail::AtEnd end([&] {
+        part() = {};
+        parts.ended[index].store(true, std::memory_order_release);
+    });
+    run();
+}
+
+void Commands::apply(World&) {
+    queue_.commands.clear();
+    queue_.values.clear();
+}
+
+void QuerySystem::prepare(World& w, uint64_t types) {
+    if (types_ == types) return;
+    types_ = types;
+    commands_.w_ = &w;
+    access_ = {};
+    take(w);
+    for (std::vector<TypeId>* list : {&access_.reads, &access_.writes}) {
+        std::ranges::sort(*list);
+        list->erase(std::unique(list->begin(), list->end()), list->end());
+    }
+    std::erase_if(access_.reads, [&](TypeId t) { return std::ranges::binary_search(access_.writes, t); });
+}
+
+struct Threads::Job {
+    const std::function<void(uint32_t)>& f;
+    uint32_t n;
+    // How many more threads may join, and what the first piece that threw did.
+    uint32_t wanted;
+    std::exception_ptr threw;
+    std::atomic<uint32_t> next{0}, inside{0};
+};
+
+Threads::Threads(uint32_t beside) {
+    for (uint32_t i = 0; i < beside; ++i) threads_.emplace_back([this] { help(); });
+}
+
+Threads::~Threads() {
+    stop_ = true;
+    ++called_;
+    called_.notify_all();
+    for (std::thread& t : threads_) t.join();
+}
+
+void Threads::run(uint32_t n, uint32_t helpers, const std::function<void(uint32_t)>& f) {
+    Job job{f, n, helpers, {}};
+    {
+        std::lock_guard<std::mutex> g(m_);
+        jobs_.push_back(&job);
+    }
+    ++called_;
+    for (uint32_t i = 0; i < helpers; ++i) called_.notify_one();
+    work(job);
+    {
+        std::lock_guard<std::mutex> g(m_);
+        std::erase(jobs_, &job);
+    }
+    for (uint32_t seen = left_; job.inside; seen = left_) wait_beyond(left_, seen);
+    if (job.threw) std::rethrow_exception(job.threw);
+}
+
+void Threads::help() {
+    uint32_t seen = 0;
+    for (;;) {
+        wait_beyond(called_, seen);
+        seen = called_;
+        if (stop_) return;
+        while (Job* job = join()) {
+            work(*job);
+            // The last touch of the job, which may be gone after it.
+            --job->inside;
+            ++left_;
+            left_.notify_all();
+        }
+    }
+}
+
+Threads::Job* Threads::join() {
+    std::lock_guard<std::mutex> g(m_);
+    const auto job = std::ranges::find_if(jobs_, [](const Job* j) { return j->wanted && j->next < j->n; });
+    if (job == jobs_.end()) return nullptr;
+    --(*job)->wanted;
+    ++(*job)->inside;
+    return *job;
+}
+
+void Threads::work(Job& job) {
+    for (uint32_t i = job.next++; i < job.n; i = job.next++) {
+        try {
+            job.f(i);
+        } catch (...) {
+            std::lock_guard<std::mutex> g(m_);
+            if (!job.threw) job.threw = std::current_exception();
+        }
+    }
+}
+
+uint32_t threads_for_systems(uint32_t) {
+    return 1;
+}
+
+void World::set_threads(uint32_t threads, double worth_waking) {
+    threads_.reset();
+    most_threads_ = std::max(threads, 1u);
+    worth_waking_ = worth_waking;
+}
+
+Threads& World::threads() {
+    if (!threads_) threads_ = std::make_unique<Threads>(most_threads_ - 1);
+    return *threads_;
+}
+
+uint32_t World::helpers(double seconds, size_t pieces) const {
+    const double most = double(std::min(size_t(most_threads_ - 1), pieces));
+    return uint32_t(worth_waking_ > 0 ? std::min(most, seconds / worth_waking_) : most);
+}
+
+// Those of other phases stand between them and are left out.
+const World::Stretch& World::planned(const std::shared_ptr<const SystemList>& systems, size_t first) {
+    if (plan_.systems != systems || plan_.code_version != code_version_) plan_ = {systems, code_version_, {}};
+    for (const Stretch& s : plan_.stretches)
+        if (s.first == first) return s;
+    Stretch s{first, first, {}};
+    std::vector<System*> found;
+    std::vector<const SystemAccess*> access;
+    for (; s.end < systems->size(); ++s.end) {
+        System& next = *(*systems)[s.end];
+        if (next.phase != (*systems)[first]->phase) continue;
+        if (!next.queries) break;
+        next.queries->prepare(*this, code_version_);
+        found.push_back(&next);
+        access.push_back(&next.queries->access());
+    }
+    const std::vector<uint32_t> groups = groups_of(access);
+    s.groups.resize(size_t(*std::ranges::max_element(groups)) + 1);
+    for (size_t i = 0; i < found.size(); ++i) s.groups[groups[i]].push_back(found[i]);
+    return plan_.stretches.emplace_back(std::move(s));
+}
+
+// Marks don't say whose they are: with several authors, those from before are collected first and each system's own after.
+void World::run_group(const std::vector<System*>& group) {
+    const bool one_author = std::ranges::all_of(group, [&](const System* s) { return s->author == group[0]->author; });
+    if (one_author) write_as(group[0]->author);
+    else collect(author_);
+    double all = 0, longest = 0;
+    for (System* s : group) {
+        s->queries->prepare(*this, code_version_);
+        all += s->took;
+        longest = std::max(longest, s->took);
+    }
+    {
+        together_ = true;
+        const detail::AtEnd end([this] { together_ = false; });
+        const uint32_t more = helpers(all - longest, group.size() - 1);
+        if (group.size() == 1 || most_threads_ == 1) {
+            for (System* s : group) s->queries->run();
+        } else if (more) {
+            threads().run(uint32_t(group.size()), more, [&](uint32_t i) {
+                const double from = seconds();
+                group[i]->queries->run();
+                group[i]->took = seconds() - from;
+            });
+        } else {
+            double from = seconds();
+            for (System* s : group) {
+                s->queries->run();
+                const double to = seconds();
+                s->took = to - from;
+                from = to;
+            }
+        }
+    }
+    // Only the last of a group takes Commands, so nothing of an earlier one is left to collect.
+    for (System* s : group) {
+        if (!one_author) collect_writes(*s);
+        author_ = s->author;
+        s->queries->apply(*this);
+        has_run(*s);
+    }
+}
+
+void World::collect_writes(const System& s) {
+    const Author author{s.author.device == kLocalDevice ? s_->device : s.author.device, s.author.agent};
+    for (const TypeId t : s.queries->access().writes)
+        if (t < s_->meta.n && get_bit(s_->changed_types.data, t))
+            s_->drain_changes_of(t, [&](Id id, TypeId type, const void*) { changes_.push_back({id, type, author}); });
+}
+
+void World::split(size_t rows, Commands*, const std::function<void(size_t, size_t)>& f) {
+    f(0, rows);
+}
+
+} // namespace dv

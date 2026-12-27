@@ -46,6 +46,7 @@ add_library(dv_core STATIC
   src/packed.cpp
   src/packs.cpp
   src/payloads.cpp
+  src/plan.cpp
   src/save.cpp
   src/session.cpp
   src/spatial.cpp

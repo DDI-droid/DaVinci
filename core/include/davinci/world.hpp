@@ -18,6 +18,7 @@
 #include <vector>
 
 #include "davinci/kept.hpp"
+#include "davinci/plan.hpp"
 #include "davinci/store.hpp"
 
 #if defined(__APPLE__)
@@ -195,6 +196,28 @@ using SystemFn = Function<World&>;
 using EntityFn = Function<World&, Id>;
 using ObserverFn = Function<World&, Id, const void*>;
 
+// The code of a system: a function of the World, which runs alone, or of queries and Commands&, which runs beside others it doesn't clash with.
+struct SystemCode {
+    template <class F>
+        requires(!std::is_same_v<std::remove_cvref_t<F>, SystemCode>)
+    SystemCode(F&& fn) {
+        using Code = std::decay_t<F>;
+        if constexpr (std::is_invocable_v<Code&, World&>) {
+            alone = std::make_shared<const SystemFn>(std::forward<F>(fn));
+        } else {
+#ifdef DV_AGENT_CODE
+            plain_function<World&>(fn);
+#endif
+            static_assert(detail::Params<Code>::kTaken, "a system takes World&, or queries by value and at most one Commands&");
+            queries = [fn = Code(std::forward<F>(fn))] { return detail::Params<Code>::system(fn); };
+        }
+    }
+    PlainCode plain() const { return alone ? alone->plain() : PlainCode{}; }
+    // One of the two: the function of the World, or what makes a system of the other, with its queries.
+    std::shared_ptr<const SystemFn> alone;
+    std::function<std::shared_ptr<QuerySystem>()> queries;
+};
+
 namespace detail {
 // An observer's code behind the one signature the world calls it by: told a T, or only the entity.
 template <class T, class F> ObserverFn with_value(F&& fn) {
@@ -281,6 +304,9 @@ protected:
     void refresh();
     bool matches(uint32_t table) const;
     bool tables_only() const { return sparse_req_.empty() && sparse_excl_.empty(); }
+    // Around a loop: what code in it changes through the world is done when the outermost loop ends, also if it throws. A system's own queries leave the world alone.
+    void enter_loop();
+    void leave_loop();
     // f(seat) for each entity that matches, in a query with sparse components or exclusions.
     template <class F> void each_match(F&& f);
     // Keeps the values of the types that a loop may write, of n, in every entity that matches.
@@ -290,7 +316,11 @@ protected:
     std::vector<TypeId> table_req_, sparse_req_, table_excl_, sparse_excl_;
     std::vector<uint32_t> matched_;
     size_t seen_ = 0;
+    // One that a system takes, and that system's Commands, if it takes them.
+    bool taken_ = false;
+    Commands* commands_ = nullptr;
     friend class World;
+    template <class F, class... Ps> friend class detail::QuerySystemOf;
 };
 
 template <class... Ts> class Query : public QueryBase {
@@ -305,13 +335,18 @@ public:
     template <class F> void each_tracked(F&& f);
     // f(n, ids, T*...) once per run of rows, for bulk operations over whole columns; non-const columns are marked as each() marks them.
     template <class F> void each_chunk(F&& f);
+    // As each(), with many entities or much work split over the machine's threads. f touches only what it is given and its system's Commands.
+    template <class F> void par_each(F&& f);
 
 private:
     friend class World;
+    template <class F, class... Ps> friend class detail::QuerySystemOf;
     Query(World* w, std::vector<TypeId> table_req, std::vector<TypeId> sparse_req, std::array<TypeId, N> ids, std::array<bool, N> sparse)
         : QueryBase(w, std::move(table_req), std::move(sparse_req)), ids_(ids), sparse_(sparse) {}
     // In agents' code, before a loop's first row; out of line, so that the loops stay as they are and compile fast.
     void keep();
+    // f(detail::TableColumn<Ts>...) of a matching table.
+    template <class F> void with_columns(uint32_t table, F&& f);
     // f(table, rows, detail::TableColumn<Ts>...) for each matching table that has rows.
     template <class F> void each_table(F&& f);
     template <bool Tracked, class F> void run_sparse(F&& f);
@@ -371,6 +406,7 @@ public:
     void reset_types() {
         std::fill(type_cache_.begin(), type_cache_.end(), kNoType);
         forget_lists();
+        ++code_version_;
     }
     // Types this world could not bind are looked up again after the registry grows; their observers move with them.
     void rebind_types();
@@ -450,6 +486,7 @@ public:
 
     template <class... Ts> Query<Ts...> query();
 
+    // Of the World alone.
     using SystemFn = dv::SystemFn;
     // A step's four parts, in this order; a system in Observers runs once a round, before the round's changes are collected.
     enum class Phase : uint8_t { Receive, Systems, Observers, Publish };
@@ -461,11 +498,11 @@ public:
         bool operator==(const Place&) const = default;
     };
     // Last in Systems, before agents' code. A name belongs to one system at a time; one that runs once is gone after it ran.
-    void system(std::string name, SystemFn fn, HowOften how_often, Author author = {});
-    void system(std::string name, SystemFn fn, Author author = {}) { system(std::move(name), std::move(fn), HowOften{}, author); }
+    void system(std::string name, SystemCode fn, HowOften how_often, Author author = {});
+    void system(std::string name, SystemCode fn, Author author = {}) { system(std::move(name), std::move(fn), HowOften{}, author); }
     // Last in the phase.
-    void system(Phase phase, std::string name, SystemFn fn, HowOften how_often, Author author = {});
-    void system(Phase phase, std::string name, SystemFn fn, Author author = {}) { system(phase, std::move(name), std::move(fn), HowOften{}, author); }
+    void system(Phase phase, std::string name, SystemCode fn, HowOften how_often, Author author = {});
+    void system(Phase phase, std::string name, SystemCode fn, Author author = {}) { system(phase, std::move(name), std::move(fn), HowOften{}, author); }
     // Beside the steps, on a thread of its own; it starts from the top each time it is switched on or started from the library.
     void system(std::string name, SystemFn fn, Asynchronous, Author author = {});
     // Writes what asynchronous systems handed in, after every other system of the step; one placed after it comes right before it.
@@ -473,25 +510,25 @@ public:
     // Starts one of DaVinci's own from its library, also an observer, at its place there and as DaVinci adds it; false if none by this name is stopped.
     bool system(const std::string& name);
     // Agents' code: where `place` says, last in Systems if it doesn't, so after all of DaVinci's own, also after one added later.
-    void agent_system(std::string name, SystemFn fn, HowOften how_often, Author author, const Place& place, Id entity = {});
-    void agent_system(std::string name, SystemFn fn, HowOften how_often, Author author = {}) { agent_system(std::move(name), std::move(fn), how_often, author, Place{}); }
-    void agent_system(std::string name, SystemFn fn, Author author = {}) { agent_system(std::move(name), std::move(fn), HowOften{}, author); }
+    void agent_system(std::string name, SystemCode fn, HowOften how_often, Author author, const Place& place, Id entity = {});
+    void agent_system(std::string name, SystemCode fn, HowOften how_often, Author author = {}) { agent_system(std::move(name), std::move(fn), how_often, author, Place{}); }
+    void agent_system(std::string name, SystemCode fn, Author author = {}) { agent_system(std::move(name), std::move(fn), HowOften{}, author); }
     // A system of one entity, which it is given in the call and goes away with.
     void system(Id entity, std::string name, EntityFn fn, HowOften how_often = {}, Author author = {});
     // Before the named system in its phase, or last in Systems when no system has that name.
-    void system_before(const std::string& before, std::string name, SystemFn fn, HowOften how_often, Author author = {});
-    void system_before(const std::string& before, std::string name, SystemFn fn, Author author = {}) {
+    void system_before(const std::string& before, std::string name, SystemCode fn, HowOften how_often, Author author = {});
+    void system_before(const std::string& before, std::string name, SystemCode fn, Author author = {}) {
         system_before(before, std::move(name), std::move(fn), HowOften{}, author);
     }
     // After the named system in its phase, or first in Systems when no system has that name.
-    void system_after(const std::string& after, std::string name, SystemFn fn, HowOften how_often, Author author = {});
-    void system_after(const std::string& after, std::string name, SystemFn fn, Author author = {}) {
+    void system_after(const std::string& after, std::string name, SystemCode fn, HowOften how_often, Author author = {});
+    void system_after(const std::string& after, std::string name, SystemCode fn, Author author = {}) {
         system_after(after, std::move(name), std::move(fn), HowOften{}, author);
     }
     // New code for a system, which keeps its place, its settings and its author.
-    void replace_system(const std::string& name, SystemFn fn);
+    void replace_system(const std::string& name, SystemCode fn);
     // An agent's code for a system, whose system it is from then on; one of DaVinci's own stays in the library, stopped. False for a name neither has.
-    bool replace_system(const std::string& name, SystemFn fn, Author author);
+    bool replace_system(const std::string& name, SystemCode fn, Author author);
     void set_how_often(const std::string& name, HowOften how_often);
     // Every step for a name no system has.
     HowOften how_often(const std::string& name) const;
@@ -638,6 +675,9 @@ public:
     // What event_step() names while code outside dispatch delivers one event (the code process); kNoEventStep clears it.
     void set_event_step(uint64_t step) { event_step_ = step; }
 
+    // How many threads run systems, the step's own among them: one, as on an iPad, until a machine gives more. Each other one is woken for that many seconds of work.
+    void set_threads(uint32_t threads, double worth_waking = kWorthWaking);
+
     // Runs the four phases; what a system changes in Publish goes out with the next step.
     void step();
     void dispatch() { dispatch_observers(); }
@@ -685,6 +725,9 @@ private:
         uint64_t since = 0;
         // Shared, so code that replaces itself runs to its end.
         std::shared_ptr<const SystemFn> code;
+        // Its code, if it takes queries, and the seconds that took last beside others.
+        std::shared_ptr<QuerySystem> queries;
+        double took = 0;
         Id entity;
         // An asynchronous system has this instead of code that a step runs.
         std::shared_ptr<const AsyncStart> start;
@@ -698,6 +741,17 @@ private:
         virtual AsyncStart on_thread(SystemFn fn) const = 0;
     };
     using SystemList = std::vector<std::shared_ptr<System>>;
+    // The systems that take queries, from one place in the list to the next system that takes the World, in the groups they run in.
+    struct Stretch {
+        size_t first = 0, end = 0;
+        std::vector<std::vector<System*>> groups;
+    };
+    // Those met so far; for another list or other code they are made anew.
+    struct Plan {
+        std::shared_ptr<const SystemList> systems;
+        uint64_t code_version = 0;
+        std::vector<Stretch> stretches;
+    };
     struct Observer {
         std::string name;
         ObserverFn fn;
@@ -765,9 +819,9 @@ private:
     void add_last(System s);
     void add_beside(const Place& place, System s);
     static System own_system(std::string name, HowOften how_often, Author author, Phase phase = Phase::Systems);
-    static System with_code(System s, SystemFn fn);
+    static System with_code(System s, SystemCode fn);
     // New code for one that is there; an asynchronous one stays that.
-    void set_code(System& s, SystemFn fn);
+    void set_code(System& s, SystemCode fn);
     // An agent's from now on; of one of DaVinci's own the library keeps a copy, stopped.
     System& hand_over(SystemList::const_iterator at, Author author);
     template <class W, class F> static void each_observer(W& w, F&& f) {
@@ -779,7 +833,20 @@ private:
     void drop_system(System& s);
     System& system_named(const std::string& name) const;
     void run_phase(Phase phase);
+    // Whether it runs now; one whose entity is gone goes.
+    bool may_run(System& s);
     void run_one(System& s);
+    // It ran: it counts from now, or goes if it runs once.
+    void has_run(System& s);
+    const Stretch& planned(const std::shared_ptr<const SystemList>& systems, size_t first);
+    void run_group(const std::vector<System*>& group);
+    // How many other threads are worth waking for that many seconds of work in so many pieces.
+    uint32_t helpers(double seconds, size_t pieces) const;
+    Threads& threads();
+    // Calls f(from, to) for runs of rows that together are all of them, on several threads if that pays.
+    void split(size_t rows, Commands* commands, const std::function<void(size_t, size_t)>& f);
+    // The marks of one system's own writes, as its author's changes.
+    void collect_writes(const System& s);
     void write_as(Author author);
     void dispatch_observers();
     void keep_for_publish(std::vector<std::byte>& heard);
@@ -835,6 +902,15 @@ private:
     // Replaced when a system comes or goes, never changed, so a running phase goes on with the list it began with.
     std::shared_ptr<const SystemList> systems_ = std::make_shared<SystemList>();
     uint64_t systems_version_ = 0;
+    // Goes up when a system gets new code or a C++ type another number.
+    uint64_t code_version_ = 0;
+    Plan plan_;
+    std::vector<System*> group_;
+    uint32_t most_threads_ = 1;
+    double worth_waking_ = kWorthWaking;
+    std::unique_ptr<Threads> threads_;
+    // While the systems of a group run, nothing of the world itself changes.
+    bool together_ = false;
     std::vector<uint16_t> authors_off_;
     Mirrored mirrored_;
     std::vector<SystemAsk> asks_;
@@ -963,25 +1039,31 @@ template <class... Ts> template <class X> Query<Ts...>& Query<Ts...>::without() 
     return *this;
 }
 
+inline void QueryBase::enter_loop() {
+    if (!taken_) ++w_->iterating_;
+}
+
+inline void QueryBase::leave_loop() {
+    if (!taken_ && --w_->iterating_ == 0) w_->flush();
+}
+
+template <class... Ts> template <class F> void Query<Ts...>::with_columns(uint32_t table, F&& f) {
+    Store& s = *w_->s_;
+    const Table& tb = s.tables[table];
+    const int16_t* at = s.col_index + size_t(table) * s.stride;
+    [&]<size_t... I>(std::index_sequence<I...>) {
+        f(detail::TableColumn<Ts>(s, tb, uint32_t(at[ids_[I]]))...);
+    }(std::index_sequence_for<Ts...>{});
+}
+
 // Finds each table's columns once, before its first row, so the loops below look nothing up.
 template <class... Ts> template <class F> void Query<Ts...>::each_table(F&& f) {
     refresh();
-    Store& s = *w_->s_;
-    // Structural changes made inside f are applied when the outermost iteration ends, even if f throws.
-    struct Iterating {
-        World* w;
-        explicit Iterating(World* w) : w(w) { ++w->iterating_; }
-        ~Iterating() {
-            if (--w->iterating_ == 0) w->flush();
-        }
-    } guard(w_);
+    enter_loop();
+    const detail::AtEnd leave([this] { leave_loop(); });
     for (uint32_t ti : matched_) {
-        Table& tb = s.tables[ti];
-        if (!tb.rows) continue;
-        const int16_t* at = s.col_index + size_t(ti) * s.stride;
-        [&]<size_t... I>(std::index_sequence<I...>) {
-            f(tb, tb.rows, detail::TableColumn<Ts>(s, tb, uint32_t(at[ids_[I]]))...);
-        }(std::index_sequence_for<Ts...>{});
+        const Table& tb = w_->s_->tables[ti];
+        if (tb.rows) with_columns(ti, [&](detail::TableColumn<Ts>... cols) { f(tb, tb.rows, cols...); });
     }
 }
 
@@ -1027,18 +1109,41 @@ template <class... Ts> template <class F> void Query<Ts...>::each_chunk(F&& f) {
     });
 }
 
+// Marked here at the end, so no two threads mark the same word.
+template <class... Ts> template <class F> void Query<Ts...>::par_each(F&& f) {
+    if (!tables_only() || w_->deferred()) return each(f);
+    refresh();
+    // The first row of each matching table, in all of their rows.
+    std::vector<size_t> first;
+    size_t rows = 0;
+    for (uint32_t ti : matched_) {
+        first.push_back(rows);
+        rows += w_->s_->tables[ti].rows;
+    }
+    enter_loop();
+    const detail::AtEnd leave([this] { leave_loop(); });
+    const detail::AtEnd marks([&] {
+        for (uint32_t ti : matched_) with_columns(ti, [&](detail::TableColumn<Ts>... cols) { (cols.mark(cols.table->rows), ...); });
+    });
+    w_->split(rows, commands_, [&](size_t from, size_t to) {
+        for (size_t k = size_t(std::upper_bound(first.begin(), first.end(), from) - first.begin()) - 1; from < to; ++k) {
+            const Table& tb = w_->s_->tables[matched_[k]];
+            const uint32_t row = uint32_t(from - first[k]), end = uint32_t(std::min(size_t(tb.rows), row + (to - from)));
+            with_columns(matched_[k], [&](detail::TableColumn<Ts>... cols) {
+                const Id* ids = tb.ids;
+                for (uint32_t r = row; r < end; ++r) f(Handle(ids[r]), cols.at(r)...);
+            });
+            from += end - row;
+        }
+    });
+}
+
 // A sparse component or exclusion is looked up for every entity.
 template <class... Ts> template <bool Tracked, class F> void Query<Ts...>::run_sparse(F&& f) {
     refresh();
     Store& s = *w_->s_;
-    // Structural changes made inside f are applied when the outermost iteration ends, even if f throws.
-    struct Iterating {
-        World* w;
-        explicit Iterating(World* w) : w(w) { ++w->iterating_; }
-        ~Iterating() {
-            if (--w->iterating_ == 0) w->flush();
-        }
-    } guard(w_);
+    enter_loop();
+    const detail::AtEnd leave([this] { leave_loop(); });
     constexpr std::array<uint32_t, N> sizes{detail::kStoredSize<std::remove_const_t<Ts>>...};
     std::array<Pool*, N> pools{};
     Kept* const kept = w_->kept();
@@ -1113,6 +1218,76 @@ template <class... Ts> template <bool Tracked, class F> void Query<Ts...>::run_s
         }
     }
 }
+
+template <class T, class... Ts> Id Commands::create(Id parent, const T& first, const Ts&... rest) {
+    static_assert(detail::kAllDifferent<T, Ts...>, "create: each component once");
+    const Id id = new_id();
+    const auto run = [](World& w, const Command& c, const std::byte* at) {
+        const auto next = [&]<class C>(std::type_identity<C>) { return ComponentValue{w.type<C>(), std::exchange(at, at + kRoom<C>)}; };
+        const ComponentValue values[] = {next(std::type_identity<T>{}), next(std::type_identity<Ts>{})...};
+        w.create_with_id(c.id, c.other, values);
+    };
+    write_down({run, id, parent}, first, rest...);
+    return id;
+}
+
+template <class T> void Commands::set(Id id, const T& value) {
+    write_down({[](World& w, const Command& c, const std::byte* v) { w.set_raw(c.id, w.type<T>(), v); }, id}, value);
+}
+
+template <class T> void Commands::remove(Id id) {
+    write_down({[](World& w, const Command& c, const std::byte*) { w.remove<T>(c.id); }, id});
+}
+
+template <class E> void Commands::send(Id target, const E& event) {
+    write_down({[](World& w, const Command& c, const std::byte* v) { w.send_raw(c.id, w.type<E>(), v, sizeof(E)); }, target}, event);
+}
+
+template <class... Ts> void Commands::write_down(Command c, const Ts&... values) {
+    [[maybe_unused]] std::byte* at = room(c, (kRoom<Ts> + ... + 0));
+    ((std::memcpy(at, &values, sizeof(Ts)), at += kRoom<Ts>), ...);
+}
+
+namespace detail {
+template <class F, class... Ps> class QuerySystemOf final : public QuerySystem {
+public:
+    explicit QuerySystemOf(const F& fn) : fn_(fn) {}
+    void run() override {
+        std::apply([&](auto&... held) { fn_(give(held)...); }, *held_);
+    }
+
+private:
+    static constexpr bool kCommands = (std::is_same_v<Ps, Commands&> || ...);
+    // In the order it takes them, so that every run gives new types the same numbers.
+    void take([[maybe_unused]] World& w) override { held_.emplace(Held{hold(w, std::type_identity<Ps>{})...}); }
+
+    template <class... Ts> Query<Ts...> hold(World& w, std::type_identity<Query<Ts...>>) {
+        Query<Ts...> q = w.query<Ts...>();
+        q.taken_ = true;
+        if (kCommands) q.commands_ = &commands_;
+        ((kWrites<Ts> ? access_.writes : access_.reads).push_back(w.type<std::remove_const_t<Ts>>()), ...);
+        return q;
+    }
+    Commands* hold(World&, std::type_identity<Commands&>) {
+        access_.commands = true;
+        return &commands_;
+    }
+    // A copy each run, so what the system leaves out of one is left out in that run.
+    template <class... Ts> static Query<Ts...> give(Query<Ts...>& q) {
+        q.refresh();
+        return q;
+    }
+    static Commands& give(Commands* c) { return *c; }
+
+    using Held = std::tuple<std::conditional_t<std::is_same_v<Ps, Commands&>, Commands*, Ps>...>;
+    F fn_;
+    std::optional<Held> held_;
+};
+
+template <class R, class... Ps> template <class F> std::shared_ptr<QuerySystem> Params<R (*)(Ps...)>::system(const F& fn) {
+    return std::make_shared<QuerySystemOf<F, Ps...>>(fn);
+}
+} // namespace detail
 
 } // namespace dv
 

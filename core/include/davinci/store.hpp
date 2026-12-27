@@ -613,8 +613,14 @@ struct Store {
     DV_INLINE void mark_block(uint32_t block, TypeId t) {
         uint64_t* changed = meta.data[t].changed;
         if (get_bit(changed, block)) return;
-        set_bit(changed_types.data, t);
+        mark_type(t);
         set_bit(changed, block);
+    }
+    // 64 types share a word, and systems that run at the same time write different types; everything else they mark is of one type.
+    DV_INLINE void mark_type(TypeId t) {
+        uint64_t* word = changed_types.data + (t >> 6);
+        const uint64_t bit = uint64_t(1) << (t & 63);
+        if (!(__atomic_load_n(word, __ATOMIC_RELAXED) & bit)) __atomic_fetch_or(word, bit, __ATOMIC_RELAXED);
     }
     // Marks a type's values in the first n rows of a table.
     void mark_rows(const Table& tb, TypeId t, uint32_t n);
@@ -639,6 +645,8 @@ struct Store {
 
     // Calls f(id, type, value) for every value written since the last drain, type by type, and clears the marks; f writes nothing.
     template <class F> void drain_changes(F&& f);
+    // The same for one type.
+    template <class F> void drain_changes_of(TypeId t, F&& f);
     template <class F> void drain_log(F&& f) {
         for (size_t i = 0; i < log.n; ++i) {
             const StructOp op = log.data[i];
@@ -772,26 +780,29 @@ DV_INLINE uint32_t rows_in_block(uint32_t n, uint32_t first) { return n > first 
 } // namespace detail
 
 template <class F> void Store::drain_changes(F&& f) {
+    detail::take_bits(changed_types.data, meta.n, [&](TypeId t) { drain_changes_of(t, f); });
+}
+
+template <class F> void Store::drain_changes_of(TypeId t, F&& f) {
     ++drains;
-    detail::take_bits(changed_types.data, meta.n, [&](TypeId t) {
-        const TypeMeta m = meta[t];
-        if (m.pool >= 0) {
-            const Pool& p = pools[size_t(m.pool)];
-            detail::take_bits(m.changed, pool_blocks(p.cap), [&](uint32_t block) {
-                const uint32_t first = block << kRowBits;
-                detail::take_bits(p.dirty + first / 64, detail::rows_in_block(p.count, first), [&](uint32_t i) {
-                    f(p.owner[first + i], t, p.elem ? p.data + size_t(first + i) * p.elem : nullptr);
-                });
+    const TypeMeta m = meta[t];
+    clear_bit(changed_types.data, t);
+    if (m.pool >= 0) {
+        const Pool& p = pools[size_t(m.pool)];
+        detail::take_bits(m.changed, pool_blocks(p.cap), [&](uint32_t block) {
+            const uint32_t first = block << kRowBits;
+            detail::take_bits(p.dirty + first / 64, detail::rows_in_block(p.count, first), [&](uint32_t i) {
+                f(p.owner[first + i], t, p.elem ? p.data + size_t(first + i) * p.elem : nullptr);
             });
-            return;
-        }
-        detail::take_bits(m.changed, blocks.n, [&](uint32_t block) {
-            const uint32_t first = blocks[block].row;
-            const Table& tb = tables[blocks[block].table];
-            const Id* ids = tb.ids + first;
-            const std::byte* values = m.blocks[block].values;
-            detail::take_bits(m.blocks[block].dirty, detail::rows_in_block(tb.rows, first), [&](uint32_t row) { f(ids[row], t, m.size ? values + size_t(row) * m.size : nullptr); });
         });
+        return;
+    }
+    detail::take_bits(m.changed, blocks.n, [&](uint32_t block) {
+        const uint32_t first = blocks[block].row;
+        const Table& tb = tables[blocks[block].table];
+        const Id* ids = tb.ids + first;
+        const std::byte* values = m.blocks[block].values;
+        detail::take_bits(m.blocks[block].dirty, detail::rows_in_block(tb.rows, first), [&](uint32_t row) { f(ids[row], t, m.size ? values + size_t(row) * m.size : nullptr); });
     });
 }
 
