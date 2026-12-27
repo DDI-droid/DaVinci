@@ -2,6 +2,7 @@
 #include <array>
 #include <bit>
 #include <cstring>
+#include <exception>
 #include <string_view>
 #include <tuple>
 #include <type_traits>
@@ -15,6 +16,12 @@ namespace {
 
 using bulk::F32;
 using bulk::I32;
+
+// Many times what 10,000 bodies need, and well under 0.1 s and 64 MB.
+constexpr bulk::Limits kMostPairs{.pairs = 1 << 22, .tests = 1 << 24};
+
+// When code may make a call: at its top level, which only says what it brings, in its turns, or at any time.
+enum class When : uint8_t { Loading, Turn, Always };
 
 template <class T> inline constexpr bool kSpan = false;
 template <class T> inline constexpr bool kSpan<std::span<T>> = true;
@@ -46,6 +53,7 @@ struct Passed {
             return T(room.memory().at<typename T::element_type>(address, n), n);
         } else if constexpr (std::is_same_v<T, F32>) {
             const auto [address, n, stride] = *room.memory().at<const std::array<uint32_t, 3>>(take<uint32_t>());
+            if (n > 1 && !stride) throw Stop{"a bulk operation was given a column with a stride of 0"};
             return {room.memory().at<float>(address, n ? size_t(n - 1) * stride + 1 : 0), n, stride};
         } else if constexpr (std::is_same_v<T, I32>) {
             const auto [address, n] = *room.memory().at<const std::array<uint32_t, 2>>(take<uint32_t>());
@@ -63,10 +71,12 @@ template <class T> uint64_t given_as(T value) {
     else return uint64_t(value);
 }
 
-template <class R, class... A, class F>
+template <When when, class R, class... A, class F>
 bool answer(std::type_identity<R(A...)>, Code& code, dv_wasm_caller* caller, const uint64_t* taken, uint64_t* given, F&& call) {
     code.room.enter(caller);
     try {
+        if (when == When::Turn && !code.loaded) throw Stop{"its top level reads or changes the board, which only its systems and observers can"};
+        if (when == When::Loading && code.loaded) throw Stop{"it added a component, a system or an observer in a turn, and they belong at its top level"};
         [[maybe_unused]] Passed passed{code.room, taken};
         const std::tuple<A...> args{passed.take<A>()...};
         if constexpr (std::is_void_v<R>) std::apply(call, args);
@@ -74,18 +84,20 @@ bool answer(std::type_identity<R(A...)>, Code& code, dv_wasm_caller* caller, con
         return true;
     } catch (const Stop& stop) {
         code.why = stop.why;
-        return false;
+    } catch (const std::exception& error) {
+        code.why = error.what();
     }
+    return false;
 }
 
 // A call that works on the code that makes it.
-template <auto Call> struct OnCode;
-template <class R, class... A, R (*Call)(Code&, A...)> struct OnCode<Call> {
+template <auto Call, When when> struct OnCode;
+template <class R, class... A, R (*Call)(Code&, A...), When when> struct OnCode<Call, when> {
     static std::string takes() { return (std::string() + ... + letters<A>()); }
     static const char* gives() { return letters<R>(); }
     static bool run(void* app, dv_wasm_caller* caller, const uint64_t* taken, uint64_t* given) {
         Code& code = *static_cast<Code*>(app);
-        return answer(std::type_identity<R(A...)>{}, code, caller, taken, given, [&](A... args) -> R { return Call(code, args...); });
+        return answer<when>(std::type_identity<R(A...)>{}, code, caller, taken, given, [&](A... args) -> R { return Call(code, args...); });
     }
 };
 
@@ -95,7 +107,7 @@ template <class R, class... A, R (*Call)(A...)> struct OnColumns<Call> {
     static std::string takes() { return (std::string() + ... + letters<A>()); }
     static const char* gives() { return letters<R>(); }
     static bool run(void* app, dv_wasm_caller* caller, const uint64_t* taken, uint64_t* given) {
-        return answer(std::type_identity<R(A...)>{}, *static_cast<Code*>(app), caller, taken, given, Call);
+        return answer<When::Turn>(std::type_identity<R(A...)>{}, *static_cast<Code*>(app), caller, taken, given, Call);
     }
 };
 
@@ -122,26 +134,22 @@ uint32_t type_done(Code& c, uint32_t value) {
         const auto* bytes = c.room.memory().at<const std::byte>(value, c.described.size);
         c.described.defaults.assign(bytes, bytes + c.described.size);
     }
-    const TypeId t = bind(c.world, c.described);
-    const auto known = std::ranges::find(c.types, t);
-    const uint32_t number = uint32_t(known - c.types.begin());
-    if (known == c.types.end()) c.types.push_back(t);
+    // An agent's, which the board tells from its own by their source; the source itself stays with the author.
+    c.described.source = "compiled into " + c.name;
+    const auto known = std::ranges::find(c.components, c.described.name, &TypeDesc::name);
+    const uint32_t number = uint32_t(known - c.components.begin());
+    if (known == c.components.end()) c.components.push_back(std::move(c.described));
     return number;
 }
 
-void add_entry(Code& c, Code::Entry entry) {
-    if (c.loaded) throw Stop{"it added " + entry.name + " in a turn: systems and observers are added at the code's top level"};
-    c.entries.push_back(std::move(entry));
-}
-
 void system(Code& c, std::string_view name, uint32_t run, bool once, double seconds) {
-    add_entry(c, {std::string(name), run, 0, {once, seconds}});
+    c.entries.push_back({std::string(name), run, 0, {once, seconds}, {}});
 }
 
 void on(Code& c, std::string_view name, uint32_t type, uint32_t hear, uint32_t fn, uint32_t event) {
-    const TypeId heard = c.type(type);
-    c.room.memory().at<std::byte>(event, c.world.store().meta[heard].size);
-    add_entry(c, {std::string(name), fn, hear, {}, heard, event});
+    if (type >= c.components.size()) throw Stop{"it hears an event that it didn't describe"};
+    c.room.memory().at<std::byte>(event, c.components[type].size);
+    c.entries.push_back({std::string(name), fn, hear, {}, type, event});
 }
 
 std::vector<TypeId> types_of(const Code& c, std::span<const uint32_t> numbers) {
@@ -231,20 +239,20 @@ float steps_per_second(Code& c, float fallback) { return dv::steps_per_second(c.
 void print(Code& c, std::string_view text) { c.world.report("%s: %.*s", c.name.c_str(), int(text.size()), text.data()); }
 void stop(Code&, std::string_view why) { throw Stop{std::string(why)}; }
 
-// The code picks these rows itself, so they are looked at before anything is read or written there.
-void check_rows(I32 idx, size_t used, size_t rows) {
-    for (size_t i = 0; i < std::min(used, idx.n); ++i)
-        if (idx[i] < 0 || size_t(idx[i]) >= rows) throw Stop{"a bulk operation was given row " + std::to_string(idx[i]) + ", outside its column of " + std::to_string(rows)};
+[[noreturn]] void outside(int32_t row, size_t rows) { throw Stop{"a bulk operation was given row " + std::to_string(row) + ", outside its column of " + std::to_string(rows)}; }
+
+// The code picks these rows itself, and they may lie in the column that is written, so each is read once and looked at as it is used.
+float& at_row(const F32& column, int32_t row) {
+    if (row < 0 || size_t(row) >= column.n) outside(row, column.n);
+    return column[size_t(row)];
 }
 
 void gather(F32 dst, F32 src, I32 idx) {
-    check_rows(idx, dst.n, src.n);
-    bulk::gather(dst, src, idx);
+    for (size_t i = 0, n = std::min(dst.n, idx.n); i < n; ++i) dst[i] = at_row(src, idx[i]);
 }
 
 void scatter_add(F32 dst, I32 idx, F32 src) {
-    check_rows(idx, src.n, dst.n);
-    bulk::scatter_add(dst, idx, src);
+    for (size_t i = 0, n = std::min(src.n, idx.n); i < n; ++i) at_row(dst, idx[i]) += src[i];
 }
 
 uint32_t select_idx(I32 out, F32 a, float lo) { return uint32_t(bulk::select_idx(out, a, lo)); }
@@ -257,7 +265,7 @@ void check_lengths(size_t n, std::initializer_list<F32> columns) {
 uint32_t point_pairs(Code& c, F32 x, F32 y, F32 r, float cell) {
     check_lengths(x.n, {y, r.n ? r : x});
     for (auto& of_pairs : c.pairs) of_pairs.clear();
-    return uint32_t(bulk::point_pairs(x, y, r, cell, c.pairs[0], c.pairs[1]));
+    return uint32_t(bulk::point_pairs(x, y, r, cell, c.pairs[0], c.pairs[1], kMostPairs));
 }
 
 // The grid reads its boxes again for each pairs(), when the code's memory may have moved, so it has its own copy of them.
@@ -270,7 +278,7 @@ int32_t grid(Code& c, F32 minx, F32 miny, F32 maxx, F32 maxy, float cell) {
         bulk::copy(kept, column);
         return kept;
     };
-    made.grid.build(own(0, minx), own(1, miny), own(2, maxx), own(3, maxy), cell);
+    made.grid.build(own(0, minx), own(1, miny), own(2, maxx), own(3, maxy), cell, kMostPairs);
     return int32_t(c.grids.size());
 }
 
@@ -278,7 +286,7 @@ uint32_t grid_pairs(Code& c, int32_t grid, F32 x, F32 y, F32 r) {
     if (grid < 1 || size_t(grid) > c.grids.size()) throw Stop{"it used a grid after the turn that built it"};
     check_lengths(x.n, {y, r.n ? r : x});
     for (auto& of_pairs : c.pairs) of_pairs.clear();
-    return uint32_t(c.grids[size_t(grid) - 1]->grid.pairs(x, y, r, c.pairs[0], c.pairs[1]));
+    return uint32_t(c.grids[size_t(grid) - 1]->grid.pairs(x, y, r, c.pairs[0], c.pairs[1], kMostPairs));
 }
 
 void take_pairs(Code& c, std::span<int32_t> a, std::span<int32_t> b) {
@@ -290,15 +298,16 @@ void take_pairs(Code& c, std::span<int32_t> a, std::span<int32_t> b) {
 } // namespace
 
 std::span<const dv_wasm_call> calls() {
-#define DV_OFFER(call) offer<OnCode<&call>>(#call)
+#define DV_OFFER_AT(when, call) offer<OnCode<&call, When::when>>(#call)
+#define DV_OFFER(call) DV_OFFER_AT(Turn, call)
 #define DV_OFFER_BULK(name, call) offer<OnColumns<&call>>("bulk_" #name)
     static const dv_wasm_call offered[] = {
-        DV_OFFER(type), DV_OFFER(field), DV_OFFER(type_done), DV_OFFER(system), DV_OFFER(on),
+        DV_OFFER_AT(Loading, type), DV_OFFER_AT(Loading, field), DV_OFFER_AT(Loading, type_done), DV_OFFER_AT(Loading, system), DV_OFFER_AT(Loading, on),
         DV_OFFER(query), DV_OFFER(next), DV_OFFER(count),
         DV_OFFER(value), DV_OFFER(missing), DV_OFFER(has), DV_OFFER(set), DV_OFFER(remove), DV_OFFER(send),
         DV_OFFER(create), DV_OFFER(copy), DV_OFFER(destroy), DV_OFFER(alive), DV_OFFER(parent), DV_OFFER(set_parent), DV_OFFER(kids),
         DV_OFFER(device), DV_OFFER(step_number), DV_OFFER(board_step), DV_OFFER(event_step), DV_OFFER(step_seconds), DV_OFFER(root), DV_OFFER(steps_per_second),
-        DV_OFFER(print), DV_OFFER(stop),
+        DV_OFFER_AT(Always, print), DV_OFFER_AT(Always, stop),
         DV_OFFER_BULK(add, bulk::add), DV_OFFER_BULK(sub, bulk::sub), DV_OFFER_BULK(mul, bulk::mul), DV_OFFER_BULK(div, bulk::div),
         DV_OFFER_BULK(add_s, bulk::add_s), DV_OFFER_BULK(scale, bulk::scale), DV_OFFER_BULK(axpy, bulk::axpy), DV_OFFER_BULK(clamp, bulk::clamp),
         DV_OFFER_BULK(sqrt, bulk::sqrt), DV_OFFER_BULK(copy, bulk::copy), DV_OFFER_BULK(fill, bulk::fill), DV_OFFER_BULK(sum, bulk::sum),
@@ -306,6 +315,7 @@ std::span<const dv_wasm_call> calls() {
         DV_OFFER(point_pairs), DV_OFFER(grid), DV_OFFER(grid_pairs), DV_OFFER(take_pairs),
     };
 #undef DV_OFFER
+#undef DV_OFFER_AT
 #undef DV_OFFER_BULK
     return offered;
 }
