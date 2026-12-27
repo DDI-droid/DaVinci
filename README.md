@@ -40,7 +40,7 @@ tar xzf davinci-node-linux-x64.tar.gz
 They need:
 
 - glibc 2.28 or newer, so not Alpine.
-- Linux 5.3 or newer, the first with `pidfd_open`, which the node watches its board process with (`node/agent/host.cpp`).
+- Linux 5.3 or newer, the first with `pidfd_open`, which the node watches its code process with (`node/agent/host.cpp`).
 - The C++ library every distribution installs with its package manager, from GCC 8 or newer. Only the shader compiler, Slang, uses it.
 
 Ubuntu 20.04, Debian 11, Fedora, Arch, openSUSE Leap 15.3, RHEL 9 and its relatives, WSL 2, and anything newer have all three.

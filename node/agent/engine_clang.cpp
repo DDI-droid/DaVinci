@@ -1,4 +1,4 @@
-// The Clang-REPL engine, built separately so the board process loads LLVM only after mapping the world.
+// The Clang-REPL engine, built separately so the code process loads LLVM only after mapping the world.
 #include <clang/AST/ASTContext.h>
 #include <clang/AST/Decl.h>
 #include <clang/AST/DeclCXX.h>
@@ -23,7 +23,7 @@
 
 #include "agent/engine.hpp"
 
-namespace dv::board_process {
+namespace dv::code_process {
 
 namespace {
 
@@ -419,10 +419,10 @@ private:
 
 } // namespace
 
-} // namespace dv::board_process
+} // namespace dv::code_process
 
-extern "C" __attribute__((visibility("default"))) dv::board_process::Engine* dv_make_engine(const dv::board_process::EngineOptions& options, std::string* error) {
-    auto e = std::make_unique<dv::board_process::ClangEngine>();
+extern "C" __attribute__((visibility("default"))) dv::code_process::Engine* dv_make_engine(const dv::code_process::EngineOptions& options, std::string* error) {
+    auto e = std::make_unique<dv::code_process::ClangEngine>();
     if (!e->start(options, error)) return nullptr;
     return e.release();
 }

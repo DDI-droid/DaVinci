@@ -9,29 +9,29 @@
 #include "agent/shared_world.hpp"
 #include "davinci/bytes.hpp"
 
-namespace dv::board_process {
+namespace dv::code_process {
 
-// Frames between the main process and the board process, and on the Clang CLI's socket.
+// Frames between the board process and the code process, and on the Clang CLI's socket.
 enum class Msg : uint32_t {
-    // Board process: the world is mapped and the session loaded; turns may start. Carries a LoadResult.
+    // Code process: the world is mapped and the session loaded; turns may start. Carries a LoadResult.
     Ready = 1,
-    // Agent, and the node to the CLI: what one Compile did. Carries a CompileResult.
+    // Code process, and the node to the CLI: what one Compile did. Carries a CompileResult.
     Compiled = 2,
     // Node to the CLI: a fresh session has taken over. Carries its LoadResult.
     Retired = 3,
-    // Node to the CLI: the board process's state and what happened since the last look. Carries a StatusReport.
+    // Node to the CLI: the code process's state and what happened since the last look. Carries a StatusReport.
     Report = 4,
     // Node to the CLI, then it closes: too many clients at once. Carries the reason as text.
     Busy = 5,
     // Node to the CLI, then it closes: the board runs without agent code. Carries the cause and how to fix it as text.
     Off = 6,
-    // Main, first of all: the snippets to compile again before turns start. Carries a LoadRequest.
+    // Board process, first of all: the snippets to compile again before turns start. Carries a LoadRequest.
     Load = 16,
-    // Main, and the CLI to the node: C++ to compile into the board's session. Carries a CompileRequest.
+    // Board process, and the CLI to the node: C++ to compile into the board's session. Carries a CompileRequest.
     Compile = 17,
     // CLI: retire the session for a fresh one. Empty.
     Retire = 18,
-    // CLI: how is the board process. Carries an AskRequest.
+    // CLI: how is the code process. Carries an AskRequest.
     Ask = 19,
 };
 
@@ -41,13 +41,13 @@ constexpr const char* kCliSocketName = "clang.sock";
 std::string cli_dir(const std::string& board);
 std::string cli_socket(const std::string& board);
 
-// What a new board process names as running while it compiles snippet i of its session: kLoadingSnippet | i.
+// What a new code process names as running while it compiles snippet i of its session: kLoadingSnippet | i.
 constexpr uint64_t kLoadingSnippet = uint64_t(1) << 63;
 // ... and while it compiles the snippet a Compile sent: kCompilingSnippet | its id.
 constexpr uint64_t kCompilingSnippet = uint64_t(1) << 62;
 constexpr uint64_t kMarkerValue = kCompilingSnippet - 1;
 
-// Turn kinds every board process knows: the answer to a call nothing handles, and the call for an answer's next part.
+// Turn kinds every code process knows: the answer to a call nothing handles, and the call for an answer's next part.
 constexpr uint32_t kUnknownCall = 0xFFFFFFFFu;
 constexpr uint32_t kContinueCall = 0xFFFFFFFEu;
 // The turn that runs the once-actions compiles queued; and what the turn thread names as running during one.
@@ -99,8 +99,8 @@ struct ObserversOutcome {
     std::vector<std::byte> commands;
 };
 
-// The board process as the main process sees it, sent in a StatusReport as a number.
-enum class BoardProcessState : uint8_t { Starting, Attached, Waiting, Stopped };
+// The code process as the board process sees it, sent in a StatusReport as a number.
+enum class CodeProcessState : uint8_t { Starting, Attached, Waiting, Stopped };
 // Its name for the Clang CLI; "unknown" for a number no state has.
 const char* state_name(uint8_t state);
 
@@ -111,14 +111,14 @@ struct SessionState {
     bool operator==(const SessionState&) const = default;
 };
 
-// The board process's state for the Clang CLI, and what happened since its last look.
+// The code process's state for the Clang CLI, and what happened since its last look.
 struct StatusReport {
     uint8_t state = 0;
     int32_t pid = 0;
     uint64_t starts = 0;
     SessionState session;
     std::vector<std::string> notices;
-    // The board process's resident memory in bytes, as it last measured it.
+    // The code process's resident memory in bytes, as it last measured it.
     uint64_t resident = 0;
 };
 
@@ -178,7 +178,7 @@ bool decode(std::span<const std::byte> b, SystemOutcome& m);
 bool decode(std::span<const std::byte> b, ObserverRound& m);
 bool decode(std::span<const std::byte> b, ObserversOutcome& m);
 
-// A component or event type's layout, as agent code and the main process send it to each other.
+// A component or event type's layout, as agent code and the board process send it to each other.
 void put_desc(Writer& w, const TypeDesc& d);
 TypeDesc get_desc(Reader& r);
 bool decode(std::span<const std::byte> b, LoadRequest& m);
@@ -187,24 +187,24 @@ bool decode(std::span<const std::byte> b, CompileRequest& m);
 bool decode(std::span<const std::byte> b, CompileResult& m);
 bool decode(std::span<const std::byte> b, StatusReport& m);
 
-// The descriptors the board process starts with, in this order from kFirstFd.
+// The descriptors the code process starts with, in this order from kFirstFd.
 enum : int { kFirstFd = 3, kWorldFd = kFirstFd, kTurnsFd, kControlFd, kHandedFds = 3 };
 
-// What the main process tells the board process on its command line.
-struct BoardProcessArgs {
+// What the board process tells the code process on its command line.
+struct CodeProcessArgs {
     WorldPlace place;
     pid_t parent = 0;
-    // The Clang engine library; empty means the one beside the board process executable.
+    // The Clang engine library; empty means the one beside the code process executable.
     std::string engine;
-    // Leave crashes to the system's core dumps; otherwise the board process dies and is restarted at once.
+    // Leave crashes to the system's core dumps; otherwise the code process dies and is restarted at once.
     bool core_dumps = false;
-    // The board process's data memory limit in bytes (RLIMIT_DATA); 0 for none.
+    // The code process's data memory limit in bytes (RLIMIT_DATA); 0 for none.
     uint64_t memory_limit = 0;
     // A failed parse names the argument.
     std::string error;
 };
 
-BoardProcessArgs parse_board_process_args(int argc, char** argv);
+CodeProcessArgs parse_code_process_args(int argc, char** argv);
 std::string world_arg(const WorldPlace& p);
 
-} // namespace dv::board_process
+} // namespace dv::code_process

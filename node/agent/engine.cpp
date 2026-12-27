@@ -5,7 +5,7 @@
 
 #include <climits>
 
-namespace dv::board_process {
+namespace dv::code_process {
 
 namespace {
 constexpr const char* kEngineFile = "libdv_clang.so";
@@ -49,4 +49,4 @@ std::unique_ptr<Engine> load_engine(const std::string& path, const EngineOptions
     return std::unique_ptr<Engine>(make(options, error));
 }
 
-} // namespace dv::board_process
+} // namespace dv::code_process

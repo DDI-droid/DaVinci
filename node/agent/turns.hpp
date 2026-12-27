@@ -7,34 +7,34 @@
 #include <span>
 #include <string>
 
-namespace dv::board_process {
+namespace dv::code_process {
 
 // How each side waits: awake first, spinning, then asleep. Measured at 60 steps a second (bench/agent/handoff.cpp).
 struct WaitSettings {
-    // The board process, after a turn: so short that a board whose systems are done keeps no core busy.
+    // The code process, after a turn: so short that a board whose systems are done keeps no core busy.
     uint32_t spin_ns = 20000;
-    // The main process, while a turn is out and the step can do nothing else.
+    // The board process, while a turn is out and the step can do nothing else.
     uint32_t turn_spin_ns = 200000;
-    // The board process, woken at the start of a step, until the step's first turn; 0: it is not woken early.
+    // The code process, woken at the start of a step, until the step's first turn; 0: it is not woken early.
     uint32_t awake_ns = 1000000;
-    // How often the sleeping main process checks that the board process is still alive.
+    // How often the sleeping board process checks that the code process is still alive.
     uint32_t check_ns = 1000000;
-    // How long one turn may take before the main process gives up on the board process, a node setting.
+    // How long one turn may take before the board process gives up on the code process, a node setting.
     uint64_t deadline_ns = 1000000000;
 };
 
-// Answered; Gone (the agent died or faulted); Overdue (past the deadline); Broken (its answer breaks the protocol).
+// Answered; Gone (the code process died or faulted); Overdue (past the deadline); Broken (its answer breaks the protocol).
 enum class Waited : uint8_t { Answered, Gone, Overdue, Broken };
 
-// Which of the board process's threads took a fault, as its fault handler records it.
+// Which of the code process's threads took a fault, as its fault handler records it.
 enum class Faulted : uint32_t { None = 0, Turn = 1, Compile = 2 };
 
-// A board step handed to the board process and back through shared memory, which the main process never trusts.
+// A board step handed to the code process and back through shared memory, which the board process never trusts.
 class Turns {
 public:
-    // The main process makes the block; its messages hold up to `capacity` bytes, committed as they are written.
+    // The board process makes the block; its messages hold up to `capacity` bytes, committed as they are written.
     static std::unique_ptr<Turns> create(size_t capacity, WaitSettings wait, std::string* error);
-    // The board process maps the block it was handed.
+    // The code process maps the block it was handed.
     static std::unique_ptr<Turns> map(int fd, std::string* error);
     ~Turns();
     Turns(const Turns&) = delete;
@@ -45,7 +45,7 @@ public:
     // Where the next call or answer is written.
     std::span<std::byte> message();
 
-    // Main: sends `bytes` of message() as `kind` and waits for the answer, at most until `until` (clock_ns()).
+    // Board process: sends `bytes` of message() as `kind` and waits for the answer, at most until `until` (clock_ns()).
     Waited call(uint32_t kind, size_t bytes, const std::function<bool()>& alive, uint64_t until);
     // The same, with this block's own turn deadline.
     Waited call(uint32_t kind, size_t bytes, const std::function<bool()>& alive) { return call(kind, bytes, alive, clock_ns() + wait_.deadline_ns); }
@@ -54,24 +54,24 @@ public:
     std::span<const std::byte> answer() const;
     bool answer_continues() const { return answer_continues_; }
 
-    // Main: wakes a sleeping board process for a turn soon to come.
+    // Board process: wakes a sleeping code process for a turn soon to come.
     void wake();
 
-    // Board process: waits for the next call and returns its kind; its bytes are in request().
+    // Code process: waits for the next call and returns its kind; its bytes are in request().
     uint32_t next();
     std::span<const std::byte> request() const;
-    // Board process: answers the call with `bytes` of message(); `continues` when the rest follows on the next call.
+    // Code process: answers the call with `bytes` of message(); `continues` when the rest follows on the next call.
     void reply(uint32_t kind, size_t bytes, bool continues = false);
 
-    // What each board process thread runs now, so a crash names it; 0 when nothing.
+    // What each code process thread runs now, so a crash names it; 0 when nothing.
     void set_running(uint64_t behavior);
     uint64_t running() const;
     void set_compiling(uint64_t what);
     uint64_t compiling() const;
-    // The board process's fault handler records which thread faulted, so the main process need not wait for a core dump.
+    // The code process's fault handler records which thread faulted, so the board process need not wait for a core dump.
     void set_faulted(Faulted f);
     Faulted faulted() const;
-    // The board process's resident memory as it last measured it; the main process cannot read a non-dumpable process.
+    // The code process's resident memory as it last measured it; the board process cannot read a non-dumpable process.
     void set_resident(uint64_t bytes);
     uint64_t resident() const;
 
@@ -92,4 +92,4 @@ private:
     bool answer_continues_ = false;
 };
 
-} // namespace dv::board_process
+} // namespace dv::code_process

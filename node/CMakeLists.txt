@@ -74,13 +74,13 @@ if(DV_BUILD_COMPOSITOR)
   target_link_libraries(davinci-compositor PRIVATE dv_wlroots dv_warnings)
 endif()
 
-# With agent code, the node runs a board process per board and serves the Clang CLI.
-if(DV_BUILD_BOARD_PROCESS)
+# With agent code, the node runs a code process per board and serves the Clang CLI.
+if(DV_BUILD_CODE_PROCESS)
   add_subdirectory(agent)
   if(TARGET davinci-node)
-    target_link_libraries(davinci-node PRIVATE dv_board_process)
-    target_compile_definitions(davinci-node PRIVATE DV_BOARD_PROCESS=1 DV_BOARD_PROCESS_PROGRAM="$<TARGET_FILE:davinci-board-process>")
-    add_dependencies(davinci-node davinci-board-process davinci-clang)
+    target_link_libraries(davinci-node PRIVATE dv_code_process)
+    target_compile_definitions(davinci-node PRIVATE DV_CODE_PROCESS=1 DV_CODE_PROCESS_PROGRAM="$<TARGET_FILE:davinci-code-process>")
+    add_dependencies(davinci-node davinci-code-process davinci-clang)
   endif()
 endif()
 add_subdirectory(compiler)

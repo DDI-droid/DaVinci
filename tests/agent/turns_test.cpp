@@ -18,12 +18,12 @@
 #include "agent/turns.hpp"
 #include "agent/turns_block.hpp"
 
-using namespace dv::board_process;
+using namespace dv::code_process;
 
 namespace {
 
 constexpr size_t kCapacity = size_t(1) << 20;
-enum : uint32_t { kAdd = 1, kDie = 2, kSlow = 3, kBig = 4, kHugeAnswer = 5, kRewriteSettings = 6, kSilent = 7, kFaultAndHang = 8, kMainSleeps = 9 };
+enum : uint32_t { kAdd = 1, kDie = 2, kSlow = 3, kBig = 4, kHugeAnswer = 5, kRewriteSettings = 6, kSilent = 7, kFaultAndHang = 8, kBoardProcessSleeps = 9 };
 constexpr uint64_t kDyingBehavior = 0xB0B;
 constexpr useconds_t kSlowUs = 20000;
 constexpr uint32_t kRogueSpinNs = 4000000000u;
@@ -32,19 +32,19 @@ constexpr auto kShortDeadline = std::chrono::milliseconds(300);
 constexpr uint32_t kLongAwakeNs = 1000000000u;
 constexpr auto kSoon = std::chrono::seconds(20);
 
-// The whole block as a rogue agent sees it: every field writable.
+// The whole block as a rogue code process sees it: every field writable.
 Turns::Block* raw_block(int fd) {
     struct stat st;
     fstat(fd, &st);
     return static_cast<Turns::Block*>(mmap(nullptr, size_t(st.st_size), PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0));
 }
 
-// Answers the call it saw without going through Turns: whatever header a rogue agent writes.
+// Answers the call it saw without going through Turns: whatever header a rogue code process writes.
 void answer_raw(Turns::Block* b, uint32_t seen, uint64_t bytes) {
     b->bytes = bytes;
     b->continues = 0;
-    b->to_main.seq.store(seen, std::memory_order_seq_cst);
-    syscall(SYS_futex, reinterpret_cast<uint32_t*>(&b->to_main.seq), FUTEX_WAKE, INT_MAX, nullptr, nullptr, 0);
+    b->to_board_process.seq.store(seen, std::memory_order_seq_cst);
+    syscall(SYS_futex, reinterpret_cast<uint32_t*>(&b->to_board_process.seq), FUTEX_WAKE, INT_MAX, nullptr, nullptr, 0);
 }
 
 // A process that answers turns: adds one to each byte, dies, stalls or misbehaves when told.
@@ -80,9 +80,9 @@ pid_t start_answering(int fd) {
             t->set_faulted(Faulted::Turn);
             pause();
             break;
-        case kMainSleeps:
+        case kBoardProcessSleeps:
             usleep(kSlowUs);
-            t->message()[0] = std::byte(raw->to_main.sleepers.load());
+            t->message()[0] = std::byte(raw->to_board_process.sleepers.load());
             t->reply(kind, 1);
             continue;
         case kSlow: usleep(kSlowUs); break;
@@ -143,9 +143,9 @@ template <class F> bool soon(F&& happened) {
 
 } // namespace
 
-TEST_CASE("turns: a step goes to the board process and back, spinning first") { hand_turns(WaitSettings{}); }
+TEST_CASE("turns: a step goes to the code process and back, spinning first") { hand_turns(WaitSettings{}); }
 
-TEST_CASE("turns: a step goes to the board process and back when both sides sleep at once") { hand_turns(WaitSettings{.spin_ns = 0, .turn_spin_ns = 0}); }
+TEST_CASE("turns: a step goes to the code process and back when both sides sleep at once") { hand_turns(WaitSettings{.spin_ns = 0, .turn_spin_ns = 0}); }
 
 TEST_CASE("turns: an answer that takes longer than the spin wakes the sleeping caller") {
     auto t = Turns::create(kCapacity, WaitSettings{.spin_ns = 1000, .turn_spin_ns = 1000}, nullptr);
@@ -165,7 +165,7 @@ TEST_CASE("turns: a message fills the whole capacity both ways") {
     CHECK(t->answer()[kCapacity - 1] == std::byte(uint8_t(kCapacity - 1)));
 }
 
-TEST_CASE("turns: a board process that dies during a turn never leaves the caller waiting, and names what ran") {
+TEST_CASE("turns: a code process that dies during a turn never leaves the caller waiting, and names what ran") {
     auto t = Turns::create(kCapacity, WaitSettings{.spin_ns = 1000, .turn_spin_ns = 1000}, nullptr);
     REQUIRE(t);
     Child c(start_answering(t->fd()));
@@ -175,7 +175,7 @@ TEST_CASE("turns: a board process that dies during a turn never leaves the calle
     CHECK_FALSE(c.alive());
 }
 
-TEST_CASE("turns: a board process that dies, faults or hangs while the caller is still spinning is noticed as when it sleeps") {
+TEST_CASE("turns: a code process that dies, faults or hangs while the caller is still spinning is noticed as when it sleeps") {
     WaitSettings w = short_deadline();
     w.turn_spin_ns = 50000000;
     for (uint32_t kind : {kDie, kFaultAndHang, kSilent}) {
@@ -190,24 +190,24 @@ TEST_CASE("turns: a board process that dies, faults or hangs while the caller is
     }
 }
 
-TEST_CASE("turns: the caller stays awake while a turn is out, for its own wait; the board process soon sleeps after a turn") {
+TEST_CASE("turns: the caller stays awake while a turn is out, for its own wait; the code process soon sleeps after a turn") {
     auto t = Turns::create(kCapacity, WaitSettings{.turn_spin_ns = kLongAwakeNs}, nullptr);
     REQUIRE(t);
     Child c(start_answering(t->fd()));
-    REQUIRE(t->call(kMainSleeps, 0, [&] { return c.alive(); }) == Waited::Answered);
+    REQUIRE(t->call(kBoardProcessSleeps, 0, [&] { return c.alive(); }) == Waited::Answered);
     CHECK(t->answer()[0] == std::byte(0));
     auto before = std::chrono::steady_clock::now();
-    const TurnSignal& calls = raw_block(t->fd())->to_board_process;
+    const TurnSignal& calls = raw_block(t->fd())->to_code_process;
     CHECK(soon([&] { return calls.sleepers.load() == 1; }));
     CHECK(std::chrono::steady_clock::now() - before < std::chrono::nanoseconds(kLongAwakeNs));
 }
 
-TEST_CASE("turns: a board process woken early waits awake, sleeps again when no turn comes, and answers the next one") {
+TEST_CASE("turns: a code process woken early waits awake, sleeps again when no turn comes, and answers the next one") {
     auto t = Turns::create(kCapacity, WaitSettings{.awake_ns = kLongAwakeNs}, nullptr);
     REQUIRE(t);
     Child c(start_answering(t->fd()));
     REQUIRE(add_one(*t, c, 1) == Waited::Answered);
-    const TurnSignal& calls = raw_block(t->fd())->to_board_process;
+    const TurnSignal& calls = raw_block(t->fd())->to_code_process;
     auto asleep = [&] { return calls.sleepers.load() == 1; };
     REQUIRE(soon(asleep));
     // Asked again until it wakes: it counts itself asleep a moment before it is.
@@ -233,7 +233,7 @@ TEST_CASE("turns: an answer bigger than the block is refused, never read") {
     CHECK(t->call(kHugeAnswer, 0, [&] { return c.alive(); }) == Waited::Broken);
 }
 
-TEST_CASE("turns: settings the board process overwrites in shared memory change nothing in the main process") {
+TEST_CASE("turns: settings the code process overwrites in shared memory change nothing in the board process") {
     auto t = Turns::create(kCapacity, short_deadline(), nullptr);
     REQUIRE(t);
     Child c(start_answering(t->fd()));
@@ -244,14 +244,14 @@ TEST_CASE("turns: settings the board process overwrites in shared memory change 
     CHECK(t->message().size() == kCapacity);
     REQUIRE(add_one(*t, c, 2) == Waited::Answered);
     CHECK(std::chrono::steady_clock::now() - before < std::chrono::seconds(2));
-    // A turn with no answer shows the wait itself: the main process's own spin and deadline, not the rogue ones.
+    // A turn with no answer shows the wait itself: the board process's own spin and deadline, not the rogue ones.
     static_assert(std::chrono::nanoseconds(kRogueSpinNs) > kShortDeadline * 10);
     before = std::chrono::steady_clock::now();
     CHECK(t->call(kSilent, 0, [&] { return c.alive(); }) == Waited::Overdue);
     CHECK(std::chrono::steady_clock::now() - before < kShortDeadline * 10);
 }
 
-TEST_CASE("turns: a fault the board process records ends the wait at once, even while it is still alive") {
+TEST_CASE("turns: a fault the code process records ends the wait at once, even while it is still alive") {
     auto t = Turns::create(kCapacity, WaitSettings{}, nullptr);
     REQUIRE(t);
     Child c(start_answering(t->fd()));

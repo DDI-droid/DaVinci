@@ -3,9 +3,9 @@
 
 #include "agent/code_process_runtime.hpp"
 
-namespace dv::board_process {
+namespace dv::code_process {
 
-// The board process maps the world first, loads Clang-REPL, compiles on a thread and answers turns.
-[[noreturn]] void run_board_process(int argc, char** argv, const std::function<void(BoardProcessRuntime&)>& install);
+// The code process maps the world first, loads Clang-REPL, compiles on a thread and answers turns.
+[[noreturn]] void run_code_process(int argc, char** argv, const std::function<void(CodeProcessRuntime&)>& install);
 
-} // namespace dv::board_process
+} // namespace dv::code_process

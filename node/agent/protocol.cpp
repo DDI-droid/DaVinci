@@ -8,7 +8,7 @@
 
 #include "davinci/bytes.hpp"
 
-namespace dv::board_process {
+namespace dv::code_process {
 
 namespace {
 
@@ -95,7 +95,7 @@ bool decode(std::span<const std::byte> b, StatusReport& m) {
 
 const char* state_name(uint8_t state) {
     constexpr const char* kNames[] = {"starting", "attached", "waiting to restart", "stopped"};
-    static_assert(std::size(kNames) == size_t(BoardProcessState::Stopped) + 1, "a name for every board process state, in order");
+    static_assert(std::size(kNames) == size_t(CodeProcessState::Stopped) + 1, "a name for every code process state, in order");
     return state < std::size(kNames) ? kNames[state] : "unknown";
 }
 
@@ -301,8 +301,8 @@ std::string world_arg(const WorldPlace& p) {
     return buf;
 }
 
-BoardProcessArgs parse_board_process_args(int argc, char** argv) {
-    BoardProcessArgs a;
+CodeProcessArgs parse_code_process_args(int argc, char** argv) {
+    CodeProcessArgs a;
     bool world = false;
     for (int i = 1; i < argc; ++i) {
         const char* k = argv[i];
@@ -328,4 +328,4 @@ BoardProcessArgs parse_board_process_args(int argc, char** argv) {
     return a;
 }
 
-} // namespace dv::board_process
+} // namespace dv::code_process

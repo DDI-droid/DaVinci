@@ -8,7 +8,7 @@
 #include <cstdio>
 #include <cstring>
 
-namespace dv::board_process {
+namespace dv::code_process {
 
 namespace {
 
@@ -99,4 +99,4 @@ std::unique_ptr<SharedWorld> SharedWorld::map(int fd, const WorldPlace& p, std::
     return std::unique_ptr<SharedWorld>(new SharedWorld(a, fd, p));
 }
 
-} // namespace dv::board_process
+} // namespace dv::code_process

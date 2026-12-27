@@ -5,7 +5,7 @@
 #include "agent/turns.hpp"
 #include "davinci/base.hpp"
 
-namespace dv::board_process {
+namespace dv::code_process {
 
 // One direction's signal: a counter the waiter watches, and how many sleep on it.
 struct alignas(64) TurnSignal {
@@ -13,14 +13,14 @@ struct alignas(64) TurnSignal {
     std::atomic<uint32_t> sleepers{0};
 };
 
-// The memory both processes map; after setup the main process only reads answers, markers and signals.
+// The memory both processes map; after setup the board process only reads answers, markers and signals.
 struct Turns::Block {
     static constexpr uint64_t kMagic = 0x32534E5255545644ull;
     static constexpr size_t kLine = 64;
     uint64_t magic = kMagic;
     uint64_t capacity = 0;
     WaitSettings wait;
-    TurnSignal to_board_process, to_main;
+    TurnSignal to_code_process, to_board_process;
     std::atomic<uint64_t> running{0}, compiling{0};
     std::atomic<uint32_t> faulted{0};
     std::atomic<uint64_t> resident{0};
@@ -32,4 +32,4 @@ struct Turns::Block {
     std::byte* data() { return reinterpret_cast<std::byte*>(this) + header(); }
 };
 
-} // namespace dv::board_process
+} // namespace dv::code_process

@@ -8,9 +8,9 @@
 #include "agent/host.hpp"
 #include "davinci/world.hpp"
 
-namespace dv::board_process {
+namespace dv::code_process {
 
-// The main side of agent systems: each is a board system whose run is one board-process turn.
+// The board process's side of agent systems: each is a board system whose run is one code-process turn.
 class SystemTurns {
 public:
     SystemTurns(World& w, Host& host);
@@ -39,4 +39,4 @@ private:
     std::map<std::string, Entry> systems_;
 };
 
-} // namespace dv::board_process
+} // namespace dv::code_process

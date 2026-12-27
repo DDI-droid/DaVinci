@@ -1,4 +1,4 @@
-// The iPad app's first use with the programs the user runs: davinci-node, its board process and davinci-clang, and a machine of kind iPad over QUIC.
+// The iPad app's first use with the programs the user runs: davinci-node, its code process and davinci-clang, and a machine of kind iPad over QUIC.
 #include <doctest/doctest.h>
 
 #include <algorithm>
@@ -119,7 +119,7 @@ std::vector<char> bytes(const char* path) {
     std::ifstream in(path, std::ios::binary);
     return std::vector<char>(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
 }
-dv::board_process::once([](dv::World& w) {
+dv::code_process::once([](dv::World& w) {
     dv::Id board;
     w.query<const dv::machines::Board>().each([&](dv::Id id, const dv::machines::Board&) { board = id; });
     std::vector<dv::ink::Sample> line;
@@ -138,9 +138,9 @@ constexpr const char* kPrintStrokes = R"cpp(
 #include <string>
 #include "agent/api.hpp"
 #include "davinci/lib/ink.hpp"
-dv::board_process::once([](dv::World& w) {
+dv::code_process::once([](dv::World& w) {
     w.query<const dv::ink::Stroke>().each([&](dv::Id id, const dv::ink::Stroke& s) {
-        dv::board_process::print("stroke " + std::to_string(id.v) + (s.complete ? " complete" : " unfinished") + " under " + std::to_string(w.parent(id).v) + "\n");
+        dv::code_process::print("stroke " + std::to_string(id.v) + (s.complete ? " complete" : " unfinished") + " under " + std::to_string(w.parent(id).v) + "\n");
     });
 });
 )cpp";

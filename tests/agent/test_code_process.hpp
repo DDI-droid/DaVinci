@@ -3,7 +3,7 @@
 
 #include "davinci/world.hpp"
 
-// What the test board process answers, besides what every board process does.
+// What the test code process answers, besides what every code process does.
 namespace agent_test {
 
 enum Call : uint32_t {

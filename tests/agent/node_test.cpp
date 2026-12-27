@@ -24,8 +24,8 @@ using namespace node_run;
 
 namespace {
 
-// The board process's pid, as --status gives it; 0 when it gives none.
-pid_t board_process_pid(const std::string& board) {
+// The code process's pid, as --status gives it; 0 when it gives none.
+pid_t code_process_pid(const std::string& board) {
     std::string out = clang(board, "--status").output;
     size_t at = out.find(", pid ");
     return at == std::string::npos ? 0 : pid_t(std::atoi(out.c_str() + at + 6));
@@ -76,7 +76,7 @@ bool only_its_owner_reads(const std::string& path) {
 
 } // namespace
 
-TEST_CASE("node: davinci-node runs the board process; C++ sent through the CLI is saved with the board and loaded again") {
+TEST_CASE("node: davinci-node runs the code process; C++ sent through the CLI is saved with the board and loaded again") {
     ScratchDir dir;
     std::string board = dir.path + "/board", log = dir.path + "/node.log";
     {
@@ -119,8 +119,8 @@ TEST_CASE("node: where the board's world cannot be placed, the board runs withou
     std::string board = dir.path + "/board", log = dir.path + "/node.log";
     // The last 2 MB of the user range: whatever the address bits, the board's reserve cannot fit there.
     char past[32];
-    std::snprintf(past, sizeof(past), "%#" PRIxPTR, dv::board_process::user_address_end() - dv::board_process::WorldPlace::kAlign);
-    Node node(board, log, kCompileMs, {"--board-process-world-address", past});
+    std::snprintf(past, sizeof(past), "%#" PRIxPTR, dv::code_process::user_address_end() - dv::code_process::WorldPlace::kAlign);
+    Node node(board, log, kCompileMs, {"--code-process-world-address", past});
     auto until = std::chrono::steady_clock::now() + kPatience;
     while (text_of(log).find("listening on") == std::string::npos && std::chrono::steady_clock::now() < until)
         std::this_thread::sleep_for(std::chrono::milliseconds(20));
@@ -128,13 +128,13 @@ TEST_CASE("node: where the board's world cannot be placed, the board runs withou
     REQUIRE_MESSAGE(said.find("listening on") != std::string::npos, said);
     CHECK(said.find("agent code is off") != std::string::npos);
     CHECK(said.find("user address range") != std::string::npos);
-    CHECK(said.find("--board-process-world-address") != std::string::npos);
+    CHECK(said.find("--code-process-world-address") != std::string::npos);
     for (const char* args : {"", "--status"}) {
         Run refused = clang(board, args, "extern \"C\" int dv_nowhere() { return 1; }\n");
         CHECK(refused.code == 2);
         CHECK_MESSAGE(refused.output.find("cannot be placed") != std::string::npos, refused.output);
         CHECK_MESSAGE(refused.output.find("user address range") != std::string::npos, refused.output);
-        CHECK_MESSAGE(refused.output.find("--board-process-world-address") != std::string::npos, refused.output);
+        CHECK_MESSAGE(refused.output.find("--code-process-world-address") != std::string::npos, refused.output);
     }
     int status = node.stop();
     CHECK(WIFEXITED(status));
@@ -240,20 +240,20 @@ TEST_CASE("node: a key that has lost its certificate is kept, as every iPad is p
     node.stop();
 }
 
-TEST_CASE("node: a board process never outlives its node, even one killed without a chance to stop it") {
+TEST_CASE("node: a code process never outlives its node, even one killed without a chance to stop it") {
     ScratchDir dir;
     std::string board = dir.path + "/board", log = dir.path + "/node.log";
     Node node(board, log);
     REQUIRE_MESSAGE(attached(board), log);
-    pid_t board_process = board_process_pid(board);
-    REQUIRE(board_process > 0);
-    CHECK_FALSE(ended(board_process));
+    pid_t code_process = code_process_pid(board);
+    REQUIRE(code_process > 0);
+    CHECK_FALSE(ended(code_process));
     kill(node.pid, SIGKILL);
     waitpid(node.pid, nullptr, 0);
     node.pid = 0;
     auto until = std::chrono::steady_clock::now() + std::chrono::seconds(10);
-    while (!ended(board_process) && std::chrono::steady_clock::now() < until) std::this_thread::sleep_for(std::chrono::milliseconds(20));
-    CHECK(ended(board_process));
+    while (!ended(code_process) && std::chrono::steady_clock::now() < until) std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    CHECK(ended(code_process));
 }
 
 TEST_CASE("node: a hard limit on open files too low for 1024 Clang CLI clients serves fewer and logs why once") {

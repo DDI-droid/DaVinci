@@ -4,9 +4,9 @@
 
 #include "agent/turn_commands.hpp"
 
-namespace dv::board_process {
+namespace dv::code_process {
 
-BoardProcessController::BoardProcessController(SharedWorld& shared, World& w, Id board, HostSettings settings)
+CodeProcessController::CodeProcessController(SharedWorld& shared, World& w, Id board, HostSettings settings)
     : w_(w), record_(w, board), host_(shared, std::move(settings)), systems_(w, host_), observers_(w, host_) {
     std::optional<SessionState> saved = record_.read();
     // A saved session this node cannot read stays as it is, for whoever can; this run's session is not saved over it.
@@ -29,27 +29,27 @@ BoardProcessController::BoardProcessController(SharedWorld& shared, World& w, Id
     host_.on_loaded = [this](const LoadResult& r) {
         systems_.loaded(r.registered.systems);
         observers_.loaded(r.registered.observers);
-        std::fprintf(stderr, "board process attached: %u snippets loaded, %u failed\n%s", r.loaded, r.failed, r.diagnostics.c_str());
+        std::fprintf(stderr, "code process attached: %u snippets loaded, %u failed\n%s", r.loaded, r.failed, r.diagnostics.c_str());
     };
-    host_.on_crash = [](const Crash& c) { std::fprintf(stderr, "board process %s\n", c.what.c_str()); };
+    host_.on_crash = [](const Crash& c) { std::fprintf(stderr, "code process %s\n", c.what.c_str()); };
     library_system(w, "dv.code_process", [this](World&) { poll(); });
 }
 
-std::unique_ptr<BoardProcessController> BoardProcessController::open(SharedWorld& shared, World& w, Id board, const std::string& dir, HostSettings settings,
+std::unique_ptr<CodeProcessController> CodeProcessController::open(SharedWorld& shared, World& w, Id board, const std::string& dir, HostSettings settings,
                                              std::string* error) {
-    std::unique_ptr<BoardProcessController> controller(new BoardProcessController(shared, w, board, std::move(settings)));
+    std::unique_ptr<CodeProcessController> controller(new CodeProcessController(shared, w, board, std::move(settings)));
     controller->cli_ = CliServer::listen(dir, controller->host_, error);
     if (!controller->cli_) return nullptr;
     controller->host_.start();
     return controller;
 }
 
-BoardProcessController::~BoardProcessController() { w_.remove_system("dv.code_process"); }
+CodeProcessController::~CodeProcessController() { w_.remove_system("dv.code_process"); }
 
-void BoardProcessController::poll() {
+void CodeProcessController::poll() {
     host_.wake();
     host_.poll();
     cli_->poll();
 }
 
-} // namespace dv::board_process
+} // namespace dv::code_process

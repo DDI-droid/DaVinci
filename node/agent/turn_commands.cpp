@@ -9,7 +9,7 @@
 #include "davinci/bytes.hpp"
 #include "davinci/payloads.hpp"
 
-namespace dv::board_process {
+namespace dv::code_process {
 
 namespace {
 
@@ -157,7 +157,7 @@ private:
         return it == bound_.end() ? t : it->second;
     }
     bool known(TypeId t) const { return t < w_.store().type_count(); }
-    // An id the board process reserved from the board's own counter.
+    // An id the code process reserved from the board's own counter.
     bool reserved(Id id) const {
         uint16_t me = w_.device();
         return id.device() == me && id.counter() && id.counter() < w_.store().next_counter(me);
@@ -212,4 +212,4 @@ CommandsApplied apply_commands(World& board, std::span<const std::byte> commands
     return out;
 }
 
-} // namespace dv::board_process
+} // namespace dv::code_process

@@ -64,14 +64,14 @@ add_executable(bench_net net/network_stack.cpp)
 target_link_libraries(bench_net PRIVATE dv_core)
 target_compile_options(bench_net PRIVATE ${DV_EXPERIMENT_FLAGS})
 
-# The step handoff through the board process; the bench starts its own process too, so it exports the core.
-if(TARGET dv_board_process)
-  add_executable(bench_board_process_handoff agent/handoff.cpp)
-  target_link_libraries(bench_board_process_handoff PRIVATE dv_board_process)
-  target_link_options(bench_board_process_handoff PRIVATE "LINKER:--whole-archive" "$<TARGET_FILE:dv_core>" "LINKER:--no-whole-archive")
-  set_target_properties(bench_board_process_handoff PROPERTIES ENABLE_EXPORTS ON)
-  target_compile_options(bench_board_process_handoff PRIVATE ${DV_EXPERIMENT_FLAGS})
-  add_dependencies(bench_board_process_handoff dv_clang)
+# The step handoff through the code process; the bench starts its own process too, so it exports the core.
+if(TARGET dv_code_process)
+  add_executable(bench_code_process_handoff agent/handoff.cpp)
+  target_link_libraries(bench_code_process_handoff PRIVATE dv_code_process)
+  target_link_options(bench_code_process_handoff PRIVATE "LINKER:--whole-archive" "$<TARGET_FILE:dv_core>" "LINKER:--no-whole-archive")
+  set_target_properties(bench_code_process_handoff PROPERTIES ENABLE_EXPORTS ON)
+  target_compile_options(bench_code_process_handoff PRIVATE ${DV_EXPERIMENT_FLAGS})
+  add_dependencies(bench_code_process_handoff dv_clang)
 endif()
 
 # The QUIC benchmark between two network namespaces on CI, built when the transport is.

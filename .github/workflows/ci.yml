@@ -35,9 +35,9 @@ jobs:
         run: DV_TEST_SLOTS=recycled ./build/tests/dv_tests
       # Each test prints its name and time as it ends; past the limit doctest names the one still running.
       - name: Agent code
-        run: timeout 1200 stdbuf -oL ./build/tests/agent/dv_board_process_tests --duration=true
+        run: timeout 1200 stdbuf -oL ./build/tests/agent/dv_code_process_tests --duration=true
       - name: Agent code on recycled slots
-        run: DV_TEST_SLOTS=recycled timeout 1200 stdbuf -oL ./build/tests/agent/dv_board_process_tests --duration=true
+        run: DV_TEST_SLOTS=recycled timeout 1200 stdbuf -oL ./build/tests/agent/dv_code_process_tests --duration=true
 
   # Agent code on arm64, where the world's place and the turn block's ordering meet a weaker memory model.
   board-process-arm64:
@@ -53,11 +53,11 @@ jobs:
           sudo apt-get update -qq -o Acquire::Retries=3
           sudo apt-get install -y -qq ninja-build libssl-dev llvm-18-dev libclang-18-dev libclang-cpp18-dev libclang-common-18-dev
       - name: Configure
-        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DDV_WERROR=ON -DDV_BUILD_BENCH=OFF -DDV_BUILD_BOARD_PROCESS=ON -DDV_BUILD_QUIC=ON
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DDV_WERROR=ON -DDV_BUILD_BENCH=OFF -DDV_BUILD_CODE_PROCESS=ON -DDV_BUILD_QUIC=ON
       - name: Build
-        run: cmake --build build --target dv_board_process_tests
+        run: cmake --build build --target dv_code_process_tests
       - name: Agent code
-        run: timeout 1200 stdbuf -oL ./build/tests/agent/dv_board_process_tests --duration=true
+        run: timeout 1200 stdbuf -oL ./build/tests/agent/dv_code_process_tests --duration=true
 
   # Agent code under ASan and UBSan; any finding fails, and their crash handlers are off for deliberate crashes.
   board-process-sanitizers:
@@ -74,20 +74,20 @@ jobs:
           sudo apt-get install -y -qq ninja-build libssl-dev llvm-18-dev libclang-18-dev libclang-cpp18-dev libclang-common-18-dev
       - name: Configure
         run: >
-          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DDV_BUILD_BENCH=OFF -DDV_BUILD_NODE=ON -DDV_BUILD_BOARD_PROCESS=ON -DDV_BUILD_QUIC=ON
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DDV_BUILD_BENCH=OFF -DDV_BUILD_NODE=ON -DDV_BUILD_CODE_PROCESS=ON -DDV_BUILD_QUIC=ON
           "-DCMAKE_CXX_FLAGS=-fsanitize=address,undefined -fno-sanitize-recover=undefined -fno-omit-frame-pointer"
           "-DCMAKE_C_FLAGS=-fsanitize=address,undefined -fno-sanitize-recover=undefined -fno-omit-frame-pointer"
           "-DCMAKE_EXE_LINKER_FLAGS=-fsanitize=address,undefined"
           "-DCMAKE_SHARED_LINKER_FLAGS=-fsanitize=address,undefined"
           "-DCMAKE_MODULE_LINKER_FLAGS=-fsanitize=address,undefined"
       - name: Build
-        run: cmake --build build --target dv_board_process_tests
+        run: cmake --build build --target dv_code_process_tests
       - name: Agent code
         env:
           ASAN_OPTIONS: detect_leaks=0:abort_on_error=1:handle_segv=0:handle_sigbus=0:handle_sigill=0:handle_sigfpe=0
           UBSAN_OPTIONS: print_stacktrace=1
         # No stdbuf here: its preloaded library would come before the ASan runtime.
-        run: timeout 3600 ./build/tests/agent/dv_board_process_tests --duration=true
+        run: timeout 3600 ./build/tests/agent/dv_code_process_tests --duration=true
 
   # Turns and the compile thread under TSan, with the world moved to its high range off TSan's shadow memory.
   board-process-threads:
@@ -106,19 +106,19 @@ jobs:
         run: sudo sysctl -w vm.mmap_rnd_bits=28
       - name: Configure
         run: >
-          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DDV_BUILD_BENCH=OFF -DDV_BUILD_NODE=ON -DDV_BUILD_BOARD_PROCESS=ON -DDV_BUILD_QUIC=ON
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DDV_BUILD_BENCH=OFF -DDV_BUILD_NODE=ON -DDV_BUILD_CODE_PROCESS=ON -DDV_BUILD_QUIC=ON
           "-DCMAKE_CXX_FLAGS=-fsanitize=thread -fno-omit-frame-pointer"
           "-DCMAKE_C_FLAGS=-fsanitize=thread -fno-omit-frame-pointer"
           "-DCMAKE_EXE_LINKER_FLAGS=-fsanitize=thread"
           "-DCMAKE_SHARED_LINKER_FLAGS=-fsanitize=thread"
           "-DCMAKE_MODULE_LINKER_FLAGS=-fsanitize=thread"
       - name: Build
-        run: cmake --build build --target dv_board_process_tests
-      - name: Turns and board processes
+        run: cmake --build build --target dv_code_process_tests
+      - name: Turns and code processes
         env:
           DV_TEST_WORLD_ADDRESS: "7e8000000000"
           TSAN_OPTIONS: halt_on_error=1:handle_segv=0:handle_sigbus=0:handle_sigill=0:handle_sigfpe=0
-        run: timeout 3600 stdbuf -oL ./build/tests/agent/dv_board_process_tests --duration=true "-tc=turns:*,board process:*,agent system:*,agent observer:*,agent writes:*,commands:*"
+        run: timeout 3600 stdbuf -oL ./build/tests/agent/dv_code_process_tests --duration=true "-tc=turns:*,code process:*,agent system:*,agent observer:*,agent writes:*,commands:*"
 
   # Real process trees in a cgroup systemd delegates to the runner's user, as built and under the sanitizers.
   process:
@@ -417,7 +417,7 @@ jobs:
       - name: Machine
         run: uname -a && lscpu && free -g
       - name: Configure
-        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DDV_WERROR=ON -DDV_BUILD_TESTS=OFF -DDV_BUILD_BENCH=ON -DDV_BUILD_NODE=OFF -DDV_BUILD_BOARD_PROCESS=OFF
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DDV_WERROR=ON -DDV_BUILD_TESTS=OFF -DDV_BUILD_BENCH=ON -DDV_BUILD_NODE=OFF -DDV_BUILD_CODE_PROCESS=OFF
       - name: Build
         run: cmake --build build --target bench_net
       - name: Network benchmarks
@@ -475,21 +475,21 @@ jobs:
       - name: Configure
         run: >
           cmake -S . -B build -G Ninja -DCMAKE_TOOLCHAIN_FILE=cmake/any-linux.cmake "-DDV_BASE=$RUNNER_TEMP/base" "-DDV_BASE_OPENSSL=$HOME/openssl-any-linux"
-          -DCMAKE_BUILD_TYPE=RelWithDebInfo -DDV_WERROR=ON -DDV_BUILD_BENCH=OFF -DDV_BUILD_BOARD_PROCESS=ON -DDV_BUILD_QUIC=ON "-DDV_SLANG_DIR=$RUNNER_TEMP/slang"
+          -DCMAKE_BUILD_TYPE=RelWithDebInfo -DDV_WERROR=ON -DDV_BUILD_BENCH=OFF -DDV_BUILD_CODE_PROCESS=ON -DDV_BUILD_QUIC=ON "-DDV_SLANG_DIR=$RUNNER_TEMP/slang"
       - name: Build
         run: |
-          cmake --build build -j 4 --target davinci-node davinci-clang davinci-board-process dv_board_process_tests
+          cmake --build build -j 4 --target davinci-node davinci-clang davinci-code-process dv_code_process_tests
           cp -P "$RUNNER_TEMP"/slang/lib/libslang*.so* build/node
           mkdir build/node/agent/lib
           cp -L "$RUNNER_TEMP"/base/lib/libstdc++.so.6 "$RUNNER_TEMP"/base/lib/libgcc_s.so.1 build/node/agent/lib
-          ldd build/tests/agent/dv_test_board_process | grep "$PWD/build/node/agent/lib/libstdc++.so.6"
+          ldd build/tests/agent/dv_agent_test_code_process | grep "$PWD/build/node/agent/lib/libstdc++.so.6"
       # On the archive's own LLVM, headers and C++ library, and with the scene.
       - name: Agent code, and an iPad's first use
-        run: timeout 900 stdbuf -oL ./build/tests/agent/dv_board_process_tests --duration=true
+        run: timeout 900 stdbuf -oL ./build/tests/agent/dv_code_process_tests --duration=true
       - name: Gather the programs with what they read
         run: |
           mkdir -p "$PROGRAMS/include/agent" "$PROGRAMS/fonts" "$PROGRAMS/licenses" "$PROGRAMS/lib"
-          cp build/node/davinci-node build/node/agent/davinci-clang build/node/agent/davinci-board-process build/node/agent/libdv_clang.so "$PROGRAMS"
+          cp build/node/davinci-node build/node/agent/davinci-clang build/node/agent/davinci-code-process build/node/agent/libdv_clang.so "$PROGRAMS"
           cp -P "$RUNNER_TEMP"/slang/lib/libslang-compiler.so* "$RUNNER_TEMP"/slang/lib/libslang-rt.so* "$RUNNER_TEMP"/slang/lib/libslang-glslang-*.so "$PROGRAMS"
           cp build/node/agent/lib/* "$PROGRAMS/lib"
           cp -r "$RUNNER_TEMP/base/headers" "$PROGRAMS"
@@ -529,9 +529,9 @@ jobs:
       - name: Agent code compiles and runs there
         run: |
           printf '%s\n' '#include "agent/api.hpp"' '#include "davinci/lib/ink.hpp"' '#include "davinci/lib/text.hpp"' \
-            'dv::board_process::once([](dv::World&) { dv::board_process::print("hello from the board process\n"); });' > hello.cpp
+            'dv::code_process::once([](dv::World&) { dv::code_process::print("hello from the code process\n"); });' > hello.cpp
           docker exec -i clean "./$PROGRAMS/davinci-clang" --board board < hello.cpp | tee hello.txt
-          grep "hello from the board process" hello.txt
+          grep "hello from the code process" hello.txt
       - name: A scanner reads the QR code, and another Bonjour implementation finds the node
         run: |
           link=$(grep -ao 'davinci://join[^[:space:]]*' node.log | head -1)

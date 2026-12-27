@@ -12,7 +12,7 @@
 #include "davinci/world.hpp"
 
 // Systems and observers agent code registers: staged while their snippet compiles, kept once it compiled.
-namespace dv::board_process {
+namespace dv::code_process {
 
 // The same name in the same snippet text is the same behavior, in every process that loads the session.
 uint64_t behavior_of(std::string_view snippet, std::string_view name);
@@ -43,7 +43,7 @@ public:
     // `describe` is called once the snippet compiled, when the layouts of the structs it defined are known.
     void add_observer(std::string name, TypeDesc (*describe)(), ObserverFn fn);
 
-    // The snippet compiled: what it staged is kept and returned, in order, for the main process.
+    // The snippet compiled: what it staged is kept and returned, in order, for the board process.
     Registered commit();
     // The snippet failed: what it staged never runs.
     void drop();
@@ -73,4 +73,4 @@ private:
     std::unordered_map<uint64_t, std::shared_ptr<const ObserverFn>> observers_;
 };
 
-} // namespace dv::board_process
+} // namespace dv::code_process

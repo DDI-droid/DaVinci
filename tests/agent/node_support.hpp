@@ -23,11 +23,11 @@ extern char** environ;
 // davinci-node and davinci-clang as the user runs them, each its own process.
 namespace node_run {
 
-// Hard caps on the board process of every node a test starts.
+// Hard caps on the code process of every node a test starts.
 inline constexpr const char* kCompileMs = "10000";
 inline constexpr const char* kMemoryMb = kSanitized ? "0" : "2048";
 
-// davinci-node on a board directory with the real board process, under a hard open-files limit if given.
+// davinci-node on a board directory with the real code process, under a hard open-files limit if given.
 struct Node {
     pid_t pid = 0;
     Node(const std::string& board, const std::string& log, const std::string& compile_ms = kCompileMs, std::vector<std::string> extra = {},
@@ -36,8 +36,8 @@ struct Node {
         posix_spawn_file_actions_init(&fa);
         posix_spawn_file_actions_addopen(&fa, 1, log.c_str(), O_WRONLY | O_CREAT | O_APPEND, 0644);
         posix_spawn_file_actions_adddup2(&fa, 1, 2);
-        std::vector<std::string> args = {DV_NODE, "--board", board, "--port", "0", "--board-process", DV_BOARD_PROCESS_BIN,
-                                          "--board-process-compile-ms", compile_ms, "--board-process-memory-mb", kMemoryMb};
+        std::vector<std::string> args = {DV_NODE, "--board", board, "--port", "0", "--code-process", DV_CODE_PROCESS_BIN,
+                                          "--code-process-compile-ms", compile_ms, "--code-process-memory-mb", kMemoryMb};
         args.insert(args.end(), extra.begin(), extra.end());
         // The shell sets both limits, then becomes the node, keeping its pid.
         if (!open_files.empty()) args.insert(args.begin(), {"/bin/sh", "-c", "ulimit -n " + open_files + " && exec \"$0\" \"$@\""});
@@ -81,11 +81,11 @@ inline Run clang(const std::string& board, const std::string& args, const std::s
     return r;
 }
 
-// Waits until the board process has attached, by asking the Clang CLI.
+// Waits until the code process has attached, by asking the Clang CLI.
 inline bool attached(const std::string& board) {
     auto until = std::chrono::steady_clock::now() + kPatience;
     while (std::chrono::steady_clock::now() < until) {
-        if (std::filesystem::exists(dv::board_process::cli_socket(board)) && clang(board, "--status").output.find("attached") != std::string::npos)
+        if (std::filesystem::exists(dv::code_process::cli_socket(board)) && clang(board, "--status").output.find("attached") != std::string::npos)
             return true;
         std::this_thread::sleep_for(std::chrono::milliseconds(50));
     }

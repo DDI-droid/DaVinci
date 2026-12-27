@@ -5,7 +5,7 @@
 
 #include "agent/turn_commands.hpp"
 
-namespace dv::board_process {
+namespace dv::code_process {
 
 namespace {
 
@@ -84,7 +84,7 @@ void ObserverTurns::hear(TypeId t, Id id, const void* event) {
     heard_by_ = w_.author();
 }
 
-// Without a board process observers go on without agent code's.
+// Without a code process observers go on without agent code's.
 void ObserverTurns::round() {
     if (heard_.empty()) return;
     std::vector<Heard> heard = std::move(heard_);
@@ -118,7 +118,7 @@ void ObserverTurns::tell(std::vector<Heard> heard) {
     if (!call.events.empty()) turn(call);
 }
 
-// False when the turn ended the board process, so the rest of the round goes unheard.
+// False when the turn ended the code process, so the rest of the round goes unheard.
 bool ObserverTurns::turn(const ObserverRound& call) {
     std::vector<std::byte> body = encode(call);
     std::span<std::byte> message = host_.message();
@@ -155,4 +155,4 @@ void ObserverTurns::finish(const ObserverRound& call, std::span<const std::byte>
     }
 }
 
-} // namespace dv::board_process
+} // namespace dv::code_process

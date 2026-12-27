@@ -6,7 +6,7 @@
 #include "agent_board.hpp"
 
 using namespace dv;
-using namespace dv::board_process;
+using namespace dv::code_process;
 
 using namespace agent_board;
 
@@ -48,7 +48,7 @@ TEST_CASE("agent system: runs every board step as one turn, at its place among t
     REQUIRE_MESSAGE(r.ok, r.diagnostics);
     REQUIRE(r.registered.systems.size() == 1);
     CHECK(r.registered.systems[0].name == "grow");
-    CHECK(b.board_process_controller->systems().behavior("grow") == r.registered.systems[0].behavior);
+    CHECK(b.code_process_controller->systems().behavior("grow") == r.registered.systems[0].behavior);
     CHECK(b.world->has_system("grow"));
 
     std::vector<float> after, later;
@@ -74,7 +74,7 @@ TEST_CASE("agent system: a later snippet's code for the same name takes over at 
     REQUIRE_MESSAGE(ten.ok, ten.diagnostics);
     REQUIRE(ten.registered.systems.size() == 1);
     CHECK(ten.registered.systems[0].behavior != one.registered.systems[0].behavior);
-    CHECK(b.board_process_controller->systems().behavior("grow") == ten.registered.systems[0].behavior);
+    CHECK(b.code_process_controller->systems().behavior("grow") == ten.registered.systems[0].behavior);
 
     b.before.clear();
     after.clear();
@@ -83,7 +83,7 @@ TEST_CASE("agent system: a later snippet's code for the same name takes over at 
     for (size_t i = 0; i < 3; ++i) CHECK(after[i] == b.before[i] + 10);
 }
 
-TEST_CASE("agent system: one that crashes the board process is disabled; the others come back with the fresh process") {
+TEST_CASE("agent system: one that crashes the code process is disabled; the others come back with the fresh process") {
     AgentBoard b;
     REQUIRE(b.attach());
     REQUIRE(b.compile(system_snippet("steady", b.counted, "r->hz += 1;")).ok);
@@ -91,8 +91,8 @@ TEST_CASE("agent system: one that crashes the board process is disabled; the oth
     REQUIRE_MESSAGE(boom.ok, boom.diagnostics);
     uint64_t crashed = boom.registered.systems.at(0).behavior;
 
-    REQUIRE(b.step_until([&] { return b.board_process_controller->host().disabled(crashed); }));
-    CHECK(b.board_process_controller->host().session().disabled == std::vector<uint64_t>{crashed});
+    REQUIRE(b.step_until([&] { return b.code_process_controller->host().disabled(crashed); }));
+    CHECK(b.code_process_controller->host().session().disabled == std::vector<uint64_t>{crashed});
     CHECK(b.notices("behavior " + std::to_string(crashed) + " is disabled") == 1);
     CHECK(b.count(b.other) == 3);
 
@@ -101,13 +101,13 @@ TEST_CASE("agent system: one that crashes the board process is disabled; the oth
     for (int i = 0; i < 5; ++i) b.step();
     CHECK(b.count() == steady + 5);
     CHECK(b.count(b.other) == 3);
-    CHECK(b.board_process_controller->host().starts() == 2);
+    CHECK(b.code_process_controller->host().starts() == 2);
 }
 
 TEST_CASE("agent system: a snippet that fails after registering one leaves no system behind, here or in the fresh process") {
     AgentBoard b;
     REQUIRE(b.attach());
-    std::string failing = std::string(kHeaders) + "static int dv_registers = (dv::board_process::system(\"ghost\", [](dv::World& w) { w.write<dv::StepRate>(" +
+    std::string failing = std::string(kHeaders) + "static int dv_registers = (dv::code_process::system(\"ghost\", [](dv::World& w) { w.write<dv::StepRate>(" +
                           id_of(b.counted) + ")->hz += 100; }), 0);\nextern \"C\" int dv_no_such_symbol();\ndv_no_such_symbol();\n";
     CompileResult r = b.compile(failing);
     CHECK_FALSE(r.ok);
@@ -124,7 +124,7 @@ TEST_CASE("agent system: the board's saved session puts its systems back in the 
     AgentBoard b;
     REQUIRE(b.attach());
     REQUIRE(b.compile(system_snippet("grow", b.counted, "r->hz += 1;")).ok);
-    b.board_process_controller.reset();
+    b.code_process_controller.reset();
     CHECK_FALSE(b.world->has_system("grow"));
     float was = b.count();
     b.world->step();
@@ -146,7 +146,7 @@ TEST_CASE("agent system: a name a board system already has is refused with a not
     CompileResult r = b.compile(system_snippet("taken", b.counted, "r->hz += 1;"));
     REQUIRE_MESSAGE(r.ok, r.diagnostics);
     CHECK(b.notices("a system named taken already runs on the board") == 1);
-    CHECK(b.board_process_controller->systems().behavior("taken") == 0);
+    CHECK(b.code_process_controller->systems().behavior("taken") == 0);
     float was = b.count();
     int runs = board_runs;
     for (int i = 0; i < 3; ++i) b.step();
@@ -163,5 +163,5 @@ TEST_CASE("agent system: one that throws every step is reported to the Clang CLI
     for (int i = 0; i < 10; ++i) b.step();
     CHECK(b.count() == was + 10);
     CHECK(b.notices("system thrower: it threw: nope") == 1);
-    CHECK(b.board_process_controller->host().session().disabled.empty());
+    CHECK(b.code_process_controller->host().session().disabled.empty());
 }

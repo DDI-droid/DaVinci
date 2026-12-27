@@ -19,7 +19,7 @@
 
 #include "agent/wire.hpp"
 
-namespace dv::board_process {
+namespace dv::code_process {
 
 namespace {
 
@@ -53,21 +53,21 @@ void catch_faults(Turns& t) {
     for (int sig : kFaults) sigaction(sig, &sa, nullptr);
 }
 
-// The process ends with the main process, whichever thread started it; the pidfd is taken before the check.
+// The process ends with the board process, whichever thread started it; the pidfd is taken before the check.
 void watch_parent(pid_t parent) {
     int fd = int(syscall(SYS_pidfd_open, parent, 0));
-    if (fd < 0 || getppid() != parent) quit("the main process is gone");
+    if (fd < 0 || getppid() != parent) quit("the board process is gone");
     std::thread([fd] {
         pollfd p{fd, POLLIN, 0};
         while (::poll(&p, 1, -1) < 0 && errno == EINTR) {
         }
-        quit("the main process is gone");
+        quit("the board process is gone");
     }).detach();
 }
 
 } // namespace
 
-void BoardProcessRuntime::as_thread(Faulted role) {
+void CodeProcessRuntime::as_thread(Faulted role) {
     t_role = role;
     fault_stack();
 }
@@ -75,14 +75,14 @@ void BoardProcessRuntime::as_thread(Faulted role) {
 void quit(const char* fmt, ...) {
     va_list ap;
     va_start(ap, fmt);
-    std::fputs("davinci-board-process: ", stderr);
+    std::fputs("davinci-code-process: ", stderr);
     std::vfprintf(stderr, fmt, ap);
     std::fputc('\n', stderr);
     va_end(ap);
     std::_Exit(1);
 }
 
-BoardProcessRuntime::BoardProcessRuntime(int argc, char** argv) : args_(parse_board_process_args(argc, argv)) {
+CodeProcessRuntime::CodeProcessRuntime(int argc, char** argv) : args_(parse_code_process_args(argc, argv)) {
     if (!args_.error.empty()) quit("%s", args_.error.c_str());
     std::string error;
     shared_ = SharedWorld::map(kWorldFd, args_.place, &error);
@@ -90,7 +90,7 @@ BoardProcessRuntime::BoardProcessRuntime(int argc, char** argv) : args_(parse_bo
     world_ = shared_->make_world();
     commands_ = std::make_unique<TurnCommands>(*world_);
     watch_parent(args_.parent);
-    // A crash in agent code is expected; a core dump of the board process holding Clang delays restart by seconds.
+    // A crash in agent code is expected; a core dump of the code process holding Clang delays restart by seconds.
     if (!args_.core_dumps) prctl(PR_SET_DUMPABLE, 0);
     // Set before Clang loads, so a compile that runs away with memory fails here, not in the node.
     if (args_.memory_limit) {
@@ -103,7 +103,7 @@ BoardProcessRuntime::BoardProcessRuntime(int argc, char** argv) : args_(parse_bo
     as_thread(Faulted::Turn);
 }
 
-bool BoardProcessRuntime::send(uint32_t kind, std::span<const std::byte> body) {
+bool CodeProcessRuntime::send(uint32_t kind, std::span<const std::byte> body) {
     std::lock_guard lock(send_mu_);
     return send_frame(kControlFd, kind, body);
 }
@@ -117,7 +117,7 @@ uint64_t resident_bytes() {
     return got == 2 ? uint64_t(resident) * uint64_t(sysconf(_SC_PAGESIZE)) : 0;
 }
 
-void BoardProcessRuntime::serve() {
+void CodeProcessRuntime::serve() {
     std::vector<std::byte> call;
     uint64_t measured = 0;
     for (;;) {
@@ -128,7 +128,7 @@ void BoardProcessRuntime::serve() {
         Answer a = it == handlers_.end() ? Answer{} : it->second(call);
         turns_->set_running(0);
         reply(a);
-        // Non-dumpable, this process is closed to the main process's reads of /proc; it says how much memory it holds.
+        // Non-dumpable, this process is closed to the board process's reads of /proc; it says how much memory it holds.
         if (uint64_t now = Turns::clock_ns(); now - measured >= kMeasureEveryNs) {
             turns_->set_resident(resident_bytes());
             measured = now;
@@ -136,8 +136,8 @@ void BoardProcessRuntime::serve() {
     }
 }
 
-// An answer bigger than one message goes in parts, each fetched by the main process with kContinueCall.
-void BoardProcessRuntime::reply(const Answer& a) {
+// An answer bigger than one message goes in parts, each fetched by the board process with kContinueCall.
+void CodeProcessRuntime::reply(const Answer& a) {
     size_t at = 0;
     for (;;) {
         size_t n = std::min(a.bytes.size() - at, turns_->capacity());
@@ -147,8 +147,8 @@ void BoardProcessRuntime::reply(const Answer& a) {
         bool continues = at < a.bytes.size();
         turns_->reply(a.kind, n, continues);
         if (!continues) return;
-        if (turns_->next() != kContinueCall) quit("the main process stopped reading an answer in parts");
+        if (turns_->next() != kContinueCall) quit("the board process stopped reading an answer in parts");
     }
 }
 
-} // namespace dv::board_process
+} // namespace dv::code_process

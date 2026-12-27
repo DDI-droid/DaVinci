@@ -8,7 +8,7 @@
 
 #include "davinci/world.hpp"
 
-namespace dv::board_process {
+namespace dv::code_process {
 
 // What one request's once-actions printed.
 struct OnceOutput {
@@ -51,7 +51,7 @@ private:
     std::vector<Action> actions_;
 };
 
-// The answer of a kRunOnce turn: each request's output, and the commands its actions left for the main process.
+// The answer of a kRunOnce turn: each request's output, and the commands its actions left for the board process.
 struct OnceAnswer {
     std::vector<OnceOutput> outputs;
     std::vector<std::byte> commands;
@@ -59,4 +59,4 @@ struct OnceAnswer {
 std::vector<std::byte> encode(const OnceAnswer& a);
 bool decode(std::span<const std::byte> b, OnceAnswer& a);
 
-} // namespace dv::board_process
+} // namespace dv::code_process

@@ -9,7 +9,7 @@
 #include "test_support.hpp"
 
 using namespace dv;
-using namespace dv::board_process;
+using namespace dv::code_process;
 
 namespace {
 
@@ -51,7 +51,7 @@ TEST_CASE("commands: applied in the order agent code made them, each by its kind
     CHECK(got.names == std::vector<std::string>{"ball"});
 }
 
-TEST_CASE("commands: one the main process cannot read stops the rest and says which") {
+TEST_CASE("commands: one the board process cannot read stops the rest and says which") {
     CommandBuffer cb;
     cb.add(kCreate, [](Writer& w) { w.u64(1); });
     cb.add(kCreate, [](Writer& w) { w.u64(2); });
@@ -86,11 +86,11 @@ TEST_CASE("commands: one the main process cannot read stops the rest and says wh
     CHECK(left.created.empty());
 }
 
-TEST_CASE("commands: a turn's commands larger than its message reach the main process whole and in order") {
+TEST_CASE("commands: a turn's commands larger than its message reach the board process whole and in order") {
     auto shared = SharedWorld::create(0, test_place(), nullptr);
     REQUIRE(shared);
     HostSettings s;
-    s.program = DV_TEST_BOARD_PROCESS;
+    s.program = DV_TEST_CODE_PROCESS;
     s.engine = DV_CLANG_ENGINE;
     s.turn_bytes = size_t(1) << 20;
     Host host(*shared, s);

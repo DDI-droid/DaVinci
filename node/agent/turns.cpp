@@ -14,7 +14,7 @@
 
 #include "agent/turns_block.hpp"
 
-namespace dv::board_process {
+namespace dv::code_process {
 
 namespace {
 
@@ -126,7 +126,7 @@ std::unique_ptr<Turns> Turns::map(int fd, std::string* error) {
     }
     // A call already made before this mapping is the next one to answer.
     auto t = std::unique_ptr<Turns>(new Turns(b, size_t(st.st_size), fd, b->capacity, b->wait));
-    t->seen_ = b->to_main.seq.load(std::memory_order_acquire);
+    t->seen_ = b->to_board_process.seq.load(std::memory_order_acquire);
     return t;
 }
 
@@ -136,19 +136,19 @@ Waited Turns::call(uint32_t kind, size_t bytes, const std::function<bool()>& ali
     DV_CHECK(bytes <= capacity_, "turns: a %zu-byte call does not fit %zu bytes", bytes, capacity_);
     b_->kind = kind;
     b_->bytes = bytes;
-    uint32_t n = b_->to_board_process.seq.load(std::memory_order_relaxed) + 1;
-    raise_signal(b_->to_board_process, n);
-    bool answered = spin_for(b_->to_main, n, wait_.turn_spin_ns);
+    uint32_t n = b_->to_code_process.seq.load(std::memory_order_relaxed) + 1;
+    raise_signal(b_->to_code_process, n);
+    bool answered = spin_for(b_->to_board_process, n, wait_.turn_spin_ns);
     bool gone = false;
     if (!answered) {
         std::function<bool()> carry_on = [&] {
             gone = !alive() || faulted() != Faulted::None;
             return !gone && clock_ns() < until;
         };
-        answered = sleep_for(b_->to_main, n, wait_.check_ns, carry_on);
+        answered = sleep_for(b_->to_board_process, n, wait_.check_ns, carry_on);
     }
     if (!answered) return gone ? Waited::Gone : Waited::Overdue;
-    // Read once, then checked: the board process may write these at any time.
+    // Read once, then checked: the code process may write these at any time.
     answer_kind_ = b_->kind;
     uint64_t got = b_->bytes;
     uint32_t continues = b_->continues;
@@ -161,17 +161,17 @@ Waited Turns::call(uint32_t kind, size_t bytes, const std::function<bool()>& ali
 std::span<const std::byte> Turns::answer() const { return {b_->data(), answer_bytes_}; }
 
 void Turns::wake() {
-    TurnSignal& s = b_->to_board_process;
+    TurnSignal& s = b_->to_code_process;
     if (wait_.awake_ns && s.sleepers.load(std::memory_order_seq_cst)) futex_wake(&s.seq);
 }
 
 uint32_t Turns::next() {
     uint32_t n = seen_ + 1;
-    bool called = spin_for(b_->to_board_process, n, wait_.spin_ns);
+    bool called = spin_for(b_->to_code_process, n, wait_.spin_ns);
     while (!called) {
-        sleep_once(b_->to_board_process, n, 0);
+        sleep_once(b_->to_code_process, n, 0);
         // Woken by the call, or early for one soon to come.
-        called = spin_for(b_->to_board_process, n, wait_.awake_ns);
+        called = spin_for(b_->to_code_process, n, wait_.awake_ns);
     }
     seen_ = n;
     return b_->kind;
@@ -184,7 +184,7 @@ void Turns::reply(uint32_t kind, size_t bytes, bool continues) {
     b_->kind = kind;
     b_->bytes = bytes;
     b_->continues = continues;
-    raise_signal(b_->to_main, seen_);
+    raise_signal(b_->to_board_process, seen_);
 }
 
 void Turns::set_running(uint64_t behavior) { b_->running.store(behavior, std::memory_order_release); }
@@ -206,4 +206,4 @@ void Turns::set_resident(uint64_t bytes) { b_->resident.store(bytes, std::memory
 
 uint64_t Turns::resident() const { return b_->resident.load(std::memory_order_relaxed); }
 
-} // namespace dv::board_process
+} // namespace dv::code_process
