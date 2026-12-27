@@ -16,9 +16,9 @@ constexpr size_t kRecordBytes = 128 << 10;
 constexpr size_t kShotBytes = 512 << 10;
 // Beside a video that plays, still squares take turns: this many are looked at and this much is sent with each of its pictures.
 constexpr size_t kSquaresBesideVideo = 32, kBytesBesideVideo = 64 << 10;
-// Without a drawing for this long, the encoder is given back.
+// An encoder without a picture for this long is given back.
 constexpr std::chrono::seconds kKeepEncoder{2};
-// How long after no encoder was free the next one is asked for.
+// How long after an encoder was refused or failed the next one is asked for.
 constexpr std::chrono::seconds kAskAgain{2};
 // Records remembered, for one that is lost.
 constexpr size_t kRemembered = 256;
@@ -91,21 +91,46 @@ bool Picture::idle() const {
     return std::none_of(shots_.begin(), shots_.end(), [](const Shot& s) { return s.busy.load(std::memory_order_acquire); });
 }
 
+bool Picture::moves(uint64_t step, const Sending& how) const {
+    std::lock_guard g(mu_);
+    return plays(how) && squares_.moving(step, how.rule);
+}
+
 std::string Picture::problem() {
     std::lock_guard g(mu_);
     return std::exchange(problem_, {});
 }
 
+void Picture::refuse(const std::string& why) {
+    std::lock_guard g(mu_);
+    refused_ = true;
+    refused_at_ = Clock::now();
+    if (!std::exchange(told_, true)) problem_ = "no video encoder: " + why;
+}
+
+bool Picture::waits() const {
+    std::lock_guard g(mu_);
+    return refused_ && Clock::now() - refused_at_ < kAskAgain;
+}
+
+void Picture::drop() {
+    drop_inputs();
+    drop_buffers();
+}
+
 void Picture::drop_buffers() {
-    for (DeviceHandle h : {pixels_, found_}) device_.destroy(h);
-    for (Shot& s : shots_)
-        for (DeviceHandle h : {s.asks, s.found.buffer, s.copied.buffer}) device_.destroy(h);
+    for (DeviceHandle* h : {&pixels_, &found_}) device_.destroy(std::exchange(*h, kNoHandle));
+    for (Shot& s : shots_) {
+        device_.destroy(std::exchange(s.asks, kNoHandle));
+        for (ReadBack* r : {&s.found, &s.copied}) device_.destroy(std::exchange(*r, {}).buffer);
+    }
+    pixel_bytes_ = square_room_ = 0;
 }
 
 bool Picture::make_buffers(uint64_t bytes, uint32_t squares) {
     if (bytes <= pixel_bytes_ && squares <= square_room_) return true;
     drop_buffers();
-    pixel_bytes_ = square_room_ = 0;
+    if (bytes > device_.limits().storage_range) return false;
     const uint64_t each = uint64_t(squares) * sizeof(uint32_t);
     pixels_ = device_.create_buffer({bytes, kUseStorage});
     found_ = device_.create_buffer({each, kUseStorage});
@@ -116,7 +141,10 @@ bool Picture::make_buffers(uint64_t bytes, uint32_t squares) {
         s.copied = device_.create_read_back(bytes).value_or(ReadBack{});
         made = made && s.asks && s.found.buffer && s.copied.buffer;
     }
-    if (!made) return false;
+    if (!made) {
+        drop_buffers();
+        return false;
+    }
     pixel_bytes_ = bytes;
     square_room_ = squares;
     return true;
@@ -128,10 +156,16 @@ void Picture::drop_inputs() {
     video_.reset();
 }
 
+void Picture::clear_inputs() {
+    for (DeviceHandle h : input_buffers_) device_.zero_buffer(h);
+}
+
 void Picture::fit_video(const surface::Surface& s, const Sending& how) {
-    if (!how.encoder || !encoders_) return drop_inputs();
+    if (!how.encoder || (how.video_side && std::max(s.width, s.height) > how.video_side)) return drop_inputs();
     if (video_ && goes_on(video_->format, s, how)) return;
     drop_inputs();
+    if (waits()) return;
+    if (!encoders_) return refuse("this machine has none");
     auto video = std::make_shared<Video>();
     VideoFormat& f = video->format;
     f.width = roomy(s.width);
@@ -141,11 +175,14 @@ void Picture::fit_video(const surface::Surface& s, const Sending& how) {
     f.bits_per_second = bits_for(how, f.width, f.height);
     for (size_t i = 0; i < kShots; ++i) {
         std::unique_ptr<EncoderInput> input = encoders_->make_input(device_, uint64_t(f.stride) * f.height);
-        if (!input) return drop_inputs();
-        device_.zero_buffer(input->buffer);
+        if (!input) {
+            drop_inputs();
+            return refuse("it cannot read this GPU's memory");
+        }
         input_buffers_.push_back(input->buffer);
         video->inputs.push_back(std::move(input));
     }
+    clear_inputs();
     video_ = std::move(video);
 }
 
@@ -154,8 +191,13 @@ bool Picture::begin(surface::Surface next, const Sending& how) {
     next.number = surface_.number + 1;
     surface_ = next;
     first_ = true;
+    // A video that goes on would keep the last surface's pixels beside a smaller one.
+    clear_inputs();
     fit_video(next, how);
-    if (!make_buffers(uint64_t(next.width) * next.height * surface::kPixelBytes, squares)) return false;
+    if (!make_buffers(uint64_t(next.width) * next.height * surface::kPixelBytes, squares)) {
+        drop_inputs();
+        return false;
+    }
     std::lock_guard g(mu_);
     squares_.reset(squares);
     return true;
@@ -239,24 +281,24 @@ void Picture::sharpen(uint64_t step, const Sending& how) {
     send_shot(*shot, layout_of(surface_, false), kNoHandle, nullptr);
 }
 
+// Null when it has to stop, or when an encoder has had nothing to do for long enough.
+Picture::Shot* Picture::next_queued(std::stop_token stop) {
+    std::unique_lock lock(mu_);
+    const auto queued = [&] { return !queue_.empty(); };
+    if (playing_ ? !wake_.wait_until(lock, stop, encoded_at_ + kKeepEncoder, queued) : !wake_.wait(lock, stop, queued)) return nullptr;
+    Shot* shot = queue_.front();
+    queue_.pop_front();
+    return shot;
+}
+
 void Picture::run(std::stop_token stop) {
     while (!stop.stop_requested()) {
-        Shot* shot = nullptr;
-        {
-            std::unique_lock lock(mu_);
-            if (!wake_.wait_for(lock, stop, kKeepEncoder, [&] { return !queue_.empty(); })) {
-                lock.unlock();
-                stop_playing();
-                lock.lock();
-                wake_.wait(lock, stop, [&] { return !queue_.empty(); });
-                continue;
-            }
-            shot = queue_.front();
-            queue_.pop_front();
+        if (Shot* shot = next_queued(stop)) {
+            process(*shot);
+            shot->video.reset();
+            shot->busy.store(false, std::memory_order_release);
         }
-        process(*shot);
-        shot->video.reset();
-        shot->busy.store(false, std::memory_order_release);
+        if (playing_ && Clock::now() - encoded_at_ >= kKeepEncoder) stop_playing();
     }
     stop_playing();
 }
@@ -288,7 +330,8 @@ void Picture::process(Shot& shot) {
         std::lock_guard g(mu_);
         changed = changed_squares(shot);
         for (uint32_t i : changed) squares_.changed(i, shot.step, shot.how.rule);
-        video = shot.video && !squares_.for_video(shot.step, shot.how.rule).empty();
+        // After a refusal any change asks again, because what is sent less often may never change twice in a row.
+        video = shot.video && (refused_ ? !changed.empty() : !squares_.for_video(shot.step, shot.how.rule).empty());
     }
     const std::vector<uint32_t> moving = video ? encode(shot) : std::vector<uint32_t>{};
     std::vector<uint32_t> exact;
@@ -305,26 +348,25 @@ void Picture::process(Shot& shot) {
 }
 
 bool Picture::has_encoder(const Shot& shot) {
-    if (playing_ != shot.video) {
-        encoding_ = false;
-        playing_ = shot.video;
-    }
     // One made without transparency cannot show it.
-    if (playing_->encoder && alpha_ && !playing_->format.alpha) playing_->encoder.reset();
-    if (playing_->encoder) return true;
-    const auto now = std::chrono::steady_clock::now();
-    if (refused_ && now - refused_at_ < kAskAgain) return false;
-    playing_->format.alpha = alpha_;
+    if (playing_ && (playing_ != shot.video || (alpha_ && !playing_->format.alpha))) stop_playing();
+    if (playing_) return true;
+    if (waits()) return false;
+    Video& video = *shot.video;
+    video.format.alpha = alpha_;
     std::string why;
-    playing_->encoder = encoders_->open(playing_->format, playing_->inputs, &why);
-    encoding_ = playing_->encoder != nullptr;
-    const bool refused_before = refused_.exchange(!encoding_);
+    video.encoder = encoders_->open(video.format, video.inputs, &why);
+    if (!video.encoder) {
+        refuse(why);
+        return false;
+    }
+    playing_ = shot.video;
+    encoded_at_ = Clock::now();
+    encoding_ = true;
     std::lock_guard g(mu_);
+    refused_ = false;
     from_nothing_ = true;
-    if (playing_->encoder) return true;
-    refused_at_ = now;
-    if (!refused_before) problem_ = "no video encoder: " + why;
-    return false;
+    return true;
 }
 
 // Sends what moves as one picture of the video, and says which squares those were.
@@ -334,17 +376,20 @@ std::vector<uint32_t> Picture::encode(const Shot& shot) {
     uint32_t lost = 0;
     {
         std::lock_guard g(mu_);
+        if (squares_.for_video(shot.step, shot.how.rule).empty()) return {};
         from_nothing = from_nothing_;
         lost = std::exchange(lost_picture_, 0);
     }
     if (lost) playing_->encoder->lost(lost);
     std::optional<EncodedPicture> picture = playing_->encoder->encode(uint32_t(shot.number), ++pictures_, from_nothing);
     if (!picture) {
-        encoding_ = false;
-        playing_->encoder.reset();
+        stop_playing();
+        refuse("it failed");
         return {};
     }
+    encoded_at_ = Clock::now();
     std::lock_guard g(mu_);
+    told_ = false;
     // Someone who came meanwhile cannot use a picture that builds on others; the next one is for them.
     if (begins_ && picture->after) return {};
     const std::vector<uint32_t> squares = squares_.for_video(shot.step, shot.how.rule);

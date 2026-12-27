@@ -27,6 +27,8 @@ struct Sending {
     float rate = 60;
     // 0: by the video's size.
     uint32_t bits_per_second = 0;
+    // The most pixels along a side of a surface that has a video; 0: any.
+    uint32_t video_side = 0;
     SwitchRule rule;
 };
 
@@ -53,14 +55,21 @@ public:
     bool take(render::DeviceHandle drawn, uint64_t step, const Sending& how, std::string* error);
     // Sends exactly what is still by now, and what the iPad lacks.
     void sharpen(uint64_t step, const Sending& how);
-    // Whether what changes goes as video, so that its rate needs no cap.
-    bool plays(const Sending& how) const { return how.encoder && video_ && !refused_.load(std::memory_order_relaxed); }
+    // Whether what keeps changing goes as video, so it is sent at the video's rate.
+    bool plays(const Sending& how) const { return how.encoder && !refused_.load(std::memory_order_relaxed); }
+    // Whether something plays in it just now.
+    bool moves(uint64_t step, const Sending& how) const;
+    // The video it goes on in, or null while it has none.
+    const VideoFormat* video() const { return video_ ? &video_->format : nullptr; }
+    // Gives back what it has on the GPU; it goes on with a new surface. Only while idle.
+    void drop();
     // The surface's pixels on the GPU.
     render::DeviceHandle pixels() const { return pixels_; }
-    // Why the last encoder could not be had, once.
+    // Why it has no encoder though code asked for one; told once, until it has had one.
     std::string problem();
 
 private:
+    using Clock = std::chrono::steady_clock;
     static constexpr size_t kShots = 2;
 
     // A video of one size: its inputs, one for each shot, and its session while something moves.
@@ -92,13 +101,17 @@ private:
     bool make_buffers(uint64_t bytes, uint32_t squares);
     void drop_buffers();
     void fit_video(const surface::Surface& s, const Sending& how);
+    void clear_inputs();
     void drop_inputs();
+    void refuse(const std::string& why);
+    bool waits() const;
     Shot* next_shot();
     Buffers buffers(const Shot& shot) const { return {shot.asks, pixels_, found_, shot.copied.buffer}; }
     void ask(Shot& shot);
     bool send_shot(Shot& shot, const Layout& layout, render::DeviceHandle drawn, std::string* error);
 
     void run(std::stop_token stop);
+    Shot* next_queued(std::stop_token stop);
     void stop_playing();
     void process(Shot& shot);
     std::vector<uint32_t> changed_squares(const Shot& shot);
@@ -125,12 +138,12 @@ private:
     size_t next_ = 0;
     uint64_t taken_at_ = 0;
 
-    // The picture's own thread's.
+    // The picture's own thread's: the video that has an encoder, and when that last had something to do.
     std::shared_ptr<Video> playing_;
+    Clock::time_point encoded_at_{};
     uint32_t pictures_ = 0;
     // The square after the last one that went exactly.
     uint32_t turn_ = 0;
-    std::chrono::steady_clock::time_point refused_at_{};
 
     std::atomic<bool> refused_{false}, encoding_{false};
 
@@ -145,6 +158,8 @@ private:
     uint32_t lost_picture_ = 0;
     uint64_t records_put_ = 0;
     std::deque<Sent> sent_;
+    Clock::time_point refused_at_{};
+    bool told_ = false;
     std::string problem_;
 
     std::jthread thread_;
