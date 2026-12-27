@@ -857,15 +857,23 @@ void Store::place(Id id, uint32_t table, Id parent) {
     }
 }
 
-void Store::place(Id id, Id parent, std::span<const ComponentValue> values) {
+uint32_t Store::table_of(std::span<const ComponentValue> values) {
     uint32_t table = 1;
     for (const ComponentValue& v : values) {
         DV_CHECK(v.type < meta.n, "store: unknown type %u", v.type);
-        if (meta[v.type].pool < 0 && !table_has(table, v.type)) table = table_with(table, v.type);
+        const TypeMeta& m = meta[v.type];
+        if (m.pool >= 0) continue;
+        if ((m.size && !v.value) || table_has(table, v.type)) return 1;
+        table = table_with(table, v.type);
     }
+    return table;
+}
+
+void Store::place(Id id, Id parent, std::span<const ComponentValue> values) {
+    const uint32_t table = table_of(values);
     const Seat seat = place_row(id, table, parent, 1);
     for (const ComponentValue& v : values) {
-        if (meta[v.type].pool < 0) push_log(Op::Add, id, v.type);
+        if (table != 1 && meta[v.type].pool < 0) push_log(Op::Add, id, v.type);
         add(id, seat, v.type, v.value);
     }
 }

@@ -647,6 +647,8 @@ private:
     // Puts an entity in a table under an id nothing holds: one just made, or one claimed.
     void place(Id id, uint32_t table, Id parent);
     void place(Id id, Id parent, std::span<const ComponentValue> values);
+    // The table with all their types; the empty one if a component comes twice or without a value, so that add() takes each in turn.
+    uint32_t table_of(std::span<const ComponentValue> values);
     // Its row there, whose values are still to be written; the log says it was made in the table `made_in`.
     Seat place_row(Id id, uint32_t table, Id parent, uint32_t made_in);
     // Room for the blocks from one count to another, those of tables without the type.
