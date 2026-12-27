@@ -1646,7 +1646,7 @@ TEST_CASE("systems: the list covers the four phases in the order a step runs the
     CHECK(w->systems_version() > version);
 }
 
-TEST_CASE("systems: an agent's code stands in for one of DaVinci's own, which runs whenever the agent's can't and comes back when asked") {
+TEST_CASE("systems: one of DaVinci's own that an agent replaced is the agent's: while its code can't run nothing runs in its place, and the step goes on") {
     Ran b;
     World& w = *b.w;
     w.system("first", b.note("first"));
@@ -1658,26 +1658,20 @@ TEST_CASE("systems: an agent's code stands in for one of DaVinci's own, which ru
     CHECK(w.systems().at(1).author == Author{0, 7});
 
     ready = false;
-    CHECK(b.step() == Names{"first", "our ink", "last"});
+    CHECK(b.step() == Names{"first", "last"});
     ready = true;
     w.set_crashed("ink", true);
-    CHECK(b.step() == Names{"first", "our ink", "last"});
+    CHECK(b.step() == Names{"first", "last"});
     // Corrected code runs, also after a crash.
     w.replace_system("ink", b.note("corrected ink"), Author{0, 7});
     CHECK(b.step() == Names{"first", "corrected ink", "last"});
     w.enable_author(7, false);
-    CHECK(b.step() == Names{"first", "our ink", "last"});
+    CHECK(b.step() == Names{"first", "last"});
     w.enable_author(7, true);
     CHECK(b.step() == Names{"first", "corrected ink", "last"});
-
-    CHECK(w.restore_system("ink"));
-    CHECK(b.step() == Names{"first", "our ink", "last"});
-    CHECK(w.systems().at(1).author == Author{});
-    CHECK_FALSE(w.restore_system("ink"));
-    CHECK_FALSE(w.restore_system("first"));
 }
 
-TEST_CASE("systems: an agent's code for one of DaVinci's own that ran once is gone and its name is free; DaVinci's own code doesn't come back by itself") {
+TEST_CASE("systems: one of DaVinci's own that an agent replaced to run once is gone after it ran, and its name is free") {
     Clocked c{60};
     World& w = *c.w;
     w.system("clock", c.note("ours"), every(1));
@@ -1688,9 +1682,8 @@ TEST_CASE("systems: an agent's code for one of DaVinci's own that ran once is go
     ready = true;
     c.steps(61);
     CHECK(c.ran["agent's"] == std::vector<int>{2});
-    CHECK(c.ran["ours"] == std::vector<int>{0, 1});
+    CHECK(c.ran["ours"].empty());
     CHECK_FALSE(w.has_system("clock"));
-    CHECK_FALSE(w.restore_system("clock"));
 }
 
 TEST_CASE("systems: new code for a system whose turn is still to come runs in the same step, and for one that ran in the next") {
