@@ -6,6 +6,8 @@
 
 #include <algorithm>
 #include <cstring>
+#include <deque>
+#include <utility>
 #include <vector>
 
 #if !__has_feature(objc_arc)
@@ -133,6 +135,8 @@ enum class ObjectKind : uint8_t { Free, Buffer, Texture, Sampler, Pipeline };
 struct Object {
     ObjectKind kind = ObjectKind::Free;
     id<MTLBuffer> buffer = nil;
+    // The last sending whose work uses this buffer.
+    uint64_t used_in = 0;
     id<MTLTexture> texture = nil;
     id<MTLSamplerState> sampler = nil;
     uint64_t bytes = 0;
@@ -158,12 +162,21 @@ struct MetalDevice::Impl {
 #if TARGET_OS_OSX
     id<MTLComputePipelineState> copier = nil;
 #endif
+    // Sendings, oldest first, that the GPU wasn't seen to be done with, and how many there were in all.
+    std::deque<id<MTLCommandBuffer>> under_way;
+    uint64_t sent = 0;
+    // Entered by each sending until the GPU is done with it.
+    dispatch_group_t working = dispatch_group_create();
+    bool held = false;
     std::vector<Object> objects{Object{}};
     std::vector<DeviceHandle> free_handles;
     uint32_t errors = 0;
     std::string first_error;
+    // What the GPU failed since the last report.
+    std::string failure;
 
     Object& at(DeviceHandle h);
+    Object& use(DeviceHandle h);
     DeviceHandle add(Object o);
     id<MTLCommandBuffer> commands();
     id<MTLBlitCommandEncoder> blitter();
@@ -179,12 +192,23 @@ struct MetalDevice::Impl {
     bool make_dispatch(const PipelineInfo& info, id<MTLFunction> function, Object& o, std::string& error);
     void draw(const Call& call, const Object& pipe);
     void dispatch(const Call& call, const Object& pipe);
+    bool done(uint64_t sending) const { return sending + under_way.size() <= sent; }
+    void commit();
+    void collect(bool wait);
+    bool report(std::string* error);
     bool finish(std::string* error);
 };
 
 Object& MetalDevice::Impl::at(DeviceHandle h) {
     DV_CHECK(h < objects.size(), "no Metal resource %u", h);
     return objects[h];
+}
+
+// The resource, for work that goes to the GPU with the next sending.
+Object& MetalDevice::Impl::use(DeviceHandle h) {
+    Object& o = at(h);
+    o.used_in = sent + 1;
+    return o;
 }
 
 DeviceHandle MetalDevice::Impl::add(Object o) {
@@ -350,7 +374,7 @@ void MetalDevice::Impl::draw(const Call& call, const Object& pipe) {
     [render setCullMode:pipe.cull];
     [render setFrontFacingWinding:kFrontFacing];
     for (const Binding& b : call.bindings) {
-        const Object& r = at(b.resource);
+        const Object& r = use(b.resource);
         NSUInteger i = b.param->metal_index;
         switch (b.param->kind) {
         case ParamKind::Uniform:
@@ -370,10 +394,10 @@ void MetalDevice::Impl::draw(const Call& call, const Object& pipe) {
             break;
         }
     }
-    id<MTLBuffer> indirect = call.indirect ? at(call.indirect).buffer : nil;
+    id<MTLBuffer> indirect = call.indirect ? use(call.indirect).buffer : nil;
     bool counted = call.counts[0] && call.counts[1];
     if (call.action == Action::DrawIndexed) {
-        id<MTLBuffer> indices = at(call.indices).buffer;
+        id<MTLBuffer> indices = use(call.indices).buffer;
         if (indirect)
             [render drawIndexedPrimitives:pipe.primitive
                                 indexType:MTLIndexTypeUInt32
@@ -398,7 +422,7 @@ void MetalDevice::Impl::dispatch(const Call& call, const Object& pipe) {
     id<MTLComputeCommandEncoder> c = computer();
     [c setComputePipelineState:pipe.dispatch];
     for (const Binding& b : call.bindings) {
-        const Object& r = at(b.resource);
+        const Object& r = use(b.resource);
         NSUInteger i = b.param->metal_index;
         switch (b.param->kind) {
         case ParamKind::Uniform:
@@ -410,26 +434,51 @@ void MetalDevice::Impl::dispatch(const Call& call, const Object& pipe) {
         }
     }
     if (call.indirect)
-        [c dispatchThreadgroupsWithIndirectBuffer:at(call.indirect).buffer indirectBufferOffset:call.indirect_offset threadsPerThreadgroup:pipe.threads];
+        [c dispatchThreadgroupsWithIndirectBuffer:use(call.indirect).buffer indirectBufferOffset:call.indirect_offset threadsPerThreadgroup:pipe.threads];
     else if (call.counts[0] && call.counts[1] && call.counts[2])
         [c dispatchThreadgroups:MTLSizeMake(call.counts[0], call.counts[1], call.counts[2]) threadsPerThreadgroup:pipe.threads];
 }
 
-// False, saying why, when the GPU failed the command buffer; the next one starts clean.
-bool MetalDevice::Impl::finish(std::string* error) {
-    if (!cmd) return true;
+// Sends what was recorded.
+void MetalDevice::Impl::commit() {
+    if (!cmd) return;
     DV_CHECK(!render, "submitted inside a render pass");
     end_copies();
+    dispatch_group_t group = working;
+    dispatch_group_enter(group);
+    [cmd addCompletedHandler:^(id<MTLCommandBuffer>) {
+        dispatch_group_leave(group);
+    }];
     [cmd commit];
-    [cmd waitUntilCompleted];
-    bool ok = cmd.status != MTLCommandBufferStatusError;
-    if (!ok) {
-        std::string why = described(cmd.error, "a command buffer failed");
-        if (errors++ == 0) first_error = why;
-        if (error) *error = why;
-    }
+    under_way.push_back(cmd);
+    ++sent;
     cmd = nil;
-    return ok;
+}
+
+// Takes note of what the GPU is done with, after waiting for all of it if asked to.
+void MetalDevice::Impl::collect(bool wait) {
+    for (; !under_way.empty(); under_way.pop_front()) {
+        id<MTLCommandBuffer> oldest = under_way.front();
+        if (wait) [oldest waitUntilCompleted];
+        if (oldest.status < MTLCommandBufferStatusCompleted) return;
+        if (oldest.status != MTLCommandBufferStatusError) continue;
+        const std::string why = described(oldest.error, "a command buffer failed");
+        if (errors++ == 0) first_error = why;
+        if (failure.empty()) failure = why;
+    }
+}
+
+// False, saying why, when the GPU failed something since the last report.
+bool MetalDevice::Impl::report(std::string* error) {
+    const std::string why = std::exchange(failure, {});
+    if (error && !why.empty()) *error = why;
+    return why.empty();
+}
+
+bool MetalDevice::Impl::finish(std::string* error) {
+    commit();
+    collect(true);
+    return report(error);
 }
 
 MetalDevice::MetalDevice(std::unique_ptr<Impl> impl) : impl_(std::move(impl)) {}
@@ -555,19 +604,19 @@ void MetalDevice::write_buffer(DeviceHandle buffer, uint64_t offset, std::span<c
     Object& o = m.at(buffer);
     DV_CHECK(o.kind == ObjectKind::Buffer && offset + bytes.size() <= o.bytes, "a write outside a buffer");
     if (bytes.empty()) return;
-    if (o.buffer.storageMode == MTLStorageModeShared) {
+    if (o.buffer.storageMode == MTLStorageModeShared && m.done(o.used_in)) {
         std::memcpy(static_cast<std::byte*>(o.buffer.contents) + offset, bytes.data(), bytes.size());
         return;
     }
     @autoreleasepool {
         id<MTLBuffer> stage = [m.device newBufferWithBytes:bytes.data() length:bytes.size() options:kShared];
-        m.copy_into(stage, o.buffer, offset, bytes.size());
+        m.copy_into(stage, m.use(buffer).buffer, offset, bytes.size());
     }
 }
 
 void MetalDevice::zero_buffer(DeviceHandle buffer) {
     Impl& m = *impl_;
-    Object& o = m.at(buffer);
+    Object& o = m.use(buffer);
     DV_CHECK(o.kind == ObjectKind::Buffer, "zeroing a buffer that does not exist");
     [m.blitter() fillBuffer:o.buffer range:NSMakeRange(0, o.buffer.length) value:0];
 }
@@ -633,15 +682,28 @@ void MetalDevice::execute(const Call& call) {
     }
 }
 
-void MetalDevice::hold(bool) {}
+void MetalDevice::hold(bool on) { impl_->held = on; }
 
-bool MetalDevice::send(std::string* error) { return submit(error); }
+bool MetalDevice::send(std::string* error) {
+    Impl& m = *impl_;
+    @autoreleasepool {
+        m.commit();
+        m.collect(false);
+        // UIKit's transaction takes a drawable, and iPadOS lets the app leave the screen, once the work is scheduled.
+        if (!m.under_way.empty()) [m.under_way.back() waitUntilScheduled];
+        return m.report(error);
+    }
+}
 
-bool MetalDevice::busy(std::chrono::microseconds) { return false; }
+bool MetalDevice::busy(std::chrono::microseconds patience) {
+    dispatch_group_wait(impl_->working, dispatch_time(DISPATCH_TIME_NOW, std::chrono::nanoseconds(patience).count()));
+    impl_->collect(false);
+    return !impl_->under_way.empty();
+}
 
 bool MetalDevice::submit(std::string* error) {
     @autoreleasepool {
-        return impl_->finish(error);
+        return impl_->held || impl_->finish(error);
     }
 }
 
