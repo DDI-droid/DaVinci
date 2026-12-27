@@ -407,9 +407,8 @@ uint16_t AsyncSystems::from(size_t i, size_t Pushed::*first, size_t Pushed::*end
 // Everything the step changed, then what Publish changed after that, which the next step's lists begin with.
 void AsyncSystems::write_list() {
     w_.collect(w_.author_);
-    const auto entries_of = [](size_t bytes) { return uint16_t(1 + (bytes + sizeof(Listed) - 1) / sizeof(Listed)); };
     uint64_t n = w_.published_changes_.size() - listed_changes_ + w_.published_ops_.size() - listed_ops_ + w_.changes_.size() + w_.ops_.size();
-    World::each_event(w_.heard_, [&](const RaisedEvent& e) { n += 1 + entries_of(e.bytes.size()); });
+    World::each_event(w_.heard_, [&](const RaisedEvent& e) { n += 1 + entries_after(e.bytes.size()); });
 
     uint64_t at = steps_->end.load();
     steps_->reached.store(at + n, std::memory_order_relaxed);
@@ -427,8 +426,7 @@ void AsyncSystems::write_list() {
         for (const Change& c : w_.changes_) list(c.id, c.type, kFollows);
         size_t place = 0;
         World::each_event(w_.heard_, [&](const RaisedEvent& e) {
-            const uint16_t room = entries_of(e.bytes.size());
-            steps_->at(at++) = {e.id.v, e.type, from(place, &Pushed::events, &Pushed::events_end), room};
+            steps_->at(at++) = {e.id.v, e.type, from(place, &Pushed::events, &Pushed::events_end), 1};
             place += sizeof(World::EventHdr) + align_up(e.bytes.size(), 8);
             const EventHead head{e.step, e.bytes.size()};
             std::memcpy(&steps_->at(at++), &head, sizeof(head));
@@ -448,11 +446,16 @@ void AsyncSystems::write_list() {
 // Whether what the last step listed is news for a system that sleeps until something changes.
 bool AsyncSystems::woken(const Running& r, uint64_t since) const {
     const uint64_t end = steps_->end.load(), entity = r.run->block().waits_on.load();
-    if (end - since > StepList::kEntries) return true;
+    // Everyone reads the list on before it has gone round, or an event for them could be lost.
+    constexpr uint64_t kHalf = StepList::kEntries / 2;
+    if (since / kHalf != end / kHalf) return true;
     for (uint64_t i = since; i < end; ++i) {
         const Listed& e = steps_->at(i);
         if (e.from != r.number && e.from != kFollows && (!entity || e.id == entity)) return true;
-        i += e.event_entries;
+        if (!e.is_event) continue;
+        EventHead head;
+        std::memcpy(&head, &steps_->at(i + 1), sizeof(head));
+        i += entries_after(head.size);
     }
     return false;
 }
