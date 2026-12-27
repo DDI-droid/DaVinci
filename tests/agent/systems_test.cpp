@@ -15,14 +15,18 @@ using namespace agent_board;
 
 namespace {
 
-// A call at a snippet's top level with a name and code, whose body runs with `r` writing the entity's StepRate, and what follows the code.
-std::string call_snippet(const std::string& call, const std::string& name, Id e, const std::string& body, const std::string& after = "") {
-    return std::string(kHeaders) + "dv::code_process::" + call + "(\"" + name + "\", [](dv::World& w) { auto r = w.write<dv::StepRate>(" + id_of(e) + "); " + body +
-           " }" + after + ");\n";
+// A call at a snippet's top level.
+std::string top_level(const std::string& call) { return "dv::code_process::" + call + ";\n"; }
+
+// ... with a name and code, whose body runs with `r` writing the entity's StepRate, and what follows the code.
+std::string call_with(const std::string& call, const std::string& name, Id e, const std::string& body, const std::string& after = "") {
+    return top_level(call + "(\"" + name + "\", [](dv::World& w) { auto r = w.write<dv::StepRate>(" + id_of(e) + "); " + body + " }" + after + ")");
 }
 
-// Agent code that only makes a call at its top level.
-std::string top_level(const std::string& call) { return std::string(kHeaders) + "dv::code_process::" + call + ";\n"; }
+// A whole snippet of one such call; a snippet's includes come before any of its code.
+std::string call_snippet(const std::string& call, const std::string& name, Id e, const std::string& body, const std::string& after = "") {
+    return kHeaders + call_with(call, name, e, body, after);
+}
 
 CompileResult compile_as(AgentBoard& b, uint16_t agent, const std::string& source) {
     const uint64_t id = b.code_process_controller->host().compile(source, agent);
@@ -234,9 +238,9 @@ TEST_CASE("agent system: every step, once, every N seconds and once after N seco
         const Id always = counter(b), first = counter(b), halves = counter(b), later = counter(b);
         b.step();
         const std::string body = "r->hz += 1;";
-        compile_as(b, 0, call_snippet("system", "always " + at, always, body) + call_snippet("system", "first " + at, first, body, ", dv::once()") +
-                  call_snippet("system", "halves " + at, halves, body, ", dv::every(0.5)") +
-                  call_snippet("system", "later " + at, later, body, ", dv::once_after(1)"));
+        compile_as(b, 0, call_snippet("system", "always " + at, always, body) + call_with("system", "first " + at, first, body, ", dv::once()") +
+                             call_with("system", "halves " + at, halves, body, ", dv::every(0.5)") +
+                             call_with("system", "later " + at, later, body, ", dv::once_after(1)"));
         CHECK(b.count(always) == 1);
         CHECK(b.count(first) == 1);
         CHECK_FALSE(b.world->has_system("first " + at));
@@ -260,11 +264,11 @@ TEST_CASE("agent system: set_how_often changes how often one runs, by name and f
     compile_as(b, 0, call_snippet("system", "clock", b.counted, "r->hz += 1;", ", dv::every(100)"));
     steps(b, 10);
     CHECK(b.count() == 0);
-    compile_as(b, 0, top_level("set_how_often(\"clock\", dv::every(0.5))"));
+    compile_as(b, 0, kHeaders + top_level("set_how_often(\"clock\", dv::every(0.5))"));
     CHECK(b.world->how_often("clock") == every(0.5));
     steps(b, 60);
     CHECK(b.count() == 2);
-    compile_as(b, 0, top_level("set_how_often(\"no such clock\", dv::every(1))"));
+    compile_as(b, 0, kHeaders + top_level("set_how_often(\"no such clock\", dv::every(1))"));
     CHECK(b.notices("no system named no such clock") == 1);
 }
 
@@ -273,8 +277,8 @@ TEST_CASE("agent system: one that ran once doesn't run again after a crash or a 
     REQUIRE(b.attach());
     const Id later = counter(b);
     compile_as(b, 0, call_snippet("system", "first", b.counted, "r->hz += 1;", ", dv::once()") +
-              "dv::code_process::once([](dv::World& w) { w.write<dv::StepRate>(" + id_of(b.other) + ")->hz += 1; });\n" +
-              call_snippet("system", "later", later, "r->hz += 1;", ", dv::once_after(3600)"));
+                         top_level("once([](dv::World& w) { w.write<dv::StepRate>(" + id_of(b.other) + ")->hz += 1; })") +
+                         call_with("system", "later", later, "r->hz += 1;", ", dv::once_after(3600)"));
     const auto ran = [&] { return std::vector<float>{b.count(), b.count(b.other), b.count(later)}; };
     CHECK(ran() == std::vector<float>{1, 1, 0});
     reload(b);
@@ -284,7 +288,7 @@ TEST_CASE("agent system: one that ran once doesn't run again after a crash or a 
     steps(b, 5);
     CHECK(ran() == std::vector<float>{1, 1, 0});
     CHECK(b.world->how_often("later") == once_after(3600));
-    compile_as(b, 0, top_level("set_how_often(\"later\", dv::once_after(0.1))"));
+    compile_as(b, 0, kHeaders + top_level("set_how_often(\"later\", dv::once_after(0.1))"));
     REQUIRE(b.step_until([&] { return b.count(later) > 0; }));
     CHECK_FALSE(b.world->has_system("later"));
     reopen(b);
@@ -445,10 +449,10 @@ DV_FIELDS(systems_test::Knock, n)
 namespace {
 
 // Agent code that hears each Knock by adding to the entity's StepRate.
-std::string hears(const std::string& name, Id e, const std::string& body = "r->hz += 1;") {
-    return std::string(kHeaders) + "namespace systems_test { struct Knock { int n; }; }\n" +
+std::string hears(const std::string& name, Id e) {
+    return "namespace systems_test { struct Knock { int n; }; }\n"
            "dv::code_process::on<systems_test::Knock>(\"" + name + "\", [](dv::World& w, dv::Id, const systems_test::Knock&) { auto r = w.write<dv::StepRate>(" +
-           id_of(e) + "); " + body + " });\n";
+           id_of(e) + "); r->hz += 1; });\n";
 }
 
 } // namespace
@@ -470,7 +474,7 @@ TEST_CASE("agent system: everything one agent wrote goes off and on together, ob
         return by;
     };
     CHECK(grew() == std::vector<float>{1, 1, 1, 1});
-    compile_as(b, 0, top_level("enable_author(7, false)"));
+    compile_as(b, 0, kHeaders + top_level("enable_author(7, false)"));
     CHECK(grew() == std::vector<float>{0, 0, 1, 1});
     b.code_process_controller.reset();
     b.world->enable_author(7, true);
@@ -479,9 +483,9 @@ TEST_CASE("agent system: everything one agent wrote goes off and on together, ob
     REQUIRE(b.attach());
     CHECK(grew() == std::vector<float>{0, 0, 1, 1});
     CHECK_FALSE(info_of(*b.world, "7").author_on);
-    compile_as(b, 0, top_level("enable_author(7, true)"));
+    compile_as(b, 0, kHeaders + top_level("enable_author(7, true)"));
     CHECK(grew() == std::vector<float>{1, 1, 1, 1});
-    compile_as(b, 0, top_level("enable_author(0, false)"));
+    compile_as(b, 0, kHeaders + top_level("enable_author(0, false)"));
     CHECK(b.notices("can't be switched off") == 1);
 }
 
@@ -496,7 +500,7 @@ TEST_CASE("agent system: every change keeps the agent that wrote its code, run-o
     });
     REQUIRE(b.attach());
     compile_as(b, 7, system_snippet("7", b.counted, "r->hz += 1;") + hears("7 hears", heard7) +
-                         "dv::code_process::once([](dv::World& w) { w.write<dv::StepRate>(" + id_of(once7) + ")->hz += 1; });\n");
+                         top_level("once([](dv::World& w) { w.write<dv::StepRate>(" + id_of(once7) + ")->hz += 1; })"));
     compile_as(b, 8, system_snippet("8", b.other, "r->hz += 1;") + hears("8 hears", heard8));
     CHECK(by[once7.v] == 7);
     const std::map<uint64_t, uint16_t> expected{{b.counted.v, 7}, {heard7.v, 7}, {b.other.v, 8}, {heard8.v, 8}};
