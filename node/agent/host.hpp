@@ -97,7 +97,7 @@ public:
     bool disabled(uint64_t behavior) const;
     void allow(uint64_t behavior) { std::erase(session_.disabled, behavior); }
     // What the board runs of the session now; saved when it differs from what was kept.
-    void keep(std::vector<KeptSystem> systems, std::vector<uint16_t> authors_off);
+    void keep(std::vector<KeptSystem> systems, std::vector<std::string> gone, std::vector<uint16_t> authors_off);
 
     // A fresh code process loads the session beside the running one and takes over at a step boundary.
     void retire();

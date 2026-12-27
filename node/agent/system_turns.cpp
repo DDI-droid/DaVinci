@@ -51,8 +51,10 @@ World::SystemFn SystemTurns::turn_of(const std::string& name) {
     return [this, name](World&) { run(name); };
 }
 
-void SystemTurns::open(const std::vector<KeptSystem>& kept) {
-    for (const KeptSystem& k : kept) {
+void SystemTurns::open(const SessionState& kept) {
+    gone_ = kept.gone;
+    for (const std::string& name : gone_) w_.remove_system(name);
+    for (const KeptSystem& k : kept.systems) {
         if (w_.has_system(k.name) != k.stands_in) {
             host_.tell(k.agent, "system " + k.name + " is not back: " + (k.stands_in ? "the board has none of that name now" : "the board has another of that name now"));
             continue;
@@ -71,6 +73,7 @@ void SystemTurns::open(const std::vector<KeptSystem>& kept) {
 
 void SystemTurns::add(const std::vector<SystemEntry>& asked, uint16_t agent) {
     using Ask = SystemEntry::Ask;
+    forget_ended();
     for (const SystemEntry& s : asked) {
         if (s.ask == Ask::Add) start(s, agent);
         else if (s.ask == Ask::Replace) replace(s, agent);
@@ -130,9 +133,13 @@ std::string SystemTurns::holder(const std::string& name, uint16_t agent) const {
     return had->second.agent == agent ? "yours" : "agent " + std::to_string(had->second.agent) + "'s";
 }
 
-// One that ran once has left the board by itself, or given its place back to DaVinci's own.
 void SystemTurns::forget_ended() {
-    std::erase_if(systems_, [&](const auto& s) { return !(s.second.stands_in ? w_.replaced(s.first) : w_.has_system(s.first)); });
+    std::erase_if(systems_, [&](const auto& s) {
+        const auto& [name, e] = s;
+        const bool ended = !(e.stands_in ? w_.replaced(name) : w_.has_system(name));
+        if (ended && e.stands_in) gone_.push_back(name);
+        return ended;
+    });
 }
 
 void SystemTurns::loaded(const std::vector<SystemEntry>& loaded) {
@@ -144,8 +151,7 @@ void SystemTurns::loaded(const std::vector<SystemEntry>& loaded) {
     }
 }
 
-std::vector<KeptSystem> SystemTurns::kept() {
-    forget_ended();
+std::vector<KeptSystem> SystemTurns::kept() const {
     std::vector<KeptSystem> out;
     for (World::SystemInfo& s : w_.systems()) {
         const auto e = systems_.find(s.name);

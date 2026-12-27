@@ -18,7 +18,7 @@ Hash128 store(World& w, const Writer& bytes) {
 const std::vector<std::byte>* fetch(World& w, Hash128 h) { return h ? w.payloads().fetch(h, w.board_step()) : nullptr; }
 
 void put_systems(Writer& w, const SessionState& s) {
-    if (s.systems.empty() && s.observers.empty() && s.authors_off.empty()) return;
+    if (s.systems.empty() && s.gone.empty() && s.observers.empty() && s.authors_off.empty()) return;
     w.var(s.systems.size());
     for (const KeptSystem& k : s.systems) {
         w.str(k.name);
@@ -29,6 +29,8 @@ void put_systems(Writer& w, const SessionState& s) {
         w.u8(k.stands_in);
         w.u64(k.counts_from);
     }
+    w.var(s.gone.size());
+    for (const std::string& name : s.gone) w.str(name);
     w.var(s.observers.size());
     for (const auto& [behavior, agent] : s.observers) {
         w.u64(behavior);
@@ -50,6 +52,8 @@ bool get_systems(Reader r, SessionState& s) {
         k.stands_in = r.u8() != 0;
         k.counts_from = r.u64();
     }
+    s.gone.resize(count());
+    for (std::string& name : s.gone) name = r.str();
     s.observers.resize(count());
     for (auto& [behavior, agent] : s.observers) {
         behavior = r.u64();

@@ -18,7 +18,7 @@ void system(std::string name, std::function<void(World&)> fn, HowOften how_often
 // A system without a name that runs once, in the step its snippet arrives in; what it prints comes back with the snippet's answer.
 void once(std::function<void(World&)> fn);
 
-// New code for a system that is there, one of DaVinci's own too: it keeps its place and its settings. The few that have to see every step can't be changed; the notice says why.
+// New code for a system that is there: it keeps its place and its settings. A few of DaVinci's own can't be changed; the notice says why.
 void replace_system(std::string name, std::function<void(World&)> fn);
 
 void set_how_often(std::string name, HowOften how_often);

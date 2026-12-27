@@ -324,9 +324,10 @@ void Host::session_changed() {
     if (on_session) on_session(session_);
 }
 
-void Host::keep(std::vector<KeptSystem> systems, std::vector<uint16_t> authors_off) {
-    if (session_.systems == systems && session_.authors_off == authors_off) return;
+void Host::keep(std::vector<KeptSystem> systems, std::vector<std::string> gone, std::vector<uint16_t> authors_off) {
+    if (session_.systems == systems && session_.gone == gone && session_.authors_off == authors_off) return;
     session_.systems = std::move(systems);
+    session_.gone = std::move(gone);
     session_.authors_off = std::move(authors_off);
     session_changed();
 }

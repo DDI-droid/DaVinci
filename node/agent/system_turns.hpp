@@ -20,13 +20,16 @@ public:
     SystemTurns& operator=(const SystemTurns&) = delete;
 
     // The systems the board's session kept, in their order, before a code process is there to run them.
-    void open(const std::vector<KeptSystem>& kept);
+    void open(const SessionState& kept);
     // What a compile asked for, in order. A new system runs last in Systems, after all of DaVinci's own.
     void add(const std::vector<SystemEntry>& asked, uint16_t agent);
     // A code process loaded the session: a system it has no code for, or whose code crashed one, stays off until it's replaced.
     void loaded(const std::vector<SystemEntry>& loaded);
-    // The systems as the session keeps them.
-    std::vector<KeptSystem> kept();
+    // Before the session keeps them: those that ran once have left the board.
+    void forget_ended();
+    // The systems as the session keeps them, and DaVinci's own whose replacement ended.
+    std::vector<KeptSystem> kept() const;
+    const std::vector<std::string>& gone() const { return gone_; }
     bool empty() const { return systems_.empty(); }
     // The behavior a system of agent code runs now; 0 for a name agent code has no system by.
     uint64_t behavior(const std::string& name) const;
@@ -46,13 +49,13 @@ private:
     bool changeable(const std::string& name, uint16_t agent);
     std::string holder(const std::string& name, uint16_t agent) const;
     World::SystemFn turn_of(const std::string& name);
-    void forget_ended();
     void run(const std::string& name);
     void finish(const std::string& name, bool once, std::span<const std::byte> answer);
 
     World& w_;
     Host& host_;
     std::map<std::string, Entry> systems_;
+    std::vector<std::string> gone_;
 };
 
 } // namespace dv::code_process
