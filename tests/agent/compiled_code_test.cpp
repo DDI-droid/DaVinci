@@ -49,8 +49,9 @@ std::string for_agents(std::string text) {
     return text;
 }
 
-// Adds a snippet, whose systems run in the step its answer comes in.
+// Adds a snippet, whose systems run in the step its answer comes in. Before it the agent process has time to take in the one before.
 double sent_to_run_ms(AgentBoard& b, const std::string& source) {
+    for (const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(1); std::chrono::steady_clock::now() < until;) b.step();
     const auto sent = std::chrono::steady_clock::now();
     const CompileResult r = b.compile(source);
     REQUIRE_MESSAGE(r.ok, r.diagnostics);
@@ -220,6 +221,27 @@ TEST_CASE("compiled code: a compile under way when the agent process dies is don
         CHECK(b.compile("extern \"C\" int dv_goes_on() { return before_it_died(); }\n").ok);
     }
     CHECK(host(b).starts() == 1);
+}
+
+TEST_CASE("compiled code: where the compiler can't take in saved code, the sources are compiled again, and what is sent then compiles") {
+    AgentBoard b;
+    REQUIRE(b.attach());
+    REQUIRE(b.compile("int kept() { return 1; }\n").ok);
+    SessionState broken = host(b).session();
+    compiler::Code code;
+    REQUIRE(compiler::decode(broken.snippets[0].code, code));
+    code.source = "no C++ at all";
+    broken.snippets[0].code = compiler::encode(code);
+    host(b).set_session(broken);
+    kill(agent_process(), SIGKILL);
+    const std::string uses = "extern \"C\" int dv_uses_kept() { return kept(); }\n";
+    const CompileResult refused = b.compile(uses);
+    CHECK_FALSE(refused.ok);
+    CHECK_MESSAGE(refused.diagnostics.find("send it again") != std::string::npos, refused.diagnostics);
+    REQUIRE(b.step_until([&] { return host(b).starts() == 2; }));
+    REQUIRE(b.attach());
+    const CompileResult again = b.compile(uses);
+    CHECK_MESSAGE(again.ok, again.diagnostics);
 }
 
 TEST_CASE("compiled code: a full board is back at once after a crash, and after an error the next snippet runs without loading anything again") {
