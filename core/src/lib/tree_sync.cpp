@@ -1568,8 +1568,12 @@ void TreeSync::take_value(Peer& p, uint64_t step, uint64_t applied, Id id, TypeI
         judged(p, step, applied, kind, id, Judged::Why::Tie, {}, t, id, at);
         return answer(p, id, false);
     }
-    if (!value) s_.remove(id, t);
-    else if (value_steps_.state(id, t, step)) put_value(id, t, *value);
+    if (value) {
+        if (value_steps_.state(id, t, step)) put_value(id, t, *value);
+    } else if (!live_policy(id) || value_steps_.live(id, t, step)) {
+        // A live value older than its removal that comes after it does not bring it back.
+        s_.remove(id, t);
+    }
     judged(p, step, applied, kind, id, Judged::Why::Taken, {}, t);
 }
 
@@ -1781,8 +1785,9 @@ void TreeSync::stamp_one(Id id, TypeId t, uint64_t now) {
     w_.set(id, m);
 }
 
-// A value in its latest layout. Bytes it names that are gone from here, as with a machine's earlier world, are asked for.
+// A value in its latest layout; one that crosses only while asked for is not taken once nothing asks. Bytes it names that are gone from here, as with a machine's earlier world, are asked for.
 void TreeSync::put_value(Id id, TypeId t, const std::vector<std::byte>& value) {
+    if (!crosses(id, t)) return;
     std::vector<std::byte> buf;
     const void* data = value.data();
     const TypeId to = upgrade(s_, t, data, buf);
