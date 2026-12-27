@@ -263,6 +263,11 @@ template <class T> uint32_t type_key() {
     static const uint32_t key = next_type_key();
     return key;
 }
+uint32_t next_list_key();
+template <class... Ts> uint32_t list_key() {
+    static const uint32_t key = next_list_key();
+    return key;
+}
 template <class... Ts> constexpr bool kAllDifferent = true;
 template <class T, class... Ts> constexpr bool kAllDifferent<T, Ts...> = !(std::is_same_v<T, Ts> || ...) && kAllDifferent<Ts...>;
 } // namespace detail
@@ -363,7 +368,10 @@ public:
     void follow_registry(bool on) { follows_registry_ = on; }
     bool follows_registry() const { return follows_registry_; }
     // Forgets cached type numbers, after the registry is replaced.
-    void reset_types() { std::fill(type_cache_.begin(), type_cache_.end(), kNoType); }
+    void reset_types() {
+        std::fill(type_cache_.begin(), type_cache_.end(), kNoType);
+        forget_lists();
+    }
     // Types this world could not bind are looked up again after the registry grows; their observers move with them.
     void rebind_types();
     // Converts the values of an older layout to a newer one by field name; false if any cannot convert.
@@ -373,8 +381,13 @@ public:
     // As create() and then set() for each value, with the entity's row written once. By value, as they may be read from rows that move.
     template <class T, class... Ts> Id create(Id parent, T first, Ts... rest) {
         static_assert(detail::kAllDifferent<T, Ts...>, "create: each component once");
+        const uint32_t key = detail::list_key<T, Ts...>();
+        if (const uint32_t list = known_list(key)) {
+            const ComponentValue values[] = {{kNoType, &first}, {kNoType, &rest}...};
+            return s_->create(parent, list, values);
+        }
         const ComponentValue values[] = {{type<T>(), &first}, {type<Ts>(), &rest}...};
-        return create_raw(parent, values);
+        return create_raw(parent, values, key);
     }
     Id create_raw(Id parent, std::span<const ComponentValue> values);
     // As create(), with an id reserved elsewhere; false if the id is taken.
@@ -719,6 +732,10 @@ private:
     TypeId resolve(uint32_t key, TypeDesc (*describe_fn)());
     void remember(uint32_t key, TypeDesc (*describe_fn)(), TypeId t);
     TypeId placeholder(uint32_t key) const { return kUnboundBase + key; }
+    // The store's number of a list of C++ types; 0 before an entity was made with them at once, and while none can be.
+    uint32_t known_list(uint32_t key) const { return deferred_ || iterating_ || key >= list_cache_.size() ? 0 : list_cache_[key]; }
+    Id create_raw(Id parent, std::span<const ComponentValue> values, uint32_t list_key);
+    void forget_lists();
     bool dead(TypeId t) const { return t < s_->types.n && (s_->types[t].flags & kTypeDead); }
     // The board's type for this layout, else a placeholder whose registration is queued.
     TypeId bound_or_queued(const TypeDesc& d, uint32_t key);
@@ -808,6 +825,7 @@ private:
     // By a C++ type's number, its type here, kNoType until first met; never resized.
     std::vector<TypeId> type_cache_ = std::vector<TypeId>(detail::kMaxTypeKeys, kNoType);
     std::vector<TypeDesc (*)()> describers_;
+    std::vector<uint32_t> list_cache_;
     uint64_t board_step_ = 0;
     std::atomic<uint64_t> durable_{~uint64_t(0)};
     bool durable_needed_ = false;

@@ -485,7 +485,7 @@ struct Store {
     Id new_id();
     // With values its one row goes straight into the table of all their types; the log reads as if each had been added.
     Id create(Id parent = {}, std::span<const ComponentValue> values = {});
-    // The same for a list whose number is known, with a value for each of its components.
+    // The same for a list whose number is known, with a value for each of its components; their types aren't read.
     Id create(Id parent, uint32_t list, const ComponentValue* values);
     // The number of these components' list, looked up when it isn't the last one's; 0 if a type is unknown, dead or there twice.
     DV_INLINE uint32_t list_of(std::span<const ComponentValue> values) { return DV_LIKELY(lists.data[last_list].of(values)) ? last_list : find_list(values); }
