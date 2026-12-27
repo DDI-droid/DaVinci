@@ -18,6 +18,7 @@
 #include "davinci/lib/ink.hpp"
 #include "davinci/lib/media.hpp"
 #include "davinci/lib/text.hpp"
+#include "davinci/lib/tree_sync.hpp"
 #include "davinci/payloads.hpp"
 #include "davinci/render/colour.hpp"
 #include "davinci/render/renderer.hpp"
@@ -950,6 +951,54 @@ TEST_CASE("scene: strokes draw in tree order around an element with a descriptio
     check_pixel(img, 28, 30, kBlue);
     check_pixel(img, 34, 34, working_colour({0, 1, 0, 1}));
     check_pixel(img, 34, 12, working_colour({0, 1, 0, 1}));
+    check_clean();
+}
+
+TEST_CASE("scene: what another machine moves is drawn on its way, alike by a description of its own and by the GPU scene, and the frame says which step it shows") {
+    Device* d = scene_device();
+    if (!d) return;
+    constexpr float kFrom = 10, kTo = 42;
+    const Vec4 red = working_colour({1, 0, 0, 1});
+    Scene s;
+    s.use_gpu_scene();
+    const Id square = s.square({kFrom, 16, 0}, 4, kBlue);
+    const Id bar = stroke(s, {{0, -8}, {0, 8}}, 8, {1, 0, 0, 1}, {kFrom, 44, 0});
+    Renderer r(*s.w, *d, s.lib.order());
+    r.set_scene(put(*s.w, scene_description(s.scene_cull, s.scene_draw, r.scene().kinds())));
+    DeviceHandle target = d->create_texture({kSize, kSize, kWorkingFormat, kUseAttachment | kUseSampled});
+    s.w->step();
+    s.w->follow_registry(true);
+    // A frame at this time, in steps of the main node, shows both at x, and that step.
+    const auto shows = [&](double time, uint32_t x, uint64_t step) {
+        RenderOptions options;
+        options.shown_at = time / 60;
+        s.w->step();
+        const RenderResult res = r.render(unit_view(), target, kSize, kSize, options);
+        check_drew(res, 1, 1);
+        CHECK(res.step == step);
+        const Image img = read_image(*d, target);
+        for (uint32_t at = 2; at < kSize; at += 8) {
+            check_pixel(img, at, 16, at == x ? kBlue : kClear);
+            check_pixel(img, at, 44, at == x ? red : kClear);
+        }
+    };
+    s.w->set_board_step(1);
+    shows(6000, 10, 1);
+    const Author own = s.w->author(), main_node{kNodeDevice, sync::kSyncAgent};
+    s.w->set_author(main_node);
+    for (Id id : {square, bar}) {
+        Placement p = *s.w->get<Placement>(id);
+        p.pos.x = kTo;
+        s.w->set(id, p);
+    }
+    s.w->collect(main_node);
+    s.w->set_author(own);
+    s.w->set_board_step(2);
+    shows(6001.1, 10, 1);
+    shows(6001.75, 18, 1);
+    shows(6002.25, 34, 2);
+    shows(6002.75, 42, 2);
+    d->destroy(target);
     check_clean();
 }
 

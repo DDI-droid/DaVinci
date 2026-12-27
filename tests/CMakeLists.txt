@@ -34,6 +34,7 @@ add_executable(dv_tests
   pencil_test.cpp
   review_test.cpp
   save_test.cpp
+  smoothing_test.cpp
   steady_test.cpp
   store_test.cpp
   stream/format_test.cpp
