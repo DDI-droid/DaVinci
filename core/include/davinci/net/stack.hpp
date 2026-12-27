@@ -26,7 +26,7 @@ class RecordSource {
 public:
     virtual ~RecordSource() = default;
     virtual std::uint64_t size() const noexcept = 0;
-    // For offset < size(), min(size() - offset, max_bytes) bytes of an immutable snapshot, without blocking I/O.
+    // For offset < size(), min(size() - offset, max_bytes) bytes of an immutable snapshot, without blocking I/O; or none, and then the record fails.
     virtual BufferHandle read_chunk(std::uint64_t offset, std::size_t max_bytes) const = 0;
     // Bytes kept resident for the record, defaulting to about one window for a streaming source.
     virtual std::uint64_t retained_bytes(std::size_t window) const noexcept { return std::min<std::uint64_t>(size(), window); }
