@@ -432,8 +432,9 @@ struct Store {
     void map_wire(TypeId local, TypeId wire);
 
     Id new_id();
-    Id create(Id parent = {});
-    bool create_with_id(Id id, Id parent = {});
+    // With values its one row goes straight into the table of all their types; the log reads as if each had been added.
+    Id create(Id parent = {}, std::span<const ComponentValue> values = {});
+    bool create_with_id(Id id, Id parent = {}, std::span<const ComponentValue> values = {});
     // Creates an element directly in a table (from table_for), components zeroed and marked changed.
     Id create_in(uint32_t table, Id parent = {});
     bool create_in_with_id(Id id, uint32_t table, Id parent = {});
@@ -641,8 +642,13 @@ struct Store {
     void push_log(Op op, Id id, TypeId t = kNoType, Id other = {});
 
 private:
-    // Puts an entity in a table under an id nothing holds: one just made, or one looked up first.
+    // Takes an id made elsewhere; false when it is alive.
+    bool claim(Id id);
+    // Puts an entity in a table under an id nothing holds: one just made, or one claimed.
     void place(Id id, uint32_t table, Id parent);
+    void place(Id id, Id parent, std::span<const ComponentValue> values);
+    // Its row there, whose values are still to be written; the log says it was made in the table `made_in`.
+    Seat place_row(Id id, uint32_t table, Id parent, uint32_t made_in);
     // Room for the blocks from one count to another, those of tables without the type.
     void add_blocks(TypeMeta& m, uint32_t from, uint32_t to);
     const IdEntry& start_run(Id id);
