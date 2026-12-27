@@ -722,7 +722,10 @@ TEST_CASE("async: a payload of 30 megabytes makes no step longer than an ordinar
         least = std::min(least, longest - ordinary[ordinary.size() / 2]);
     }
     MESSAGE("the longest step took ", least, " ms more than an ordinary one");
+    // The sanitizers make every write slower than this is about.
+#if !defined(__SANITIZE_ADDRESS__) && !defined(__SANITIZE_THREAD__)
     CHECK(least < 1);
+#endif
 }
 
 TEST_CASE("async: what the board drops of a push is on the copy as it is on the board, once the push is through") {
@@ -872,8 +875,13 @@ TEST_CASE("async: a copy with much on it equals the board after more changes tha
 
 TEST_CASE("async: a pull of a big board ends, also when every step runs late") {
     constexpr int kMostSteps = 1000;
-    for (const size_t changed : {size_t(0), size_t(10000)}) {
+    struct Each {
+        size_t changed, made;
+    };
+    for (const Each each : {Each{0, 0}, Each{10000, 0}, Each{0, 30000}}) {
+        const size_t changed = each.changed, made = each.made;
         CAPTURE(changed);
+        CAPTURE(made);
         Board board;
         std::vector<Id> things(100000);
         board.in_step([&](World& w) {
@@ -889,13 +897,15 @@ TEST_CASE("async: a pull of a big board ends, also when every step runs late") {
         board->system("test.late", [&, at = size_t(0)](World& w) mutable {
             const auto from = Clock::now();
             for (size_t i = 0; i < changed; ++i) w.write<t::Pos>(things[at++ % things.size()])->y += 1;
+            const Id group = made ? w.create() : Id{};
+            for (size_t i = 0; i < made; ++i) w.create(group);
             while (seconds_since(from) < 0.02) {}
         });
         bool pulled = false;
         copy.begin([&](World& w) { pulled = pull(w); });
         int steps = 0;
         for (; copy.busy() && steps < kMostSteps; ++steps) board->step();
-        MESSAGE("pulled in ", steps, " steps of 20 ms, each changing ", changed, " values");
+        MESSAGE("pulled in ", steps, " steps of 20 ms, each changing ", changed, " values and making ", made, " entities");
         REQUIRE_FALSE(copy.busy());
         CHECK(pulled);
         board->remove_system("test.late");
@@ -1144,7 +1154,7 @@ TEST_CASE("async: one that makes more entities between two pushes than it has id
         for (int i = 0; i < 300000; ++i) w.create();
     }, asynchronous);
     REQUIRE(board.step_until([&] { return !news.lines.empty(); }));
-    CHECK(news.count("maker: it made more entities between two pushes than it has ids for") == 1);
+    CHECK(news.count("it made more entities between two pushes than it has ids for") == 1);
     CHECK(news.lines[0].crashed);
     CHECK(board->store().live_entities() == 0);
 }
