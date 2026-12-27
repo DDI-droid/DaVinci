@@ -551,12 +551,12 @@ struct Store {
         set_bit(p.dirty, i);
         mark_block(i >> kRowBits, p.type);
     }
-    // A marked block's type is marked too, so only a block's first write in a step sets anything.
+    // A marked block's type is marked already, also if the process dies in between, so only a block's first write in a step sets anything.
     DV_INLINE void mark_block(uint32_t block, TypeId t) {
         uint64_t* changed = meta.data[t].changed;
         if (get_bit(changed, block)) return;
-        set_bit(changed, block);
         set_bit(changed_types.data, t);
+        set_bit(changed, block);
     }
     // Marks a type's values in the first n rows of a table.
     void mark_rows(const Table& tb, TypeId t, uint32_t n);
