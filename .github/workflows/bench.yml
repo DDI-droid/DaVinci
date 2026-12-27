@@ -26,7 +26,7 @@ jobs:
       - name: Configure
         run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DDV_BUILD_BENCH=ON -DDV_BUILD_TESTS=OFF -DDV_BUILD_NODE=OFF
       - name: Build
-        run: cmake --build build --target bench_ids bench_store_ids bench_store_growth bench_create bench_store_peak bench_ink bench_packs bench_open bench_steady bench_copies -j 4
+        run: cmake --build build --target bench_ids bench_store_ids bench_store_growth bench_create bench_parallel bench_store_peak bench_ink bench_packs bench_open bench_steady bench_copies -j 4
       - name: Correctness of every id candidate
         run: ./build/bench/bench_ids --check --n 50000
       - name: Id lookup
@@ -37,6 +37,8 @@ jobs:
         run: ./build/bench/bench_store_growth | tee store-growth-${{ matrix.os }}.txt
       - name: Entities of 3 and 8 components, made with a set for each and in one call
         run: ./build/bench/bench_create | tee create-${{ matrix.os }}.txt
+      - name: Systems and one big query on 1 to 8 threads
+        run: ./build/bench/bench_parallel | tee parallel-${{ matrix.os }}.txt
       - name: Memory after a peak
         run: |
           set -o pipefail
