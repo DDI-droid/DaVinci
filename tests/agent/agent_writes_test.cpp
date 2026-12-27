@@ -13,6 +13,7 @@
 #include "davinci/lib/media.hpp"
 #include "davinci/lib/order.hpp"
 #include "davinci/lib/text.hpp"
+#include "davinci/lib/wires.hpp"
 #include "davinci/payloads.hpp"
 #include "davinci/render/gpu_scene.hpp"
 #include "davinci/save.hpp"
@@ -460,6 +461,7 @@ struct NodeParts {
     quic_test::Machine main;
     std::unique_ptr<board::Library> library;
     std::unique_ptr<save::Saver> saver;
+    std::unique_ptr<wires::Wires> event_wires;
     std::unique_ptr<CodeProcessController> controller;
     std::unique_ptr<pairing::Invitation> invitation;
 
@@ -478,6 +480,7 @@ struct NodeParts {
     ~NodeParts() {
         invitation.reset();
         controller.reset();
+        event_wires.reset();
         main.sync.reset();
         saver.reset();
         library.reset();
@@ -492,6 +495,7 @@ struct NodeParts {
         config.main = true;
         main.sync = std::make_unique<sync::TreeSync>(*main.world, *main.network, config);
     }
+    void open_wires() { event_wires = std::make_unique<wires::Wires>(*main.world, *main.network); }
     void open_code_process() {
         std::string error;
         controller = CodeProcessController::open(*shared, *main.world, library ? library->root() : kMainMachine, dir.path, test_settings(), &error);
@@ -503,10 +507,11 @@ struct NodeParts {
 };
 
 const Names kNodeOrder = {
-    "dv.code_process", "dv.pairing", "dv.order.made", "dv.network", "dv.sync", "test.systems", "test.observers", "dv.sync.stamp", "dv.code_process.observers",
-    "dv.payloads", "dv.text.changed", "dv.derive", "dv.save", "dv.sync.send",
+    "dv.code_process", "dv.pairing", "dv.order.made", "dv.network", "dv.sync", "dv.receive_events", "test.systems", "test.observers", "dv.sync.stamp",
+    "dv.code_process.observers", "dv.payloads", "dv.text.changed", "dv.derive", "dv.save", "dv.sync.send", "dv.send_events",
 };
-const Names kPadOrder = {"dv.order.made", "dv.network", "dv.sync", "dv.payloads", "dv.text.changed", "dv.derive", "dv.sync.send", "dv.scene"};
+const Names kPadOrder = {"dv.order.made", "dv.network", "dv.sync", "dv.receive_events", "dv.payloads", "dv.text.changed", "dv.derive", "dv.sync.send",
+                         "dv.send_events", "dv.scene"};
 
 } // namespace
 
@@ -516,6 +521,7 @@ TEST_CASE("phases: the parts of a node's step run in one order, whichever is ope
         n.open_library();
         n.open_saver(*n.main.world);
         n.open_sync();
+        n.open_wires();
         n.open_code_process();
         n.open_pairing();
     }
@@ -525,10 +531,12 @@ TEST_CASE("phases: the parts of a node's step run in one order, whichever is ope
         n.open_library();
         n.open_pairing();
         n.open_code_process();
+        n.open_wires();
     }
     SUBCASE("the other way round") {
         n.open_pairing();
         n.open_code_process();
+        n.open_wires();
         n.open_sync();
         n.open_saver(*n.main.world);
         n.open_library();
@@ -540,6 +548,7 @@ TEST_CASE("phases: a saver opened before payloads are first used still runs afte
     NodeParts n(true);
     n.open_library();
     n.open_sync();
+    n.open_wires();
     n.open_code_process();
     n.open_pairing();
     CHECK(joined(order_of(*n.main.world, kNodeOrder)) == joined(kNodeOrder));
@@ -551,6 +560,7 @@ TEST_CASE("phases: the parts of an iPad's step run in the node's order as its ap
     World& w = *pad.world;
     board::Library library(w);
     library.open();
+    const wires::Wires event_wires(w, *pad.network);
     render::GpuScene scene(w, library.order());
     CHECK(joined(order_of(w, kPadOrder)) == joined(kPadOrder));
     {
