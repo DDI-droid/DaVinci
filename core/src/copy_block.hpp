@@ -8,14 +8,14 @@
 // The memory between a board and the asynchronous systems on it.
 namespace dv {
 
-// An entry of the list of changes: an entity and a component to look at. An event's bytes take up the entries after it.
+// An entry of the list of changes: an entity and a component to look at, or an event, whose head and bytes take up the entries after it.
 struct Listed {
     uint64_t id;
     // None for the entity itself, which came, went or moved.
     TypeId type;
     // The asynchronous system that handed it in, or one of the two below.
     uint16_t from;
-    uint16_t event_entries;
+    uint16_t is_event;
 };
 static_assert(sizeof(Listed) == 16);
 
@@ -28,6 +28,8 @@ struct EventHead {
     uint64_t size;
 };
 static_assert(sizeof(EventHead) == sizeof(Listed));
+// How many entries follow an event's.
+constexpr uint64_t entries_after(uint64_t event_bytes) { return 1 + (event_bytes + sizeof(Listed) - 1) / sizeof(Listed); }
 
 // What each step changed, in the board's memory for every copy to read. The newest entries take the place of the oldest.
 struct StepList {

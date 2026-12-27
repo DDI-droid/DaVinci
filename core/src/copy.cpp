@@ -350,7 +350,7 @@ bool Copy::read_list(Id waits_on) {
     for (uint64_t i = 0; i < n; ++i) {
         const Listed& e = raw_[i];
         news |= e.from != b_.start.number && e.from != kFollows && (!waits_on || waits_on.v == e.id);
-        if (!e.event_entries) {
+        if (!e.is_event) {
             looks_.push_back({Id(e.id), e.type});
             continue;
         }
@@ -358,7 +358,7 @@ bool Copy::read_list(Id waits_on) {
         std::memcpy(&head, &raw_[i + 1], sizeof(head));
         const auto* bytes = reinterpret_cast<const std::byte*>(raw_.data() + i + 2);
         heard_.push_back({e.type, Id(e.id), head.step, {bytes, bytes + head.size}});
-        i += e.event_entries;
+        i += entries_after(head.size);
     }
     keep_each_once(looks_);
     return news;
