@@ -141,6 +141,8 @@ template <class T> struct TableColumn {
 class World;
 class Payloads;
 class AsyncRun;
+class AsyncSystems;
+class Copy;
 struct CopyStart;
 // Makes an asynchronous system run (copy.hpp).
 using AsyncStart = std::function<std::unique_ptr<AsyncRun>(const CopyStart&)>;
@@ -374,6 +376,8 @@ public:
     // Last in the phase.
     void system(Phase phase, std::string name, SystemFn fn, HowOften how_often, Author author = {});
     void system(Phase phase, std::string name, SystemFn fn, Author author = {}) { system(phase, std::move(name), std::move(fn), HowOften{}, author); }
+    // Writes what asynchronous systems handed in, after every other system of the step.
+    static constexpr const char* kRunning = "dv.running";
     // Agents' code: in Systems after all of DaVinci's own, also after one added later.
     void agent_system(std::string name, SystemFn fn, HowOften how_often, Author author = {});
     void agent_system(std::string name, SystemFn fn, Author author = {}) { agent_system(std::move(name), std::move(fn), HowOften{}, author); }
@@ -517,6 +521,8 @@ public:
 private:
     template <class... Ts> friend class Query;
     friend class QueryBase;
+    friend class AsyncSystems;
+    friend class Copy;
 
     struct System {
         std::string name;
@@ -533,6 +539,15 @@ private:
         // Shared, so code that replaces itself runs to its end.
         std::shared_ptr<const SystemFn> code;
         Id entity;
+        // An asynchronous system has this instead of code that a step runs.
+        std::shared_ptr<const AsyncStart> start;
+    };
+    // What the asynchronous systems have a step do (async_systems.cpp).
+    struct BesideSteps {
+        virtual ~BesideSteps() = default;
+        virtual void before_step() = 0;
+        virtual void after_step() = 0;
+        virtual void describe(const System& s, SystemInfo& info) const = 0;
     };
     using SystemList = std::vector<std::shared_ptr<System>>;
     struct Observer {
@@ -627,6 +642,9 @@ private:
     Store* s_;
     Arena* owned_arena_ = nullptr;
     std::unique_ptr<Payloads> payloads_;
+    // Of a board with asynchronous systems; of the copy one of them works on.
+    std::unique_ptr<BesideSteps> beside_;
+    Copy* copy_ = nullptr;
     TypeId t_parent_gone_ = kNoType;
     // By a C++ type's number, its type here, kNoType until first met; never resized.
     std::vector<TypeId> type_cache_ = std::vector<TypeId>(detail::kMaxTypeKeys, kNoType);
