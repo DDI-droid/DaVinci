@@ -50,6 +50,9 @@ The node prints a link and its QR code: scan it with the iPad's camera to pair, 
 Its key is the same for every board you open: `node.key` and `node.crt` in `~/.local/share/davinci`, or in `$XDG_DATA_HOME/davinci` when that is set.
 `--key` and `--cert` name another pair.
 
+`davinci-node` runs as two processes: the node process, and the board process it starts, which holds the board. If the board process crashes, the node
+process starts it again from its save, and the iPad connects again by itself. Ctrl-C saves the board and stops both.
+
 The link carries the address this machine reaches the internet from. For an iPad that comes another way, `--address` names another IPv4 address of this machine.
 On Tailscale, which the iPad then needs too:
 

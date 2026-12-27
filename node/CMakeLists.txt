@@ -12,7 +12,7 @@ if(TARGET dv_quic)
   target_include_directories(dv_pairing SYSTEM PRIVATE ${DV_QR_DIR} ${DV_MDNS_DIR})
   target_link_libraries(dv_pairing PUBLIC dv_quic PRIVATE dv_warnings)
 
-  add_executable(davinci-node main.cpp)
+  add_executable(davinci-node main.cpp node_process.cpp)
   target_link_libraries(davinci-node PRIVATE dv_pairing dv_quic dv_core dv_warnings)
   # Its C++ library is linked in and hidden: a graphics driver loaded into the node must find the machine's own, as Slang does.
   if(DV_CARRY_LIBRARIES)

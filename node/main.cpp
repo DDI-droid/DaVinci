@@ -1,8 +1,9 @@
-// davinci-node: the main node of a board; it saves the board continuously, keeps each machine's tree in sync over QUIC and runs its agent code.
+// davinci-node: the node process, and the board process it starts, which saves the board continuously, keeps each machine's tree in sync over QUIC and runs its agent code.
 #include <fcntl.h>
 #include <openssl/evp.h>
 #include <openssl/pem.h>
 #include <openssl/x509.h>
+#include <sys/mman.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -26,6 +27,7 @@
 #include "davinci/net/network.hpp"
 #include "davinci/net/quic/quic_stack.hpp"
 #include "davinci/save.hpp"
+#include "node_process.hpp"
 #include "pairing.hpp"
 
 #if DV_CODE_PROCESS
@@ -180,6 +182,23 @@ bool make_identity(const std::string& key_path, const std::string& cert_path) {
     return written;
 }
 
+// Finds the key every board on this machine goes by: the pair named, or else the one this user has here, made on first start.
+bool find_key(Args& args) {
+    if (args.key.empty() != args.cert.empty()) usage();
+    if (!args.key.empty()) return true;
+    const std::string own = data_directory() + "/davinci";
+    std::error_code made;
+    std::filesystem::create_directories(own, made);
+    args.key = own + "/node.key";
+    args.cert = own + "/node.crt";
+    if (access(args.key.c_str(), R_OK) == 0 || make_identity(args.key, args.cert)) return true;
+    std::fprintf(stderr, "cannot make the main node's key in %s; name another with --key and --cert\n", own.c_str());
+    return false;
+}
+
+// What a board process tells the node process: the port it listens on, and the link an iPad pairs with as it changes.
+constexpr std::string_view kPort = "port ", kLink = "link ";
+
 // Prints the link an iPad pairs with, and its QR code on a terminal; without an address there is no link.
 void show_link(const std::string& link) {
     if (link.empty()) std::printf("this machine has no network address, so no iPad can reach the board yet\n");
@@ -216,14 +235,9 @@ bool share_scene(dv::World& w, std::string* why) {
 }
 #endif
 
-} // namespace
-
-int main(int argc, char** argv) {
+// The board process: it opens the board, which it owns until it is asked to stop.
+int run_board(const Args& args, const dv::node_process::Tell& tell) {
     using namespace dv;
-    Args args = parse(argc, argv);
-    std::signal(SIGINT, on_signal);
-    std::signal(SIGTERM, on_signal);
-
 #if DV_CODE_PROCESS
     // The board's world sits in memory the code process maps too; where it cannot, the board runs without agent code.
     std::string why;
@@ -236,6 +250,9 @@ int main(int argc, char** argv) {
         agent_off = "agent code is off on this board: its world cannot be placed for the code process: " + why +
                     "; start davinci-node with --code-process-world-address HEX for a free, 2 MB aligned address in range";
         std::fprintf(stderr, "%s\n", agent_off.c_str());
+    } else {
+        // A core dump of the world's terabyte of address space would hold up the next start.
+        madvise(reinterpret_cast<void*>(place.address), place.reserve, MADV_DONTDUMP);
     }
     auto make_world = [&] { return shared ? shared->make_world() : World::create(0); };
 #else
@@ -267,17 +284,6 @@ int main(int argc, char** argv) {
 
     std::error_code made;
     std::filesystem::create_directories(dir, made);
-    if (args.key.empty() != args.cert.empty()) usage();
-    if (args.key.empty()) {
-        const std::string own = data_directory() + "/davinci";
-        std::filesystem::create_directories(own, made);
-        args.key = own + "/node.key";
-        args.cert = own + "/node.crt";
-        if (access(args.key.c_str(), R_OK) != 0 && !make_identity(args.key, args.cert)) {
-            std::fprintf(stderr, "cannot make the main node's key in %s; name another with --key and --cert\n", own.c_str());
-            return 1;
-        }
-    }
     net::QuicConfig quic;
     quic.limits = net::default_limits();
     quic.identity.key_file = args.key;
@@ -334,11 +340,14 @@ int main(int argc, char** argv) {
     const std::vector<std::string> addresses = stack.local_addresses();
     std::printf("listening on %s#%s, %.0f steps a second, run %016llx\n", addresses.empty() ? "nowhere" : addresses.front().c_str(), stack.key().c_str(),
                 double(rate()), (unsigned long long)tree_sync.run());
+    std::fflush(stdout);
+    const std::string port = addresses.empty() ? std::string() : addresses.front().substr(addresses.front().rfind(':') + 1);
+    if (!port.empty()) tell(std::string(kPort) + port);
     std::unique_ptr<pairing::Invitation> invitation;
     if (args.all_interfaces && !addresses.empty()) {
-        const std::string port = addresses.front().substr(addresses.front().rfind(':'));
-        invitation = std::make_unique<pairing::Invitation>(*world, stack.key(), [&addresses] { return pairing::reachable(addresses.front()); }, show_link,
-                                                           args.address.empty() ? std::string() : args.address + port);
+        invitation = std::make_unique<pairing::Invitation>(*world, stack.key(), [&addresses] { return pairing::reachable(addresses.front()); },
+                                                           [&tell](const std::string& link) { tell(std::string(kLink) + link); },
+                                                           args.address.empty() ? std::string() : args.address + ":" + port);
     } else {
         std::printf("only this machine reaches the board; to pair an iPad, start davinci-node with --all-interfaces\n");
     }
@@ -356,4 +365,20 @@ int main(int argc, char** argv) {
     saver.flush();
     std::printf("stopped at step %llu\n", (unsigned long long)world->step_number());
     return 0;
+}
+
+} // namespace
+
+int main(int argc, char** argv) {
+    Args args = parse(argc, argv);
+    if (!find_key(args)) return 1;
+    // For the board process, which starts with them.
+    std::signal(SIGINT, on_signal);
+    std::signal(SIGTERM, on_signal);
+    std::string shown;
+    return dv::node_process::run([&args](const dv::node_process::Tell& tell) { return run_board(args, tell); }, [&args, &shown](const std::string& told) {
+        // The next board process listens where this one did, and a link is shown once.
+        if (told.starts_with(kPort)) args.port = uint16_t(std::stoi(told.substr(kPort.size())));
+        else if (told != shown) show_link((shown = told).substr(kLink.size()));
+    });
 }
