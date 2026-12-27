@@ -1677,7 +1677,7 @@ TEST_CASE("systems: an agent's code stands in for one of DaVinci's own, which ru
     CHECK_FALSE(w.restore_system("first"));
 }
 
-TEST_CASE("systems: an agent's code for one of DaVinci's own that runs once gives it back after it ran, running as often as before") {
+TEST_CASE("systems: an agent's code for one of DaVinci's own that ran once is gone and its name is free; DaVinci's own code doesn't come back by itself") {
     Clocked c{60};
     World& w = *c.w;
     w.system("clock", c.note("ours"), every(1));
@@ -1688,10 +1688,8 @@ TEST_CASE("systems: an agent's code for one of DaVinci's own that runs once give
     ready = true;
     c.steps(61);
     CHECK(c.ran["agent's"] == std::vector<int>{2});
-    CHECK(c.ran["ours"] == std::vector<int>{0, 1, 62});
-    REQUIRE(w.has_system("clock"));
-    CHECK(w.how_often("clock") == every(1));
-    CHECK(w.systems().at(0).author == Author{});
+    CHECK(c.ran["ours"] == std::vector<int>{0, 1});
+    CHECK_FALSE(w.has_system("clock"));
     CHECK_FALSE(w.restore_system("clock"));
 }
 
