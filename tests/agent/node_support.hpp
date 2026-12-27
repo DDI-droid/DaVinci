@@ -13,6 +13,7 @@
 #include <fstream>
 #include <iterator>
 #include <optional>
+#include <sstream>
 #include <string>
 #include <thread>
 #include <utility>
@@ -30,9 +31,11 @@ namespace node_run {
 inline constexpr const char* kCompileMs = "10000";
 inline constexpr const char* kMemoryMb = kSanitized ? "0" : "2048";
 
+// Empty when it can't be read, as the /proc files of a process that ends just then.
 inline std::string text_of(const std::string& path) {
-    std::ifstream in(path);
-    return std::string(std::istreambuf_iterator<char>(in), {});
+    std::ostringstream text;
+    text << std::ifstream(path).rdbuf();
+    return text.str();
 }
 
 // Gone, or a zombie waiting for whoever adopted it to reap it.
