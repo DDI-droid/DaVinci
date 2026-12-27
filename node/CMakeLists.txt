@@ -24,17 +24,18 @@ endif()
 
 # Each part is built when what it needs is there; nothing here stops the parts after it.
 
-# DaVinciProcess: launch specs, cgroup and pidfd supervision, the freezer (needs glibc 2.39 and Linux 5.14).
+# DaVinciProcess: programs as entities, launch specs, cgroup and pidfd supervision, the freezer (needs glibc 2.39 and Linux 5.14).
 add_library(dv_process STATIC
   src/process/cgroup.cpp
   src/process/display.cpp
   src/process/hook.cpp
   src/process/launch.cpp
   src/process/pad.cpp
+  src/process/processes.cpp
   src/process/supervisor.cpp
 )
 target_include_directories(dv_process PUBLIC include)
-target_link_libraries(dv_process PRIVATE dv_warnings)
+target_link_libraries(dv_process PUBLIC dv_core PRIVATE dv_warnings)
 add_dependencies(dv_process davinci-launch)
 
 add_executable(davinci-launch src/process/launcher_main.cpp)

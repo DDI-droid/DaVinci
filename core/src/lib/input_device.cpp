@@ -1,10 +1,10 @@
 #include "davinci/lib/input_device.hpp"
 
 #include <algorithm>
+#include <cstdint>
 #include <cstring>
 #include <vector>
 
-#include "davinci/hid.hpp"
 #include "davinci/payloads.hpp"
 
 namespace dv::input {
@@ -32,7 +32,10 @@ std::optional<Source> category_from_hid(std::span<const uint8_t> descriptor) {
 void register_device_types(World& w) {
     w.component<InputDevice>(Storage::Sparse);
     w.component<HidDescription>(Storage::Sparse);
+    w.component<OutputReport>(Storage::Sparse, kTypeNoSync | kTypeNoSave);
 }
+
+std::optional<hid::Value> control_of(const Input&) { return std::nullopt; }
 
 Id create_device(World& w, Id parent, std::string_view name, uint16_t vendor, uint16_t product, std::span<const uint8_t> descriptor,
                  uint32_t version) {

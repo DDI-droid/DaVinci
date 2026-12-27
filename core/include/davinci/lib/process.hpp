@@ -1,0 +1,93 @@
+#pragma once
+#include <cstdint>
+#include <optional>
+#include <span>
+#include <string>
+#include <vector>
+
+#include "davinci/world.hpp"
+
+// A DaVinciProcess, any program DaVinci launches, as an entity: code writes what it wants of the program, and the machine it runs on writes what it is doing.
+namespace dv::process {
+
+// Caps on a process tree; zero leaves a resource unlimited.
+struct Limits {
+    uint64_t memory_max = 0;  // bytes; a capped tree gets no swap, and past the cap the OOM killer acts inside it
+    uint64_t memory_high = 0; // bytes; past it the tree is throttled, never killed
+    double cpus = 0;          // CPU time as a number of whole CPUs, such as 1.5
+    uint32_t cpu_weight = 0;  // share against the other trees, 1 to 10000
+    uint32_t pids_max = 0;
+    bool operator==(const Limits&) const = default;
+};
+
+enum class ChannelKind : uint8_t { Stream, Packets };
+
+// An extra socket handed to the app. The app reads its fd number from `env`; the node finds its end by `name`.
+struct Channel {
+    std::string name;
+    std::string env;
+    ChannelKind kind = ChannelKind::Packets;
+    bool operator==(const Channel&) const = default;
+};
+
+enum class PreloadKind : uint8_t { Library, VulkanLayer };
+
+// Loaded into the app before it starts: a shared library, or a Vulkan layer by manifest path and layer name.
+struct Preload {
+    PreloadKind kind = PreloadKind::Library;
+    std::string path;
+    std::string layer;
+    bool operator==(const Preload&) const = default;
+};
+
+// How to launch a program.
+struct LaunchSpec {
+    std::vector<std::string> argv;  // argv[0] is looked up in the app's own PATH
+    std::vector<std::string> env;   // "NAME=value" sets and "NAME" unsets, over the node's environment
+    std::string cwd;                // empty: the node's
+    std::string log;                // stdout and stderr appended here; empty: the node's
+    std::vector<Preload> preload;
+    std::vector<Channel> channels;
+    Limits limits;
+    bool outlives_main = false;     // the tree keeps running after its main process exits
+    uint32_t stop_grace_ms = 10000; // from SIGTERM to SIGKILL when the tree is stopped
+    bool operator==(const LaunchSpec&) const = default;
+};
+
+// Keeps a launch spec as a payload, for DaVinciProcess::launch.
+Hash128 store(World& w, const LaunchSpec& spec);
+// The launch spec in a payload's bytes; none when they hold something else.
+std::optional<LaunchSpec> launch_spec(std::span<const std::byte> payload);
+
+enum class Wanted : uint8_t { Stopped, Running, Paused };
+
+// What code wants of the program: how to launch it, and whether it runs. DaVinci writes Stopped here when a board loads and when the program ends by itself.
+struct DaVinciProcess {
+    Hash128 launch;
+    Wanted wanted = Wanted::Stopped;
+    uint8_t pad[7] = {};
+    bool operator==(const DaVinciProcess&) const = default;
+};
+
+enum class Doing : uint8_t { Running, Paused, Ended };
+
+constexpr size_t kWhyBytes = 256;
+
+// What the program is doing, or how it ended: its exit code, the signal that ended it, or why it could not start. Written only by the machine it runs on.
+struct ProcessState {
+    Doing doing = Doing::Ended;
+    uint8_t pad[3] = {};
+    int32_t exit_code = 0;
+    int32_t signal = 0;
+    char why[kWhyBytes] = {};
+};
+
+void register_types(World& w);
+
+} // namespace dv::process
+
+DV_FIELDS(dv::process::DaVinciProcess, launch, wanted, pad)
+DV_DELIVERY(dv::process::DaVinciProcess, ::dv::Delivery::Pushed, launch)
+DV_SPARSE(dv::process::DaVinciProcess)
+DV_FIELDS(dv::process::ProcessState, doing, pad, exit_code, signal, why)
+DV_SPARSE(dv::process::ProcessState)

@@ -59,6 +59,7 @@ add_library(dv_core STATIC
   src/lib/media.cpp
   src/lib/order.cpp
   src/lib/picking.cpp
+  src/lib/process.cpp
   src/lib/routing.cpp
   src/lib/text.cpp
   src/lib/text_fonts.cpp

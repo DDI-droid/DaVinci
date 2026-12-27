@@ -1,7 +1,9 @@
-// What a tree sees of gamepads, as games look: pad_probe list | hold | press | watch.
+// What a tree sees of gamepads, as games look: pad_probe list | hold | press | watch | light.
 #include <SDL.h>
 #include <dirent.h>
+#include <fcntl.h>
 #include <libudev.h>
+#include <linux/input.h>
 #include <unistd.h>
 
 #include <algorithm>
@@ -17,7 +19,7 @@ constexpr Uint32 kPressWaitMs = 10000;
 constexpr Uint32 kPollMs = 5;
 constexpr Uint32 kUdevWaitMs = 1000;
 
-void print_input_nodes() {
+std::vector<std::string> input_nodes() {
     std::vector<std::string> names;
     if (DIR* d = ::opendir(kInputDir)) {
         while (dirent* e = ::readdir(d)) {
@@ -26,7 +28,11 @@ void print_input_nodes() {
         ::closedir(d);
     }
     std::sort(names.begin(), names.end());
-    for (const auto& n : names) std::printf("node %s\n", n.c_str());
+    return names;
+}
+
+void print_input_nodes() {
+    for (const auto& n : input_nodes()) std::printf("node %s\n", n.c_str());
 }
 
 // libudev's view: input devices whose database entry marks them a joystick.
@@ -194,12 +200,30 @@ int press() {
     return 1;
 }
 
+// Switches on the light of the first pad that has one, then waits to be stopped.
+int light() {
+    input_event on{};
+    on.type = EV_LED;
+    on.code = LED_MISC;
+    on.value = 1;
+    for (const auto& n : input_nodes()) {
+        int fd = ::open((std::string(kInputDir) + "/" + n).c_str(), O_RDWR | O_CLOEXEC);
+        if (n.rfind("event", 0) != 0 || fd < 0 || ::write(fd, &on, sizeof(on)) != ssize_t(sizeof(on))) continue;
+        std::printf("lit\n");
+        std::fflush(stdout);
+        for (;;) ::pause();
+    }
+    std::printf("no light\n");
+    return 1;
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
     std::string mode = argc > 1 ? argv[1] : "list";
     if (mode == "press") return press();
     if (mode == "watch") return watch();
+    if (mode == "light") return light();
     list();
     if (mode == "hold") {
         for (;;) ::pause();
