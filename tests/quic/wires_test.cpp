@@ -2,103 +2,30 @@
 #include <cstdint>
 #include <memory>
 #include <numeric>
+#include <span>
 #include <string>
 #include <string_view>
 #include <utility>
 #include <vector>
 
-#include "davinci/lib/board.hpp"
-#include "davinci/lib/routing.hpp"
-#include "davinci/lib/wires.hpp"
 #include "davinci/save.hpp"
-#include "forest.hpp"
 #include "scratch_dir.hpp"
+#include "wires_rig.hpp"
 
 namespace wires_test {
-// Which of many events of one kind this is.
-struct Ping {
-    uint32_t number = 0;
-};
 // As agent code defines a type: without DV_FIELDS, its layout known from the compiler alone.
 struct Score {
     int32_t points = 0;
 };
 } // namespace wires_test
 
-DV_FIELDS(wires_test::Ping, number)
-
 namespace quic_test {
 namespace {
 
-using dv::Id;
-using dv::kMainMachine;
-using dv::SendTo;
-using dv::World;
 using dv::input::Input;
 using dv::input::Kind;
 using dv::input::Phase;
-using dv::input::Tap;
-using wires_test::Ping;
 using wires_test::Score;
-
-// Steps after the last event a test waits for, in which one too many would arrive.
-constexpr int kSettle = int(30 * kSlowdown);
-
-// A machine with the library and its wires, and the events its world heard.
-struct Wired {
-    explicit Wired(Machine started) : machine(std::move(started)) {
-        library.open();
-        world().on<Tap>([this](World&, Id id, const Tap&) { taps.push_back(id); });
-        world().on<Ping>([this](World&, Id, const Ping& ping) { pings.push_back(ping.number); });
-    }
-    World& world() { return *machine.world; }
-
-    Machine machine;
-    dv::board::Library library{*machine.world};
-    dv::wires::Wires wires{*machine.world, *machine.network};
-    std::vector<Id> taps;
-    std::vector<uint32_t> pings;
-};
-
-// An iPad behind the relay, whose connection ends when it has heard nothing for a while.
-Start behind(const UdpRelay& relay) {
-    Start start;
-    start.main_address = relay.address();
-    start.tune = [](QuicConfig& config) { config.idle_timeout_ms = std::uint32_t(2000 * kSlowdown); };
-    return start;
-}
-
-// The events a machine's network still holds for its peer, sent or not.
-uint64_t undelivered(const Machine& m, Id machine, Id peer) {
-    const auto stats = m.stack->link_stats(m.network->link_of(dv::machines::end_to(*m.world, machine, peer)));
-    REQUIRE(stats);
-    return stats->held_records - stats->held_data_records;
-}
-
-// The main node and one iPad, which joins through a relay when the test makes their link go silent.
-struct Rig {
-    explicit Rig(bool relayed = false) : relay(relayed ? std::make_unique<UdpRelay>(address_of(*main.machine.stack)) : nullptr) {}
-
-    Wired main{main_node("wires-main")};
-    std::unique_ptr<UdpRelay> relay;
-    Wired pad{joining("wires-pad", dv::MachineKind::IPad, main.machine, relay ? behind(*relay) : Start{})};
-    Forest forest{main.machine, {&pad.machine}};
-    Id pad_machine = join(forest, pad.machine);
-
-    World& w() { return main.world(); }
-    World& pw() { return pad.world(); }
-    // An entity on the iPad's board whose events of type E also go to that machine, once the iPad has its wire.
-    template <class E> Id wired(Id machine) {
-        const Id id = w().create(dv::machines::board_of(w(), pad_machine));
-        w().set(id, SendTo<E>{machine});
-        REQUIRE(forest.until([&] { return pw().has<SendTo<E>>(id); }));
-        return id;
-    }
-    template <class Predicate> void settled(Predicate&& done) {
-        REQUIRE(forest.until(done));
-        forest.run(kSettle);
-    }
-};
 
 TEST_CASE("wire: a tap on a wired entity is heard once on the iPad and once on the main node") {
     Rig r;
@@ -228,6 +155,90 @@ TEST_CASE("wire: events raised for an iPad that is gone do nothing once it is ba
     r.settled([&] { return !r.pad.pings.empty(); });
     CHECK(r.pad.pings.size() == 1);
     CHECK(r.pad.pings.front() == 5001);
+}
+
+// A machine's network that takes every record and has read none of them yet, on connections the test counts.
+struct Unread final : Stack, Links {
+    IntentResult apply(const LinkIntent&) override { return IntentResult::Accepted; }
+    std::size_t poll_status(std::span<LinkStatus>) override { return 0; }
+    SendResult send(LinkId, std::span<const Record> records) override {
+        for (const Record& record : records) taken.push_back(record.source);
+        return {};
+    }
+    ReceiveResult receive(LinkId, std::span<RecordFragment>) override { return {}; }
+    Stack& stack() override { return *this; }
+    const QueueLimits& limits() const override { return queues; }
+    Id machine() const override { return Id(1, 1); }
+    LinkId link_of(Id) const override { return main_link(); }
+    LinkId main_link() const override { return 1; }
+    LinkEpoch epoch(LinkId) const override { return connected ? 1 : 0; }
+    std::uint64_t connection(LinkId) const override { return connected; }
+    void handle(TrafficKind, Handler) override {}
+
+    QueueLimits queues = quic_test::limits();
+    std::uint64_t connected = 1;
+    std::vector<RecordSourceHandle> taken;
+};
+
+TEST_CASE("wire: an event the network hasn't read when its link goes can't be sent later, also when the link was away only between two steps") {
+    const std::unique_ptr<World> w = test_world(1);
+    dv::register_framework(*w);
+    Unread network;
+    dv::wires::Wires wires(*w, network);
+    const Id entity = w->create();
+    w->set(entity, SendTo<Ping>{kMainMachine});
+    for (const std::uint64_t next : {std::uint64_t(0), std::uint64_t(2)}) {
+        CAPTURE(next);
+        network.connected = 1;
+        network.taken.clear();
+        w->emit(entity, Ping{1});
+        w->step();
+        REQUIRE(network.taken.size() == 1);
+        network.connected = next;
+        w->step();
+        CHECK(!network.taken.front()->read_chunk(0, kUnit));
+    }
+}
+
+TEST_CASE("wire: a link that went and came back between two steps is on another connection") {
+    Rig r;
+    const Network& network = *r.pad.machine.network;
+    const std::uint64_t first = network.connection(network.main_link());
+    CHECK(first != 0);
+    r.pad.machine.stack->pause();
+    r.pad.machine.stack->unpause();
+    REQUIRE(wait_until([&] { return r.pad.machine.stack->link_stats(network.main_link())->connections == 2; }, kJoinMs));
+    REQUIRE(r.forest.until([&] { return up(r.pw(), r.pad_machine, kMainMachine) && network.connection(network.main_link()) != 0; }));
+    CHECK(network.connection(network.main_link()) != first);
+}
+
+TEST_CASE("wire: two machines with a direct connection send each other's events over it, and through the main node once it is gone") {
+    Wired main{main_node("wires-main")};
+    Wired x{joining("wires-x", dv::MachineKind::Node, main.machine)}, y{joining("wires-y", dv::MachineKind::Node, main.machine)};
+    Forest forest{main.machine, {&x.machine, &y.machine}};
+    const Id xe = join(forest, x.machine), ye = join(forest, y.machine);
+    const Id entity = main.world().create(xe);
+    main.world().set(entity, SendTo<Ping>{ye});
+    const Id direct = dv::machines::connect(main.world(), xe, ye);
+    REQUIRE(forest.until([&] { return x.world().has<SendTo<Ping>>(entity) && up(x.world(), xe, ye) && up(y.world(), ye, xe); }));
+    // What reaches the main node now is lost there.
+    main.world().enable_system("dv.receive_events", false);
+    x.world().emit(entity, Ping{1});
+    REQUIRE(forest.until([&] { return !y.pings.empty(); }));
+    forest.run(kSettle);
+    CHECK(y.pings == std::vector<uint32_t>{1});
+
+    main.world().destroy(direct);
+    REQUIRE(forest.until([&] { return !dv::machines::end_to(x.world(), xe, ye); }));
+    x.world().emit(entity, Ping{2});
+    forest.run(kSettle);
+    CHECK(y.pings == std::vector<uint32_t>{1});
+    main.world().enable_system("dv.receive_events", true);
+    x.world().emit(entity, Ping{3});
+    REQUIRE(forest.until([&] { return y.pings.size() > 1; }));
+    forest.run(kSettle);
+    CHECK(y.pings == std::vector<uint32_t>{1, 3});
+    CHECK(main.pings.empty());
 }
 
 TEST_CASE("wire: 5,000 events of one step, more than a link's send queue holds, all arrive in the order they were raised") {

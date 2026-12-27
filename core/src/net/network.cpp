@@ -121,6 +121,8 @@ LinkEpoch Network::epoch(LinkId link) const {
     return found == links_.end() || found->second.status != ConnectionStatus::Up ? 0 : found->second.epoch;
 }
 
+std::uint64_t Network::connection(LinkId link) const { return epoch(link); }
+
 void Network::handle(TrafficKind traffic, Handler handler) {
     const size_t kind = size_t(traffic);
     handlers_[kind] = std::move(handler);

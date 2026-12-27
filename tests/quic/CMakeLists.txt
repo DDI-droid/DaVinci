@@ -6,6 +6,7 @@ add_executable(dv_quic_tests
   basic_test.cpp
   board_id_test.cpp
   create_test.cpp
+  drawing_size_test.cpp
   drop_test.cpp
   fit_test.cpp
   held_test.cpp
@@ -20,6 +21,7 @@ add_executable(dv_quic_tests
   sync_test.cpp
   udp_test.cpp
   wire_test.cpp
+  wires_bytes_test.cpp
   wires_test.cpp
 )
 target_link_libraries(dv_quic_tests PRIVATE dv_quic dv_doctest dv_warnings)

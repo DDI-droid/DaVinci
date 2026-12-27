@@ -34,6 +34,8 @@ public:
     virtual LinkId main_link() const = 0;
     // The peer's epoch while the link is up, else zero; a new one means the peer started again.
     virtual LinkEpoch epoch(LinkId link) const = 0;
+    // Names the connection the link is on, zero while it is down; another one means it went down since, even between two steps.
+    virtual std::uint64_t connection(LinkId link) const = 0;
     // Records of one traffic kind go to the handler in arrival order; those that came before it was set go first.
     virtual void handle(TrafficKind traffic, Handler handler) = 0;
 };
