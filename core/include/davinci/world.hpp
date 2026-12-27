@@ -572,7 +572,7 @@ public:
         on_add<T>(Id{}, std::move(name), std::forward<F>(fn), existing, author);
     }
     template <class T, class F> void on_add(F&& fn, Author author = {}) { on_add<T>(Id{}, {}, std::forward<F>(fn), Existing::Skip, author); }
-    // f(World&, Id, const T&) when a T is new to its entity or its value is really different, not when code only visited it.
+    // f(World&, Id, const T&) when a T is new to its entity or its value is really different, not when code only visited it. Handed in by a turn, it doesn't hear that turn's own writes to a T that was there.
     template <class T, class F> void on_set(Id entity, std::string name, F&& fn, Existing existing = Existing::Skip, Author author = {}) {
         observe(Hears::Changed, type<T>(), std::move(name), detail::with_value<T>(std::forward<F>(fn)), {entity, existing, author});
     }

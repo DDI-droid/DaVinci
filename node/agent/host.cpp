@@ -280,14 +280,14 @@ StatusReport Host::look(uint16_t agent) {
     return s;
 }
 
-void Host::notice(std::string text) {
-    notices_.push_back(Notice{next_notice_++, std::move(text)});
-    while (notices_.size() > settings_.notices_kept) notices_.pop_front();
-}
+void Host::notice(const std::string& text) { tell(0, text); }
 
 void Host::tell(uint16_t agent, const std::string& text) {
     const std::string_view line(text.data(), text.size() - text.ends_with('\n'));
-    notice((agent ? "for agent " + std::to_string(agent) + ": " : "") + std::string(line));
+    notices_.push_back(Notice{next_notice_++, agent, (agent ? "for agent " + std::to_string(agent) + ": " : "") + std::string(line)});
+    const auto theirs = [&](const Notice& n) { return n.agent == agent; };
+    if (size_t(std::count_if(notices_.begin(), notices_.end(), theirs)) > settings_.notices_kept)
+        notices_.erase(std::find_if(notices_.begin(), notices_.end(), theirs));
 }
 
 void Host::session_changed(SessionPart part) {

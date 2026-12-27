@@ -668,7 +668,8 @@ adopted into the doc (rev 151); the sync rebuild builds them.
     starts again finds functions by name, but not what a lambda had captured. One that captures doesn't compile, and the
     message says what to do instead: keep the value in a component, or find the entity in the function.
   - What a turn makes (entities, new components, copies, a new order among siblings) is there to read from the next turn
-    on. A value written to a component that is there already can be read at once.
+    on. A value written to a component that is there already can be read at once. So an `on_set` that a turn hands in hears
+    what the same turn makes after it, but not what it writes to a component that was there before: it hears the next write.
   - `w.try_write<T>(id)` gives nothing to write when the entity or the component is gone, where `w.write<T>(id)` ends the
     process; `w.single<T>()` is the one entity with a `T`, none if there are none or several; `w.step_seconds()` is the
     measured time since the machine's last step; `dv::describe(w, id)` is an entity's components and values as text.
@@ -686,7 +687,8 @@ adopted into the doc (rev 151); the sync rebuild builds them.
     `dv::code_process::once(fn)` is such a system without a name. A snippet's answer waits for all the code it runs once
     now, named or not, and brings what that printed, that it threw, or why it won't run. What other code prints is told
     to its agent: when it ran once later, and else when it is something new. That is at most once a second for each system
-    and observer, and what comes sooner is in the next notice. What goes wrong is told the same way, apart from what it prints.
+    and observer. What comes sooner is in the next notice, which holds up to 4 KB of that and says how many more there
+    were. What goes wrong is told the same way, apart from what it prints. The last 64 notices of each agent are kept.
   - A name belongs to one system. `system` with a taken name is refused, and its author is told who has it.
     `replace_system(name, fn)` gives a system new code, which runs from the next time it is due: it keeps its place, how
     often it runs and whether it is on, and its author is the new code's. Agent code can replace one of DaVinci's own
