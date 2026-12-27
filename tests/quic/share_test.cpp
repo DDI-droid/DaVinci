@@ -554,13 +554,14 @@ TEST_CASE("sync: sharing: what one iPad moves out of something while another del
     Pad& b = s.pad(1);
     const Id inner = s.make(a, Paint{1, 1, 1}), box = s.make(a, Paint{2, 2, 2}), other = s.make(a, Paint{3, 3, 3}, inner), under = s.make(a, Paint{4, 4, 4}, other);
     const Id there = s.at(b, other), under_there = s.at(b, under);
+    const std::vector<Id> inners = s.all_of(inner), boxes = s.all_of(box);
     REQUIRE(a.w().set_parent(other, a.board));
     REQUIRE(s.until_among({&a}, [&] { return s.w().parent(there) == b.board; }));
     // It arrives in the very step in which the other iPad deletes what it was in.
-    std::this_thread::sleep_for(std::chrono::milliseconds(50));
-    REQUIRE(b.w().set_parent(s.at(b, inner), s.at(b, box)));
-    b.w().destroy(s.at(b, box));
-    REQUIRE(s.forest.until([&] { return s.nowhere(s.all_of(inner)) && !s.w().alive(box); }));
+    Shared::travel();
+    REQUIRE(b.w().set_parent(inners[1], boxes[1]));
+    b.w().destroy(boxes[1]);
+    REQUIRE(s.forest.until([&] { return s.nowhere(inners) && s.nowhere(boxes); }));
     REQUIRE(b.w().alive(there));
     REQUIRE(b.w().alive(under_there));
     b.w().write<Paint>(there)->red = 30;
