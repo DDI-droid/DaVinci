@@ -1,0 +1,17 @@
+[package]
+name = "davinci_wasmi"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["staticlib"]
+
+[dependencies]
+wasmi = { version = "=2.0.6", default-features = false, features = ["std", "validate", "auto-dispatch"] }
+
+# What docs/usage.md in Wasmi's repository asks for.
+[profile.release]
+lto = "fat"
+codegen-units = 1
+panic = "abort"
