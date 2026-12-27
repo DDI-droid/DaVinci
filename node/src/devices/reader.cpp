@@ -145,8 +145,13 @@ bool Reader::open(Id part, Reading& reading, const std::map<std::string, Hardwar
     std::string why;
     if (state.plugged_in) reading.device = Evdev::open(at->first, why);
     if (reading.device) {
-        std::lock_guard lock(mutex_);
-        news_.opened[part] = {reading.device->version(), reading.device->descriptor()};
+        {
+            std::lock_guard lock(mutex_);
+            news_.opened[part] = {reading.device->version(), reading.device->descriptor()};
+        }
+        std::vector<input::Input> held;
+        reading.device->look_at_keys(held);
+        hand_over(part, held);
     }
     if (why.empty()) {
         reading.refused.reset();

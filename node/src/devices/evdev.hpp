@@ -23,6 +23,8 @@ public:
     uint16_t version() const { return version_; }
     // Its HID descriptor, with the usages and ranges its input has here: a stick stands at zero, and its range is around that.
     const std::vector<uint8_t>& descriptor() const { return descriptor_; }
+    // Appends the presses and releases that bring its keys to how they are now, such as the press of one held since before it was opened.
+    void look_at_keys(std::vector<input::Input>& done);
     // Appends what was done with it since, in order, with its time on the monotonic clock; false once it is unplugged, with all it held let go.
     bool read(std::vector<input::Input>& done);
     // Appends the release of every key it holds, and the way back of every stick.
