@@ -91,6 +91,11 @@ if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND CMAKE_CXX_COMPILER_VERSION MATCHES "
   set_source_files_properties(src/render/world_data.cpp PROPERTIES COMPILE_OPTIONS -fno-tree-slp-vectorize)
 endif()
 
+option(DV_BUILD_IPAD_CODE "Build what runs agents' code on an iPad (needs Rust)" OFF)
+if(DV_BUILD_IPAD_CODE)
+  add_subdirectory(src/ipad_code)
+endif()
+
 # The iPad's renderer backend, Metal; on a Mac it runs the Metal tests.
 if(APPLE)
   add_library(dv_render_metal STATIC apple/metal_device.mm)
