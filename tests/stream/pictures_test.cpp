@@ -242,6 +242,27 @@ TEST_CASE("node picture: without an encoder what moves goes as exact squares, an
     }
 }
 
+TEST_CASE("node picture: when more changes than goes out at once, every square gets its turn") {
+    if (!device()) return;
+    Stage s(nullptr, {1280, 720});
+    const Id id = s.spot({0, 0, 0}, {1280, 720});
+    s.w->set(id, PictureStream{.exact_rate = 60});
+    for (int i = 0; i < 20; ++i) {
+        Spot look;
+        look.ground = {0, 0.5f + 0.02f * float(i), 1 - 0.02f * float(i), 1};
+        s.w->set(id, look);
+        s.step();
+    }
+    const std::vector<Record> sent = s.records(id);
+    CHECK_FALSE(sent.front().head.whole);
+    CHECK(sent.back().head.whole);
+    s.step(20);
+    Follower f{RawDecoder{}};
+    f.follow(s.stream(id));
+    CHECK(f.exact());
+    CHECK(f.shown().rgba == s.pixels(id));
+}
+
 TEST_CASE("node picture: an entity no view shows is not drawn, unless code says so") {
     if (!device()) return;
     Stage s;
