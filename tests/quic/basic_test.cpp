@@ -248,18 +248,18 @@ TEST_CASE("quic: a listener killed and at once started again on the same port wi
     Restart restart;
     restart.listener("server");
     const auto started = std::chrono::steady_clock::now();
+    std::string ended; // Kept at the Down: a redial that is refused writes its own.
     REQUIRE(restart.pair.wait(
         [&] {
             if (sends) restart.send_event();
+            if (ended.empty() && restart.pair.client_side->downs > 0) ended = restart.pair.client->link_stats(Pair::kLink)->last_close;
             return restart.pair.client_side->ups >= 2;
         },
         60000));
     const double away_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count();
-    const auto stats = restart.pair.client->link_stats(Pair::kLink);
-    REQUIRE(stats.has_value());
-    std::printf("RECONNECT %s: connected again %.0f ms after the listener started again; what ended the connection: %s\n", sends ? "sending" : "silent", away_ms, stats->last_close.c_str());
+    std::printf("RECONNECT %s: connected again %.0f ms after the listener started again; what ended the connection: %s\n", sends ? "sending" : "silent", away_ms, ended.c_str());
     CHECK(away_ms < within_ms);
-    CHECK(stats->last_close.find("remote=0x41e") != std::string::npos); // picoquic's code for a stateless reset.
+    CHECK(ended.find("remote=0x41e") != std::string::npos); // picoquic's code for a stateless reset.
 }
 
 TEST_CASE("quic: a listener started on the same port with another key cannot end the connection its dialer had") {
