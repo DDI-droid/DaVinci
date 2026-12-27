@@ -251,3 +251,34 @@ TEST_CASE("order: draw order and hit order follow the key: an element moved to t
     CHECK(b.drawn_before(over, under));
     CHECK(b.in_front(under, over));
 }
+
+TEST_CASE("order: without the index an entity moves among its siblings just as with it, new ones too, and children gives them in order") {
+    Board b;
+    World& w = *b.w;
+    Id x = b.place(), y = b.place(), z = b.place();
+    w.step();
+    const auto read = [&] {
+        std::vector<Id> out;
+        order::children(w, b.lib.root(), [&](Id id) { out.push_back(id); });
+        return out;
+    };
+    const auto moved = [&](const std::vector<Id>& expected) {
+        CHECK(read() == expected);
+        w.step();
+        CHECK(b.stack() == expected);
+    };
+    Writes writes(w);
+    CHECK(order::to_front(w, x));
+    moved({y, z, x});
+    CHECK(order::to_back(w, z));
+    moved({z, y, x});
+    CHECK(order::place_above(w, x, z));
+    moved({z, x, y});
+    CHECK(writes.placements == 3);
+
+    const Id made = b.place(), later = b.place();
+    CHECK(order::place_above(w, made, later));
+    moved({z, x, y, later, made});
+    CHECK_FALSE(order::place_above(w, made, b.place(0, x)));
+    CHECK_FALSE(order::to_front(w, w.create(b.lib.root())));
+}

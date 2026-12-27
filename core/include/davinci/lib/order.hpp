@@ -71,6 +71,13 @@ bool place_above(World& w, Index& index, Id id, Id below, const MayChange& may_c
 bool to_front(World& w, Index& index, Id id, const MayChange& may_change = any_may_change);
 bool to_back(World& w, Index& index, Id id, const MayChange& may_change = any_may_change);
 
+// The same without the index, from the siblings alone: what agents' code calls. False for an entity without a Placement, or two that aren't siblings.
+inline bool to_front(World&, Id) { return false; }
+inline bool to_back(World&, Id) { return false; }
+inline bool place_above(World&, Id, Id) { return false; }
+// f(Id) for each of a parent's children in their order.
+template <class F> void children(World&, Id, F&&) {}
+
 // Keys, once, for unkeyed elements this device may change (older boards): in id order, under keyed siblings.
 void key_unkeyed(World& w, Index& index, const MayChange& may_change = any_may_change);
 

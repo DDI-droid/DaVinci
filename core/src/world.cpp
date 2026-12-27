@@ -540,9 +540,11 @@ void World::replace_system(const std::string& name, SystemFn fn) {
     ++systems_version_;
 }
 
-void World::replace_system(const std::string& name, SystemFn fn, Author author) {
+bool World::replace_system(const std::string& name, SystemFn fn, Author author) {
+    if (!has_system(name)) return false;
     system_named(name).author = author;
     replace_system(name, std::move(fn));
+    return true;
 }
 
 void World::set_how_often(const std::string& name, HowOften how_often) {

@@ -80,6 +80,9 @@ public:
         : p_(p), dirty_(s->meta.data[type].blocks[block].dirty), store_(s), kept_(kept), type_(type), at_(row), block_(block) {}
     Mut(T* p, Store* s, const Pool& pool, uint32_t index, Kept* kept = nullptr)
         : p_(p), dirty_(pool.dirty), store_(s), kept_(kept), type_(pool.type), at_(index), block_(index >> kRowBits) {}
+    // Nothing to write: what try_write gives when the component isn't there.
+    Mut() = default;
+    explicit operator bool() const { return p_ != nullptr; }
     T* operator->() const {
         touch();
         return p_;
@@ -96,12 +99,12 @@ private:
         set_bit(dirty_, at_);
         store_->mark_block(block_, type_);
     }
-    T* p_;
-    uint64_t* dirty_;
-    Store* store_;
-    Kept* kept_;
-    TypeId type_;
-    uint32_t at_, block_;
+    T* p_ = nullptr;
+    uint64_t* dirty_ = nullptr;
+    Store* store_ = nullptr;
+    Kept* kept_ = nullptr;
+    TypeId type_ = kNoType;
+    uint32_t at_ = 0, block_ = 0;
 };
 
 namespace detail {
@@ -293,6 +296,8 @@ public:
     Payloads& payloads();
     uint16_t device() const { return s_->device; }
     uint64_t step_number() const { return s_->step; }
+    // The measured seconds since this machine's last step; 0 in its first.
+    double step_seconds() const { return 0; }
     // The board's step: the node's own count; on an iPad, the latest node step it applied.
     uint64_t board_step() const { return follows_registry_ ? board_step_ : s_->step; }
     void set_board_step(uint64_t step) { board_step_ = step; }
@@ -356,6 +361,10 @@ public:
         return p ? std::optional<T>(*p) : std::nullopt;
     }
     template <class T> Mut<T> write(Handle h);
+    // As write(), if the entity and the component are there.
+    template <class T> Mut<T> try_write(Handle) { return {}; }
+    // The one entity with a T; none if there are none or several.
+    template <class T> Id single() { return {}; }
     bool set_raw(Handle h, TypeId t, const void* value);
     bool remove_raw(Handle h, TypeId t);
     void touch(Handle h, TypeId t);
@@ -407,7 +416,7 @@ public:
     // New code for a system, which keeps its place, its settings and its author.
     void replace_system(const std::string& name, SystemFn fn);
     // New code from another author, whose system it is from then on, also one of DaVinci's own.
-    void replace_system(const std::string& name, SystemFn fn, Author author);
+    bool replace_system(const std::string& name, SystemFn fn, Author author);
     void set_how_often(const std::string& name, HowOften how_often);
     // Every step for a name no system has.
     HowOften how_often(const std::string& name) const;
@@ -417,6 +426,22 @@ public:
     void enable_system(const std::string& name, bool on);
     void remove_system(const std::string& name);
     bool has_system(const std::string& name) const;
+    // One of DaVinci's own from its library, also an observer, at its place there and as DaVinci adds it; false if none by this name is stopped.
+    bool system(const std::string&) { return false; }
+    // Out of the step: an agent's is gone, one of DaVinci's own stays in the library, also when it is added only later.
+    void stop_system(const std::string&) {}
+    void stop_observer(const std::string&) {}
+    std::vector<std::string> stopped_systems() const { return {}; }
+    std::vector<std::string> stopped_observers() const { return {}; }
+    struct LibraryInfo {
+        std::string name;
+        Phase phase = Phase::Systems;
+        bool observer = false;
+        bool runs = true;
+        bool operator==(const LibraryInfo&) const = default;
+    };
+    // All of DaVinci's own systems and observers, whether they run or not, in the order a step runs them.
+    std::vector<LibraryInfo> library() const { return {}; }
     // Runs a named system now, as its author.
     void run_system(const std::string& name);
     // Switches everything with this author on or off, systems and observers, also what it adds later; 0 is DaVinci itself and stays on.
@@ -719,6 +744,9 @@ void library_system(World& w, const std::string& name, World::SystemFn fn);
 template <class T> TypeDesc describe_default() {
     return describe<T>({}, ComponentTraits<T>::storage);
 }
+
+// An entity's components and their values as text; empty for one without any.
+inline std::string describe(World&, Id) { return {}; }
 
 template <class T> TypeDesc describe_registered() {
     TypeDesc d = describe_default<T>();
