@@ -5,6 +5,7 @@
 #include <unordered_map>
 #include <vector>
 
+#include "davinci/agent_types.hpp"
 #include "davinci/payloads.hpp"
 #include "davinci/world.hpp"
 
@@ -39,8 +40,5 @@ struct CommandsApplied {
     std::string error;
 };
 CommandsApplied apply_commands(World& board, std::span<const std::byte> commands);
-
-// The board's type for a layout agent code sent; kNoType if unsound or a new layout for a board type.
-TypeId register_agent_type(World& board, const TypeDesc& d);
 
 } // namespace dv::code_process
