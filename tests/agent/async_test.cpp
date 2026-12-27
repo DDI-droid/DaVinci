@@ -1,0 +1,146 @@
+#include <doctest/doctest.h>
+#include <signal.h>
+
+#include <chrono>
+#include <functional>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "agent/async_process.hpp"
+#include "agent/protocol.hpp"
+#include "test_code_process.hpp"
+#include "test_support.hpp"
+
+using namespace dv;
+using namespace dv::code_process;
+using agent_test::Counter;
+
+namespace {
+
+using Clock = std::chrono::steady_clock;
+constexpr Author kAgent{kLocalDevice, 7};
+// A process starts and answers well within this; the steps go on meanwhile.
+constexpr auto kSoon = std::chrono::seconds(20);
+
+struct Board {
+    std::string error;
+    std::unique_ptr<SharedWorld> shared = SharedWorld::create(0, test_place(), &error);
+    std::unique_ptr<World> world = board_world(*shared);
+    Id id = world->create();
+    std::vector<std::pair<Author, std::string>> told;
+
+    Board() {
+        world->set(id, Counter{});
+        on_async_crash(*world, [this](Author a, const std::string& text) { told.push_back({a, text}); });
+    }
+    void add(const std::string& name, const std::string& what) { async_system(*world, name, in_own_process(*shared, DV_TEST_ASYNC_SYSTEM, what), kAgent); }
+    uint64_t value() const { return world->get<Counter>(id)->value; }
+    bool step_until(const std::function<bool()>& done) {
+        for (const auto late = Clock::now() + kSoon; !done(); world->step())
+            if (Clock::now() > late) return false;
+        return true;
+    }
+    std::vector<Id> under(Id id) const {
+        std::vector<Id> out;
+        world->children(id, [&](Id child) { out.push_back(child); });
+        return out;
+    }
+    World::SystemInfo info(const std::string& name) const {
+        for (const World::SystemInfo& s : world->systems())
+            if (s.name == name) return s;
+        return {};
+    }
+};
+
+// A process that ended and that its parent took note of is gone altogether.
+bool runs(pid_t pid) { return kill(pid, 0) == 0; }
+
+} // namespace
+
+TEST_CASE("agent system: an asynchronous one runs in a process of its own and goes away when it returns") {
+    Board b;
+    b.add("counter", "counts to 50");
+    b.add("maker", "makes and ends");
+    CHECK(b.info("counter").asynchronous);
+    REQUIRE(b.step_until([&] { return b.value() == 50; }));
+    CHECK(b.step_until([&] { return !b.world->has_system("counter") && !b.world->has_system("maker"); }));
+    const std::vector<Id> made = b.under(b.id);
+    REQUIRE(made.size() == 1);
+    CHECK(b.world->get<Counter>(made[0])->value == 7);
+    CHECK(b.told.empty());
+}
+
+TEST_CASE("agent system: an asynchronous one that is killed in the middle ends alone, and its author is told") {
+    Board b;
+    b.add("victim", "waits");
+    REQUIRE(b.step_until([&] { return b.value() != 0; }));
+    const auto victim = pid_t(b.value());
+    CHECK(runs(victim));
+    b.add("maker", "makes and ends");
+    kill(victim, SIGKILL);
+    REQUIRE(b.step_until([&] { return !b.told.empty() && !b.world->has_system("maker"); }));
+    CHECK(b.told[0].first == kAgent);
+    CHECK(b.told[0].second == "system victim crashed: killed by signal 9 (Killed)");
+    CHECK(b.info("victim").crashed);
+    CHECK_FALSE(runs(victim));
+    CHECK(b.under(b.id).size() == 1);
+
+    b.add("another", "counts to 50");
+    b.world->system("test.reset", [&](World& w) { w.set(b.id, Counter{}); }, once());
+    CHECK(b.step_until([&] { return b.value() == 50; }));
+}
+
+TEST_CASE("agent system: an asynchronous one can't write to the board, and what it throws reaches its author") {
+    Board b;
+    b.world->set(b.id, Counter{test_place().address});
+    b.add("writer", "writes to the board");
+    REQUIRE(b.step_until([&] { return b.told.size() == 1; }));
+    CHECK(b.told[0].second.find("system writer crashed: ") == 0);
+    b.add("thrower", "throws");
+    REQUIRE(b.step_until([&] { return b.told.size() == 2; }));
+    CHECK(b.told[1].second == "system thrower crashed: it threw: no such model");
+    b.world->step();
+    CHECK(b.value() == test_place().address);
+}
+
+TEST_CASE("agent system: an asynchronous one that is removed ends, after a grace also one that never asks") {
+    Board b;
+    b.add("sleeper", "waits");
+    REQUIRE(b.step_until([&] { return b.value() != 0; }));
+    const auto sleeper = pid_t(b.value());
+    b.world->remove_system("sleeper");
+    CHECK(b.step_until([&] { return !runs(sleeper); }));
+
+    b.add("stubborn", "never asks");
+    REQUIRE(b.step_until([&] { return b.value() != uint64_t(sleeper); }));
+    const auto stubborn = pid_t(b.value());
+    const auto removed = Clock::now();
+    b.world->remove_system("stubborn");
+    CHECK(b.step_until([&] { return !runs(stubborn); }));
+    CHECK(Clock::now() - removed > std::chrono::seconds(1));
+    CHECK(b.told.empty());
+}
+
+TEST_CASE("agent system: asynchronous ones end with the board") {
+    pid_t left = 0;
+    {
+        Board b;
+        b.add("stubborn", "never asks");
+        REQUIRE(b.step_until([&] { return b.value() != 0; }));
+        left = pid_t(b.value());
+        CHECK(runs(left));
+    }
+    CHECK_FALSE(runs(left));
+}
+
+TEST_CASE("agent system: the list agents' code sees says which systems are asynchronous and when they last pulled and pushed") {
+    std::vector<World::SystemInfo> list(2), read;
+    list[0].name = "dv.derive";
+    list[1].name = "train";
+    list[1].asynchronous = true;
+    list[1].last_pull = 1200;
+    list[1].last_push = 1207;
+    REQUIRE(decode(encode(list), read));
+    CHECK(read == list);
+}
