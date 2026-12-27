@@ -131,7 +131,7 @@ TEST_CASE("error: a compile past its deadline is given up") {
     const Compiled c = both.compiler->compile(snippets::endless());
     const auto took = std::chrono::steady_clock::now() - from;
     CHECK_FALSE(c.ok);
-    CHECK(c.diagnostics == "the compiler didn't finish within 3000 ms\n");
+    CHECK(c.diagnostics == "the compiler ran past the compile deadline of 3000 ms and was ended\n");
     CHECK(took >= s.deadline);
     CHECK(took < s.deadline + std::chrono::seconds(1));
     REQUIRE(both.add("extern \"C\" long dv_after() { return twice(21); }\n") == "");

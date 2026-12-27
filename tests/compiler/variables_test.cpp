@@ -222,7 +222,7 @@ TEST_CASE("variable: a template's variable over a lambda's type is one variable,
 
 TEST_CASE("variable: a thread_local that has to be constructed is refused, with its line and why; a plain one, or one inside a function, isn't") {
     TwoProcesses both;
-    for (const std::string& declared : {"thread_local std::string name;", "static thread_local std::vector<int> list{1, 2};", "thread_local int seen = std::rand();",
+    for (const std::string declared : {"thread_local std::string name;", "static thread_local std::vector<int> list{1, 2};", "thread_local int seen = std::rand();",
                                         "struct Seen { static inline thread_local std::string last; };",
                                         "template <class T> struct Of { static inline thread_local std::string last; };\nsize_t used = Of<int>::last.size();"}) {
         CAPTURE(declared);

@@ -7,14 +7,12 @@
 #include <clang/Frontend/CompilerInstance.h>
 #include <clang/Frontend/TextDiagnosticPrinter.h>
 #include <clang/Lex/Lexer.h>
+#include <llvm/ADT/SmallPtrSet.h>
 #include <llvm/Support/FileSystem.h>
 #include <llvm/Support/TargetSelect.h>
 
 #include <algorithm>
 #include <mutex>
-#if defined(__aarch64__)
-#include <sys/auxv.h>
-#endif
 
 #include "compiler/layout.hpp"
 #include "compiler/library.hpp"
@@ -59,7 +57,7 @@ std::vector<StatementSpan> top_level_statements(const clang::CompilerInstance& c
 std::vector<std::string> target_args() {
 #if defined(__aarch64__)
     std::vector<std::string> a = {"-mno-outline-atomics"};
-    if (getauxval(AT_HWCAP) & HWCAP_ATOMICS) a.push_back("-march=armv8-a+lse");
+    if (has_lse()) a.push_back("-march=armv8-a+lse");
     return a;
 #else
     return {};
@@ -104,15 +102,35 @@ public:
 
     ExtKind hasExternalDefinitions(const clang::Decl* d) override {
         const auto* v = llvm::dyn_cast<clang::VarDecl>(d);
-        if (!v || !v->isFileVarDecl() || v->getTLSKind()) return EK_ReplyHazy;
+        if (!v || !v->isFileVarDecl()) return EK_ReplyHazy;
+        if (v->getTLSKind()) {
+            if (is_session_code(v)) refuse_constructed(v);
+            return EK_ReplyHazy;
+        }
         if (clang::isTemplateInstantiation(v->getTemplateSpecializationKind())) {
             // Clang itself makes one that other files could see too only once.
             const bool made_before = !v->isExternallyVisible() && made.contains(clang::ASTNameGenerator(v->getASTContext()).getName(v));
             return made_before ? EK_Always : EK_ReplyHazy;
         }
-        if (!llvm::StringRef(v->getQualifiedNameAsString()).starts_with(kSessionNs)) return EK_ReplyHazy;
+        if (!is_session_code(v)) return EK_ReplyHazy;
         return v->getTranslationUnitDecl() == v->getASTContext().getTranslationUnitDecl() ? EK_Never : EK_Always;
     }
+
+private:
+    static bool is_session_code(const clang::VarDecl* v) { return llvm::StringRef(v->getQualifiedNameAsString()).starts_with(kSessionNs); }
+
+    // Each thread makes such a variable as it first uses it, but only the snippet that declares it knows how.
+    void refuse_constructed(const clang::VarDecl* v) {
+        const clang::ASTContext& context = v->getASTContext();
+        const bool plain = (!v->hasInit() || v->hasConstantInitialization()) && !v->needsDestruction(context);
+        if (plain || !refused_.insert(v).second) return;
+        clang::DiagnosticsEngine& messages = context.getDiagnostics();
+        messages.Report(v->getLocation(), messages.getCustomDiagID(clang::DiagnosticsEngine::Error,
+                                                                  "a thread_local that needs a constructor or a call to make it doesn't work here: later "
+                                                                  "code would find it not made, or make it again; declare it inside a function"));
+    }
+
+    llvm::SmallPtrSet<const clang::VarDecl*, 4> refused_;
 };
 
 std::unique_ptr<Session> Session::open(const Settings& settings, std::string* error) {
