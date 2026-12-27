@@ -274,22 +274,22 @@ TEST_CASE("compiled code: an agent process that hangs itself is ended past the c
     CHECK(b.notices("the agent process answered nothing for") == 1);
 }
 
-TEST_CASE("compiled code: what a process says unasked, or twice, counts for nothing") {
+TEST_CASE("compiled code: an answer that nobody asked for counts for nothing") {
     HostSettings settings = test_settings();
-    SUBCASE("a compile's answer that nobody asked for") {
-        settings.agent_program = DV_TEST_AGENT_PROCESS;
-        AgentBoard b(settings);
-        REQUIRE(b.attach());
-        REQUIRE(b.compile("int asked_for() { return 1; }\n").ok);
-        CHECK(b.compiled.size() == 1);
-    }
-    SUBCASE("which build the code process is") {
-        AgentBoard b(settings);
-        REQUIRE(b.attach());
-        const CompileResult r = b.compile(says(Msg::Hello, encode(Hello{host(b).session().build, {}})));
-        CHECK_MESSAGE(r.ok, r.diagnostics);
-        CHECK(host(b).starts() == 1);
-    }
+    settings.agent_program = DV_TEST_AGENT_PROCESS;
+    AgentBoard b(settings);
+    REQUIRE(b.attach());
+    const CompileResult r = b.compile("int asked_for() { return 1; }\n");
+    CHECK_MESSAGE(r.ok, r.diagnostics);
+    CHECK(b.compiled.size() == 1);
+}
+
+TEST_CASE("compiled code: a code process that says again which build it is doesn't end the board process") {
+    AgentBoard b;
+    REQUIRE(b.attach());
+    const CompileResult r = b.compile(says(Msg::Hello, encode(Hello{host(b).session().build, {}})));
+    CHECK_MESSAGE(r.ok, r.diagnostics);
+    CHECK(host(b).starts() == 1);
 }
 
 TEST_CASE("compiled code: a full board is back at once after a crash, and after an error the next snippet runs without loading anything again") {
