@@ -265,7 +265,7 @@ public:
     double zoom() const { return zoom_; }
     // One record, in the order the platform made it. Pointer numbers are unique per contact and never reused.
     void feed(Input in);
-    // Once per step, on the records' clock: retries waiting touches, hands overdue ones to the node, times recognizers.
+    // Once per step, on the records' clock: retries waiting touches, hands overdue ones to the node, times recognizers, says where the Pencil is.
     void tick(uint64_t now_ns);
     // Records whose consumer runs on another device, in order.
     Stream& outgoing() { return out_; }
@@ -347,6 +347,9 @@ private:
         Factory make;
     };
 
+    void from_pencil(const Input& in);
+    void place_pencil();
+    Id under(const Input& pencil);
     bool run_hooks(Hook at, const Input& in);
     void feed_escape(const Input& in);
     void route_pointer(const Input& in);
@@ -403,6 +406,10 @@ private:
     std::map<std::pair<uint64_t, std::string>, Recognizer*> by_element_;
     std::vector<PointerId> lingering_;
     std::deque<std::pair<PointerId, Id>> ended_;
+    // The Pencil's newest sample, the entity it went down on, and whether its position is still to be written.
+    Input pencil_;
+    Id pencil_down_on_;
+    bool pencil_moved_ = false;
 };
 
 } // namespace dv::input
