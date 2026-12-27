@@ -60,10 +60,28 @@ struct Wired {
     std::vector<uint32_t> pings;
 };
 
-// The main node and one iPad.
+// An iPad behind the relay, whose connection ends when it has heard nothing for a while.
+Start behind(const UdpRelay& relay) {
+    Start start;
+    start.main_address = relay.address();
+    start.tune = [](QuicConfig& config) { config.idle_timeout_ms = std::uint32_t(2000 * kSlowdown); };
+    return start;
+}
+
+// The events a machine's network still holds for its peer, sent or not.
+uint64_t undelivered(const Machine& m, Id machine, Id peer) {
+    const auto stats = m.stack->link_stats(m.network->link_of(dv::machines::end_to(*m.world, machine, peer)));
+    REQUIRE(stats);
+    return stats->held_records - stats->held_data_records;
+}
+
+// The main node and one iPad, which joins through a relay when the test makes their link go silent.
 struct Rig {
+    explicit Rig(bool relayed = false) : relay(relayed ? std::make_unique<UdpRelay>(address_of(*main.machine.stack)) : nullptr) {}
+
     Wired main{main_node("wires-main")};
-    Wired pad{joining("wires-pad", dv::MachineKind::IPad, main.machine)};
+    std::unique_ptr<UdpRelay> relay;
+    Wired pad{joining("wires-pad", dv::MachineKind::IPad, main.machine, relay ? behind(*relay) : Start{})};
     Forest forest{main.machine, {&pad.machine}};
     Id pad_machine = join(forest, pad.machine);
 
@@ -178,6 +196,60 @@ TEST_CASE("wire: an event raised while the link is down does nothing on the main
     CHECK(r.main.pings == std::vector<uint32_t>{2});
 }
 
+TEST_CASE("wire: taps made before the iPad notices that its link is gone do nothing, also when the link is back") {
+    Rig r(true);
+    const Id entity = r.wired<Ping>(kMainMachine);
+    const auto missed = [&] { return undelivered(r.pad.machine, r.pad_machine, kMainMachine); };
+    r.relay->block(true);
+    r.pw().emit(entity, Ping{1});
+    r.pw().step();
+    REQUIRE(missed() > 0);
+    // After its idle timeout the iPad connects again, at the main node's own address and not through the relay.
+    REQUIRE(r.forest.until([&] { return missed() == 0; }));
+    r.pw().emit(entity, Ping{2});
+    r.settled([&] { return !r.main.pings.empty(); });
+    CHECK(r.pad.pings == std::vector<uint32_t>{1, 2});
+    CHECK(r.main.pings == std::vector<uint32_t>{2});
+}
+
+TEST_CASE("wire: events raised for an iPad that is gone do nothing once it is back, though it connects again before the main node notices") {
+    Rig r(true);
+    const Id entity = r.wired<Ping>(r.pad_machine);
+    const auto missed = [&] { return undelivered(r.main.machine, kMainMachine, r.pad_machine); };
+    r.relay->block(true);
+    // Some are sent, the network's queue fills, and the rest wait for it.
+    for (uint32_t number = 1; number <= 5000; ++number) r.w().emit(entity, Ping{number});
+    r.w().step();
+    REQUIRE(missed() == limits().events.records_per_link);
+    r.pad.machine.stack->pause();
+    r.pad.machine.stack->unpause();
+    REQUIRE(r.forest.until([&] { return missed() == 0; }));
+    r.w().emit(entity, Ping{5001});
+    r.settled([&] { return !r.pad.pings.empty(); });
+    CHECK(r.pad.pings.size() == 1);
+    CHECK(r.pad.pings.front() == 5001);
+}
+
+TEST_CASE("wire: 5,000 events of one step, more than a link's send queue holds, all arrive in the order they were raised") {
+    Rig r;
+    const Id entity = r.wired<Ping>(kMainMachine);
+    std::vector<uint32_t> raised(5000);
+    REQUIRE(raised.size() > limits().events.records_per_link);
+    std::iota(raised.begin(), raised.end(), 0u);
+    for (uint32_t number : raised) r.pw().emit(entity, Ping{number});
+    r.settled([&] { return r.main.pings.size() >= raised.size(); });
+    CHECK(r.main.pings == raised);
+}
+
+TEST_CASE("wire: a world without wires keeps none of the events it dispatches") {
+    const std::unique_ptr<World> w = test_world(dv::kNodeDevice);
+    w->emit(w->create(), Ping{1});
+    w->dispatch();
+    int kept = 0;
+    w->step_events([&](const dv::RaisedEvent&) { ++kept; });
+    CHECK(kept == 0);
+}
+
 TEST_CASE("wire: 1,000 events of one machine, over several steps, arrive in the order they were raised") {
     Rig r;
     const Id entity = r.wired<Ping>(kMainMachine);
@@ -240,15 +312,20 @@ TEST_CASE("wire: code switches either system off by name and what is raised mean
         r.settled([&] { return !r.main.pings.empty(); });
         CHECK(r.main.pings == std::vector<uint32_t>{number});
     }
-    int ran = 0;
+    int sent = 0, received = 0;
+    r.pw().replace_system("dv.send_events", [&](World&) {
+        ++sent;
+        r.pad.wires.send();
+    });
     r.w().replace_system("dv.receive_events", [&](World&) {
-        ++ran;
+        ++received;
         r.main.wires.receive();
     });
     r.main.pings.clear();
     r.pw().emit(entity, Ping{++number});
     r.settled([&] { return !r.main.pings.empty(); });
-    CHECK(ran > 0);
+    CHECK(sent > 0);
+    CHECK(received > 0);
     CHECK(r.main.pings == std::vector<uint32_t>{number});
 }
 
