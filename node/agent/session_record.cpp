@@ -125,6 +125,7 @@ void SessionRecord::write(const SessionState& s, SessionPart part) {
     Writer bytes;
     switch (part) {
     case SessionPart::Snippets:
+    case SessionPart::LastSnippet:
         put_snippets(bytes, s);
         kept.snippets = store(w_, bytes);
         break;
