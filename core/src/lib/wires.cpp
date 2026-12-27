@@ -12,6 +12,7 @@
 #include "davinci/input.hpp"
 #include "davinci/lib/machines.hpp"
 #include "davinci/lib/routing.hpp"
+#include "davinci/lib/tree_sync.hpp"
 #include "davinci/net/sources.hpp"
 
 namespace dv::wires {
@@ -79,6 +80,7 @@ net::Record record_of(const Store& s, const Event& e, Lost lost) {
     out.str(s.type(e.type).name.view());
     out.id(e.id);
     out.u64(e.step);
+    out.u8(e.shared);
     out.raw(e.bytes.data(), e.bytes.size());
     return record_of(std::move(out), std::move(lost));
 }
@@ -102,8 +104,8 @@ net::Record record_of(Hash128 named, std::shared_ptr<const PayloadBytes> bytes, 
     return sent_once(net::GeneratedSource(size, fill), std::move(lost));
 }
 
-// The event a record holds; its type is kNoType when this world has no such event.
-RaisedEvent event_in(const Store& s, const std::vector<std::byte>& record) {
+// The event a record holds, and whether its entity is shared; its type is kNoType when this world has no such event.
+std::pair<RaisedEvent, bool> event_in(const Store& s, const std::vector<std::byte>& record) {
     Reader in(record);
     in.u8();
     const auto [name, length] = in.bytes();
@@ -111,10 +113,11 @@ RaisedEvent event_in(const Store& s, const std::vector<std::byte>& record) {
     e.type = s.find_type(std::string_view(reinterpret_cast<const char*>(name), length));
     e.id = in.id();
     e.step = in.u64();
+    const bool shared = in.u8() != 0;
     const size_t size = in.left();
     e.bytes = {in.raw(size), size};
     if (in.failed() || e.type == kNoType || size < s.type(e.type).size) e.type = kNoType;
-    return e;
+    return {e, shared};
 }
 
 } // namespace
@@ -181,10 +184,20 @@ void Wires::receive() {
     }
 }
 
-// False while the event waits for bytes it names; where it goes on from the main node is up to the wire on the main node's own copy of the entity.
+// Events go ahead of state, so an event's type or entity may still be on its way: to a machine with the main node's next steps, to the main node with an id it hasn't read or holds back until its bytes are there.
+bool Wires::ahead_of_state(const RaisedEvent& e, bool shared) const {
+    const Store& s = w_.store();
+    const bool no_entity = shared && !s.alive(e.id);
+    if (links_.machine() != kMainMachine) return (no_entity || e.type == kNoType) && e.step >= w_.board_step();
+    const SyncCursor* read = w_.get<SyncCursor>(Id(e.id.device(), 1));
+    return no_entity && (e.id.counter() >= s.next_counter(e.id.device()) || (read && sync::is_held(*read, e.id.counter())));
+}
+
+// False while the event waits for the state it was raised in or for bytes it names; where it goes on from the main node is up to the wire on the main node's own copy of the entity.
 bool Wires::raise(Link& link, const net::Arrival& a) {
     const Store& s = w_.store();
-    const RaisedEvent e = event_in(s, a.bytes);
+    const auto [e, shared] = event_in(s, a.bytes);
+    if (ahead_of_state(e, shared)) return false;
     if (e.type == kNoType) return true;
     const Id here = links_.machine();
     const Id to = here == kMainMachine ? named_by(s, e.id, wire_type(s, e.type)) : here;
@@ -247,6 +260,7 @@ void Wires::queue(Event e) {
     const net::LinkId id = link_to(e.to);
     Link& link = on(id);
     const bool synced = id == links_.main_link();
+    e.shared = machines::machine_of(w_, e.id) == (synced ? links_.machine() : e.to);
     for_each_hash_in(w_.store().type(e.type), e.bytes.data(), [&](Hash128 named) {
         if (link.crossed.insert(named).second && !(synced && w_.payloads().refs(named))) link.waiting.push_back(bytes_of(named, link));
     });
