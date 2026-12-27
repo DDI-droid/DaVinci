@@ -662,12 +662,12 @@ def unreachable_row(binary: str, certs: dict, out: pathlib.Path, results: list, 
     return record(results, label, server, client)
 
 
-def wires_row(binary: str, certs: dict, out: pathlib.Path, results: list, label: str = "wires") -> dict:
-    """An iPad's world and the main node's in one process over loopback: taps over a wire, and a step without one."""
-    done = subprocess.run([binary, "--role", "wires", "--cert", certs["server_cert"], "--key", certs["server_key"], "--pad-cert", certs["client_cert"], "--pad-key", certs["client_key"]],
+def worlds_row(binary: str, certs: dict, out: pathlib.Path, results: list, label: str) -> dict:
+    """An iPad's world and the main node's in one process over loopback: "wires" for taps over a wire and a step without one, "streams" for records that skip the step."""
+    done = subprocess.run([binary, "--role", label, "--cert", certs["server_cert"], "--key", certs["server_key"], "--pad-cert", certs["client_cert"], "--pad-key", certs["client_key"]],
                           text=True, capture_output=True, timeout=300)
     (out / f"{label}.log").write_text(done.stdout + "\n--- stderr ---\n" + done.stderr, encoding="utf-8")
-    entry = {"name": label, "wires": last_json(done.stdout)}
+    entry = {"name": label, label: last_json(done.stdout)}
     results.append(entry)
     print(json.dumps(entry), flush=True)
     done.check_returncode()
@@ -920,7 +920,8 @@ def main() -> int:
             batching_row(args.binary, certs, out, results)
             resume_row(args.binary, certs, out, results)
             unreachable_row(args.binary, certs, out, results)
-            wires_row(args.binary, certs, out, results)
+            worlds_row(args.binary, certs, out, results, "wires")
+            worlds_row(args.binary, certs, out, results, "streams")
         if args.set == "profile":
             for profile_name in ("shaped50_rtt10", "shaped50_rtt50"):
                 label = f"profile_{profile_name}_bbr"

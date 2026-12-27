@@ -23,6 +23,7 @@
 #include "davinci/net/reassembly.hpp"
 
 int run_wires(const std::string& main_certificate, const std::string& main_key, const std::string& pad_certificate, const std::string& pad_key);
+int run_streams(const std::string& main_certificate, const std::string& main_key, const std::string& pad_certificate, const std::string& pad_key);
 
 namespace {
 
@@ -1168,6 +1169,7 @@ int main(int argc, char** argv) {
     if (role == "receiver") return run_receiver(args);
     if (role == "client") return run_client(args);
     if (role == "wires") return run_wires(args.get("cert"), args.get("key"), args.get("pad-cert"), args.get("pad-key"));
-    std::fprintf(stderr, "usage: quic_bench --role server|client|wires --cert file --key file ...\n");
+    if (role == "streams") return run_streams(args.get("cert"), args.get("key"), args.get("pad-cert"), args.get("pad-key"));
+    std::fprintf(stderr, "usage: quic_bench --role server|client|wires|streams --cert file --key file ...\n");
     return 2;
 }

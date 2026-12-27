@@ -79,7 +79,7 @@ endif()
 
 # The QUIC benchmark between two network namespaces on CI, built when the transport is.
 if(TARGET dv_quic)
-  add_executable(quic_bench quic/quic_bench.cpp quic/wires_bench.cpp)
+  add_executable(quic_bench quic/quic_bench.cpp quic/streams_bench.cpp quic/wires_bench.cpp)
   target_link_libraries(quic_bench PRIVATE dv_quic)
   target_compile_options(quic_bench PRIVATE -O2)
   # Several iPads on one board, over loopback.
