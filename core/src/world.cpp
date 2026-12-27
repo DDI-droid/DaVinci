@@ -605,8 +605,11 @@ void World::run_observers(std::unordered_map<TypeId, std::deque<Observer>>& map,
 
 // Heard events stay until the next Publish ends, also those dispatched outside a step.
 void World::keep_for_publish(std::vector<std::byte>& heard) {
-    if (heard_.empty()) heard_.swap(heard);
-    else heard_.insert(heard_.end(), heard.begin(), heard.end());
+    if (heard.empty()) return;
+    if (heard_.empty()) return heard_.swap(heard);
+    const size_t at = heard_.size();
+    heard_.resize(at + heard.size());
+    std::memcpy(heard_.data() + at, heard.data(), heard.size());
     heard.clear();
 }
 
