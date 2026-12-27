@@ -225,10 +225,10 @@ TEST_CASE("code that crashes or runs for 0.1 s ends only its own turn") {
         {"dangling gather", "outside"},
         {"no stride", "stride"},
         {"late component", "top level"},
-        {"crowd", "pairs"},
-        {"crowded cell", "tests"},
-        {"crowded grid", "tests"},
-        {"boxes everywhere", "cells"},
+        {"crowd", "point_pairs needs more than 4194304 pairs: too many lie in one place"},
+        {"crowded cell", "point_pairs needs more than 16777216 tests: too many lie in one place"},
+        {"crowded grid", "Grid needs more than 16777216 tests: too many lie in one place"},
+        {"boxes everywhere", "Grid needs more than 4194304 cells: its boxes are too large for them"},
     };
     for (const auto& [name, why] : broken) SUBCASE(name.c_str()) {
         const double memory = most_memory();
@@ -322,6 +322,22 @@ TEST_CASE("an agent's own local component gets a next version, with the values i
     std::memcpy(&value, kept, sizeof(value));
     CHECK(value.size == 2.5f);
     CHECK(value.n == 8);
+}
+
+TEST_CASE("code that is refused leaves the board's components as they were") {
+    auto w = worlds::with_falling(1);
+    w->follow_registry(true);
+    REQUIRE(add(*w, "notes", "notes") == "");
+    w->step();
+    const TypeId note = w->store().find_type("Note");
+    const size_t components = w->store().type_count();
+    CHECK(add(*w, "falling notes", "falling_notes").find("component falling::Falls is laid out differently") != std::string::npos);
+    CHECK(w->store().type_count() == components);
+    REQUIRE(w->store().find_type("Note") == note);
+    CHECK(w->store().type(note).version == 1);
+    const auto* kept = static_cast<const int32_t*>(w->store().get(root(*w), note));
+    REQUIRE(kept);
+    CHECK(*kept == 7);
 }
 
 TEST_CASE("code isn't switched off for time that the iPad spent on something else") {
