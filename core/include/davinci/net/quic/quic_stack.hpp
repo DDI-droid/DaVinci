@@ -14,6 +14,8 @@
 
 namespace dv::net {
 
+class StreamCarrier;
+
 enum class CongestionControl : std::uint8_t { Bbr, Cubic, C4 };
 
 // The SHA-256 of a peer's public key as lowercase hex, which is what an endpoint's "#" pin carries.
@@ -210,6 +212,11 @@ public:
     const QueueLimits& limits() const;
     // Where a peer can reach this stack: every interface address with the port it listens on, then the address a router's port mapping made reachable.
     std::vector<std::string> addresses() const;
+
+    // Takes what arrives of streams' records on the network thread, instead of receive(), and feeds it what goes out; see Links::carry_streams.
+    void carry_streams(StreamCarrier* carrier);
+    // Runs a pass of the loop soon; from any thread.
+    void wake();
 
     // Closes every connection and socket and stops the loop, for an app about to be suspended; links, epochs and records stay, so the upper stack sees a short drop.
     void pause();

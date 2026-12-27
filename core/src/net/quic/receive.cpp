@@ -2,6 +2,7 @@
 #include <cstring>
 #include <unordered_map>
 
+#include "davinci/net/links.hpp"
 #include "quic_impl.hpp"
 
 namespace dv::net {
@@ -100,6 +101,7 @@ void QuicStack::Impl::request_violation(Link& link, const char* what) {
 void QuicStack::Impl::reset_receive_state(Link& link) {
     link.rx_streams.clear();
     link.ready_streams.clear();
+    link.arrived.clear();
     link.parked.clear();
     std::fill(link.next_seq.begin(), link.next_seq.end(), 0);
     std::fill(link.slot_window.begin(), link.slot_window.end(), 0);
@@ -153,7 +155,36 @@ void QuicStack::Impl::apply_resume(Link& link, const wire::Resume& resume) {
 void QuicStack::Impl::make_ready(Link& link, RxStream& stream) {
     if (stream.ready || stream.stage != RxStage::Frames || stream.preface.kind == wire::StreamKind::Events || !stream.current) return;
     stream.ready = true;
-    link.ready_streams.push_back(stream.id);
+    if (carrier != nullptr && (!stream.sorted || stream.carried)) link.arrived.push_back(stream.id);
+    else link.ready_streams.push_back(stream.id);
+}
+
+// Takes what there is of a record's stream, within the room given, and ends the stream after its record.
+QuicStack::Impl::RxRead QuicStack::Impl::read_stream(Link& link, RxStream& stream, std::span<RecordFragment> into, std::size_t& produced) {
+    stream.ready = false;
+    unaccount(link, stream);
+    const bool parsed = pull(link, stream, into, produced, 16);
+    account(link, stream);
+    note_credit(link, stream);
+    if (!parsed) {
+        request_violation(link, "the peer's channel stream held bytes that are not records");
+        return RxRead::Broken;
+    }
+    if (stream.queued == 0) {
+        const std::uint64_t emptied = picoquic_current_time(); // How often the reader empties the stream, which the window must also cover.
+        if (stream.read_us != 0) stream.read_gap_us = stream.read_gap_us == 0 ? emptied - stream.read_us : (7 * stream.read_gap_us + (emptied - stream.read_us)) / 8;
+        stream.read_us = emptied;
+    }
+    const bool ended = stream.fin && stream.queued == 0 && !stream.reset_pending;
+    if (ended && (stream.in_payload || !stream.carry.empty())) {
+        request_violation(link, "a record's stream ended before its record did");
+        return RxRead::Broken;
+    }
+    if (stream.dead || ended) {
+        finish_rx_stream(link, stream.id);
+        return RxRead::Ended;
+    }
+    return stream.queued > 0 || stream.reset_pending ? RxRead::More : RxRead::Dry;
 }
 
 // A channel's oldest stream is read, sharing the link's credit, from the window its channel's last stream grew to.
@@ -465,6 +496,12 @@ void QuicStack::Impl::on_datagram(Link& link, const std::uint8_t* bytes, std::si
         const std::size_t size = storage->size();
         std::shared_ptr<const void> owner = std::move(storage);
         fragment.payload = std::make_shared<const Buffer>(std::move(owner), std::span<const std::byte>(view, size));
+    }
+    if (carrier != nullptr && header.traffic == TrafficKind::Stream) {
+        carrier->arrived(link.id, fragment);
+        track_handed_up(link, fragment, payload);
+        ++link.stats.datagrams_received;
+        return;
     }
     held.charge = charge;
     link.datagram_bytes += charge;

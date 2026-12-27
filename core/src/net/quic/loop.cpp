@@ -331,6 +331,7 @@ void QuicStack::Impl::step(std::int64_t max_wait_us) {
     std::uint64_t now;
     {
         Lock lock(mutex);
+        feed_streams(); // A record that began to go out made room for the next one, which wakes the loop for another pass.
         now = picoquic_current_time();
         delay = more ? 0 : next_timer_delay(now, max_wait_us);
         if (stalled.active && delay < kStalledWaitUs) delay = kStalledWaitUs;

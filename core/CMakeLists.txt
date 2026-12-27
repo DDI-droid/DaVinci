@@ -164,6 +164,7 @@ if(DV_BUILD_QUIC)
     set(DV_QUIC_PLATFORM src/net/quic/platform_linux.cpp src/net/quic/udp_linux.cpp)
   endif()
   add_library(dv_quic STATIC
+    src/net/quic/carry.cpp
     src/net/quic/credit.c
     src/net/quic/link.cpp
     src/net/quic/loop.cpp

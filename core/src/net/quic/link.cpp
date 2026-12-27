@@ -50,8 +50,14 @@ int QuicStack::Impl::on_event(picoquic_cnx_t* cnx, std::uint64_t stream_id, std:
     switch (event) {
     case picoquic_callback_ready: stack.on_ready(*link); break;
     case picoquic_callback_stream_data:
-    case picoquic_callback_stream_fin: stack.on_stream_data(*link, cnx, stream_id, bytes, length, event == picoquic_callback_stream_fin); break;
-    case picoquic_callback_stream_reset: stack.on_stream_reset(*link, cnx, stream_id); break;
+    case picoquic_callback_stream_fin:
+        stack.on_stream_data(*link, cnx, stream_id, bytes, length, event == picoquic_callback_stream_fin);
+        stack.sort_arrived(*link, true);
+        break;
+    case picoquic_callback_stream_reset:
+        stack.on_stream_reset(*link, cnx, stream_id);
+        stack.sort_arrived(*link, true);
+        break;
     case picoquic_callback_prepare_to_send: return stack.on_prepare(*link, stream_id, bytes, length);
     case picoquic_callback_datagram: stack.on_datagram(*link, bytes, length); break;
     case picoquic_callback_prepare_datagram: return stack.on_prepare_datagram(*link, bytes, length);
@@ -572,6 +578,7 @@ void QuicStack::Impl::drive_link(Link& link, std::uint64_t now_us) {
     }
     if (link.needs_start) start_session(link);
     if (link.control_stream != kNoStream) {
+        sort_arrived(link, true); // What the carrier had no room for, or the step's reading brought up.
         send_control(link, now_us);
         grant_credit(link, now_us);
     }
@@ -592,6 +599,7 @@ void QuicStack::Impl::drive(std::uint64_t now_us) {
         interfaces = quic::interface_addresses();
     }
     for (auto& entry : links) drive_link(*entry.second, now_us);
+    feed_streams();
     network_changed = false;
     reap_path_sockets(now_us);
     teardown_retired(now_us);
