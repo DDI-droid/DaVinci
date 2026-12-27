@@ -239,10 +239,9 @@ Wires::Link& Wires::on(net::LinkId id) {
     return used->second;
 }
 
-// Every event goes over the link to the main node, which has one to each machine.
+// The direct connection between two machines while there is one, else the link to the main node, which has one to each machine.
 net::LinkId Wires::link_to(Id machine) {
-    const net::LinkId main = links_.main_link();
-    return main ? main : links_.link_of(machines::end_to(w_, kMainMachine, machine));
+    return machine == kMainMachine ? links_.main_link() : links_.link_of(machines::route(w_, links_.machine(), machine));
 }
 
 // Bytes the other machine has had aren't sent again, nor those a component here names, which sync takes across; it asks for any it lacks.
