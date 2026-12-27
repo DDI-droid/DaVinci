@@ -694,7 +694,10 @@ adopted into the doc (rev 151); the sync rebuild builds them.
     system `dv.code_process.observers`), one turn for each agent whose observers hear it, written as that agent, so what the
     observers change or send is heard in the next round of the same step. Each observer runs named as running, so a crash
     or a missed deadline switches it off and its agent is told, with event_step() the step the event was sent at; one that
-    throws is told once. Notices such as WriteDropped are ordinary events to it.
+    throws is told once. What happens while there is no code process waits, and is told in order once there is one again;
+    after a crash that is also what came after the event that crashed, but nothing for the observer that is off. A name
+    belongs to the agent that has it: another agent's observer of that name is refused and its author is told, while the
+    same agent gives its own observer new code. Notices such as WriteDropped are ordinary events to it.
   - The code process ends with the board process through a pidfd on it, watched by its own thread, so which node thread
     started it no longer matters (review L5; PR_SET_PDEATHSIG followed that thread).
   - Clang CLI limits decided by the user: 1024 clients at once, 64 MB a request, 256 MB of unread answers, one request
