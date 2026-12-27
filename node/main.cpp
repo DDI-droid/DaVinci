@@ -6,6 +6,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include <cerrno>
 #include <csignal>
 #include <charconv>
 #include <chrono>
@@ -15,10 +16,12 @@
 #include <filesystem>
 #include <fstream>
 #include <memory>
+#include <optional>
 #include <random>
 #include <string>
 #include <string_view>
 #include <thread>
+#include <vector>
 
 #include "davinci/lib/board.hpp"
 #include "davinci/lib/tree_sync.hpp"
@@ -36,7 +39,6 @@
 #endif
 #if DV_SHADER_COMPILER
 #include <iterator>
-#include <optional>
 
 #include "davinci/render/gpu_scene.hpp"
 #include "render/slang_compiler.hpp"
@@ -67,7 +69,9 @@ struct Args {
 constexpr const char* kUsage =
     "usage: davinci-node [--board DIR] [--port N] [--rate STEPS_PER_SECOND] [--all-interfaces [--address IPV4]] [--key PEM --cert PEM]\n"
     "                    [--code-process PROGRAM] [--code-process-turn-ms N] [--code-process-compile-ms N]\n"
-    "                    [--code-process-memory-mb N] [--code-process-core-dumps] [--code-process-world-address HEX]\n";
+    "                    [--code-process-memory-mb N] [--code-process-core-dumps] [--code-process-world-address HEX]\n"
+    "       davinci-node pair [--key PEM --cert PEM]            shows a link that pairs one more iPad with the main node that runs\n"
+    "       davinci-node unpair [DEVICE] [--key PEM --cert PEM] takes a paired device off the list by its key or the start of it; alone, shows the list\n";
 #if DV_CODE_PROCESS
 constexpr uint64_t kNsPerMs = 1000000, kBytesPerMb = uint64_t(1) << 20;
 #endif
@@ -196,15 +200,58 @@ bool find_key(Args& args) {
     return false;
 }
 
-// What a board process tells the node process: the port it listens on, and the link an iPad pairs with as it changes.
+// A file of the main node's own, beside its key.
+std::string beside_key(const Args& args, const std::string& name) { return (std::filesystem::path(args.key).parent_path() / name).string(); }
+
+// What a board process tells the node process: the port it listens on, and the link iPads find it by as it changes.
 constexpr std::string_view kPort = "port ", kLink = "link ";
 
-// Prints the link an iPad pairs with, and its QR code on a terminal; without an address there is no link.
+// The devices paired with every board that goes by this key, and the socket its running main node hands out new codes on.
+constexpr const char *kPaired = "paired", *kSocket = "node.sock";
+
+// Prints a link that pairs an iPad, and its QR code on a terminal.
+void show_code(const std::string& link) {
+    std::printf("pair an iPad with this main node, once for all its boards, within 15 minutes: %s\n", link.c_str());
+    if (isatty(STDOUT_FILENO)) std::fputs(dv::pairing::qr_code(link).c_str(), stdout);
+}
+
 void show_link(const std::string& link) {
-    if (link.empty()) std::printf("this machine has no network address, so no iPad can reach the board yet\n");
-    else std::printf("iPads that are paired with this main node find it at %s\n", link.c_str());
-    if (!link.empty() && isatty(STDOUT_FILENO)) std::fputs(dv::pairing::qr_code(link).c_str(), stdout);
+    if (link.empty()) std::puts("this machine has no network address, so no iPad can reach the board yet");
+    else if (link.find("&code=") != std::string::npos) show_code(link);
+    else std::printf("iPads that are paired with this main node find it at %s\nto pair another, once for all its boards: davinci-node pair\n", link.c_str());
     std::fflush(stdout);
+}
+
+int pair(const Args& args) {
+    const std::optional<std::string> link = dv::pairing::ask_for_link(beside_key(args, kSocket));
+    if (link && !link->empty()) {
+        show_code(*link);
+        return 0;
+    }
+    std::fputs(link ? "this machine has no network address, so no iPad can reach its main node yet\n"
+                    : "no main node that iPads can reach runs here; start davinci-node with --all-interfaces\n", stderr);
+    return 1;
+}
+
+int unpair(const Args& args, const std::string& device) {
+    dv::pairing::Paired paired(beside_key(args, kPaired));
+    std::vector<dv::pairing::Device> found = paired.list();
+    std::erase_if(found, [&](const dv::pairing::Device& d) { return !d.key.starts_with(device); });
+    if (device.empty() || found.size() > 1) {
+        for (const dv::pairing::Device& d : found) std::printf("%s %s, paired on %s\n", d.kind.c_str(), d.key.c_str(), d.since.c_str());
+        std::puts(found.empty() ? "no device is paired" : "to take one off: davinci-node unpair, then its key or the start of it");
+        return device.empty() ? 0 : 1;
+    }
+    if (found.empty()) {
+        std::fprintf(stderr, "no paired device's key starts with %s\n", device.c_str());
+        return 1;
+    }
+    if (!paired.remove(found.front().key)) {
+        std::fprintf(stderr, "cannot change the list of paired devices %s: %s\n", beside_key(args, kPaired).c_str(), std::strerror(errno));
+        return 1;
+    }
+    std::printf("%s %s is no longer paired; it needs a new code to come back\n", found.front().kind.c_str(), found.front().key.c_str());
+    return 0;
 }
 
 #if DV_SHADER_COMPILER
@@ -283,11 +330,12 @@ int run_board(const Args& args, const dv::node_process::Tell& tell) {
 
     std::error_code made;
     std::filesystem::create_directories(dir, made);
+    pairing::Paired paired(beside_key(args, kPaired));
     net::QuicConfig quic;
     quic.limits = net::default_limits();
     quic.identity.key_file = args.key;
     quic.identity.certificate_file = args.cert;
-    quic.accept_peer = net::Network::peer_hook(true);
+    quic.accept_peer = net::Network::peer_hook(paired);
     quic.listen = {(args.all_interfaces ? std::string("0.0.0.0:") : std::string("127.0.0.1:")) + std::to_string(args.port)};
     net::QuicStack stack(std::move(quic));
     if (!stack.error().empty()) {
@@ -297,6 +345,7 @@ int run_board(const Args& args, const dv::node_process::Tell& tell) {
     // The main node's own element comes first, before the board's root.
     net::NetworkConfig network_config;
     network_config.main = true;
+    network_config.paired = &paired;
     net::Network network(*world, stack, network_config);
     if (!network.error().empty()) {
         std::fprintf(stderr, "cannot start the network: %s\n", network.error().c_str());
@@ -344,13 +393,17 @@ int run_board(const Args& args, const dv::node_process::Tell& tell) {
     std::fflush(stdout);
     const std::string port = addresses.empty() ? std::string() : addresses.front().substr(addresses.front().rfind(':') + 1);
     if (!port.empty()) tell(std::string(kPort) + port);
-    pairing::Paired paired{std::string()};
     std::unique_ptr<pairing::Invitation> invitation;
     if (args.all_interfaces && !addresses.empty()) {
-        const auto show = [&tell, &stack](const std::string& address) {
-            tell(std::string(kLink) + (address.empty() ? std::string() : pairing::link(address, stack.key())));
+        // A code goes to a terminal, never to a log.
+        const bool terminal = isatty(STDOUT_FILENO);
+        if (terminal && paired.list().empty()) paired.new_code();
+        const auto show = [&tell, &paired, &stack, terminal](const std::string& address) {
+            const std::string code = terminal ? paired.code() : std::string();
+            tell(std::string(kLink) + (address.empty() ? std::string() : pairing::link(address, stack.key(), code)));
         };
-        invitation = std::make_unique<pairing::Invitation>(*world, paired, stack.key(), std::string(), [&addresses] { return pairing::reachable(addresses.front()); }, show,
+        invitation = std::make_unique<pairing::Invitation>(*world, paired, stack.key(), beside_key(args, kSocket),
+                                                           [&addresses] { return pairing::reachable(addresses.front()); }, show,
                                                            args.address.empty() ? std::string() : args.address + ":" + port);
     } else {
         std::printf("only this machine reaches the board; to pair an iPad, start davinci-node with --all-interfaces\n");
@@ -374,8 +427,18 @@ int run_board(const Args& args, const dv::node_process::Tell& tell) {
 } // namespace
 
 int main(int argc, char** argv) {
+    // A word before the options is a command, and unpair's next word its device.
+    const auto word = [&]() -> std::string {
+        if (argc < 2 || argv[1][0] == '-') return {};
+        --argc;
+        return *++argv;
+    };
+    const std::string command = word(), device = command == "unpair" ? word() : std::string();
+    if (!command.empty() && command != "pair" && command != "unpair") usage();
     Args args = parse(argc, argv);
     if (!find_key(args)) return 1;
+    if (command == "pair") return pair(args);
+    if (command == "unpair") return unpair(args, device);
     // For the board process, which starts with them.
     std::signal(SIGINT, on_signal);
     std::signal(SIGTERM, on_signal);
