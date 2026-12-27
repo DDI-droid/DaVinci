@@ -28,6 +28,9 @@ struct Arena::Block {
     Block* next() { return reinterpret_cast<Block*>(reinterpret_cast<char*>(this) + size()); }
     Block* prev() { return prev_size ? reinterpret_cast<Block*>(reinterpret_cast<char*>(this) - prev_size) : nullptr; }
     void* payload() { return reinterpret_cast<char*>(this) + 16; }
+    Gone& gone() { return *reinterpret_cast<Gone*>(this + 1); }
+    // The whole pages behind the header of a free block of kReleaseMin or more.
+    Gone pages() { return {align_up(uintptr_t(this + 1) + sizeof(Gone), page_bytes()), uintptr_t(next()) & ~(page_bytes() - 1)}; }
     static Block* of(const void* p) { return reinterpret_cast<Block*>(const_cast<char*>(static_cast<const char*>(p)) - 16); }
 };
 
@@ -144,7 +147,11 @@ void Arena::map_insert(size_t size, int& fl, int& sl) {
     }
 }
 
-void Arena::insert(Block* b) {
+void Arena::insert(Block* b, Gone gone) {
+    if (b->size() >= kReleaseMin) {
+        gone.from = std::max(gone.from, b->pages().from);
+        b->gone() = gone.from < gone.to ? gone : Gone{};
+    }
     int fl, sl;
     map_insert(b->size(), fl, sl);
     Block* h = heads_[fl][sl];
@@ -156,7 +163,7 @@ void Arena::insert(Block* b) {
     sl_bitmap_[fl] |= uint32_t(1) << sl;
 }
 
-void Arena::remove(Block* b) {
+Arena::Gone Arena::remove(Block* b) {
     int fl, sl;
     map_insert(b->size(), fl, sl);
     if (b->prev_free) {
@@ -169,6 +176,7 @@ void Arena::remove(Block* b) {
         }
     }
     if (b->next_free) b->next_free->prev_free = b->prev_free;
+    return b->size() >= kReleaseMin ? b->gone() : Gone{};
 }
 
 Arena::Block* Arena::find_free(size_t need) {
@@ -211,7 +219,7 @@ Arena::Block* Arena::grow(size_t need) {
     return last;
 }
 
-void Arena::split(Block* b, size_t need) {
+void Arena::split(Block* b, size_t need, Gone gone) {
     size_t total = b->size();
     if (total - need < kMinBlock) return;
     b->set(need, b->is_free());
@@ -219,7 +227,7 @@ void Arena::split(Block* b, size_t need) {
     r->prev_size = need;
     r->set(total - need, true);
     r->next()->prev_size = r->size();
-    insert(r);
+    insert(r, gone);
 }
 
 void* Arena::alloc(size_t size, size_t align) {
@@ -235,16 +243,18 @@ void* Arena::alloc_locked(size_t size, size_t align) {
     if (need < kMinBlock) need = kMinBlock;
     if (align <= kAlign) {
         Block* b = find_free(need);
-        if (b) remove(b);
+        Gone gone;
+        if (b) gone = remove(b);
         else b = grow(need);
         b->set(b->size(), false);
-        split(b, need);
+        split(b, need, gone);
         used_ += b->size();
         return b->payload();
     }
     size_t req = need + align + kMinBlock;
     Block* b = find_free(req);
-    if (b) remove(b);
+    Gone gone;
+    if (b) gone = remove(b);
     else b = grow(req);
     b->set(b->size(), false);
     uintptr_t pay = uintptr_t(b->payload());
@@ -258,10 +268,10 @@ void* Arena::alloc_locked(size_t size, size_t align) {
         nb->prev_size = gap;
         nb->set(total - gap, false);
         nb->next()->prev_size = nb->size();
-        insert(b);
+        insert(b, {});
         b = nb;
     }
-    split(b, need);
+    split(b, need, gone);
     used_ += b->size();
     return b->payload();
 }
@@ -277,14 +287,15 @@ void Arena::free_locked(void* p) {
     Block* b = Block::of(p);
     DV_CHECK(owns(p) && !b->is_free(), "arena: bad or double free %p", p);
     used_ -= b->size();
+    Gone gone;
     Block* n = b->next();
     if (n != sentinel_ && n->is_free()) {
-        remove(n);
+        gone = remove(n);
         b->set(b->size() + n->size(), false);
     }
     Block* pv = b->prev();
     if (pv && pv->is_free()) {
-        remove(pv);
+        if (const Gone below = remove(pv); below.size() > gone.size()) gone = below;
         pv->set(pv->size() + b->size(), false);
         b = pv;
     }
@@ -298,8 +309,17 @@ void Arena::free_locked(void* p) {
         return;
     }
     nx->prev_size = b->size();
-    insert(b);
-    if (b->size() >= kReleaseMin) release(uintptr_t(b) + sizeof(Block), uintptr_t(nx));
+    insert(b, give_back(b, gone));
+}
+
+// Gives the rest of a free block back once kReleaseMin of it may have been written, so no small free pays for a large hole.
+Arena::Gone Arena::give_back(Block* b, Gone gone) {
+    if (b->size() - gone.size() < kReleaseMin) return gone;
+    const Gone all = b->pages();
+    if (!gone.size()) gone.from = gone.to = all.to;
+    release(all.from, gone.from);
+    release(gone.to, all.to);
+    return all;
 }
 
 // Whole pages replaced by fresh zero pages: madvise on Linux, a new private mapping elsewhere.
@@ -397,11 +417,11 @@ void* Arena::realloc(void* p, size_t size, size_t align) {
             return p;
         }
         if (n->is_free() && b->size() + n->size() >= need) {
-            remove(n);
+            const Gone gone = remove(n);
             used_ -= b->size();
             b->set(b->size() + n->size(), false);
             b->next()->prev_size = b->size();
-            split(b, need);
+            split(b, need, gone);
             used_ += b->size();
             unlock();
             return p;
@@ -472,6 +492,7 @@ bool Arena::check() const {
         if (b->size() < kMinBlock || (b->size() & 15)) return false;
         if (b->is_free()) {
             if (prev_free) return false;
+            if (b->size() >= kReleaseMin && b->gone().size() && (b->gone().from < b->pages().from || b->gone().to > b->pages().to)) return false;
             int fl, sl;
             map_insert(b->size(), fl, sl);
             bool found = false;
