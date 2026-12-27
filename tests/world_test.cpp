@@ -1398,3 +1398,281 @@ TEST_CASE("phases: a system added in Receive runs in that step's Systems, and a 
     CHECK(b.step() == Names{"receive", "changes the list", "added"});
     CHECK(b.step() == Names{"receive", "changes the list", "added", "next step's"});
 }
+
+namespace {
+// Systems that note in which step they ran, in a world whose root says how many steps a second it makes.
+struct Clocked {
+    std::unique_ptr<World> w = test_world(0, size_t(1) << 30);
+    Id root = w->create();
+    int step = 0;
+    std::map<std::string, std::vector<int>> ran;
+
+    explicit Clocked(float hz) {
+        w->add<Root>(root);
+        w->set(root, StepRate{hz});
+    }
+    World::SystemFn note(const std::string& name) {
+        return [this, name](World&) { ran[name].push_back(step); };
+    }
+    void steps(int n) {
+        for (int i = 0; i < n; ++i, ++step) w->step();
+    }
+};
+
+std::vector<int> each(int gap, int last) {
+    std::vector<int> out;
+    for (int at = gap; at <= last; at += gap) out.push_back(at);
+    return out;
+}
+} // namespace
+
+TEST_CASE("how often: every step, once, every N seconds and once after N seconds run exactly as often, at 60 and at 120 steps a second") {
+    for (const int hz : {60, 120}) {
+        CAPTURE(hz);
+        Clocked c{float(hz)};
+        c.w->system("always", c.note("always"));
+        c.w->system("first", c.note("first"), once());
+        c.w->system("seconds", c.note("seconds"), every(1));
+        c.w->system("later", c.note("later"), once_after(2));
+        c.w->system(Phase::Receive, "halves", c.note("halves"), every(0.5));
+        c.w->system(Phase::Publish, "minutes", c.note("minutes"), every(60));
+        c.steps(10 * hz + 1);
+        CHECK(c.ran["always"].size() == size_t(10 * hz + 1));
+        CHECK(c.ran["first"] == std::vector<int>{0});
+        CHECK(c.ran["seconds"] == each(hz, 10 * hz));
+        CHECK(c.ran["later"] == std::vector<int>{2 * hz});
+        CHECK(c.ran["halves"] == each(hz / 2, 10 * hz));
+        CHECK(c.ran["minutes"].empty());
+    }
+}
+
+TEST_CASE("how often: a system that couldn't run when it was due runs once when it can, and isn't caught up") {
+    Clocked c{60};
+    c.w->system("clock", c.note("clock"), every(1));
+    c.w->enable_system("clock", false);
+    c.steps(300);
+    CHECK(c.ran["clock"].empty());
+    c.w->enable_system("clock", true);
+    c.steps(61);
+    CHECK(c.ran["clock"] == std::vector<int>{300, 360});
+}
+
+TEST_CASE("how often: set_how_often counts from then on, and a board that steps at another rate counts its seconds with it") {
+    Clocked c{60};
+    c.w->system("clock", c.note("clock"), every(1));
+    c.steps(90);
+    c.w->set_how_often("clock", every(2));
+    CHECK(c.w->how_often("clock") == every(2));
+    c.steps(121);
+    CHECK(c.ran["clock"] == std::vector<int>{60, 210});
+    c.w->set(c.root, StepRate{30});
+    c.steps(60);
+    CHECK(c.ran["clock"] == std::vector<int>{60, 210, 270});
+    c.w->set_how_often("clock", HowOften{});
+    c.steps(3);
+    CHECK(c.ran["clock"].size() == 6);
+}
+
+TEST_CASE("how often: a system that ran once is removed and its name is free, in every phase") {
+    Ran b;
+    b.w->system(Phase::Receive, "receive", b.note("receive"), once());
+    b.w->system("systems", b.note("systems"), once());
+    b.w->system(Phase::Observers, "observers", b.note("observers"), once());
+    b.w->system(Phase::Publish, "publish", b.note("publish"), once());
+    CHECK(b.step() == Names{"receive", "systems", "observers", "publish"});
+    for (const char* name : {"receive", "systems", "observers", "publish"}) CHECK_FALSE(b.w->has_system(name));
+    CHECK(b.step().empty());
+    b.w->system("systems", b.note("again"), once());
+    CHECK(b.step() == Names{"again"});
+    // One that asks for more turns while it runs stays.
+    b.w->system("goes on", [&](World& w) {
+        b.order.push_back("goes on");
+        w.set_how_often("goes on", HowOften{});
+    }, once());
+    CHECK(b.step() == Names{"goes on"});
+    CHECK(b.step() == Names{"goes on"});
+}
+
+TEST_CASE("systems: replaced code keeps the system's place, how often it runs, its author and whether it is on") {
+    Clocked c{60};
+    std::vector<std::string> order;
+    const auto say = [&](const std::string& what) { return [&order, what](World&) { order.push_back(what); }; };
+    c.w->system("before", say("before"));
+    c.w->system("clock", say("old"), every(1), Author{0, 7});
+    c.w->system("after", say("after"));
+    c.steps(30);
+    c.w->replace_system("clock", say("new"));
+    order.clear();
+    c.steps(30);
+    CHECK(std::count(order.begin(), order.end(), "new") == 0);
+    order.clear();
+    c.steps(1);
+    CHECK(order == std::vector<std::string>{"before", "new", "after"});
+    CHECK(c.w->systems().at(1) == World::SystemInfo{"clock", Phase::Systems, every(1), true, true, Author{0, 7}, false});
+    c.w->enable_system("clock", false);
+    c.w->replace_system("clock", say("newest"));
+    order.clear();
+    c.steps(120);
+    CHECK(std::count(order.begin(), order.end(), "newest") == 0);
+}
+
+TEST_CASE("systems: one replaced and then removed or switched off by an earlier one doesn't run in that step any more; code can replace itself") {
+    Ran b;
+    std::function<void(World&)> change;
+    b.w->system("changes", [&](World& w) {
+        if (const auto now = std::exchange(change, nullptr)) now(w);
+    });
+    b.w->system("next", b.note("old"));
+    b.w->system("last", b.note("last"));
+    SUBCASE("removed") {
+        change = [&](World& w) {
+            w.replace_system("next", b.note("new"));
+            w.remove_system("next");
+        };
+        CHECK(b.step() == Names{"last"});
+        CHECK(b.step() == Names{"last"});
+    }
+    SUBCASE("switched off") {
+        change = [&](World& w) {
+            w.replace_system("next", b.note("new"));
+            w.enable_system("next", false);
+        };
+        CHECK(b.step() == Names{"last"});
+        b.w->enable_system("next", true);
+        CHECK(b.step() == Names{"new", "last"});
+    }
+    SUBCASE("itself, while it runs") {
+        b.w->replace_system("next", [&, said = std::string("replaced itself")](World& w) {
+            w.replace_system("next", b.note("new"));
+            b.order.push_back(said);
+        });
+        CHECK(b.step() == Names{"replaced itself", "last"});
+        CHECK(b.step() == Names{"new", "last"});
+    }
+}
+
+TEST_CASE("authors: everything with one author goes off and on together, its observers too, and what it adds meanwhile") {
+    Ran b;
+    World& w = *b.w;
+    const Id e = w.create();
+    w.set(e, t::Pos{0, 0});
+    w.step();
+    const Author seven{0, 7}, eight{0, 8};
+    w.system("ours", b.note("ours"));
+    w.system("7", b.note("7"), seven);
+    w.system("7 off by itself", b.note("7 off by itself"), seven);
+    w.system("8", b.note("8"), eight);
+    w.enable_system("7 off by itself", false);
+    w.on<t::Hit>("7 hears", [&](World&, Id, const t::Hit&) { b.order.push_back("7 hears"); }, seven);
+    w.on<t::Hit>("8 hears", [&](World&, Id, const t::Hit&) { b.order.push_back("8 hears"); }, eight);
+    w.on_set<t::Pos>([&](World&, Id, const t::Pos&) { b.order.push_back("7 sees"); }, seven);
+    w.on_add<t::Vel>([&](World&, Id) { b.order.push_back("7 sees more"); }, seven);
+    const auto step = [&] {
+        w.emit(e, t::Hit{1});
+        w.write<t::Pos>(e)->x += 1;
+        w.remove<t::Vel>(e);
+        w.add<t::Vel>(e);
+        return b.step();
+    };
+    const Names all{"ours", "7", "8", "7 sees more", "7 sees", "7 hears", "8 hears"};
+    CHECK(step() == all);
+
+    w.enable_author(7, false);
+    CHECK_FALSE(w.author_enabled(7));
+    CHECK(w.authors_off() == std::vector<uint16_t>{7});
+    w.system("7 later", b.note("7 later"), seven);
+    CHECK(step() == Names{"ours", "8", "8 hears"});
+
+    w.enable_author(7, true);
+    CHECK(step() == Names{"ours", "7", "8", "7 later", "7 sees more", "7 sees", "7 hears", "8 hears"});
+}
+
+TEST_CASE("authors: 0 is DaVinci itself and can't be switched off") {
+    Ran b;
+    std::vector<std::string> said;
+    b.w->on_error = [&](const std::string& what) { said.push_back(what); };
+    b.w->system("ours", b.note("ours"));
+    b.w->enable_author(0, false);
+    CHECK(said.size() == 1);
+    CHECK(b.step() == Names{"ours"});
+}
+
+TEST_CASE("systems: the list covers the four phases in the order a step runs them, with how often, on or off, author and crashed") {
+    auto w = test_world(0, size_t(1) << 30);
+    const auto nothing = [](World&) {};
+    w->system(Phase::Publish, "publish", nothing, every(2), Author{0, 3});
+    w->system("systems", nothing, once_after(5));
+    w->agent_system("agent's", nothing, every(1), Author{0, 7});
+    w->system(Phase::Observers, "observers", nothing);
+    w->system(Phase::Receive, "receive", nothing, once());
+    w->system_before("systems", "before", nothing, every(3), Author{0, 8});
+    w->system_after("systems", "after", nothing, every(4));
+    w->enable_system("before", false);
+    w->enable_author(7, false);
+    w->set_crashed("agent's", true);
+    using Info = World::SystemInfo;
+    const std::vector<Info> expected = {
+        {"receive", Phase::Receive, once(), true, true, Author{}, false},
+        {"before", Phase::Systems, every(3), false, true, Author{0, 8}, false},
+        {"systems", Phase::Systems, once_after(5), true, true, Author{}, false},
+        {"after", Phase::Systems, every(4), true, true, Author{}, false},
+        {"agent's", Phase::Systems, every(1), true, false, Author{0, 7}, true},
+        {"observers", Phase::Observers, HowOften{}, true, true, Author{}, false},
+        {"publish", Phase::Publish, every(2), true, true, Author{0, 3}, false},
+    };
+    CHECK((w->systems() == expected));
+
+    const uint64_t version = w->systems_version();
+    w->query<const t::Pos>().count();
+    CHECK(w->systems_version() == version);
+    w->set_how_often("after", every(5));
+    CHECK(w->systems_version() > version);
+}
+
+TEST_CASE("systems: an agent's code stands in for one of DaVinci's own, which runs whenever the agent's can't and comes back when asked") {
+    Ran b;
+    World& w = *b.w;
+    w.system("first", b.note("first"));
+    w.system("ink", b.note("our ink"));
+    w.system("last", b.note("last"));
+    bool ready = true;
+    w.replace_system("ink", [&](World& wd) { ready ? b.order.push_back("agent's ink") : wd.still_due(); }, Author{0, 7});
+    CHECK(b.step() == Names{"first", "agent's ink", "last"});
+    CHECK(w.systems().at(1).author == Author{0, 7});
+
+    ready = false;
+    CHECK(b.step() == Names{"first", "our ink", "last"});
+    ready = true;
+    w.set_crashed("ink", true);
+    CHECK(b.step() == Names{"first", "our ink", "last"});
+    // Corrected code runs, also after a crash.
+    w.replace_system("ink", b.note("corrected ink"), Author{0, 7});
+    CHECK(b.step() == Names{"first", "corrected ink", "last"});
+    w.enable_author(7, false);
+    CHECK(b.step() == Names{"first", "our ink", "last"});
+    w.enable_author(7, true);
+    CHECK(b.step() == Names{"first", "corrected ink", "last"});
+
+    CHECK(w.restore_system("ink"));
+    CHECK(b.step() == Names{"first", "our ink", "last"});
+    CHECK(w.systems().at(1).author == Author{});
+    CHECK_FALSE(w.restore_system("ink"));
+    CHECK_FALSE(w.restore_system("first"));
+}
+
+TEST_CASE("how often: a system that says it is still due runs again in the next step, and only then counts as run") {
+    Clocked c{60};
+    int away = 5;
+    c.w->system("clock", [&](World& w) {
+        if (away-- > 0) return w.still_due();
+        c.ran["clock"].push_back(c.step);
+    }, every(1));
+    c.w->system("first", [&](World& w) {
+        if (c.step < 3) return w.still_due();
+        c.ran["first"].push_back(c.step);
+    }, once());
+    c.steps(126);
+    CHECK(c.ran["clock"] == std::vector<int>{65, 125});
+    CHECK(c.ran["first"] == std::vector<int>{3});
+    CHECK_FALSE(c.w->has_system("first"));
+}

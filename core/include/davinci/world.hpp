@@ -51,6 +51,16 @@ template <class T> struct ComponentTraits {
 // Device-local types kept with the world on disk, such as what a device's saved world holds of its own writes.
 #define DV_SPARSE_LOCAL_SAVED(T)                                       namespace dv {                                                     template <> struct ComponentTraits<T> {                                static constexpr Storage storage = Storage::Sparse;                static constexpr uint32_t flags = kTypeNoSync;                 };                                                                 }
 
+// How often a system runs: every step unless it says otherwise. Seconds count from when it was added, set or last ran.
+struct HowOften {
+    bool once = false;
+    double seconds = 0;
+    constexpr bool operator==(const HowOften&) const = default;
+};
+constexpr HowOften once() { return {true, 0}; }
+constexpr HowOften once_after(double seconds) { return {true, seconds}; }
+constexpr HowOften every(double seconds) { return {false, seconds}; }
+
 // Write access that marks the component changed when it is written through; with a Kept, the old value is kept first.
 template <class T> class Mut {
 public:
@@ -330,22 +340,64 @@ public:
     using SystemFn = std::function<void(World&)>;
     // A step's four parts, in this order; a system in Observers runs once a round, before the round's changes are collected.
     enum class Phase : uint8_t { Receive, Systems, Observers, Publish };
-    // Last in Systems, before agents' code.
-    void system(std::string name, SystemFn fn, Author author = {});
+    // Last in Systems, before agents' code. A name belongs to one system at a time; one that runs once is gone after it ran.
+    void system(std::string name, SystemFn fn, HowOften how_often, Author author = {});
+    void system(std::string name, SystemFn fn, Author author = {}) { system(std::move(name), std::move(fn), HowOften{}, author); }
     // Last in the phase.
-    void system(Phase phase, std::string name, SystemFn fn, Author author = {});
+    void system(Phase phase, std::string name, SystemFn fn, HowOften how_often, Author author = {});
+    void system(Phase phase, std::string name, SystemFn fn, Author author = {}) { system(phase, std::move(name), std::move(fn), HowOften{}, author); }
     // Agents' code: in Systems after all of DaVinci's own, also after one added later.
-    void agent_system(std::string name, SystemFn fn, Author author = {});
+    void agent_system(std::string name, SystemFn fn, HowOften how_often, Author author = {});
+    void agent_system(std::string name, SystemFn fn, Author author = {}) { agent_system(std::move(name), std::move(fn), HowOften{}, author); }
     // Before the named system in its phase, or last in Systems when no system has that name.
-    void system_before(const std::string& before, std::string name, SystemFn fn, Author author = {});
+    void system_before(const std::string& before, std::string name, SystemFn fn, HowOften how_often, Author author = {});
+    void system_before(const std::string& before, std::string name, SystemFn fn, Author author = {}) {
+        system_before(before, std::move(name), std::move(fn), HowOften{}, author);
+    }
     // After the named system in its phase, or first in Systems when no system has that name.
-    void system_after(const std::string& after, std::string name, SystemFn fn, Author author = {});
+    void system_after(const std::string& after, std::string name, SystemFn fn, HowOften how_often, Author author = {});
+    void system_after(const std::string& after, std::string name, SystemFn fn, Author author = {}) {
+        system_after(after, std::move(name), std::move(fn), HowOften{}, author);
+    }
+    // New code for a system, which keeps its place, its settings and its author.
     void replace_system(const std::string& name, SystemFn fn);
+    // An agent's code for a system. One of DaVinci's own keeps its code beside it, which runs whenever the agent's can't.
+    void replace_system(const std::string& name, SystemFn fn, Author author);
+    // Gives a system of DaVinci's own its code back; false when no agent's code stands in for it.
+    bool restore_system(const std::string& name);
+    void set_how_often(const std::string& name, HowOften how_often);
+    // Every step for a name no system has.
+    HowOften how_often(const std::string& name) const;
     void enable_system(const std::string& name, bool on);
     void remove_system(const std::string& name);
     bool has_system(const std::string& name) const;
     // Runs a named system now, as its author.
     void run_system(const std::string& name);
+    // Switches everything with this author on or off, systems and observers, also what it adds later; 0 is DaVinci itself and stays on.
+    void enable_author(uint16_t agent, bool on);
+    bool author_enabled(uint16_t agent) const { return std::find(authors_off_.begin(), authors_off_.end(), agent) == authors_off_.end(); }
+    const std::vector<uint16_t>& authors_off() const { return authors_off_; }
+
+    struct SystemInfo {
+        std::string name;
+        Phase phase = Phase::Systems;
+        HowOften how_often;
+        // Its own switch; its author's is beside it.
+        bool on = true, author_on = true;
+        Author author;
+        // Agents' code only: it crashed or no longer loads, and stays off until it's replaced.
+        bool crashed = false;
+        bool operator==(const SystemInfo&) const = default;
+    };
+    // Every system in the order a step runs them.
+    std::vector<SystemInfo> systems() const;
+    // Goes up whenever that list, or a system's code, changes.
+    uint64_t systems_version() const { return systems_version_; }
+    // What systems() gives in a world that runs none itself, as agents' code's.
+    void mirror_systems(std::vector<SystemInfo> systems) { mirrored_ = std::move(systems); }
+    // Called by a running system that couldn't do its work now: it stays due and runs again in the next step.
+    void still_due() { still_due_ = true; }
+    void set_crashed(const std::string& name, bool crashed);
 
     using ObserverFn = std::function<void(World&, Id, const void*)>;
     // f(World&, Id, const E&) for each event of type E emitted this step.
@@ -491,6 +543,10 @@ private:
     uint64_t session_step_ = ~uint64_t(0);
     // Replaced when a system comes or goes, never changed, so a running phase goes on with the list it began with.
     std::shared_ptr<const SystemList> systems_ = std::make_shared<SystemList>();
+    uint64_t systems_version_ = 0;
+    std::vector<uint16_t> authors_off_;
+    std::vector<SystemInfo> mirrored_;
+    bool still_due_ = false;
     std::unordered_map<TypeId, std::deque<Observer>> on_event_, on_add_, on_remove_, on_set_;
     std::vector<Cmd> cmds_;
     std::vector<std::byte> cmd_data_;

@@ -95,7 +95,13 @@ bool Behaviors::run_observer(uint64_t behavior, World& w, Id id, const void* eve
     return fn != nullptr;
 }
 
-void system(std::string name, std::function<void(World&)> fn) { Behaviors::get().add_system(std::move(name), std::move(fn)); }
+void system(std::string name, std::function<void(World&)> fn, HowOften) { Behaviors::get().add_system(std::move(name), std::move(fn)); }
+
+void replace_system(std::string name, std::function<void(World&)> fn) { Behaviors::get().add_system(std::move(name), std::move(fn)); }
+
+void set_how_often(std::string, HowOften) {}
+
+void enable_author(uint16_t, bool) {}
 
 void observe(std::string name, TypeDesc (*describe)(), World::ObserverFn fn) {
     Behaviors::get().add_observer(std::move(name), describe, std::move(fn));
