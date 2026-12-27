@@ -59,11 +59,8 @@ Id create_device(World& w, Id parent, std::string_view name, uint16_t vendor, ui
                  uint32_t version) {
     std::vector<hid::Field> fields;
     if (descriptor.empty() || !hid::read(descriptor, fields)) return {};
-    Id id = w.create(parent);
-    if (!id) return {};
-    if (w.set(id, describe(w, name, vendor, product, descriptor, version)) && w.add<InputDevice>(id)) return id;
-    w.destroy(id);
-    return {};
+    if (unbound(w.type<HidDescription>()) || unbound(w.type<InputDevice>())) return {};
+    return w.create(parent, describe(w, name, vendor, product, descriptor, version), InputDevice{});
 }
 
 } // namespace dv::input
