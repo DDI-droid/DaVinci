@@ -85,6 +85,10 @@ target_include_directories(dv_core PUBLIC include)
 target_include_directories(dv_core SYSTEM PRIVATE ${PROJECT_SOURCE_DIR}/third_party/stb ${PROJECT_SOURCE_DIR}/third_party/cgltf)
 target_link_libraries(dv_core PUBLIC dv_xxhash dv_exact_float PRIVATE dv_blake3 dv_harfbuzz dv_sheenbidi dv_unibreak dv_warnings)
 set_source_files_properties(src/lib/vendor_impl.cpp PROPERTIES COMPILE_OPTIONS -w)
+# g++ 12.3's vectoriser drops the low half of split(), which puts far-away things slightly off.
+if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND CMAKE_CXX_COMPILER_VERSION MATCHES "^12\\.")
+  set_source_files_properties(src/render/world_data.cpp PROPERTIES COMPILE_OPTIONS -fno-tree-slp-vectorize)
+endif()
 
 # The iPad's renderer backend, Metal; on a Mac it runs the Metal tests.
 if(APPLE)
