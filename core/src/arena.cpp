@@ -482,6 +482,11 @@ void Arena::release_range(void* p, size_t bytes, bool pages_gone) {
 
 size_t Arena::heap_size() const { return uintptr_t(sentinel_) + 16 - heap_begin_; }
 
+size_t Arena::left() const {
+    const uintptr_t end = uintptr_t(sentinel_) + 2 * kHeader + kAlign;
+    return end < range_low_ ? range_low_ - end : 0;
+}
+
 bool Arena::check() const {
     auto* self = const_cast<Arena*>(this);
     size_t used = 0, prev = 0;

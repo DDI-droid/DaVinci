@@ -57,6 +57,8 @@ public:
 
     size_t used() const { return used_; }
     size_t heap_size() const;
+    // The largest block the heap can still grow by.
+    size_t left() const;
     size_t reserved() const { return reserve_; }
     bool owns(const void* p) const { auto u = uintptr_t(p); return u >= base_ && u < base_ + reserve_; }
     bool check() const;

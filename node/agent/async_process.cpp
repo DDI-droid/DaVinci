@@ -10,6 +10,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <stdexcept>
 
 #include "agent/child_process.hpp"
 #include "agent/program.hpp"
@@ -29,6 +30,13 @@ constexpr size_t kWordsBytes = 512, kWordsAlign = 64;
 size_t words_at() { return align_up(copy_block_bytes(), kWordsAlign); }
 size_t shared_bytes() { return words_at() + kWordsBytes; }
 
+struct Descriptor {
+    int fd;
+    ~Descriptor() {
+        if (fd >= 0) close(fd);
+    }
+};
+
 std::byte* map_shared(int fd) {
     void* p = mmap(nullptr, shared_bytes(), PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
     return p == MAP_FAILED ? nullptr : static_cast<std::byte*>(p);
@@ -40,15 +48,12 @@ int read_only(int fd) { return open(("/proc/self/fd/" + std::to_string(fd)).c_st
 class ProcessRun final : public AsyncRun {
 public:
     ProcessRun(const SharedWorld& world, const std::string& program, const std::string& what, const CopyStart& copy) {
-        const int shared = memfd_create("davinci-copy", MFD_CLOEXEC), board = read_only(world.fd());
-        DV_CHECK(shared >= 0 && board >= 0 && ftruncate(shared, off_t(shared_bytes())) == 0, "asynchronous system: no memory to share (%s)", strerror(errno));
-        memory_ = map_shared(shared);
-        DV_CHECK(memory_, "asynchronous system: cannot map what is shared (%s)", strerror(errno));
+        const Descriptor shared{memfd_create("davinci-copy", MFD_CLOEXEC)}, board{read_only(world.fd())};
+        if (shared.fd >= 0 && board.fd >= 0 && ftruncate(shared.fd, off_t(shared_bytes())) == 0) memory_ = map_shared(shared.fd);
+        if (!memory_) throw std::runtime_error(std::string("no memory to share with it: ") + strerror(errno));
         block_ = &make_copy_block(memory_, copy);
-        const int files[] = {board, shared};
+        const int files[] = {board.fd, shared.fd};
         process_ = ChildProcess::start({program, "--world", world_arg(world.place()), "--parent", std::to_string(getpid()), kSystem, what}, files, &how_);
-        close(board);
-        close(shared);
     }
     ~ProcessRun() override {
         process_.reset();

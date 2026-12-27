@@ -124,8 +124,11 @@ void SystemTurns::set_how_often(const SystemEntry& s, uint16_t agent) {
 // Whether agents' code can change this system; its author is told why not.
 bool SystemTurns::changeable(const std::string& name, uint16_t agent) {
     const auto* fixed = std::find_if(std::begin(kFixedSystems), std::end(kFixedSystems), [&](const auto& s) { return s.first == name; });
+    const std::vector<World::SystemInfo> all = w_.systems();
+    const bool asynchronous = std::any_of(all.begin(), all.end(), [&](const World::SystemInfo& s) { return s.name == name && s.asynchronous; });
     if (!w_.has_system(name)) host_.tell(agent, "there is no system named " + name + " on the board to change");
     else if (fixed != std::end(kFixedSystems)) host_.tell(agent, "agents' code can't change system " + name + ": " + fixed->second);
+    else if (asynchronous) host_.tell(agent, "agents' code can't change system " + name + ": it is asynchronous");
     else return true;
     return false;
 }

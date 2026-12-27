@@ -60,6 +60,7 @@ template <class F> void for_each_hash(const Store& s, Id id, TypeId t, F&& f) {
 class alignas(Arena::kAlign) PayloadBytes {
 public:
     const std::byte* data() const { return reinterpret_cast<const std::byte*>(this + 1); }
+    std::byte* data() { return reinterpret_cast<std::byte*>(this + 1); }
     size_t size() const { return size_; }
     bool empty() const { return !size_; }
     const std::byte* begin() const { return data(); }
@@ -91,6 +92,14 @@ public:
 
     // Bytes agents' code puts stay where get finds them only until its turn ends; from then on the board has them, at another place.
     Hash128 put(const void* data, size_t n, uint64_t step = 0);
+    struct Drop {
+        Payloads* of = nullptr;
+        void operator()(PayloadBytes* b) const;
+    };
+    using NewBytes = std::unique_ptr<PayloadBytes, Drop>;
+    // Bytes that come in parts are written where they stay and hashed elsewhere, then put; null when there isn't that much memory.
+    NewBytes new_bytes(size_t n);
+    void put(Hash128 h, NewBytes bytes, uint64_t step = 0);
     // Hears each put of a payload new here; loads through fetch or held are not puts.
     std::function<void(Hash128, const void* data, size_t n)> on_put;
     const PayloadBytes* get(Hash128 h) const;
@@ -139,6 +148,7 @@ private:
     const PayloadBytes* bring(const Source& from, Hash128 h, uint64_t step);
     // Stores the bytes unless held already; true if they are new here.
     bool keep(Hash128 h, const void* data, size_t n, uint64_t step);
+    template <class Make> bool keep(Hash128 h, uint64_t step, Make&& make);
     void ref(Hash128 h, int delta, uint64_t step);
     // For a sweep to come to, unless it waits for one already.
     void list(Hash128 h, Entry& e);

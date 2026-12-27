@@ -165,8 +165,26 @@ Hash128 Payloads::put(const void* data, size_t n, uint64_t step) {
     return h;
 }
 
-// Bytes agents' code puts that the board has already are only kept from being freed.
+Payloads::NewBytes Payloads::new_bytes(size_t n) {
+    Arena* const arena = own_table().arena;
+    if (arena && (n > arena->reserved() || sizeof(PayloadBytes) + n > arena->left())) return {};
+    return {new (take(arena, sizeof(PayloadBytes) + n)) PayloadBytes(arena, n), {this}};
+}
+
+// They go a fixed amount a step, as all others do.
+void Payloads::Drop::operator()(PayloadBytes* b) const { of->own_table().drop(b, sizeof(PayloadBytes) + b->size()); }
+
+void Payloads::put(Hash128 h, NewBytes bytes, uint64_t step) {
+    const PayloadBytes* const b = bytes.get();
+    if (keep(h, step, [&](Arena*) { return bytes.release(); }) && on_put) on_put(h, b->data(), b->size());
+}
+
 bool Payloads::keep(Hash128 h, const void* data, size_t n, uint64_t step) {
+    return keep(h, step, [&](Arena* arena) { return PayloadBytes::make(arena, data, n); });
+}
+
+// Bytes agents' code puts that the board has already are only kept from being freed.
+template <class Make> bool Payloads::keep(Hash128 h, uint64_t step, Make&& make) {
     const Table* b = board_table();
     if (Entry* e = b ? b->find(h) : nullptr; e && e->bytes) {
         e->touched = agents_->board_step();
@@ -176,9 +194,9 @@ bool Payloads::keep(Hash128 h, const void* data, size_t n, uint64_t step) {
     Entry& e = t.at(h);
     bool fresh = !e.bytes;
     if (fresh) {
-        e.bytes = PayloadBytes::make(t.arena, data, n);
+        e.bytes = make(t.arena);
         e.born = step;
-        t.bytes += n;
+        t.bytes += e.bytes->size();
         ++t.arrivals;
     }
     e.touched = step;
