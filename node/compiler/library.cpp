@@ -21,10 +21,11 @@ namespace {
 // The session's namespace as it stands in a mangled name.
 constexpr llvm::StringLiteral kMangledSession = "4__dv";
 
-// A snippet's variables are known by name to all other parts.
+// A snippet's variables are known by name to all other parts, and one that several parts make alike, as a class's vtable, is kept once.
 void share_variables(llvm::Module& m) {
     for (llvm::GlobalVariable& g : m.globals()) {
-        if (!g.hasInternalLinkage() || !g.getName().contains(kMangledSession)) continue;
+        if (g.isDeclarationForLinker() || !g.getName().contains(kMangledSession)) continue;
+        if (!g.hasInternalLinkage() && !g.hasExternalLinkage()) continue;
         g.setLinkage(llvm::GlobalValue::WeakODRLinkage);
         g.setDSOLocal(false);
     }
