@@ -257,7 +257,8 @@ TEST_CASE("stream: behind a slow link older records are dropped, those on their 
     const Id sink = r.shown(0, stream);
     const Id entity = r.marked(0);
     World& pw = r.pads[0]->world();
-    std::vector<double> events_ms, state_ms;
+    // What the link itself takes there and back, and what events and state wait beyond that.
+    std::vector<double> events_ms, state_ms, link_ms, events_wait_ms, state_wait_ms;
     std::uint64_t raised_ns = 0;
     uint32_t raised = 0;
     pw.on<Mark>([&](World&, Id, const Mark& mark) {
@@ -300,6 +301,9 @@ TEST_CASE("stream: behind a slow link older records are dropped, those on their 
             while (std::optional<StreamRecord> one = consumer.next()) got.push_back(std::move(*one));
             std::this_thread::sleep_for(milliseconds(1));
         }
+        link_ms.push_back(double(r.main.machine.stack->link_stats(link)->rtt_us) / 1000);
+        events_wait_ms.push_back(events_ms.back() - link_ms.back());
+        state_wait_ms.push_back(state_ms.back() - link_ms.back());
     }
     const size_t got_meanwhile = got.size();
     while (got.empty() || got.back().number < made) {
@@ -313,10 +317,10 @@ TEST_CASE("stream: behind a slow link older records are dropped, those on their 
         CHECK(is_filled(got[i].bytes, got[i].number, kBytes));
         if (i) CHECK(got[i].number > got[i - 1].number);
     }
-    std::printf("stream: of %llu records of 400 kB on a link of 2 MB/s %zu arrived; events took %.1f ms and state %.1f ms (medians)\n", (unsigned long long)made, got.size(),
-                median(events_ms), median(state_ms));
-    CHECK(median(events_ms) < kRecordMs / 8 * kSlowdown);
-    CHECK(median(state_ms) < kRecordMs / 8 * kSlowdown);
+    std::printf("stream: of %llu records of 400 kB on a link of 2 MB/s %zu arrived; events took %.1f ms and state %.1f ms, where the link takes %.1f ms there and back (medians)\n",
+                (unsigned long long)made, got.size(), median(events_ms), median(state_ms), median(link_ms));
+    CHECK(median(events_wait_ms) < kRecordMs / 8 * kSlowdown);
+    CHECK(median(state_wait_ms) < kRecordMs / 8 * kSlowdown);
     REQUIRE(r.forest.until([&] {
         const StreamState* state = r.w().get<StreamState>(r.end_of(r.w(), stream, r.machines[0]));
         return state && state->newest == made && state->dropped + got.size() == made;
