@@ -3,6 +3,7 @@
 #include <signal.h>
 #include <sys/wait.h>
 
+#include <algorithm>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
@@ -96,7 +97,12 @@ TEST_CASE("node process: it has no world and runs no agents' code; its one child
     const pid_t its_board = board_process(node.pid), code_process = code_process_pid(board);
     REQUIRE_MESSAGE(its_board > 0, kNoBoardProcess);
     CHECK(children_of(node.pid) == std::vector<pid_t>{its_board});
-    CHECK(children_of(its_board) == std::vector<pid_t>{code_process});
+    // One child compiles agents' code, the other runs it.
+    const std::vector<pid_t> children = children_of(its_board);
+    REQUIRE(children.size() == 2);
+    const pid_t agent_process = children[children[0] == code_process];
+    CHECK(std::count(children.begin(), children.end(), code_process) == 1);
+    CHECK(text_of("/proc/" + std::to_string(agent_process) + "/comm") == "davinci-agent-p\n");
     CHECK_FALSE(has_world(node.pid));
     CHECK(has_world(its_board));
     // Private memory and ELF headers only, so the next start never waits for a core dump of the world.

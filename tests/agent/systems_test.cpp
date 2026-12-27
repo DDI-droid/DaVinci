@@ -586,6 +586,7 @@ TEST_CASE("agent system: a system and an observer sent while the code process lo
     Host* host = &b.code_process_controller->host();
     SUBCASE("the board opens") {
         b.code_process_controller.reset();
+        b.compiled.clear();
         b.open();
         host = &b.code_process_controller->host();
     }

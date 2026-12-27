@@ -131,6 +131,29 @@ TEST_CASE("compiled code: the code process holds neither Clang nor LLVM" * docte
     CHECK(host(b).look().resident < kWithoutLlvm);
 }
 
+TEST_CASE("compiled code: the agent process has nothing of the board, only its socket, and none of the code it compiled is loaded in it") {
+    HostSettings settings = test_settings();
+    // The kernel shows what a process holds only where it may leave a core dump.
+    settings.core_dumps = true;
+    AgentBoard b(settings);
+    REQUIRE(b.attach());
+    REQUIRE(b.compile(system_snippet("runs", b.counted, "r->hz += 1;")).ok);
+    all_run(b, 1);
+    const std::string place = "/proc/" + std::to_string(agent_process());
+    int sockets = 0;
+    for (const auto& file : std::filesystem::directory_iterator(place + "/fd")) {
+        if (std::stoi(file.path().filename().string()) <= STDERR_FILENO) continue;
+        const std::string held = std::filesystem::read_symlink(file.path()).string();
+        const bool socket = held.starts_with("socket:"), watches_the_board_process = held.find("pidfd") != std::string::npos;
+        CHECK_MESSAGE((socket || watches_the_board_process), held);
+        sockets += socket;
+    }
+    CHECK(sockets == 1);
+    const std::string mapped = node_run::text_of(place + "/maps");
+    CHECK(mapped.find("davinci-agent-process") != std::string::npos);
+    CHECK(mapped.find("memfd:") == std::string::npos);
+}
+
 TEST_CASE("compiled code: a snippet that throws as it starts leaves nothing behind, and its author is told what it threw") {
     AgentBoard b;
     REQUIRE(b.attach());
@@ -197,11 +220,13 @@ TEST_CASE("compiled code: a full board is back at once after a crash, and after 
         save(s, part);
         saving += ms(std::chrono::steady_clock::now() - from);
     };
-    const double ten = sent_to_run_ms(b, for_agents(snippets::small(1000)));
+    // The first of each kind brings what the session hasn't seen yet.
+    sent_to_run_ms(b, for_agents(snippets::small(1000)));
     size_t code = 0;
     for (const KeptSnippet& s : host(b).session().snippets) code += s.code.size();
     std::printf("RESULT %d snippets: their %.1f MB of compiled code took %.1f ms to save\n", kBoard, double(code) / 1e6, saving);
-    const double two_hundred = sent_to_run_ms(b, for_agents(snippets::large(2000)));
+    sent_to_run_ms(b, for_agents(snippets::large(2000)));
+    const double ten = sent_to_run_ms(b, for_agents(snippets::small(1010))), two_hundred = sent_to_run_ms(b, for_agents(snippets::large(2001)));
     std::printf("RESULT %d snippets: 10 lines run %.0f ms after they were sent, 200 lines %.0f ms\n", kBoard, ten, two_hundred);
     std::printf("RESULT %d snippets: the code process holds %.0f MB, the agent process %.0f MB\n", kBoard, resident_mb(host(b).pid()), resident_mb(agent_process()));
 }
@@ -253,13 +278,14 @@ TEST_CASE("compiled code: a run of a system that counts seconds saves no snippet
                               ")->hz += 1; }, dv::every(1));\n";
     REQUIRE(b.compile(every).ok);
     REQUIRE(b.compile(system_snippet("each step", b.other, "r->hz += 1;")).ok);
-    REQUIRE(b.step_until([&] { return b.count() == 1; }));
+    const auto runs_once_more = [&] { return b.step_until([&, was = b.count()] { return b.count() == was + 1; }); };
+    REQUIRE(runs_once_more());
     std::vector<SessionPart> saved;
     host(b).on_session = [&, save = host(b).on_session](const SessionState& s, SessionPart part) {
         saved.push_back(part);
         save(s, part);
     };
-    REQUIRE(b.step_until([&] { return b.count() == 2; }));
+    REQUIRE(runs_once_more());
     CHECK(saved == std::vector{SessionPart::Systems});
     // What the code process was called for last: the turn of a system, not the list.
     b.code_process_controller->poll();
