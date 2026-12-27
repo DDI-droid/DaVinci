@@ -64,6 +64,10 @@ add_executable(bench_packs save/payload_packs.cpp)
 target_link_libraries(bench_packs PRIVATE dv_core)
 target_compile_options(bench_packs PRIVATE ${DV_EXPERIMENT_FLAGS})
 
+add_executable(bench_open save/open_board.cpp)
+target_link_libraries(bench_open PRIVATE dv_core)
+target_compile_options(bench_open PRIVATE ${DV_EXPERIMENT_FLAGS})
+
 add_executable(bench_net net/network_stack.cpp)
 target_link_libraries(bench_net PRIVATE dv_core)
 target_compile_options(bench_net PRIVATE ${DV_EXPERIMENT_FLAGS})
