@@ -11,8 +11,8 @@
 #include <vector>
 
 #include "agent/api.hpp"
-#include "agent/board_process.hpp"
-#include "agent/board_process_controller.hpp"
+#include "agent/code_process.hpp"
+#include "agent/code_process_controller.hpp"
 #include "agent/host.hpp"
 #include "davinci/bytes.hpp"
 #include "davinci/lib/board.hpp"

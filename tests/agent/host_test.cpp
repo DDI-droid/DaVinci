@@ -13,14 +13,14 @@
 #include <fstream>
 #include <thread>
 
-#include "agent/board_process_controller.hpp"
+#include "agent/code_process_controller.hpp"
 #include "agent/host.hpp"
 #include "agent/protocol.hpp"
 #include "agent/session_record.hpp"
 #include "davinci/bytes.hpp"
 #include "davinci/framework.hpp"
 #include "davinci/lib/board.hpp"
-#include "test_board_process.hpp"
+#include "test_code_process.hpp"
 #include "test_support.hpp"
 
 using namespace dv;

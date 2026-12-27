@@ -10,7 +10,7 @@ on:
         default: true
   push:
     branches: [main]
-    paths: ['node/agent/**', 'bench/agent/**', '.github/workflows/board-process-bench.yml']
+    paths: ['node/agent/**', 'bench/agent/**', '.github/workflows/code-process-bench.yml']
 
 jobs:
   handoff:

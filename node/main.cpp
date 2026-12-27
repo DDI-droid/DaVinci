@@ -28,7 +28,7 @@
 #include "pairing.hpp"
 
 #if DV_BOARD_PROCESS
-#include "agent/board_process_controller.hpp"
+#include "agent/code_process_controller.hpp"
 #endif
 #if DV_SHADER_COMPILER
 #include <fstream>
