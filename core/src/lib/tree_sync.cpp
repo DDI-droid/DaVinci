@@ -2487,8 +2487,9 @@ bool TreeSync::encode_step(Peer& p, FrameWriter& f, uint64_t step, uint64_t appl
         } else if (p.held.has(id)) {
             write_destroy(f, id);
             p.held.set(id, false);
+            // What is under one a machine deleted goes on its own, as the main node may have it elsewhere by now.
             std::vector<Id> below{id};
-            for (size_t i = 0; i < below.size(); ++i)
+            for (size_t i = 0; config_.main && i < below.size(); ++i)
                 if (s_.alive(below[i]))
                     for (Handle kid : w_.kids(below[i])) {
                         p.held.set(kid.id, false);
