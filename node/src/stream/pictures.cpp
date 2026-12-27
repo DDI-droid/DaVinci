@@ -49,11 +49,9 @@ PictureStream settings_of(World& w, Id id) { return w.read<PictureStream>(id).va
 
 bool differ(double a, double b) { return std::abs(a - b) > kSameDensity * b; }
 
-// A square is still no sooner than two pictures of the video after its last change, or none would ever keep changing.
-Sending sending(const PictureStream& s, float steps_a_second) {
+Sending sending(const PictureStream& s, float steps_a_second, uint64_t counted) {
     const float rate = s.video_rate > 0 ? std::min(std::max(s.video_rate, kLeastRate), steps_a_second) : steps_a_second;
-    const uint32_t between = uint32_t(std::ceil(steps_a_second / rate));
-    return {s.encoder, rate, s.bits_per_second, s.video_side, {std::max<uint32_t>(s.still_steps, 2 * between), s.few_squares}};
+    return {s.encoder, rate, s.bits_per_second, s.video_side, {s.still_steps, s.few_squares}, counted};
 }
 
 // The pixels whose centres are inside, so the last ones at the entity's edges are not empty.
@@ -178,15 +176,20 @@ void Pictures::consider(Id id, const WorldPlacement& at, const std::vector<View>
     d.picture->listen();
     if (const std::string problem = d.picture->problem(); !problem.empty()) w_.report("%s", problem.c_str());
 
-    const Sending how = sending(settings, rate);
+    const Sending how = sending(settings, rate, step - d.waited);
     const Bounds* bounds = w_.get<Bounds>(id);
     const Look look{at.rot, at.scale, bounds ? *bounds : Bounds{}};
-    if (needs_surface(d, look, at, view, seen, how) && (!d.picture->idle() || !begin_surface(id, d, look, at, view, how))) return;
+    if (needs_surface(d, look, at, view, seen, how) && (!d.picture->idle() || !begin_surface(id, d, look, at, view, how))) {
+        d.waited += d.changed || d.animated;
+        return;
+    }
     if (d.changed) d.animated = uses_time(id);
+    if (!d.changed && !d.animated) return d.picture->sharpen(how);
     const float most = d.picture->plays(how) ? how.rate : std::max(settings.exact_rate, kLeastRate);
     const bool in_turn = !d.step || double(step - d.step) >= rate / most;
-    if ((d.changed || d.animated) && in_turn && d.picture->free()) draw(id, d, at, how);
-    else d.picture->sharpen(step, how);
+    if (in_turn && d.picture->free()) return draw(id, d, at, how);
+    ++d.waited;
+    d.picture->sharpen(how);
 }
 
 // All of it when that is little more than the view; else what the view shows, and a margin for moving it.
@@ -201,13 +204,13 @@ Pictures::Part Pictures::part_for(const WorldPlacement& at, const View& view) co
     return shows ? Part{part.min, part.max} : Part{whole.min, whole.max};
 }
 
-// The view's; while it plays, what its video has room for, which the iPad scales, so that a zoom needs no new video.
+// The view's; while something moves, no more than code allows and its video has room for, so that a zoom needs no new video.
 double Pictures::density_for(const Drawn& d, const Part& part, const View& view, const Sending& how) const {
     const double full = view.density();
-    if (!d.picture->moves(w_.step_number(), how)) return full;
+    if (!d.picture->moves(how)) return full;
     const double width = part.max.x - part.min.x, height = part.max.y - part.min.y;
     const double most = how.video_side ? std::min(full, how.video_side / std::max(width, height)) : full;
-    const VideoFormat* video = d.picture->video();
+    const VideoFormat* video = d.picture->plays(how) ? d.picture->video() : nullptr;
     const double room = video ? std::min(video->width / width, video->height / height) : most;
     return most > kOutgrown * room ? most : std::min(most, room);
 }
@@ -221,7 +224,7 @@ bool Pictures::needs_surface(Drawn& d, const Look& look, const WorldPlacement& a
         d.wanted_since = step;
     }
     const surface::Surface& s = d.picture->surface();
-    const bool moves = d.picture->moves(step, how), too_large = how.video_side && std::max(s.width, s.height) > how.video_side;
+    const bool moves = d.picture->moves(how), too_large = how.video_side && std::max(s.width, s.height) > how.video_side;
     if (moves ? too_large : differ(d.density, d.view.density())) return true;
     if (differ(d.wanted, d.view.density()) && step - d.wanted_since >= kRestSteps) {
         if (differ(density_for(d, part_for(at, view), view, how), d.density)) return true;
