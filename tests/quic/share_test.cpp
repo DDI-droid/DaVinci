@@ -109,14 +109,15 @@ Texts texts_of(World& main, World& w, Id board) {
     return out;
 }
 
-std::string first_difference(const Texts& a, const Texts& b) {
+// The first entity two trees differ in, and how; null when they don't.
+std::pair<Id, std::string> first_difference(const Texts& a, const Texts& b) {
     for (const auto& [v, text] : a) {
         const auto other = b.find(v);
-        if (other == b.end()) return std::to_string(v) + " is missing";
-        if (other->second != text) return std::to_string(v) + " is '" + other->second + "', not '" + text + "'";
+        if (other == b.end()) return {Id(v), "is missing, not '" + text + "'"};
+        if (other->second != text) return {Id(v), "is '" + other->second + "', not '" + text + "'"};
     }
     for (const auto& [v, text] : b)
-        if (!a.count(v)) return std::to_string(v) + " is there too: " + text;
+        if (!a.count(v)) return {Id(v), "is there too: '" + text + "'"};
     return {};
 }
 
@@ -174,8 +175,11 @@ struct Shared {
         const Texts first = texts_of(w(), w(), pads.front()->board);
         for (const auto& p : pads)
             for (World* world : {&w(), &p->w()})
-                if (const std::string how = first_difference(first, texts_of(w(), *world, p->board)); !how.empty())
-                    return "for iPad " + std::to_string(p->machine.device()) + (world == &w() ? " on the main node " : " itself ") + how;
+                if (const auto [id, how] = first_difference(first, texts_of(w(), *world, p->board)); id) {
+                    const Id there = at(*p, id);
+                    return "for iPad " + std::to_string(p->machine.device()) + (world == &w() ? " on the main node " : " itself ") + std::to_string(id.v) + " " + how + "; sync there: " +
+                           p->m.sync->describe(there) + "; on the main node: " + main.sync->describe(there);
+                }
         return {};
     }
     bool all_sent() {
@@ -497,6 +501,7 @@ TEST_CASE("sync: sharing: an entity deleted on one iPad is gone from all with wh
     for (const bool deleted_last : {false, true}) {
         CAPTURE(deleted_last);
         const Id box = s.make(a, Paint{1, 1, 1}), inside = s.make(b, Paint{2, 2, 2}, s.at(b, box)), other = s.make(a, Paint{3, 3, 3});
+        const Id under_other = s.make(a, Paint{5, 5, 5}, other);
         const std::vector<Id> boxes = s.all_of(box), insides = s.all_of(inside), others = s.all_of(other);
         a.w().destroy(box);
         b.w().write<Paint>(s.at(b, inside))->red = 20;
@@ -515,6 +520,8 @@ TEST_CASE("sync: sharing: an entity deleted on one iPad is gone from all with wh
         CHECK(s.nowhere(boxes));
         CHECK(s.nowhere(insides));
         CHECK(s.nowhere({late}));
+        // What was moved into a place that was gone already stays where it was, with what is under it.
+        CHECK(s.painted(under_other, {5, 5, 5}) == !deleted_last);
         size_t left = 0;
         s.w().query<const Paint>().each([&](Id, const Paint& p) { left += p.red == 4; });
         CHECK(left == 0);
