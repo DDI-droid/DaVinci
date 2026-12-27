@@ -55,13 +55,14 @@ public:
     void send();
 
 private:
+    using Sent = std::variant<Event, Hash128, net::Record>;
     // What goes over one link while its connection lasts.
     struct Link {
         std::uint64_t connection = 0;
         // Set once the connection is gone, and then the network can read none of its records any more.
         std::shared_ptr<std::atomic<bool>> lost = std::make_shared<std::atomic<bool>>(false);
-        // What its send queue has not taken yet: events, and between them bytes or a request for some.
-        std::deque<std::variant<Event, net::Record>> waiting;
+        // What its send queue has not taken yet: events, and between them bytes, those still being read from this machine's files, or a request for some.
+        std::deque<Sent> waiting;
         // The bytes that crossed it, whichever way, so the other machine has had them.
         std::unordered_set<Hash128, Hash128Hash> crossed;
         // Events that arrived and wait, the first of them for the state it was raised in or the bytes asked for.
@@ -74,7 +75,7 @@ private:
     net::LinkId link_to(Id machine);
     void arrived(net::Arrival&& a);
     void store(Link& link, Reader& in);
-    net::Record bytes_of(Hash128 named, const Link& link);
+    Sent bytes_of(Hash128 named, const Link& link);
     bool raise(Link& link, const net::Arrival& a);
     bool ahead_of_state(const RaisedEvent& e, bool shared) const;
     void queue(Event e);
