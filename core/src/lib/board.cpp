@@ -5,6 +5,7 @@
 #include "davinci/lib/ink_interact.hpp"
 #include "davinci/lib/input_device.hpp"
 #include "davinci/lib/wires.hpp"
+#include "davinci/render/description.hpp"
 #include "davinci/save.hpp"
 
 #include <algorithm>
@@ -82,12 +83,13 @@ void Library::bind_types() {
     t_place_ = w_.type<Placement>();
     t_world_ = w_.type<WorldPlacement>();
     t_bounds_ = w_.type<Bounds>();
+    t_drawing_ = w_.type<RenderDescription>();
 }
 
 void Library::derive_bounds(TypeGetter shape, BoundsFn fn) { bounds_from_.push_back({std::move(shape), std::move(fn)}); }
 
 bool Library::is_shape(TypeId t) {
-    return std::any_of(bounds_from_.begin(), bounds_from_.end(), [&](const auto& b) { return b.first(w_) == t; });
+    return t == t_drawing_ || std::any_of(bounds_from_.begin(), bounds_from_.end(), [&](const auto& b) { return b.first(w_) == t; });
 }
 
 // Bounds from the element's first shape; true when changed. A shape not here yet waits.
@@ -102,16 +104,33 @@ bool Library::update_bounds(Id id) {
             return false;
         }
         bounds_waiting_.erase(id.v);
-        const void* cur = s.get(id, t_bounds_);
-        if (cur && std::memcmp(cur, &b, sizeof(b)) == 0) return false;
-        s.add(id, t_bounds_, &b);
-        return true;
+        sized_.erase(id.v);
+        return set_bounds(id, b);
     }
-    return false;
+    return size_drawing(id);
+}
+
+bool Library::set_bounds(Id id, const Bounds& b) {
+    Store& s = w_.store();
+    const void* cur = s.get(id, t_bounds_);
+    if (cur && std::memcmp(cur, &b, sizeof(b)) == 0) return false;
+    s.add(id, t_bounds_, &b);
+    return true;
+}
+
+// A drawing's size gives its bounds while no shape does; they go with it, and those of a drawing without one are left alone.
+bool Library::size_drawing(Id id) {
+    const RenderDescription* drawing = w_.get<RenderDescription>(id);
+    if (drawing && drawing->size.x > 0 && drawing->size.y > 0) {
+        sized_.insert(id.v);
+        return set_bounds(id, Bounds{{0, 0, 0}, {drawing->size.x, drawing->size.y, 0}});
+    }
+    return sized_.erase(id.v) && drop_bounds(id);
 }
 
 // Derived bounds go once the element carries no shape; true when they went.
 bool Library::drop_bounds(Id id) {
+    if (sized_.count(id.v)) return false;
     Store& s = w_.store();
     for (auto& [shape, fn] : bounds_from_) {
         TypeId t = shape(w_);
@@ -262,13 +281,16 @@ void Library::publish(std::span<const Change> changes, std::span<const LoggedOp>
         if (is_shape(c.type)) shaped.insert(c.id.v);
     }
     for (const LoggedOp& lo : ops) {
-        if (lo.op.op == Op::Destroy) picking_->removed(lo.op.id);
+        if (lo.op.op == Op::Destroy) {
+            picking_->removed(lo.op.id);
+            sized_.erase(lo.op.id.v);
+        }
         bool ordered = lo.op.op == Op::Destroy || lo.op.op == Op::Parent || ((lo.op.op == Op::Add || lo.op.op == Op::Remove) && lo.op.type == t_place_);
         if (ordered) order_.update(w_, lo.op.id);
         bool placement = (lo.op.op == Op::Add || lo.op.op == Op::Remove) && lo.op.type == t_place_;
         if (lo.op.op == Op::Parent || lo.op.op == Op::Create || placement) dirty.insert(lo.op.id.v);
         if (lo.op.op == Op::Create || ((lo.op.op == Op::Add || lo.op.op == Op::Remove) && is_shape(lo.op.type))) shaped.insert(lo.op.id.v);
-        if (lo.op.op == Op::Remove && is_shape(lo.op.type)) unshaped.insert(lo.op.id.v);
+        if (lo.op.op == Op::Remove && lo.op.type != t_drawing_ && is_shape(lo.op.type)) unshaped.insert(lo.op.id.v);
     }
     for (uint64_t v : shaped) {
         if (!s.alive(Id(v))) bounds_waiting_.erase(v);
