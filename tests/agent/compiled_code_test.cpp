@@ -191,6 +191,37 @@ TEST_CASE("compiled code: when the agent process dies the systems run on, and th
     CHECK(host(b).starts() == 1);
 }
 
+TEST_CASE("compiled code: a compile under way when the agent process dies is done again, once") {
+    AgentBoard b;
+    REQUIRE(b.attach());
+    REQUIRE(b.compile("int before_it_died() { return 1; }\n").ok);
+    pid_t killed = 0;
+    // Well into the compile, by a process that has taken in the snippet before.
+    const auto kill_in_a_compile = [&](uint64_t compiles) {
+        REQUIRE(b.step_until([&] { return agent_process() != killed && agent_process() != 0 && host(b).agent_process().compiles() == compiles; }));
+        for (int i = 0; i < 100; ++i) b.step();
+        killed = agent_process();
+        kill(killed, SIGKILL);
+    };
+    SUBCASE("it dies once") {
+        host(b).compile(for_agents(snippets::large(0)) + "int after_it_died = before_it_died();\n", 0);
+        kill_in_a_compile(2);
+        REQUIRE(b.step_until([&] { return b.compiled.size() == 2; }));
+        CHECK_MESSAGE(b.compiled[1].ok, b.compiled[1].diagnostics);
+        CHECK(host(b).agent_process().compiles() == 3);
+    }
+    SUBCASE("it dies again") {
+        host(b).compile(snippets::endless(), 0);
+        kill_in_a_compile(2);
+        kill_in_a_compile(3);
+        REQUIRE(b.step_until([&] { return b.compiled.size() == 2; }));
+        CHECK_FALSE(b.compiled[1].ok);
+        CHECK_MESSAGE(b.compiled[1].diagnostics.starts_with("the agent process ended while compiling it: killed by signal 9"), b.compiled[1].diagnostics);
+        CHECK(b.compile("extern \"C\" int dv_goes_on() { return before_it_died(); }\n").ok);
+    }
+    CHECK(host(b).starts() == 1);
+}
+
 TEST_CASE("compiled code: a full board is back at once after a crash, and after an error the next snippet runs without loading anything again") {
     AgentBoard b;
     REQUIRE(b.attach());
