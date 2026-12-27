@@ -104,18 +104,18 @@ template <class F> struct AtEnd {
 template <class T> struct TableColumn {
     static constexpr bool kTag = is_tag<std::remove_const_t<T>>();
 
-    TableColumn(Store& s, Kept* kept, const Table& t, uint32_t column)
-        : values(reinterpret_cast<T*>(t.cols[column].elem ? t.cols[column].data : s.tag_dummy)), store(&s), kept(kept), table(&t), type(t.types[column]) {}
+    TableColumn(Store& s, const Table& t, uint32_t column)
+        : values(reinterpret_cast<T*>(t.cols[column].elem ? t.cols[column].data : s.tag_dummy)), store(&s), table(&t), type(t.types[column]) {}
 
     DV_INLINE T& at(uint32_t row) const { return values[kTag ? 0 : row]; }
     // A value as each_tracked hands it out, in a row of a block and that block's first row in the table.
-    DV_INLINE decltype(auto) tracked(uint32_t first, uint32_t block, uint32_t row) const {
+    DV_INLINE decltype(auto) tracked(uint32_t first, uint32_t block, uint32_t row, Kept* kept) const {
         if constexpr (std::is_const_v<T>) return at(first + row);
         else return Mut<T>(&at(first + row), store, type, block, row, kept);
     }
     // In agents' code, before a loop is handed the column.
-    void keep() const {
-        if constexpr (kWrites<T>) kept->rows(*table, type);
+    void keep(Kept& kept) const {
+        if constexpr (kWrites<T>) kept.rows(*table, type);
     }
     void mark(uint32_t rows) const {
         if constexpr (kWrites<T>) store->mark_rows(*table, type, rows);
@@ -123,8 +123,6 @@ template <class T> struct TableColumn {
 
     T* values;
     Store* store;
-    // None in the process that owns the store.
-    Kept* kept;
     const Table* table;
     TypeId type;
 };
@@ -189,6 +187,8 @@ protected:
     QueryBase(World* w, std::vector<TypeId> table_req, std::vector<TypeId> sparse_req);
     void refresh();
     bool matches(uint32_t table) const;
+    // Of the sparse components it asks for, the pool of the one that fewest entities have.
+    const Pool& smallest_pool() const;
     // f(seat) for each entity that matches, in a query with sparse components or exclusions.
     template <class F> void each_match(F&& f);
     // In agents' code, before a loop with sparse components: keeps the values it may write, of n types, in each entity that matches.
@@ -519,21 +519,18 @@ template <class T> TypeId World::component(Storage storage, uint32_t flags) {
     return type_cache_[key];
 }
 
-// One lookup: the entity's seat finds its row and its pool entry. Agents' code keeps the value here, not in Mut, whose test would cost every write.
+// One lookup: the entity's seat finds its row and its pool entry.
 template <class T> Mut<T> World::write(Handle h) {
     const TypeId t = type<T>();
     DV_CHECK(t < s_->meta.n, "write: entity has no unbound type");
+    // First, with a lookup of its own: beside the one below it slowed DaVinci's own writes.
+    if (DV_UNLIKELY(deferred_)) kept_.value(h, t);
     const Store::Seat seat = s_->seat_of(h);
     const uint32_t place = *seat.place;
-    if (std::byte* v = s_->placed(place, t, detail::kStoredSize<T>)) {
-        const uint32_t block = place >> kBlockShift, row = place & kRowMask;
-        if (DV_UNLIKELY(deferred_)) kept_.row(t, block, row);
-        return Mut<T>(reinterpret_cast<T*>(v), s_, t, block, row);
-    }
+    if (std::byte* v = s_->placed(place, t, detail::kStoredSize<T>)) return Mut<T>(reinterpret_cast<T*>(v), s_, t, place >> kBlockShift, place & kRowMask);
     Pool* p = s_->meta[t].pool >= 0 ? &s_->pools[size_t(s_->meta[t].pool)] : nullptr;
     const int32_t at = p ? s_->pool_index_at(*p, seat.slot) : -1;
     DV_CHECK(at >= 0, "write: entity has no %s", s_->type(t).name.p);
-    if (DV_UNLIKELY(deferred_)) kept_.row(t, uint32_t(at) >> kRowBits, uint32_t(at) & kRowMask);
     return Mut<T>(reinterpret_cast<T*>(s_->pool_at(*p, uint32_t(at))), s_, *p, uint32_t(at));
 }
 
@@ -573,7 +570,7 @@ template <class... Ts> template <class F> void Query<Ts...>::each_table(F&& f) {
         if (!tb.rows) continue;
         const int16_t* at = s.col_index + size_t(ti) * s.stride;
         [&]<size_t... I>(std::index_sequence<I...>) {
-            f(tb, tb.rows, detail::TableColumn<Ts>(s, w_->kept(), tb, uint32_t(at[ids_[I]]))...);
+            f(tb, tb.rows, detail::TableColumn<Ts>(s, tb, uint32_t(at[ids_[I]]))...);
         }(std::index_sequence_for<Ts...>{});
     }
 }
@@ -581,7 +578,7 @@ template <class... Ts> template <class F> void Query<Ts...>::each_table(F&& f) {
 template <class... Ts> template <class F> void Query<Ts...>::each(F&& f) {
     if (!tables_only()) return run_sparse<false>(f);
     each_table([&](const Table& tb, uint32_t rows, detail::TableColumn<Ts>... cols) {
-        if (w_->kept()) (cols.keep(), ...);
+        if (Kept* kept = w_->kept()) (cols.keep(*kept), ...);
         const Id* ids = tb.ids;
         uint32_t reached = 0;
         const detail::AtEnd marks([&] { (cols.mark(reached), ...); });
@@ -594,11 +591,12 @@ template <class... Ts> template <class F> void Query<Ts...>::each(F&& f) {
 
 template <class... Ts> template <class F> void Query<Ts...>::each_tracked(F&& f) {
     if (!tables_only()) return run_sparse<true>(f);
+    Kept* const kept = w_->kept();
     each_table([&](const Table& tb, uint32_t rows, detail::TableColumn<Ts>... cols) {
         const Id* ids = tb.ids;
         each_block(tb, rows, [&](uint32_t first, uint32_t place, uint32_t n) {
             const uint32_t block = place >> kBlockShift;
-            for (uint32_t row = 0; row < n; ++row) f(Handle(ids[first + row]), cols.tracked(first, block, row)...);
+            for (uint32_t row = 0; row < n; ++row) f(Handle(ids[first + row]), cols.tracked(first, block, row, kept)...);
         });
     });
 }
@@ -606,7 +604,7 @@ template <class... Ts> template <class F> void Query<Ts...>::each_tracked(F&& f)
 template <class... Ts> template <class F> void Query<Ts...>::each_chunk(F&& f) {
     DV_CHECK(tables_only(), "each_chunk: every component must be stored in tables");
     each_table([&](const Table& tb, uint32_t rows, detail::TableColumn<Ts>... cols) {
-        if (w_->kept()) (cols.keep(), ...);
+        if (Kept* kept = w_->kept()) (cols.keep(*kept), ...);
         const detail::AtEnd marks([&] { (cols.mark(rows), ...); });
         f(size_t(rows), static_cast<const Id*>(tb.ids), cols.values...);
     });
@@ -679,13 +677,9 @@ template <class... Ts> template <bool Tracked, class F> void Query<Ts...>::run_s
     Store::Seats seats{s};
     if (table_req_.empty() && !sparse_req_.empty()) {
         // Only sparse components: walk the smallest pool's owners.
-        Pool* smallest = nullptr;
-        for (TypeId t : sparse_req_) {
-            Pool* p = &s.pools[size_t(s.meta[t].pool)];
-            if (!smallest || p->count < smallest->count) smallest = p;
-        }
-        for (uint32_t i = 0; i < smallest->count; ++i) {
-            const Id e = smallest->owner[i];
+        const Pool& smallest = smallest_pool();
+        for (uint32_t i = 0; i < smallest.count; ++i) {
+            const Id e = smallest.owner[i];
             const Store::Seat seat = seats(e);
             const uint32_t place = *seat.place;
             if (matches(s.loc_of(place).table)) visit(e, place >> kBlockShift, place & kRowMask, seat.slot);

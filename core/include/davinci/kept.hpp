@@ -17,8 +17,10 @@ public:
     explicit Kept(Store* s) : s_(s) {}
     // Before a row is handed out: copies it, and marks it in case the process dies.
     void row(TypeId t, uint32_t block, uint32_t row);
-    // The same for every row of a table.
+    // The same for every row of a table, and for an entity's value, in its row or in the type's pool; nothing if it has none.
     void rows(const Table& tb, TypeId t);
+    void value(Id id, TypeId t);
+    void value(Store::Seat seat, TypeId t);
     // Takes back the marks of what is the same as before, and starts afresh.
     void compare();
 

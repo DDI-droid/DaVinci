@@ -696,6 +696,16 @@ bool QueryBase::matches(uint32_t ti) const {
     return true;
 }
 
+const Pool& QueryBase::smallest_pool() const {
+    const Store& s = *w_->s_;
+    const Pool* smallest = nullptr;
+    for (TypeId t : sparse_req_) {
+        const Pool* p = &s.pools[size_t(s.meta[t].pool)];
+        if (!smallest || p->count < smallest->count) smallest = p;
+    }
+    return *smallest;
+}
+
 template <class F> void QueryBase::each_match(F&& f) {
     refresh();
     const Store& s = *w_->s_;
@@ -713,25 +723,15 @@ template <class F> void QueryBase::each_match(F&& f) {
             for (uint32_t row = 0; row < s.tables[ti].rows; ++row) visit(s.tables[ti].ids[row]);
         return;
     }
-    // Only sparse components: the smallest pool's owners.
-    const Pool& smallest = pool(*std::ranges::min_element(sparse_req_, {}, [&](TypeId t) { return pool(t).count; }));
+    const Pool& smallest = smallest_pool();
     for (uint32_t i = 0; i < smallest.count; ++i)
         if (matches(s.loc_of(*s.seat_of(smallest.owner[i]).place).table)) visit(smallest.owner[i]);
 }
 
 void QueryBase::keep_matches(Kept& kept, const TypeId* types, const bool* written, size_t n) {
-    const Store& s = *w_->s_;
     each_match([&](Store::Seat seat) {
-        for (size_t k = 0; k < n; ++k) {
-            if (!written[k]) continue;
-            const int32_t pool = s.meta[types[k]].pool;
-            if (pool < 0) {
-                kept.row(types[k], *seat.place >> kBlockShift, *seat.place & kRowMask);
-            } else {
-                const uint32_t at = uint32_t(s.pool_index_at(s.pools[size_t(pool)], seat.slot));
-                kept.row(types[k], at >> kRowBits, at & kRowMask);
-            }
-        }
+        for (size_t k = 0; k < n; ++k)
+            if (written[k]) kept.value(seat, types[k]);
     });
 }
 

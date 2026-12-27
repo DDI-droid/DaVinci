@@ -83,6 +83,18 @@ void Kept::rows(const Table& tb, TypeId t) {
     });
 }
 
+void Kept::value(Id id, TypeId t) { value(s_->seat_of(id), t); }
+
+void Kept::value(Store::Seat seat, TypeId t) {
+    const TypeMeta& m = s_->meta[t];
+    if (m.pool < 0) {
+        if (s_->placed(*seat.place, t, m.size)) row(t, *seat.place >> kBlockShift, *seat.place & kRowMask);
+        return;
+    }
+    const int32_t at = s_->pool_index_at(s_->pools[size_t(m.pool)], seat.slot);
+    if (at >= 0) row(t, uint32_t(at) >> kRowBits, uint32_t(at) & kRowMask);
+}
+
 void Kept::compare() {
     for (const auto& [t, block] : handed_) {
         Block& b = blocks_[t][block];
