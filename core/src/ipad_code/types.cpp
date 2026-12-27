@@ -14,16 +14,10 @@ std::string difference(const TypeInfo& here, const TypeDesc& code) {
 
 } // namespace
 
-TypeId bind(World& w, const TypeDesc& d) {
-    const Store& s = w.store();
-    const TypeId here = s.find_type(d.name);
-    if (here == kNoType) {
-        const TypeId added = w.component(d);
-        if (added == kNoType) throw Stop{"this board has no component " + d.name};
-        return added;
-    }
-    if (s.type(here).layout_hash != layout_hash(d)) throw Stop{"component " + d.name + " is laid out differently: " + difference(s.type(here), d)};
-    return here;
+std::string misfit(const Store& s, const TypeDesc& code) {
+    const TypeId here = s.find_type(code.name);
+    if (here == kNoType) return "this board has no component " + code.name + ", and can't take it from this code";
+    return "component " + code.name + " is laid out differently: " + difference(s.type(here), code);
 }
 
 } // namespace dv::ipad_code

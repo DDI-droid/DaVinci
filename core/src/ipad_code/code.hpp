@@ -1,5 +1,7 @@
 #pragma once
+#include <array>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string>
 #include <vector>
@@ -19,20 +21,19 @@ public:
         // Addresses of functions in the code.
         uint32_t run = 0, hear = 0;
         HowOften how_often;
-        // An observer's event, and the address where the code reads it.
-        TypeId heard = kNoType;
+        // An observer's event, by the code's number for it, and the address where the code reads it.
+        std::optional<uint32_t> heard;
         uint32_t event = 0;
     };
 
     Code(World& w, std::string name) : name(std::move(name)), world(w) {}
-    ~Code() {
-        if (module_) dv_wasm_free(module_);
-    }
     Code(const Code&) = delete;
     Code& operator=(const Code&) = delete;
 
-    // Reads the module and runs its top level; when it can't, why says so.
+    // Reads the module and runs its top level, which leaves the world as it is; when it can't, why says so.
     bool load(std::span<const std::byte> wasm);
+    // Gives the code the world's components; when one doesn't fit, why says so.
+    bool bind();
     // One turn each; the last when it doesn't finish.
     void run(const Entry& system);
     void hear(const Entry& observer, Id id, const void* event);
@@ -46,11 +47,11 @@ public:
     World& world;
     Room room;
     Copies copies{world.store(), room};
-    // The components the code uses by the numbers it knows them by, and the one it is describing.
-    std::vector<TypeId> types;
+    // What its top level brings: components, by the numbers it knows them by, with the one it is describing, and systems and observers.
+    std::vector<TypeDesc> components;
     TypeDesc described;
     std::vector<Entry> entries;
-    // Its top level has run, so entries no longer changes.
+    // Its top level has run, so those no longer change.
     bool loaded = false;
     std::vector<Loop> loops;
     struct Grid {
@@ -58,20 +59,24 @@ public:
         std::vector<float> sides[4];
     };
     std::vector<std::unique_ptr<Grid>> grids;
-    std::vector<int32_t> pairs[2];
+    std::array<std::vector<int32_t>, 2> pairs;
 
 private:
-    bool turn(const char* function, std::initializer_list<uint64_t> args);
+    void turn(const char* function, std::initializer_list<uint64_t> args);
 
-    dv_wasm* module_ = nullptr;
-    // An observer that ended this way; the world keeps this for systems.
-    bool crashed_ = false;
+    struct Free {
+        void operator()(dv_wasm* module) const { dv_wasm_free(module); }
+    };
+    // None once the code is switched off.
+    std::unique_ptr<dv_wasm, Free> module_;
+    // The world's types for its components.
+    std::vector<TypeId> types_;
 };
 
 // Every call that code on an iPad can make.
 std::span<const dv_wasm_call> calls();
 
-// The number of the world's component for this one, or a Stop when it is laid out differently or the board has none.
-TypeId bind(World& w, const TypeDesc& d);
+// Why the board has no type for a component of the code.
+std::string misfit(const Store& s, const TypeDesc& code);
 
 } // namespace dv::ipad_code

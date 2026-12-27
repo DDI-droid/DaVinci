@@ -97,7 +97,10 @@ jobs:
         run: |
           cmake -S . -B mac -DCMAKE_BUILD_TYPE=RelWithDebInfo -DDV_BUILD_TESTS=ON -DDV_BUILD_BENCH=OFF -DDV_BUILD_IPAD_CODE=ON -DCMAKE_OSX_DEPLOYMENT_TARGET=14.0
           cmake --build mac -j 4 --target dv_ipad_code_tests dv_ipad_code_measure
+      # macOS keeps large blocks that were freed and counts them as the program's memory; iPads don't, and this makes it do as they do.
       - name: Test on the Mac
+        env:
+          MallocLargeCache: 0
         run: ./mac/tests/ipad_code/dv_ipad_code_tests --duration=true
       - name: Measure on the Mac
         run: ./mac/tests/ipad_code/dv_ipad_code_measure | tee -a "$GITHUB_STEP_SUMMARY"
