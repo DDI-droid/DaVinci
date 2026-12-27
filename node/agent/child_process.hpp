@@ -36,6 +36,8 @@ public:
     // Moves what the socket takes and holds now, never waiting; false once the other end is closed or broke the stream.
     bool pump() { return writer_.flush(socket_) && reader_.pump(socket_); }
     bool next(Frame& f) { return reader_.next(f); }
+    // Bytes sent that the socket hasn't taken yet; they get fewer as the program reads.
+    size_t unsent() const { return writer_.pending(); }
 
 private:
     ChildProcess() = default;

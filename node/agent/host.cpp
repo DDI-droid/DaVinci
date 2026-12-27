@@ -100,7 +100,7 @@ std::unique_ptr<Host::Process> Host::spawn() {
 
 void Host::read(Process& p) {
     for (Frame f; p.child->next(f);) {
-        if (Hello hello; f.kind == uint32_t(Msg::Hello) && decode(f.body, hello)) meet(p, hello);
+        if (Hello hello; f.kind == uint32_t(Msg::Hello) && p.build.empty() && decode(f.body, hello)) meet(p, hello);
         if (f.kind == uint32_t(Msg::Ready)) {
             p.ready = decode(f.body, p.loaded);
             if (p.ready && !p.loaded.diagnostics.empty()) notice("loading the session, " + std::to_string(p.loaded.failed) + " snippets failed:\n" + p.loaded.diagnostics);
@@ -398,10 +398,15 @@ void Host::compiled(CompiledCode code) {
         under_way_->code = std::move(code);
         return;
     }
-    // Without a build that counts, the next code process has everything compiled again.
+    // Without a build that counts, the next code process has everything compiled again, and then this snippet.
     if (code.lost) {
         session_.build.clear();
         retire();
+        if (!std::exchange(under_way_->what.waited, true)) {
+            held_.push_front(std::move(under_way_->what));
+            under_way_.reset();
+            return;
+        }
     }
     failed(code.diagnostics);
 }
