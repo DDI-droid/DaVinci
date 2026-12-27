@@ -2313,6 +2313,21 @@ void TreeSync::note(Peer& p, std::span<const Change> changes, std::span<const Lo
     }
 }
 
+// What stands under an entity that lost its place is deleted with it later in this step, so it counts and goes out as the machine's own delete already.
+std::vector<LoggedOp> TreeSync::orphaned(std::span<const LoggedOp> ops) {
+    std::vector<LoggedOp> out;
+    for (const LoggedOp& o : ops) {
+        if (o.op.op != Op::Parent || !s_.alive(o.op.id) || in_tree(*main_, o.op.id)) continue;
+        std::vector<Id> below{o.op.id};
+        for (size_t i = 0; i < below.size(); ++i)
+            for (Handle kid : w_.kids(below[i])) {
+                below.push_back(kid.id);
+                out.push_back({{Op::Destroy, kNoType, kid.id, below[i]}, o.author});
+            }
+    }
+    return out;
+}
+
 // A machine's step: what its code changed since the last cut, noted as its own at this step's number and read from the tree as the code left it.
 void TreeSync::cut(std::span<const Change> changes, std::span<const LoggedOp> ops) {
     const auto fresh = changes.subspan(std::min(stamped_changes_, changes.size()));
@@ -2324,6 +2339,9 @@ void TreeSync::cut(std::span<const Change> changes, std::span<const LoggedOp> op
     Peer& p = *main_;
     note_own(fresh, fresh_ops, seq());
     note(p, fresh, fresh_ops);
+    const std::vector<LoggedOp> below = orphaned(fresh_ops);
+    note_own({}, below, seq());
+    note(p, {}, below);
     if (!p.machine) return;
     FrameWriter f;
     encode_step(p, f, seq(), step_seen_);
