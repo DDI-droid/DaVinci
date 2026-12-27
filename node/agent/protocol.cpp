@@ -276,6 +276,9 @@ std::vector<std::byte> encode(const std::vector<World::SystemInfo>& m) {
         w.u16(s.author.agent);
         w.u8(s.crashed);
         w.id(s.entity);
+        w.u8(s.asynchronous);
+        w.var(s.last_pull);
+        w.var(s.last_push);
     }
     return std::move(w.buf());
 }
@@ -293,6 +296,9 @@ bool decode(std::span<const std::byte> b, std::vector<World::SystemInfo>& m) {
         s.author.agent = r.u16();
         s.crashed = r.u8() != 0;
         s.entity = r.id();
+        s.asynchronous = r.u8() != 0;
+        s.last_pull = r.var();
+        s.last_push = r.var();
     }
     return finished(r);
 }

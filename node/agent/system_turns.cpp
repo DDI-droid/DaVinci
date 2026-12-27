@@ -24,6 +24,7 @@ constexpr const char* kRunsAgentsCode = "it runs agents' code";
 constexpr std::pair<std::string_view, const char*> kFixedSystems[] = {
     {"dv.code_process", kRunsAgentsCode}, {"dv.code_process.observers", kRunsAgentsCode}, {"dv.payloads", kSeesEveryStep},
     {"dv.text.changed", kSeesEveryStep},  {"dv.derive", kSeesEveryStep},                  {"dv.save", kSeesEveryStep},
+    {World::kRunning, kRunsAgentsCode},
 };
 
 Author agent_author(uint16_t agent) { return Author{kLocalDevice, agent}; }
