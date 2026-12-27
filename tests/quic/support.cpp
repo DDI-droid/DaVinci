@@ -453,9 +453,12 @@ std::vector<std::uint8_t> dialer_id(const std::uint8_t* packet, std::size_t byte
 
 } // namespace
 
-// A slow link is busy with one datagram for as long as it takes at its rate.
+// A slow link is busy with one datagram for as long as it takes at its rate. It doesn't sleep, since a short sleep ends late on macOS.
 void UdpRelay::forward(int socket, const std::uint8_t* data, std::size_t bytes, const sockaddr_in& to) {
-    if (const std::size_t rate = rate_.load()) std::this_thread::sleep_for(std::chrono::microseconds(1000000 * bytes / rate));
+    if (const std::size_t rate = rate_.load()) {
+        const auto sent = std::chrono::steady_clock::now() + std::chrono::microseconds(1000000 * bytes / rate);
+        while (std::chrono::steady_clock::now() < sent) std::this_thread::yield();
+    }
     ::sendto(socket, data, bytes, 0, reinterpret_cast<const sockaddr*>(&to), sizeof(to));
 }
 
