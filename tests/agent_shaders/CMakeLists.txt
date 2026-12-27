@@ -1,0 +1,17 @@
+# Agents' own shaders, from a snippet to the screen: the real code process and agent process, and lavapipe where the node's renderer is built.
+add_executable(dv_agent_shader_tests ../agent/main.cpp shaders_test.cpp)
+target_link_libraries(dv_agent_shader_tests PRIVATE dv_code_process dv_shader_compiler dv_doctest dv_warnings)
+target_include_directories(dv_agent_shader_tests PRIVATE ${PROJECT_SOURCE_DIR}/tests)
+target_include_directories(dv_agent_shader_tests SYSTEM PRIVATE ${PROJECT_SOURCE_DIR}/third_party/stb)
+target_compile_definitions(dv_agent_shader_tests PRIVATE DV_TEST_CODE_PROCESS="$<TARGET_FILE:davinci-code-process>" DV_AGENT_PROCESS_BIN="$<TARGET_FILE:davinci-agent-process>"
+                           DV_SHADERS_DIR="${PROJECT_SOURCE_DIR}/shaders" DV_HARFBUZZ_DIR="${PROJECT_SOURCE_DIR}/third_party/harfbuzz/src")
+add_dependencies(dv_agent_shader_tests davinci-code-process davinci-agent-process)
+if(TARGET dv_render_node)
+  target_sources(dv_agent_shader_tests PRIVATE ../gpu/exchange.cpp ../gpu/vulkan_hook.cpp)
+  target_link_libraries(dv_agent_shader_tests PRIVATE dv_render_node)
+  target_compile_definitions(dv_agent_shader_tests PRIVATE DV_RENDER_NODE=1)
+endif()
+if(DV_CARRY_LIBRARIES)
+  set_target_properties(dv_agent_shader_tests PROPERTIES BUILD_RPATH $<TARGET_FILE_DIR:davinci-agent-process>/lib)
+endif()
+add_test(NAME dv_agent_shader_tests COMMAND dv_agent_shader_tests)

@@ -1000,6 +1000,108 @@ TEST_CASE("scene: what another machine moves is drawn on its way, alike by a des
     check_clean();
 }
 
+namespace {
+
+// One Renderer over a scene that changes; each picture goes to the exchange under a name.
+class Watched {
+public:
+    Watched(Scene& s, Device& d) : s_(s), d_(d), target_(d.create_texture({kSize, kSize, kWorkingFormat, kUseAttachment | kUseSampled})), r_(*s.w, d, s.lib.order()) {
+        if (s.scene_draw) r_.set_scene(put(*s.w, scene_description(s.scene_cull, s.scene_draw, r_.scene().kinds())));
+    }
+    ~Watched() { d_.destroy(target_); }
+    Image look(const std::string& name) {
+        s_.w->step();
+        result = r_.render(unit_view(), target_, kSize, kSize);
+        const Image img = read_image(d_, target_);
+        gpu::exchange_image(name, img.rgba, img.width);
+        return img;
+    }
+    RenderResult result;
+
+private:
+    Scene& s_;
+    Device& d_;
+    DeviceHandle target_;
+    Renderer r_;
+};
+
+// A description's or a shader's bytes, which come to the scene later than their hash.
+struct ToCome {
+    std::vector<std::byte> bytes;
+    Hash128 hash = content_hash(bytes.data(), bytes.size());
+    void arrive(World& w) const { w.payloads().put(bytes.data(), bytes.size(), w.step_number()); }
+};
+
+} // namespace
+
+TEST_CASE("scene: an entity whose shader has a new version keeps its old look until all of it is here") {
+    Device* d = scene_device();
+    if (!d) return;
+    Scene s;
+    const Id id = s.square({16, 16, 0}, 8, kBlue);
+    std::optional<Shader> shader = get_shader(*s.w, s.shader);
+    REQUIRE(shader);
+    shader->compilers = "a new version";
+    const ToCome record{encode(*shader)};
+    const Vec4 green{0, 1, 0, 1};
+    Resource colour;
+    colour.name = "color";
+    colour.origin = Origin::Constant;
+    colour.data.resize(sizeof(green));
+    std::memcpy(colour.data.data(), &green, sizeof(green));
+    const ToCome description{encode(fill(record.hash, colour))};
+
+    Watched watched(s, *d);
+    check_pixel(watched.look("version-old"), 16, 16, kBlue);
+    s.w->set(id, RenderDescription{description.hash});
+    check_pixel(watched.look("version-named"), 16, 16, kBlue);
+    description.arrive(*s.w);
+    check_pixel(watched.look("version-described"), 16, 16, kBlue);
+    CHECK(watched.result.refused.empty());
+    CHECK_FALSE(s.w->has<RenderFailure>(id));
+    record.arrive(*s.w);
+    check_pixel(watched.look("version-new"), 16, 16, green);
+    check_clean();
+}
+
+TEST_CASE("scene: an entity this device can't draw by its description shows its plain look, and says why") {
+    Device* d = scene_device();
+    if (!d) return;
+    Scene s;
+    s.use_gpu_scene();
+    const Id line = stroke(s, {{8, 30}, {56, 30}}, 6, {1, 0, 0, 1});
+    const Vec4 plain = working_colour({1, 0, 0, 1});
+    s.w->set(line, gputest::Tint{kBlue});
+    const ToCome tinted{encode(fill(s.shader, world_resource("color", Kind::Buffer, Source::Component, "gputest::Tint"), Cull::Back))};
+
+    // Its first shader is still on its way, so nothing has failed.
+    Watched watched(s, *d);
+    s.w->set(line, RenderDescription{tinted.hash});
+    check_pixel(watched.look("plain-to-come"), 32, 30, plain);
+    CHECK_FALSE(s.w->has<RenderFailure>(line));
+
+    Resource unknown = world_resource("color", Kind::Buffer, Source::Payload, "gputest::Palette");
+    unknown.world.field = "colors";
+    unknown.world.view = "dv.unknown";
+    const Hash128 failing = put(*s.w, fill(s.shader, unknown));
+    s.w->set(line, gputest::Palette{});
+    s.w->set(line, RenderDescription{failing});
+    check_pixel(watched.look("plain-failed"), 32, 30, plain);
+    REQUIRE(watched.result.refused.size() == 1);
+    const RenderFailure* told = s.w->get<RenderFailure>(line);
+    REQUIRE(told);
+    CHECK(told->description == failing.lo);
+    CHECK(std::string(told->why) == "this device has no payload view dv.unknown");
+
+    // Its author's next version works.
+    s.w->set(line, RenderDescription{s.tinted});
+    const Image fixed = watched.look("plain-fixed");
+    check_drew(watched.result, 1, 0);
+    check_pixel(fixed, 32, 30, kBlue);
+    check_pixel(fixed, 7, 28, kBlue);
+    check_clean();
+}
+
 TEST_CASE("scene: an image draws in a segment of its own, over the strokes before it and under those after") {
     Device* d = scene_device();
     if (!d) return;

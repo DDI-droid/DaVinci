@@ -25,6 +25,7 @@
 #include "davinci/packed.hpp"
 #include "davinci/payloads.hpp"
 #include "davinci/render/colour.hpp"
+#include "davinci/render/description.hpp"
 #include "davinci/save.hpp"
 #include "forest.hpp"
 #include "scratch_dir.hpp"
@@ -438,6 +439,18 @@ TEST_CASE("sync: device components the main node puts in an iPad's tree reach it
     std::vector<dv::hid::Field> fields;
     REQUIRE(dv::hid::read(std::span(reinterpret_cast<const uint8_t*>(bytes->data()), bytes->size()), fields));
     CHECK(std::any_of(fields.begin(), fields.end(), [](const dv::hid::Field& f) { return f.kind == dv::hid::Field::Kind::Output; }));
+}
+
+TEST_CASE("sync: why an iPad can't draw an entity in its tree reaches the main node") {
+    Board b;
+    const Id drawing = b.w().create(b.xe);
+    const dv::Hash128 description = b.w().payloads().put("a description", 13, b.w().step_number());
+    b.w().set(drawing, dv::RenderDescription{description});
+    REQUIRE(b.forest.until([&] { return b.xw().alive(drawing) && b.xw().has<dv::RenderDescription>(drawing); }));
+    b.xw().set(drawing, dv::RenderFailure{description.lo, "not a render description"});
+    REQUIRE(b.forest.until([&] { return b.w().has<dv::RenderFailure>(drawing); }));
+    CHECK(b.w().get<dv::RenderFailure>(drawing)->description == description.lo);
+    CHECK(std::string(b.w().get<dv::RenderFailure>(drawing)->why) == "not a render description");
 }
 
 TEST_CASE("sync: an iPad follows its tree through a peak, a clear and growing again, and gives the memory back between") {

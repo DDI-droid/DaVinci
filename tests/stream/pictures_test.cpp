@@ -524,6 +524,69 @@ TEST_CASE("node picture: ink drawn on the node is the ink of the board's scene")
     keep("ink", f.shown());
 }
 
+TEST_CASE("node picture: an entity the node can't draw by its description goes out with its plain look, until it can") {
+    if (!device()) return;
+    Stage s;
+    std::vector<ink::Sample> path;
+    for (int i = 0; i <= 40; ++i) {
+        ink::Sample p;
+        p.x = -60 + 3 * float(i);
+        p.t = 8 * float(i);
+        path.push_back(p);
+    }
+    ink::Brush brush;
+    brush.size = 16;
+    brush.color = {0, 0, 0, 1};
+    const Id id = ink::create(*s.w, path, brush, {}, {}, s.lib.root()), spot = s.spot({0, 60, 0}, {60, 60});
+    // Its shader reads a Spot, which the ink has none of.
+    s.w->set(id, RenderDescription{s.w->get<RenderDescription>(spot)->description});
+    s.w->set(id, RenderOn{RenderMethod::NodeEncode});
+    s.step(2 * kStill);
+    Follower f{RawDecoder{}};
+    f.follow(s.stream(id));
+    REQUIRE(f.exact());
+    CHECK(at(f.shown(), 0, 0) == Bytes{0, 0, 0, 255});
+    keep("plain", f.shown());
+    REQUIRE(s.w->has<RenderFailure>(id));
+    CHECK(std::string(s.w->get<RenderFailure>(id)->why).find("streamtest::Spot") != std::string::npos);
+
+    Spot look;
+    look.rect = {-50, -5, 50, 5};
+    s.w->set(id, look);
+    s.step(2 * kStill);
+    f.follow(s.stream(id));
+    REQUIRE(f.exact());
+    CHECK(at(f.shown(), 0, 0) == Bytes{255, 0, 0, 255});
+}
+
+TEST_CASE("node picture: an entity with a new description keeps its look until all of it is here, and then shows the new one") {
+    if (!device()) return;
+    // What this board gets later is made on another one.
+    Stage s, elsewhere;
+    Spot look;
+    look.rect = {-30, -30, 30, 30};
+    const Id id = s.spot({0, 0, 0}, {60, 60}, look);
+    s.step(2 * kStill);
+    Follower f{RawDecoder{}};
+    f.follow(s.stream(id));
+    REQUIRE(f.exact());
+    REQUIRE(at(f.shown(), 20, 20) == Bytes{255, 0, 0, 255});
+
+    render::Description half = *render::get(*s.w, s.w->get<RenderDescription>(id)->description);
+    // Three corners of the four, so the lower right half stays empty.
+    half.passes[0].commands[0].count[0] = render::Count::of(3);
+    s.w->set(id, RenderDescription{render::put(*elsewhere.w, half)});
+    s.step(2 * kStill);
+    f.follow(s.stream(id));
+    CHECK(at(f.shown(), 20, 20) == Bytes{255, 0, 0, 255});
+    render::put(*s.w, half);
+    s.step(2 * kStill);
+    f.follow(s.stream(id));
+    REQUIRE(f.exact());
+    CHECK(at(f.shown(), 20, 20)[3] == 0);
+    CHECK(at(f.shown(), -20, -20) == Bytes{255, 0, 0, 255});
+}
+
 TEST_CASE("node picture: an entity that is deleted, or drawn elsewhere again, is not drawn here any more") {
     if (!device()) return;
     Stage s;

@@ -18,6 +18,7 @@ add_executable(dv_compiler_tests
   other_threads.cpp
   restart_test.cpp
   sessions_test.cpp
+  shaders_test.cpp
   snippets.cpp
   speed_test.cpp
   start_test.cpp

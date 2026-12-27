@@ -7,6 +7,7 @@ add_executable(dv_tests
   deferred_test.cpp
   device_components_test.cpp
   device_pairing_test.cpp
+  drawing_payloads_test.cpp
   drawing_size_test.cpp
   float_test.cpp
   hid_test.cpp
@@ -112,3 +113,6 @@ if(TARGET dv_ipad_code)
   add_subdirectory(ipad_code)
 endif()
 add_subdirectory(compiler)
+if(TARGET dv_agent_process AND TARGET dv_shader_compiler)
+  add_subdirectory(agent_shaders)
+endif()
