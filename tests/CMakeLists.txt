@@ -105,4 +105,8 @@ if(DV_BUILD_NODE AND DV_BUILD_CODE_PROCESS AND TARGET davinci-node)
 elseif(DV_BUILD_NODE AND DV_BUILD_CODE_PROCESS)
   message(WARNING "agent code's tests need davinci-node: configure with -DDV_BUILD_QUIC=ON")
 endif()
+# Agents' code as an iPad runs it.
+if(TARGET dv_ipad_code)
+  add_subdirectory(ipad_code)
+endif()
 add_subdirectory(compiler)
