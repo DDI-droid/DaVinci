@@ -17,8 +17,8 @@ namespace {
 using bulk::F32;
 using bulk::I32;
 
-// Many times what 10,000 bodies need, and well under 0.1 s and 64 MB.
-constexpr bulk::Limits kMostPairs{.pairs = 1 << 22, .tests = 1 << 24};
+// Many times what 10,000 bodies need, and well under 0.1 s and 32 MB.
+constexpr bulk::Limits kMostPairs{.pairs = 1 << 21, .tests = 1 << 24};
 
 // When code may make a call: at its top level, which only says what it brings, in its turns, or at any time.
 enum class When : uint8_t { Loading, Turn, Always };
