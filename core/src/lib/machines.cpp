@@ -106,7 +106,7 @@ void let_go(World& w, Id end, const ConnectionState& link) {
 }
 
 // The main node's copy of a Pencil's position goes once nothing asks its iPad for it.
-void unask(World& w, Id pencil) {
+void unask(World& w, Id pencil, const LiveSync&) {
     if (!in_own_tree(w, pencil)) w.remove<PencilPosition>(pencil);
 }
 

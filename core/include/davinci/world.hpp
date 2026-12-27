@@ -525,13 +525,22 @@ private:
         uint64_t since = 0;
         // Shared, so code that replaces itself runs to its end.
         std::shared_ptr<const SystemFn> code;
+        Id entity;
     };
     using SystemList = std::vector<std::shared_ptr<System>>;
     struct Observer {
-        ObserverFn fn;
-        Author author;
         std::string name;
+        ObserverFn fn;
+        ObserverSettings settings;
+        Hears hears;
+        TypeId type;
+        // The first structural op it hears of, counted from the world's first.
+        uint64_t from;
+        // Removed: it hears nothing more, and goes at the end of the step.
+        bool ended = false;
     };
+    using ObserverList = std::vector<std::unique_ptr<Observer>>;
+    using ObserversByType = std::unordered_map<TypeId, ObserverList>;
     enum class CmdKind : uint8_t { Create, Destroy, Set, Remove, Parent, Copy, Reshape };
     struct Cmd {
         CmdKind kind;
@@ -586,8 +595,23 @@ private:
             f(RaisedEvent{h.type, h.id, h.step, {bytes, h.size}});
         }
     }
-    void run_observers(std::unordered_map<TypeId, std::deque<Observer>>& map, TypeId t, Id id, const void* data);
-    void run_list(std::deque<Observer>& list, Id id, const void* data);
+    // What hearing of a type's changes or removals takes, from its first observer on.
+    void prepare(Hears what, TypeId t);
+    void hear_existing();
+    void hear_structure(size_t end);
+    void hear_changes(size_t end);
+    void hear_events();
+    void tell(Observer& o, Id id, const void* value);
+    void tell(ObserverList& list, Id id, const void* value, uint64_t op = ~uint64_t(0));
+    void tell(Hears what, TypeId t, Id id, const void* value, uint64_t op);
+    void tell_added(TypeId t, Id id, uint64_t op);
+    void tell_removed(TypeId t, Id id, uint64_t op);
+    // Before the store's log is drained, which their ops are in.
+    void take_last_values();
+    // The number the next structural op gets.
+    uint64_t next_op() const { return ops_before_ + ops_.size(); }
+    // Lets go of what ended or whose entity is gone.
+    void tidy();
     // Where agents' code keeps what it is handed to write; none in the process that owns the store.
     Kept* kept() { return deferred_ ? &kept_ : nullptr; }
 
@@ -611,7 +635,15 @@ private:
     std::vector<SystemInfo> mirrored_;
     bool still_due_ = false;
     bool runs_once_ = false;
-    std::unordered_map<TypeId, std::deque<Observer>> on_event_, on_add_, on_remove_, on_set_;
+    // By what they hear.
+    std::array<ObserversByType, 4> observers_;
+    // Those yet to be told what is already there.
+    std::vector<Observer*> waiting_;
+    // For each type some observer hears the changes of.
+    std::unordered_map<TypeId, Told> told_;
+    // What removed components held, by the number of their op, until their observers were told.
+    std::map<std::pair<uint64_t, TypeId>, std::vector<std::byte>> last_values_;
+    bool to_tidy_ = false;
     std::vector<Cmd> cmds_;
     std::vector<std::byte> cmd_data_;
     bool deferred_ = false;
@@ -628,6 +660,8 @@ private:
     std::vector<Change> changes_, published_changes_;
     std::vector<LoggedOp> ops_, published_ops_;
     size_t seen_changes_ = 0, seen_ops_ = 0;
+    // Structural ops of the steps before this one.
+    uint64_t ops_before_ = 0;
     bool publishing_ = false;
     bool keeps_step_events_ = false;
     int iterating_ = 0;

@@ -914,10 +914,16 @@ void Store::destroy(Id id) {
         for (size_t i = 0; i < pools.n; ++i) {
             int32_t at = pool_index_at(pools[i], seat.slot);
             if (at < 0) continue;
+            note_last(pools[i].type, pool_at(pools[i], uint32_t(at)));
             pool_remove(pools[i], seat.slot, uint32_t(at));
             push_log(Op::Remove, id, pools[i].type);
         }
     const Loc l = loc_of(place);
+    if (keeping_last)
+        for (uint32_t i = 0; i < tables[l.table].ntypes; ++i) {
+            const TypeId t = tables[l.table].types[i];
+            note_last(t, placed(place, t, meta[t].size));
+        }
     table_remove_row(l.table, l.row);
     push_log(Op::Destroy, id, l.table, parent);
     free_seat(id, seat);
@@ -966,6 +972,7 @@ void Store::remove(Id id, Seat seat, TypeId t) {
         Pool& p = pools[m.pool];
         int32_t at = pool_index_at(p, seat.slot);
         if (at < 0) return;
+        note_last(t, pool_at(p, uint32_t(at)));
         pool_remove(p, seat.slot, uint32_t(at));
         if ((*seat.place & kSparseMask) != kSparseMask) *seat.place -= kOneSparse;
         push_log(Op::Remove, id, t);
@@ -973,6 +980,7 @@ void Store::remove(Id id, Seat seat, TypeId t) {
     }
     const uint32_t table = loc_of(*seat.place).table;
     if (!table_has(table, t)) return;
+    note_last(t, placed(*seat.place, t, m.size));
     move_row(id, seat, table_without(table, t));
     push_log(Op::Remove, id, t);
 }
@@ -1175,5 +1183,21 @@ Id Store::copy(Id src, Id parent, Id root) {
 }
 
 void Store::push_log(Op op, Id id, TypeId t, Id other) { log.push(arena, StructOp{op, t, id, other}); }
+
+void Store::keep_last(TypeId t, bool on) {
+    if (types[t].keeps_last == on) return;
+    types[t].keeps_last = on;
+    if (on) ++keeping_last;
+    else --keeping_last;
+}
+
+void Store::note_last(TypeId t, const void* value) {
+    if (!keeping_last || !types[t].keeps_last || !types[t].size) return;
+    const size_t at = last_bytes.n, size = types[t].size;
+    last_bytes.reserve(arena, at + size);
+    std::memcpy(last_bytes.data + at, value, size);
+    last_bytes.n += size;
+    last_values.push(arena, {log.n, t, at});
+}
 
 } // namespace dv

@@ -55,6 +55,8 @@ struct TypeInfo {
     TypeId next_version = kNoType;
     // The registry revision of the last change to this entry that is not a new layout.
     uint64_t revision = 0;
+    // Whether an observer hears of removals, so what a removed component held is kept for it.
+    bool keeps_last = false;
 };
 
 struct FieldDesc {
@@ -326,6 +328,13 @@ struct ComponentValue {
     const void* value = nullptr;
 };
 
+// What a component held when it was removed: which op in the log that was, and where its bytes are.
+struct LastValue {
+    size_t op;
+    TypeId type;
+    size_t at;
+};
+
 // A type's values in one block of rows and the marks of those rows; both null when the block's table has no such type.
 struct TypeBlock {
     std::byte* values;
@@ -399,6 +408,10 @@ struct Store {
     int16_t* col_index = nullptr;
     uint32_t stride = 0, table_cap = 0;
     Vec<StructOp> log;
+    Vec<LastValue> last_values;
+    Vec<std::byte> last_bytes;
+    // How many types keep last values.
+    uint32_t keeping_last = 0;
     Vec<Orphan> orphans;
     Vec<Vec<uint32_t>> kid_lists;
     Vec<uint32_t> free_kid_lists;
@@ -584,10 +597,16 @@ struct Store {
     template <class F> void drain_changes(F&& f);
     template <class F> void drain_log(F&& f) {
         for (size_t i = 0; i < log.n; ++i) f(log.data[i]);
-        if (log.cap > kLogKeep) log.free(arena);
-        else log.clear();
+        empty(log);
+        empty(last_values);
+        empty(last_bytes);
     }
     static constexpr size_t kLogKeep = 1 << 16;
+    template <class T> void empty(Vec<T>& v) {
+        if (v.cap > kLogKeep) v.free(arena);
+        else v.clear();
+    }
+    void keep_last(TypeId t, bool on);
 
     // The index of a slot's value in a pool, or -1; the slot of an entity that is gone has none.
     DV_INLINE int32_t pool_index_at(const Pool& p, uint32_t s) const {
@@ -640,6 +659,8 @@ struct Store {
     void attach(uint32_t s, Link& link, uint32_t parent, Link& parent_link);
     void detach(Link& link);
     void push_log(Op op, Id id, TypeId t = kNoType, Id other = {});
+    // Before a component goes, for the op logged next.
+    void note_last(TypeId t, const void* value);
 
 private:
     // Takes an id made elsewhere; false when it is alive.
