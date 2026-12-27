@@ -1,0 +1,56 @@
+#pragma once
+#include <cstdint>
+#include <span>
+#include <vector>
+
+// What the iPad has of each square of a surface, and which way a change goes to it.
+namespace dv::stream {
+
+// When a picture goes as video and when exactly, in numbers code can change.
+struct SwitchRule {
+    // A square that changes again within this many steps keeps changing; after as many without a change it is still.
+    uint32_t still_steps = 6;
+    // More squares than this that change at once go as video, also the first time.
+    uint32_t few_squares = 32;
+};
+
+class Squares {
+public:
+    // A new surface: the iPad has none of its squares.
+    void reset(uint32_t count);
+    // The iPad has nothing any more, or not these.
+    void lose();
+    void lose(std::span<const uint32_t> squares);
+
+    void changed(uint32_t square, uint64_t step);
+    void sent_exactly(uint32_t square);
+    void sent_as_video(std::span<const uint32_t> squares);
+
+    uint32_t count() const { return uint32_t(squares_.size()); }
+    // Whether a change at this step would be one of many.
+    bool keeps_changing(uint32_t square, uint64_t step, const SwitchRule& rule) const;
+    // Whether the squares that changed at a step go as video, by the rule; ask before telling of the changes.
+    bool as_video(std::span<const uint32_t> changed, uint64_t step, const SwitchRule& rule) const;
+    // The squares the iPad has not got as they are now, not even as video.
+    std::vector<uint32_t> owed() const;
+    // The squares to send exactly at this step: those owed, and those that went as video and are still now.
+    std::vector<uint32_t> due(uint64_t step, const SwitchRule& rule) const;
+    // Whether every square came at least once, so the surface can be shown.
+    bool whole() const { return missing_ == 0; }
+    // Whether the iPad has every square exactly, so nothing is left to send.
+    bool exact() const { return inexact_ == 0; }
+
+private:
+    enum class Has : uint8_t { Nothing, Older, Video, Exact };
+    struct Square {
+        uint64_t changed = 0;
+        Has has = Has::Nothing;
+        bool drawn = false;
+    };
+    void set(Square& s, Has has);
+
+    std::vector<Square> squares_;
+    uint32_t missing_ = 0, inexact_ = 0;
+};
+
+} // namespace dv::stream

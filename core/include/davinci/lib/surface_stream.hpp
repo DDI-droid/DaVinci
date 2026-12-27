@@ -5,10 +5,28 @@
 #include <span>
 #include <vector>
 
-#include "davinci/base.hpp"
+#include "davinci/world.hpp"
 
 // A picture drawn on a node, as the records of the stream that takes it to an iPad: both machines write and read them with this.
-namespace dv::surface {
+namespace dv {
+
+// On an entity a node draws, set by code: how its picture is sent. An entity without one has these values.
+struct PictureStream {
+    // What moves in it goes as video, for as long as the node has an encoder free; otherwise it goes as exact squares.
+    bool encoder = false;
+    // It is drawn and sent also while no iPad's view shows it.
+    bool unseen = false;
+    // A square that changes again within this many steps keeps changing; after as many without a change it is still, and goes exactly.
+    uint16_t still_steps = 6;
+    // More squares than this that change at once go as video, also the first time.
+    uint32_t few_squares = 32;
+    // The most pictures a second while no encoder takes them.
+    float exact_rate = 10;
+    // The video's bits a second; 0 chooses them by its size.
+    uint32_t bits_per_second = 0;
+};
+
+namespace surface {
 
 // A picture goes in squares of this many pixels a side, numbered along the rows; those at the right and bottom edge are cut to it.
 constexpr uint32_t kSquare = 64;
@@ -23,9 +41,9 @@ struct Surface {
     // Counts up with each new size, part or meaning of the pixels; the one before stays on show until this one is whole.
     uint32_t number = 0;
     uint32_t width = 0, height = 0;
-    // The part of the entity it shows, in the entity's own space once turned by `turn`, y down.
+    // The part of the entity it shows, y down: from the entity's position on the board, divided by its scale.
     Vec2 min, max;
-    // The rotation that is in the picture already, so a reader adds only how the entity has turned since; none for a flat one.
+    // The entity's rotation on the board, which is in the picture already: a reader adds only how it has turned since.
     Quat turn;
     // Without it every pixel is opaque, and a video has no alpha layer.
     bool alpha = false;
@@ -103,4 +121,8 @@ private:
     uint32_t video_ = 0;
 };
 
-} // namespace dv::surface
+} // namespace surface
+} // namespace dv
+
+DV_FIELDS(dv::PictureStream, encoder, unseen, still_steps, few_squares, exact_rate, bits_per_second)
+DV_SPARSE(dv::PictureStream)

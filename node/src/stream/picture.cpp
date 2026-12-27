@@ -1,0 +1,403 @@
+#include "picture.hpp"
+
+#include <algorithm>
+#include <bit>
+#include <cstring>
+
+namespace dv::stream {
+
+using namespace render;
+
+namespace {
+
+// A record of exact squares is closed at this size, so video never waits long behind one.
+constexpr size_t kRecordBytes = 128 << 10;
+// The most exact bytes one shot sends; the rest goes with the next ones, after anything that moved meanwhile.
+constexpr size_t kShotBytes = 512 << 10;
+// Beside a video that plays, still squares take turns: this many are looked at and this much is sent with each of its pictures.
+constexpr size_t kSquaresBesideVideo = 32, kBytesBesideVideo = 64 << 10;
+// Without a drawing for this long, the encoder is given back.
+constexpr std::chrono::seconds kKeepEncoder{2};
+// How long after no encoder was free the next one is asked for.
+constexpr std::chrono::seconds kAskAgain{2};
+// Records remembered, for one that is lost.
+constexpr size_t kRemembered = 256;
+constexpr uint32_t kLeastVideoSide = 256;
+constexpr uint32_t kStrideAlign = 256;
+// A video this many times larger than its surface gives way to a smaller one.
+constexpr uint64_t kMuchLarger = 4;
+
+// The next of four sizes to each doubling, so that a surface can grow by about a fifth in its video.
+uint32_t roomy(uint32_t side) {
+    side = std::max(side, kLeastVideoSide);
+    const uint32_t quarter = std::bit_floor(side) / 4;
+    return std::min(uint32_t(align_up(side, quarter)), surface::kMaxSide);
+}
+
+// Bits a second for a video of this many pixels: 20 million at 1080p, 50 million at 4K.
+uint32_t usual_bits(uint32_t width, uint32_t height) {
+    constexpr double kFullHd = 1920 * 1080, kAtFullHd = 20e6, kMorePerFullHd = 10e6;
+    const double full_hds = double(width) * height / kFullHd;
+    return uint32_t(full_hds <= 1 ? std::max(0.1, full_hds) * kAtFullHd : kAtFullHd + (full_hds - 1) * kMorePerFullHd);
+}
+
+Layout layout_of(const surface::Surface& s, bool first) {
+    return {s.width, s.height, (s.width + surface::kSquare - 1) / surface::kSquare, uint32_t(first)};
+}
+
+} // namespace
+
+Picture::Picture(VulkanDevice& device, const Passes& passes, Encoders* encoders, std::unique_ptr<Records> records)
+    : device_(device), passes_(passes), encoders_(encoders), records_(std::move(records)) {
+    for (size_t i = 0; i < kShots; ++i) shots_[i].number = i;
+    thread_ = std::jthread([this](std::stop_token stop) { run(stop); });
+}
+
+Picture::~Picture() {
+    thread_.request_stop();
+    thread_.join();
+    drop_inputs();
+    drop_buffers();
+}
+
+void Picture::listen() {
+    const std::vector<uint64_t> lost = records_->lost();
+    const bool beginning = records_->beginning_wanted();
+    std::lock_guard g(mu_);
+    for (uint64_t record : lost)
+        for (const Sent& s : sent_) {
+            if (s.record != record) continue;
+            squares_.lose(s.squares);
+            if (s.picture) lost_picture_ = lost_picture_ ? std::min(lost_picture_, s.picture) : s.picture;
+        }
+    if (!beginning || begins_) return;
+    squares_.lose();
+    begins_ = from_nothing_ = true;
+}
+
+bool Picture::free() const { return !shots_[next_].busy.load(std::memory_order_acquire) && records_->ready(); }
+
+bool Picture::idle() const {
+    return std::none_of(shots_.begin(), shots_.end(), [](const Shot& s) { return s.busy.load(std::memory_order_acquire); });
+}
+
+std::string Picture::problem() {
+    std::lock_guard g(mu_);
+    return std::exchange(problem_, {});
+}
+
+void Picture::drop_buffers() {
+    for (DeviceHandle h : {pixels_, found_}) device_.destroy(h);
+    for (Shot& s : shots_)
+        for (DeviceHandle h : {s.asks, s.found.buffer, s.copied.buffer}) device_.destroy(h);
+}
+
+bool Picture::make_buffers(uint64_t bytes, uint32_t squares) {
+    if (bytes <= pixel_bytes_ && squares <= square_room_) return true;
+    drop_buffers();
+    pixel_bytes_ = square_room_ = 0;
+    const uint64_t each = uint64_t(squares) * sizeof(uint32_t);
+    pixels_ = device_.create_buffer({bytes, kUseStorage});
+    found_ = device_.create_buffer({each, kUseStorage});
+    bool made = pixels_ && found_;
+    for (Shot& s : shots_) {
+        s.asks = device_.create_buffer({kAsksAt + each, kUseStorage | kUseUniform | kUseUpload});
+        s.found = device_.create_read_back(each).value_or(ReadBack{});
+        s.copied = device_.create_read_back(bytes).value_or(ReadBack{});
+        made = made && s.asks && s.found.buffer && s.copied.buffer;
+    }
+    if (!made) return false;
+    pixel_bytes_ = bytes;
+    square_room_ = squares;
+    return true;
+}
+
+void Picture::drop_inputs() {
+    for (DeviceHandle h : input_buffers_) device_.destroy(h);
+    input_buffers_.clear();
+    video_.reset();
+}
+
+// Keeps the video while the surface fits it, so a new scale needs no new beginning.
+void Picture::fit_video(const surface::Surface& s, const Sending& how) {
+    if (!how.encoder || !encoders_) return drop_inputs();
+    if (video_) {
+        const VideoFormat& f = video_->format;
+        const bool fits = s.width <= f.width && s.height <= f.height;
+        if (fits && uint64_t(f.width) * f.height <= kMuchLarger * roomy(s.width) * roomy(s.height)) return;
+        drop_inputs();
+    }
+    auto video = std::make_shared<Video>();
+    VideoFormat& f = video->format;
+    f.width = roomy(s.width);
+    f.height = roomy(s.height);
+    f.stride = uint32_t(align_up(size_t(f.width) * surface::kPixelBytes, kStrideAlign));
+    f.rate = how.rate;
+    f.bits_per_second = how.bits_per_second ? how.bits_per_second : usual_bits(f.width, f.height);
+    for (size_t i = 0; i < kShots; ++i) {
+        std::unique_ptr<EncoderInput> input = encoders_->make_input(device_, uint64_t(f.stride) * f.height);
+        if (!input) return drop_inputs();
+        device_.zero_buffer(input->buffer);
+        input_buffers_.push_back(input->buffer);
+        video->inputs.push_back(std::move(input));
+    }
+    video_ = std::move(video);
+}
+
+bool Picture::begin(surface::Surface next, const Sending& how) {
+    const uint32_t squares = surface::square_count(next.width, next.height);
+    next.number = surface_.number + 1;
+    surface_ = next;
+    first_ = true;
+    fit_video(next, how);
+    if (!make_buffers(uint64_t(next.width) * next.height * surface::kPixelBytes, squares)) return false;
+    std::lock_guard g(mu_);
+    squares_.reset(squares);
+    return true;
+}
+
+Picture::Shot* Picture::next_shot() {
+    Shot& s = shots_[next_];
+    if (s.busy.load(std::memory_order_acquire)) return nullptr;
+    next_ = (next_ + 1) % kShots;
+    return &s;
+}
+
+bool Picture::send_shot(Shot& shot, const Layout& layout, DeviceHandle drawn, std::string* error) {
+    device_.write_buffer(shot.asks, 0, std::as_bytes(std::span(&layout, 1)));
+    device_.write_buffer(shot.asks, kAsksAt, std::as_bytes(std::span(shot.asked)));
+    const Buffers b = buffers(shot);
+    if (shot.drawn) passes_.take_drawing(layout, drawn, b);
+    passes_.copy_squares(layout, b);
+    const uint64_t each = shot.asked.size() * sizeof(uint32_t);
+    device_.copy_rows(found_, each, shot.found.buffer, each, each, 1);
+    if (shot.drawn && shot.video) {
+        const uint64_t row = uint64_t(surface_.width) * surface::kPixelBytes;
+        device_.copy_rows(pixels_, row, shot.video->inputs[shot.number]->buffer, shot.video->format.stride, row, surface_.height);
+    }
+    const DeviceHandle read_back[] = {shot.found.buffer, shot.copied.buffer};
+    shot.sending = device_.send(read_back, error);
+    if (!shot.sending) return false;
+    shot.busy.store(true, std::memory_order_release);
+    {
+        std::lock_guard g(mu_);
+        queue_.push_back(&shot);
+    }
+    wake_.notify_one();
+    return true;
+}
+
+// What keeps changing goes as video, so its pixels stay on the GPU; what is still by now goes exactly, whatever moves beside it.
+void Picture::ask(Shot& shot) {
+    std::lock_guard g(mu_);
+    std::vector<uint32_t> due = squares_.due(shot.step, shot.how.rule);
+    if (encoding_) {
+        for (uint32_t i = 0; i < shot.asked.size(); ++i)
+            if (squares_.keeps_changing(i, shot.step, shot.how.rule)) shot.asked[i] = kNever;
+        due.resize(std::min(due.size(), kSquaresBesideVideo));
+    }
+    for (uint32_t i : due) shot.asked[i] = kAlways;
+}
+
+bool Picture::take(DeviceHandle drawn, uint64_t step, const Sending& how, std::string* error) {
+    Shot* shot = next_shot();
+    if (!shot) return false;
+    if (how.encoder != (video_ != nullptr) && idle()) fit_video(surface_, how);
+    shot->drawn = true;
+    shot->step = taken_at_ = step;
+    shot->surface = surface_;
+    shot->how = how;
+    shot->video = how.encoder ? video_ : nullptr;
+    shot->asked.assign(surface::square_count(surface_.width, surface_.height), kIfChanged);
+    ask(*shot);
+    const bool sent = send_shot(*shot, layout_of(surface_, first_), drawn, error);
+    if (sent) first_ = false;
+    return sent;
+}
+
+void Picture::sharpen(uint64_t step, const Sending& how) {
+    if (first_ || !idle() || !records_->ready()) return;
+    std::vector<uint32_t> due;
+    {
+        std::lock_guard g(mu_);
+        due = squares_.due(step, how.rule);
+    }
+    if (due.empty()) return;
+    Shot* shot = next_shot();
+    shot->drawn = false;
+    shot->step = taken_at_;
+    shot->surface = surface_;
+    shot->how = how;
+    shot->video = nullptr;
+    shot->asked.assign(surface::square_count(surface_.width, surface_.height), kNever);
+    for (uint32_t i : due) shot->asked[i] = kAlways;
+    send_shot(*shot, layout_of(surface_, false), kNoHandle, nullptr);
+}
+
+void Picture::run(std::stop_token stop) {
+    while (!stop.stop_requested()) {
+        Shot* shot = nullptr;
+        {
+            std::unique_lock lock(mu_);
+            if (!wake_.wait_for(lock, stop, kKeepEncoder, [&] { return !queue_.empty(); })) {
+                lock.unlock();
+                stop_playing();
+                lock.lock();
+                wake_.wait(lock, stop, [&] { return !queue_.empty(); });
+                continue;
+            }
+            shot = queue_.front();
+            queue_.pop_front();
+        }
+        process(*shot);
+        shot->video.reset();
+        shot->busy.store(false, std::memory_order_release);
+    }
+    stop_playing();
+}
+
+void Picture::stop_playing() {
+    encoding_ = false;
+    if (playing_) playing_->encoder.reset();
+    playing_.reset();
+}
+
+std::vector<uint32_t> Picture::changed_squares(const Shot& shot) {
+    const uint32_t* found = reinterpret_cast<const uint32_t*>(shot.found.bytes);
+    std::vector<uint32_t> out;
+    bool alpha = false;
+    for (uint32_t i = 0; i < shot.asked.size(); ++i) {
+        if (found[i] & kChanged) out.push_back(i);
+        alpha = alpha || (found[i] & kSeeThrough);
+    }
+    alpha_ = alpha;
+    return out;
+}
+
+void Picture::process(Shot& shot) {
+    if (!device_.wait(shot.sending)) return;
+    std::vector<uint32_t> changed;
+    bool video = false;
+    if (shot.drawn) {
+        std::lock_guard g(mu_);
+        changed = changed_squares(shot);
+        video = shot.video && squares_.as_video(changed, shot.step, shot.how.rule);
+        for (uint32_t i : changed) squares_.changed(i, shot.step);
+    }
+    video = video && encode(shot);
+    std::vector<uint32_t> exact;
+    size_t next = 0;
+    for (uint32_t i = 0; i < shot.asked.size(); ++i) {
+        const bool now = next < changed.size() && changed[next] == i;
+        next += now;
+        if (now ? !video && shot.asked[i] != kNever : shot.asked[i] == kAlways) exact.push_back(i);
+    }
+    pack(shot, exact, video ? kBytesBesideVideo : kShotBytes);
+}
+
+bool Picture::has_encoder(const Shot& shot) {
+    if (playing_ != shot.video) {
+        encoding_ = false;
+        playing_ = shot.video;
+    }
+    // One made without transparency cannot show it.
+    if (playing_->encoder && alpha_ && !playing_->format.alpha) playing_->encoder.reset();
+    if (playing_->encoder) return true;
+    const auto now = std::chrono::steady_clock::now();
+    if (refused_ && now - refused_at_ < kAskAgain) return false;
+    playing_->format.alpha = alpha_;
+    std::string why;
+    playing_->encoder = encoders_->open(playing_->format, playing_->inputs, &why);
+    encoding_ = playing_->encoder != nullptr;
+    const bool refused_before = refused_.exchange(!encoding_);
+    std::lock_guard g(mu_);
+    from_nothing_ = true;
+    if (playing_->encoder) return true;
+    refused_at_ = now;
+    if (!refused_before) problem_ = "no video encoder: " + why;
+    return false;
+}
+
+bool Picture::encode(const Shot& shot) {
+    if (!has_encoder(shot)) return false;
+    bool from_nothing = false;
+    uint32_t lost = 0;
+    {
+        std::lock_guard g(mu_);
+        from_nothing = from_nothing_;
+        lost = std::exchange(lost_picture_, 0);
+    }
+    if (lost) playing_->encoder->lost(lost);
+    std::optional<EncodedPicture> picture = playing_->encoder->encode(uint32_t(shot.number), ++pictures_, from_nothing);
+    if (!picture) {
+        encoding_ = false;
+        playing_->encoder.reset();
+        return false;
+    }
+    std::lock_guard g(mu_);
+    // Someone who came meanwhile cannot use a picture that builds on others; the next one is for them.
+    const bool usable = !begins_ || picture->after == 0;
+    surface::Head head{usable && begins_, true, shot.step, shot.surface};
+    head.surface.alpha = alpha_;
+    std::vector<uint32_t> squares = squares_.owed();
+    if (!put(surface::write_video(head, {pictures_, picture->after, squares, picture->hevc}), shot.step, head.begins, pictures_, squares)) {
+        from_nothing_ = true;
+        return true;
+    }
+    if (picture->after == 0) from_nothing_ = false;
+    if (usable) squares_.sent_as_video(squares);
+    return true;
+}
+
+// Packs the squares one after another; a record goes out as soon as it is full.
+void Picture::pack(const Shot& shot, const std::vector<uint32_t>& squares, size_t most) {
+    const uint8_t* pixels = reinterpret_cast<const uint8_t*>(shot.copied.bytes);
+    const size_t stride = size_t(shot.surface.width) * surface::kPixelBytes;
+    std::vector<std::byte> packed;
+    std::vector<std::pair<uint32_t, size_t>> ends;
+    size_t total = 0;
+    auto flush = [&] {
+        std::vector<surface::Square> ready;
+        size_t from = 0;
+        for (const auto& [index, end] : ends) {
+            ready.push_back({index, std::span(packed).subspan(from, end - from)});
+            from = end;
+        }
+        total += packed.size();
+        const bool put = ready.empty() || put_squares(shot, ready);
+        packed.clear();
+        ends.clear();
+        return put && total < most;
+    };
+    for (uint32_t i : squares) {
+        const surface::Area a = surface::square_area(shot.surface.width, shot.surface.height, i);
+        surface::pack(pixels + a.y * stride + size_t(a.x) * surface::kPixelBytes, stride, a.width, a.height, packed);
+        ends.push_back({i, packed.size()});
+        if (packed.size() >= std::min(kRecordBytes, most) && !flush()) return;
+    }
+    flush();
+}
+
+bool Picture::put_squares(const Shot& shot, std::span<const surface::Square> squares) {
+    std::vector<uint32_t> indices;
+    for (const surface::Square& s : squares) indices.push_back(s.index);
+    std::lock_guard g(mu_);
+    Squares after = squares_;
+    for (uint32_t i : indices) after.sent_exactly(i);
+    surface::Head head{begins_, after.whole(), shot.step, shot.surface};
+    head.surface.alpha = alpha_;
+    if (!put(surface::write_squares(head, squares), shot.step, head.begins, 0, std::move(indices))) return false;
+    squares_ = std::move(after);
+    return true;
+}
+
+// With the lock held: what is told of the squares and what was put never disagree.
+bool Picture::put(std::vector<std::byte> record, uint64_t step, bool begins, uint32_t picture, std::vector<uint32_t> squares) {
+    if (!records_->put(std::move(record), step, begins)) return false;
+    if (begins) begins_ = false;
+    sent_.push_back({++records_put_, picture, std::move(squares)});
+    if (sent_.size() > kRemembered) sent_.pop_front();
+    return true;
+}
+
+} // namespace dv::stream

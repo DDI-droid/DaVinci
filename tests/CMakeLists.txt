@@ -68,6 +68,10 @@ if(TARGET dv_render_node)
   add_test(NAME dv_gpu_tests COMMAND dv_gpu_tests)
 endif()
 
+if(TARGET dv_stream)
+  add_subdirectory(stream)
+endif()
+
 if(TARGET dv_quic)
   add_subdirectory(quic)
 endif()
