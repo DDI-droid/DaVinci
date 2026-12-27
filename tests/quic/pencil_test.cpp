@@ -158,6 +158,19 @@ TEST_CASE("sync: a late value of the Pencil's position does not bring it back on
     CHECK(d.forest.until([&] { return d.at(d.w()) == 20; }));
 }
 
+TEST_CASE("sync: once code no longer asks for the Pencil's position it goes from the main node and stays on the iPad") {
+    Desk d;
+    d.ask();
+    int hovered = 0;
+    d.move(Phase::Hover, hovered);
+    REQUIRE(d.forest.until([&] { return d.w().has<PencilPosition>(d.pencil); }));
+    d.w().remove<dv::LiveSync>(d.pencil);
+    double newest = 0;
+    for (int step = 0; step < kSettle; ++step) newest = d.move(Phase::Hover, hovered);
+    CHECK_FALSE(d.w().has<PencilPosition>(d.pencil));
+    CHECK(d.at(d.pw()) == newest);
+}
+
 TEST_CASE("sync: when an iPad's link goes down, its Pencil's position goes from the main node") {
     Desk d;
     d.ask();
