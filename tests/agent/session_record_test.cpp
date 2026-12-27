@@ -18,13 +18,11 @@ namespace {
 
 constexpr uint64_t kBoardId = 0xB0A2D;
 
-const PayloadBytes& snippets_payload(World& w) {
-    const AgentSession* a = nullptr;
-    w.query<const AgentSession>().each([&](Handle, const AgentSession& s) { a = &s; });
-    REQUIRE(a);
-    const PayloadBytes* b = w.payloads().get(a->snippets);
-    REQUIRE(b);
-    return *b;
+// The entities that have a T.
+template <class T> std::vector<Id> all_with(World& w) {
+    std::vector<Id> all;
+    w.query<const T>().each([&](Handle h, const T&) { all.push_back(h.id); });
+    return all;
 }
 
 void write_all(SessionRecord& record, const SessionState& s) {
@@ -53,19 +51,21 @@ TEST_CASE("session: kept on an entity of the main node's under the board's root,
     write_all(record, s);
     CHECK(record.read() == s);
 
-    Id holder;
-    w->query<const AgentSession>().each([&](Handle h, const AgentSession&) { holder = h.id; });
-    REQUIRE(holder);
-    CHECK(w->parent(holder) == root);
-    uint32_t flags = w->store().type(w->type<AgentSession>()).flags;
-    CHECK((flags & kTypeNoSync));
-    CHECK_FALSE((flags & kTypeNoSave));
+    const std::vector<Id> holder = all_with<AgentSession>(*w), snippets = all_with<AgentSnippet>(*w);
+    REQUIRE(holder.size() == 1);
+    CHECK(w->parent(holder[0]) == root);
+    REQUIRE(snippets.size() == 2);
+    CHECK(w->parent(snippets[0]) == holder[0]);
+    for (const TypeId type : {w->type<AgentSession>(), w->type<AgentSnippet>()}) {
+        const uint32_t flags = w->store().type(type).flags;
+        CHECK((flags & kTypeNoSync));
+        CHECK_FALSE((flags & kTypeNoSave));
+    }
 
-    // A second write keeps the one entity.
+    // Written again, the session keeps its entity, and only the snippets it has now have one.
     write_all(record, session_of({"int a = 1;\n"}));
-    size_t holders = 0;
-    w->query<const AgentSession>().each([&](Handle, const AgentSession&) { ++holders; });
-    CHECK(holders == 1);
+    CHECK(all_with<AgentSession>(*w) == holder);
+    CHECK(all_with<AgentSnippet>(*w).size() == 1);
     CHECK(record.read() == session_of({"int a = 1;\n"}));
 }
 
@@ -94,22 +94,22 @@ TEST_CASE("session: one saved but unreadable is told apart from none, whatever p
     SessionRecord record(*w, lib.open());
     REQUIRE(record.read() == SessionState{});
     write_all(record, session_of({"int a = 1;\n"}, {3}));
-    Id holder;
-    w->query<const AgentSession>().each([&](Handle h, const AgentSession&) { holder = h.id; });
-    REQUIRE(holder);
-    AgentSession good = *w->get<AgentSession>(holder);
+    const Id holder = all_with<AgentSession>(*w).at(0), snippet = all_with<AgentSnippet>(*w).at(0);
+    const AgentSession good = *w->get<AgentSession>(holder);
+    const AgentSnippet whole = *w->get<AgentSnippet>(snippet);
     auto put = [&](std::vector<std::byte> bytes) { return w->payloads().put(bytes.data(), bytes.size(), w->board_step()); };
 
-    std::vector<std::byte> short_bytes = snippets_payload(*w);
-    short_bytes.pop_back();
+    const PayloadBytes& all = *w->payloads().get(whole.snippet);
+    const std::vector<std::byte> short_bytes(all.begin(), all.end() - 1);
     // A payload the board names but does not have.
-    w->set(holder, AgentSession{Hash128{0x1234, 0x5678}, good.disabled});
+    w->set(snippet, AgentSnippet{Hash128{0x1234, 0x5678}});
     CHECK_FALSE(record.read().has_value());
     // A snippet cut short: its length promises more bytes than there are.
-    w->set(holder, AgentSession{put(short_bytes), good.disabled});
+    w->set(snippet, AgentSnippet{put(short_bytes)});
     CHECK_FALSE(record.read().has_value());
+    w->set(snippet, whole);
     // Behavior ids are eight bytes each.
-    w->set(holder, AgentSession{good.snippets, put(std::vector<std::byte>(5))});
+    w->set(holder, AgentSession{put(std::vector<std::byte>(5)), good.systems});
     CHECK_FALSE(record.read().has_value());
     w->set(holder, good);
     CHECK(record.read() == session_of({"int a = 1;\n"}, {3}));

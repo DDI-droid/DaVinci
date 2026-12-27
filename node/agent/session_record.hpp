@@ -8,12 +8,18 @@ namespace dv::code_process {
 
 // The board's agent session in the world, on an entity of the main node's under the board's root: saved, never synced.
 struct AgentSession {
-    // Payload: the build they were compiled for, then the snippets in order, source and code; a new one only appends, so packs store just its bytes.
-    Hash128 snippets;
     // Payload: the ids of behaviors disabled after a crash, eight bytes each.
     Hash128 disabled;
     // Payload: the systems the board runs of them and their settings, its observers' authors, and the authors that are off.
     Hash128 systems;
+};
+
+// One snippet of the session, on an entity of its own under the session's, so that a new one is all there is to save.
+struct AgentSnippet {
+    // Payload: the build it was compiled for, its source, its author and its compiled code.
+    Hash128 snippet;
+    // Its place among them.
+    uint32_t place = 0;
 };
 
 // Reads and writes the board's agent session where the board keeps it.
@@ -27,6 +33,7 @@ public:
 
 private:
     Id find();
+    void keep_snippet(Id session, const SessionState& s, size_t place);
 
     World& w_;
     Id board_;
@@ -34,11 +41,13 @@ private:
 
 } // namespace dv::code_process
 
-DV_FIELDS(dv::code_process::AgentSession, snippets, disabled, systems)
+DV_FIELDS(dv::code_process::AgentSession, disabled, systems)
+DV_FIELDS(dv::code_process::AgentSnippet, snippet, place)
 
 namespace dv {
 template <> struct ComponentTraits<code_process::AgentSession> {
     static constexpr Storage storage = Storage::Sparse;
     static constexpr uint32_t flags = kTypeNoSync;
 };
+template <> struct ComponentTraits<code_process::AgentSnippet> : ComponentTraits<code_process::AgentSession> {};
 } // namespace dv
