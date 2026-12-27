@@ -9,6 +9,7 @@
 #include <cstring>
 #include <mutex>
 #include <set>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <unordered_map>
@@ -245,6 +246,7 @@ private:
     void place_the_rest();
     void deliver();
 
+    bool read_payload(Hash128 h, bool ask, std::vector<std::byte>& out);
     void hand_payloads();
     void hand_entities();
     bool hand_parent(Id id);
@@ -268,8 +270,10 @@ private:
 
     // What the system changed since its last push.
     Noted own_;
-    std::vector<std::vector<std::byte>> payloads_;
+    std::vector<std::span<const std::byte>> payloads_;
     InFlight flying_;
+    // What the board was asked for since the last pull, and whether it may ask others for it.
+    std::unordered_map<Hash128, bool, Hash128Hash> asked_;
     // What the system's author should know, and what was said already.
     std::vector<std::string> lines_;
     std::set<std::string> said_;
@@ -314,10 +318,10 @@ Copy::Copy(CopyBlock& b)
     w_->copy_ = this;
     w_->on_error = [this](const std::string& line) { say(line); };
     mine_.set_next_counter(mine_.device, b.start.first_id);
-    w_->payloads().on_put = [this](Hash128, const void* data, size_t n) {
-        const auto* p = static_cast<const std::byte*>(data);
-        payloads_.emplace_back(p, p + n);
-    };
+    w_->payloads_ = std::make_unique<Payloads>();
+    w_->payloads_->on_put = [this](Hash128, const void* data, size_t n) { payloads_.emplace_back(static_cast<const std::byte*>(data), n); };
+    w_->payloads_->backing = [this](Hash128 h, std::vector<std::byte>& out) { return read_payload(h, true, out); };
+    w_->payloads_->local = [this](Hash128 h, std::vector<std::byte>& out) { return read_payload(h, false, out); };
 }
 
 // Marks and structural changes, also those that code on the copy had the world collect.
@@ -384,6 +388,9 @@ TypeId Copy::ours(TypeId t) const {
 
 bool Copy::pull() {
     DV_CHECK(!w_->iterating(), "pull: not inside a loop over the copy");
+    // By now the board has what was put here; what was read goes too.
+    if (payloads_.empty() && b_.taken.load() == handed_) w_->payloads().sweep(~uint64_t(0), 0);
+    asked_.clear();
     take_own();
     same_types();
     const uint64_t next = mine_.next_counter(mine_.device);
@@ -735,15 +742,43 @@ void Copy::push() {
     next_ids();
 }
 
+// Found in a pause and copied while steps go on; the board may let go of the bytes meanwhile, which their hash shows.
+bool Copy::read_payload(Hash128 h, bool ask, std::vector<std::byte>& out) {
+    const std::byte* at = nullptr;
+    size_t size = 0;
+    b_.asleep.store(Asleep::ForPause);
+    for (uint32_t bell = b_.bell.load(); !board_.open_payloads() || !board_.payload(h, at, size); bell = b_.bell.load()) {
+        if (b_.stop.load() == Stop::NobodyTakes) break;
+        if (steps_.turn.load() % 2) sleep_on(b_, bell, kForever);
+    }
+    b_.asleep.store(Asleep::No);
+    if (at) {
+        out.resize(size);
+        read_shared(at, out.data(), size);
+        return true;
+    }
+    const auto [asked, first] = asked_.try_emplace(h, ask);
+    if (first || (ask && !std::exchange(asked->second, true))) {
+        command(Handed::Fetch, [&](Writer& w) {
+            w.put(h);
+            w.u8(ask);
+        });
+        send_frame();
+    }
+    return false;
+}
+
 void Copy::hand_payloads() {
-    for (const std::vector<std::byte>& p : std::exchange(payloads_, {})) {
-        for (size_t at = 0, n; at < p.size(); at += n) {
-            n = std::min(kFrameBytes, p.size() - at);
+    for (const std::span<const std::byte> p : std::exchange(payloads_, {})) {
+        size_t at = 0;
+        do {
+            const size_t n = std::min(kFrameBytes, p.size() - at);
             command(Handed::Payload, [&](Writer& w) {
                 w.var(p.size());
                 w.bytes(p.data() + at, n);
             });
-        }
+            at += n;
+        } while (at < p.size());
         // The board writes the next frame once it has this payload.
         send_frame();
     }
@@ -855,8 +890,7 @@ void Copy::hand_events() {
 }
 
 void Copy::hand_lines() {
-    // Those named dv. are the library's, such as the one that counts who refers to a payload.
-    bool idle = std::any_of(w_->systems_->begin(), w_->systems_->end(), [](const auto& s) { return !s->name.starts_with("dv."); });
+    bool idle = !w_->systems_->empty();
     for (const World::Hears what : {World::Hears::Added, World::Hears::Changed, World::Hears::Removed}) idle |= !observed(what).empty();
     if (idle) say("systems and observers of components don't run on a copy, only observers of events do");
     for (const std::string& line : std::exchange(lines_, {})) command(Handed::Line, [&](Writer& w) { w.str(line); });

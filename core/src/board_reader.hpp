@@ -17,6 +17,8 @@ public:
 
     // Begins to read in this pause; false while a step runs. What was found in an earlier pause isn't used again.
     bool open();
+    // The same for payload() alone.
+    bool open_payloads();
     // Whether everything read since open() is from this pause.
     bool lasts() const;
     bool read(const void* from, void* to, size_t n) const;
@@ -50,6 +52,8 @@ public:
     bool stand(Place& out) const;
     // Appends the value to `to`, if the entity has one.
     bool value(const Place& at, TypeId t, bool& has, std::vector<std::byte>& to) const;
+    // Where a payload's bytes stand and how many they are, null when the board has none.
+    bool payload(Hash128 h, const std::byte*& at, size_t& size) const;
 
 private:
     bool find_run(Id id);

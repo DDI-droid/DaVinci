@@ -1,5 +1,7 @@
 #include "board_reader.hpp"
 
+#include "davinci/payloads.hpp"
+
 namespace dv {
 
 namespace {
@@ -41,11 +43,21 @@ bool BoardReader::read(const void* from, void* to, size_t n) const {
     return lasts();
 }
 
-bool BoardReader::open() {
-    static_assert(std::is_trivially_copyable_v<Store> && std::is_trivially_copyable_v<Pool> && std::is_trivially_copyable_v<Table>);
+bool BoardReader::open_payloads() {
+    static_assert(std::is_trivially_copyable_v<Store>);
     turn_ = steps_->turn.load(std::memory_order_acquire);
+    return turn_ % 2 == 0 && read(board_, s_);
+}
+
+bool BoardReader::payload(Hash128 h, const std::byte*& at, size_t& size) const {
+    void* table;
+    return read(&s_.arena->payloads, table) && Payloads::find_beside(*this, table, h, at, size);
+}
+
+bool BoardReader::open() {
+    static_assert(std::is_trivially_copyable_v<Pool> && std::is_trivially_copyable_v<Table>);
     run_first_ = kNoRun;
-    if (turn_ % 2 || !read(board_, s_)) return false;
+    if (!open_payloads()) return false;
     metas_.resize(s_.meta.n);
     pool_at_.resize(s_.pools.n);
     pools_.resize(s_.pools.n);

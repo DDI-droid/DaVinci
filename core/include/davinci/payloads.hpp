@@ -13,6 +13,8 @@
 
 namespace dv {
 
+class BoardReader;
+
 struct Hash128Hash {
     size_t operator()(const Hash128& h) const { return size_t(h.lo ^ (h.hi * 0x9E3779B97F4A7C15ull)); }
 };
@@ -127,6 +129,8 @@ public:
     size_t bytes() const;
     // Payloads stored here so far; code waiting for one looks again only when this moves.
     uint64_t arrivals() const;
+    // Finds bytes in a board's table from beside its steps, null when they aren't there; false once a step began.
+    static bool find_beside(const BoardReader& board, const void* table, Hash128 h, const std::byte*& at, size_t& size);
 
     // Counts every reference the world holds now, then keeps the counts in step with its changes.
     void track(World& w);

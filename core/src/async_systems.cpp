@@ -372,6 +372,13 @@ bool AsyncSystems::write(Running& r, Reader& in) {
         if (!in.failed()) say(*r.system, r.author, line);
         return !in.failed();
     }
+    case Handed::Fetch: {
+        const Hash128 h = in.get<Hash128>();
+        const bool ask = in.u8() != 0;
+        if (in.failed()) return false;
+        ask ? w_.payloads().fetch(h, w_.board_step()) : w_.payloads().held(h, w_.board_step());
+        return true;
+    }
     }
     return false;
 }

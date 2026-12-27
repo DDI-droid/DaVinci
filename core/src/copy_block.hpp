@@ -62,7 +62,7 @@ enum class Asleep : uint32_t { No, ForPause, ForChange, ForRoom };
 enum class Stop : uint32_t { No, Asked, NobodyTakes };
 
 // What one system hands in, as frames of commands: a frame's size, its commands, and room up to the next eight bytes.
-enum class Handed : uint8_t { Type = 1, Payload, Create, Parent, Set, Remove, Destroy, Event, Line };
+enum class Handed : uint8_t { Type = 1, Payload, Create, Parent, Set, Remove, Destroy, Event, Line, Fetch };
 // In a frame's place: the next frame is at the start of the room again.
 constexpr uint32_t kFromTheStart = 0;
 
