@@ -9,12 +9,12 @@
 #include "davinci/lib/board.hpp"
 #include "davinci/world.hpp"
 
-// Where another machine's movement is drawn: on the way between the places it sent, which a display that draws more often than that machine steps shows evenly.
+// Draws what another machine moves on its way between the places it sent, so it moves evenly on a display that draws more often than that machine steps.
 namespace dv::render {
 
 class Smoothing {
 public:
-    // Steps' places an entity still has to pass, with the one it comes from.
+    // The most places on an entity's way: the one it left, and those of the steps it hasn't reached.
     static constexpr uint32_t kWay = 4;
     static constexpr uint32_t kNone = ~0u;
 
@@ -43,7 +43,7 @@ public:
 
     // Brings all that moves to where it is at this time, in seconds of a steady clock.
     void show_at(double seconds);
-    // What the last frame drew somewhere else than the frame before, parents first.
+    // What the last frame drew anew, parents first.
     std::span<const Moving> moving() const { return moving_; }
     bool moves(Id id) const { return index_.count(id.v) != 0; }
     // Where an entity is drawn; null without a place on the board.
