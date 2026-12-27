@@ -166,6 +166,9 @@ struct KeptSnippet {
     std::string source;
     uint16_t agent = 0;
     std::vector<std::byte> code;
+    // Which snippet it is for the compiler, and the behaviors it registered.
+    uint32_t id = 0;
+    std::vector<uint64_t> behaviors;
     bool operator==(const KeptSnippet&) const = default;
 };
 

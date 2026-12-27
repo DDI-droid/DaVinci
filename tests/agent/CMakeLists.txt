@@ -19,12 +19,14 @@ add_executable(dv_code_process_tests
   app_test.cpp
   async_test.cpp
   calls_test.cpp
+  changed_component_test.cpp
   cli_test.cpp
   commands_test.cpp
   compiled_code_test.cpp
   create_test.cpp
   host_test.cpp
   library_test.cpp
+  many_snippets_test.cpp
   node_process_test.cpp
   node_test.cpp
   observers_test.cpp
