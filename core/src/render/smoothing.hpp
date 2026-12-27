@@ -1,0 +1,74 @@
+#pragma once
+#include <array>
+#include <cstdint>
+#include <span>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+#include "davinci/lib/board.hpp"
+#include "davinci/world.hpp"
+
+// Where another machine's movement is drawn: on the way between the places it sent, which a display that draws more often than that machine steps shows evenly.
+namespace dv::render {
+
+class Smoothing {
+public:
+    // Steps' places an entity still has to pass, with the one it comes from.
+    static constexpr uint32_t kWay = 4;
+    static constexpr uint32_t kNone = ~0u;
+
+    // A place inside the parent, and when it is reached, in steps on the frames' clock.
+    struct Due {
+        Placement at;
+        double time = 0;
+    };
+    // An entity on its way, or one under it, which is drawn anew with it.
+    struct Moving {
+        Id id;
+        WorldPlacement drawn;
+        // Its parent's index among the moving.
+        uint32_t above = kNone;
+        uint32_t count = 0;
+        // Whether a place came since the last frame.
+        bool came = false;
+        std::array<Due, kWay> way;
+    };
+
+    // Follows the world by a system of this name.
+    Smoothing(World& w, std::string system);
+    ~Smoothing();
+    Smoothing(const Smoothing&) = delete;
+    Smoothing& operator=(const Smoothing&) = delete;
+
+    // Brings all that moves to where it is at this time, in seconds of a steady clock.
+    void show_at(double seconds);
+    // What the last frame drew somewhere else than the frame before, parents first.
+    std::span<const Moving> moving() const { return moving_; }
+    // Where an entity is drawn; null without a place on the board.
+    const WorldPlacement* drawn(Id id) const;
+    // The board step that is drawn.
+    uint64_t step() const;
+
+private:
+    Moving* find(Id id);
+    void follow();
+    void changed(Id id, Author author, bool new_parent);
+    void keep_time();
+    void list_again();
+    void list_under(Id top, std::span<const Moving> old, const std::unordered_map<uint64_t, uint32_t>& was);
+
+    World& w_;
+    const std::string system_;
+    std::vector<Moving> moving_;
+    std::unordered_map<uint64_t, uint32_t> index_;
+    // On the frames' clock, in steps: this frame, when the newest places are due, and how far it is ahead of the board's steps.
+    double now_ = 0, due_ = 0, ahead_ = 0;
+    // The newest board step a frame knew.
+    uint64_t step_;
+    // How many were on their way when they were last listed.
+    size_t listed_ = 0;
+    bool came_ = false, list_again_ = false;
+};
+
+} // namespace dv::render

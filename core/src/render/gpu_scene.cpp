@@ -5,6 +5,7 @@
 
 #include "davinci/render/world_data.hpp"
 #include "ranges.hpp"
+#include "smoothing.hpp"
 
 namespace dv::render {
 
@@ -88,11 +89,14 @@ bool GpuScene::drawn_here(Id id) {
     return (methods_ & (1u << uint32_t(on ? on->method : RenderMethod::IPadNative))) != 0;
 }
 
-void GpuScene::show_at(double) {}
+void GpuScene::show_at(double seconds) {
+    if (!smoothing_) smoothing_ = std::make_unique<Smoothing>(w_, system_ + ".smooth");
+    smoothing_->show_at(seconds);
+}
 
-const WorldPlacement* GpuScene::drawn_at(Id id) const { return w_.get<WorldPlacement>(id); }
+const WorldPlacement* GpuScene::drawn_at(Id id) const { return smoothing_ ? smoothing_->drawn(id) : w_.get<WorldPlacement>(id); }
 
-uint64_t GpuScene::shown_step() const { return w_.board_step(); }
+uint64_t GpuScene::shown_step() const { return smoothing_ ? smoothing_->step() : w_.board_step(); }
 
 void GpuScene::update(uint32_t methods) {
     if (!started_ || methods != methods_) {
@@ -117,6 +121,9 @@ void GpuScene::update(uint32_t methods) {
     }
     for (uint64_t v : std::exchange(to_refresh_, {}))
         if (members_.count(v)) refresh(Id(v));
+    if (smoothing_)
+        for (const Smoothing::Moving& m : smoothing_->moving())
+            if (members_.count(m.id.v)) refresh(m.id);
     if (order_dirty_ || order_index_.version() != indexed_) rebuild_order();
 }
 
@@ -157,10 +164,10 @@ void GpuScene::remake(Id id) {
     refresh(id);
 }
 
-// The element's record from its world placement and bounds, and its place in draw order.
+// An entity's record from where it is drawn and its bounds, and its place in draw order.
 void GpuScene::refresh(Id id) {
     Member& m = members_.at(id.v);
-    const WorldPlacement* at = w_.get<WorldPlacement>(id);
+    const WorldPlacement* at = drawn_at(id);
     if (!at) return;
     const Bounds* b = w_.get<Bounds>(id);
     elements_[m.slot] = element_data(id, *at, b ? *b : Bounds{});

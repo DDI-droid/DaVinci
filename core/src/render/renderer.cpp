@@ -159,7 +159,7 @@ Renderer::~Renderer() {
 std::vector<Id> Renderer::visible(const ViewParams& view, const RenderOptions& options) {
     std::vector<DrawKey> found;
     w_.query<const RenderDescription>().each([&](Id id, const RenderDescription&) {
-        const WorldPlacement* at = w_.get<WorldPlacement>(id);
+        const WorldPlacement* at = scene_->drawn_at(id);
         if (!at || (options.only && id != options.only)) return;
         const RenderOn* on = w_.get<RenderOn>(id);
         RenderMethod method = on ? on->method : RenderMethod::IPadNative;
@@ -739,7 +739,7 @@ bool Renderer::prepare(Id id, Prepared& p, uint32_t width, uint32_t height, std:
     const RenderDescription* rd = w_.get<RenderDescription>(id);
     p.id = id;
     p.hash = rd->description;
-    p.at = *w_.get<WorldPlacement>(id);
+    p.at = *scene_->drawn_at(id);
     if (const Bounds* b = w_.get<Bounds>(id)) p.local = *b;
     p.d = description(p.hash, error);
     if (!p.d) return false;
@@ -840,7 +840,9 @@ RenderResult Renderer::render(const ViewParams& view, DeviceHandle target, uint3
     // Entities drawn alone in one step are one rendering, or each would soon drop what the others are drawn with.
     if (!options.only || w_.step_number() != rendered_at_) ++rendering_;
     rendered_at_ = w_.step_number();
+    if (options.shown_at) scene_->show_at(*options.shown_at);
     RenderResult result;
+    result.step = scene_->shown_step();
     target_ = {target, Load::Keep, {}};
     staged_.clear();
     ViewData vd = view_data(view, width, height, d_.clip_y_down());
