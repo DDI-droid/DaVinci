@@ -129,7 +129,8 @@ void QuicStack::Impl::start() {
     if (!open_sockets()) return;
 
     std::call_once(algorithms_registered, [] { picoquic_register_all_congestion_control_algorithms(); });
-    std::optional<quic::ResetSeed> seed = quic::reset_seed(config.identity.key_file);
+    const std::uint16_t port = listening.empty() ? 0 : sockets[static_cast<std::size_t>(listening.front())]->port();
+    std::optional<quic::ResetSeed> seed = quic::reset_seed(config.identity.key_file, port);
     if (seed)
         quic = picoquic_create(static_cast<std::uint32_t>(std::max<std::size_t>(2 * config.limits.max_links + 8, kMinConnectionTable)), config.identity.certificate_file.c_str(),
                                config.identity.key_file.c_str(), nullptr, nullptr, &Impl::on_event, &default_binding, nullptr, nullptr, seed->data(),
