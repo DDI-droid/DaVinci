@@ -2,8 +2,7 @@
 include(FetchContent)
 FetchContent_Declare(nv_codec_headers
   GIT_REPOSITORY https://github.com/FFmpeg/nv-codec-headers.git
-  GIT_TAG n12.1.14.0
-  GIT_SHALLOW ON
+  GIT_TAG 1889e62e2d35ff7aa9baca2bceb14f053785e6f1 # n12.1.14.0
   SOURCE_SUBDIR _none)
 FetchContent_MakeAvailable(nv_codec_headers)
 
