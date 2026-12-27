@@ -60,7 +60,9 @@ gather_licenses() {
     mkdir -p "$licenses"
     cp "$HERE/packages-$ARCH.txt" "$licenses/conda-forge-packages.txt"
     cp "$BASE"/packages/llvmdev-*/info/licenses/llvm/LICENSE.TXT "$licenses/llvm-and-clang-LICENSE.txt"
-    cp "$(find "$BASE"/packages/lld-*/info/licenses -type f)" "$licenses/lld-LICENSE.txt"
+    # conda-forge's package of lld comes without its own.
+    curl -fsSL --retry 3 -o "$licenses/lld-LICENSE.txt" https://raw.githubusercontent.com/llvm/llvm-project/llvmorg-18.1.8/lld/LICENSE.TXT
+    echo "f7891568956e34643eb6a0db1462db30820d40d7266e2a78063f2fe233ece5a0  $licenses/lld-LICENSE.txt" | sha256sum -c --quiet
     cp "$BASE"/packages/zlib-*/info/licenses/LICENSE "$licenses/zlib-LICENSE"
     cp "$BASE"/packages/zstd-static-*/info/licenses/LICENSE "$licenses/zstd-LICENSE"
     cp "$OPENSSL/LICENSE.txt" "$licenses/openssl-LICENSE.txt"
