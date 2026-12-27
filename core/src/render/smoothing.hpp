@@ -45,6 +45,7 @@ public:
     void show_at(double seconds);
     // What the last frame drew somewhere else than the frame before, parents first.
     std::span<const Moving> moving() const { return moving_; }
+    bool moves(Id id) const { return index_.count(id.v) != 0; }
     // Where an entity is drawn; null without a place on the board.
     const WorldPlacement* drawn(Id id) const;
     // The board step that is drawn.
