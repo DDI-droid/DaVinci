@@ -240,7 +240,7 @@ TEST_CASE("wire: hover, stick and mouse positions that wait to be sent merge; Pe
     const Id entity = r.wired<Input>(kMainMachine);
     std::vector<Input> heard;
     r.w().on<Input>([&](World&, Id, const Input& in) { heard.push_back(in); });
-    const auto raise = [&](Kind kind, Phase phase) {
+    const auto emit_three = [&](Kind kind, Phase phase) {
         for (int i = 1; i <= 3; ++i) {
             Input in;
             in.kind = kind;
@@ -250,10 +250,10 @@ TEST_CASE("wire: hover, stick and mouse positions that wait to be sent merge; Pe
             r.pw().emit(entity, in);
         }
     };
-    raise(Kind::Pointer, Phase::Hover);
-    raise(Kind::Axis, Phase::Move);
-    raise(Kind::Motion, Phase::Move);
-    raise(Kind::Pointer, Phase::Move);
+    emit_three(Kind::Pointer, Phase::Hover);
+    emit_three(Kind::Axis, Phase::Move);
+    emit_three(Kind::Motion, Phase::Move);
+    emit_three(Kind::Pointer, Phase::Move);
     r.settled([&] { return heard.size() >= 6; });
     REQUIRE(heard.size() == 6);
     CHECK(heard[0].phase == Phase::Hover);
