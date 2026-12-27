@@ -46,7 +46,7 @@ private:
 };
 
 // How many leading bytes of data are base's when base is a prefix of it, else 0.
-size_t prefix_of(const std::vector<std::byte>* base, const std::vector<std::byte>& data);
+size_t prefix_of(std::span<const std::byte> base, std::span<const std::byte> data);
 
 // Component values travel with their runs of at least zero_run zero bytes left out.
 void pack_value(Writer& w, const void* value, size_t size, size_t zero_run);

@@ -2651,7 +2651,7 @@ void TreeSync::send_payloads(Peer& p) {
         Hash128 base;
         if (out.base && p.has.count(out.base))
             if (std::shared_ptr<const std::vector<std::byte>> b = pl.share(out.base)) {
-                from = prefix_of(b.get(), *data);
+                from = prefix_of(*b, *data);
                 if (from) base = out.base;
             }
         std::array<std::byte, kPayloadHeader> header{};

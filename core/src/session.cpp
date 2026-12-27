@@ -67,8 +67,8 @@ bool ValueSteps::state(Id id, TypeId t, uint64_t step) {
     return true;
 }
 
-size_t prefix_of(const std::vector<std::byte>* base, const std::vector<std::byte>& data) {
-    return base && base->size() <= data.size() && std::equal(base->begin(), base->end(), data.begin()) ? base->size() : 0;
+size_t prefix_of(std::span<const std::byte> base, std::span<const std::byte> data) {
+    return base.size() <= data.size() && std::equal(base.begin(), base.end(), data.begin()) ? base.size() : 0;
 }
 
 void pack_value(Writer& w, const void* value, size_t size, size_t zero_run) {
