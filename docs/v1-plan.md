@@ -661,8 +661,9 @@ adopted into the doc (rev 151); the sync rebuild builds them.
     process, last in Systems. One that throws is told once, and so is a turn that takes longer than a whole step.
   - A turn is given the `World`, with the same calls, names and results as in DaVinci's own C++: `system`,
     `system_before`, `system_after`, `replace_system`, `set_how_often`, `enable_system`, `remove_system`,
-    `enable_author`, `on`, `on_add`, `on_set`, `on_remove` and `remove_observer` too, by the rules below. The board does
-    what a turn asked of its systems and observers when the turn is over, and tells the author what it refused.
+    `enable_author`, `on`, `on_add`, `on_set`, `on_remove` and `remove_observer` too, by the rules below. When the turn is
+    over the board does what it asked of the systems and observers and what else it left, in the order it was written, and
+    tells the author what it refused: with the snippet's answer if that waits for the turn, else as a notice.
   - The code of a system or an observer is a plain function, or a lambda that captures nothing: a code process that
     starts again finds functions by name, but not what a lambda had captured. One that captures doesn't compile, and the
     message says what to do instead: keep the value in a component, or find the entity in the function.
@@ -684,7 +685,8 @@ adopted into the doc (rev 151); the sync rebuild builds them.
     no agent replaced to run once.
     `dv::code_process::once(fn)` is such a system without a name. A snippet's answer waits for all the code it runs once
     now, named or not, and brings what that printed, that it threw, or why it won't run. What other code prints is told
-    to its agent: when it ran once later, and else when it is something new, at most once a second.
+    to its agent: when it ran once later, and else when it is something new. That is at most once a second for each system
+    and observer, and what comes sooner is in the next notice. What goes wrong is told the same way, apart from what it prints.
   - A name belongs to one system. `system` with a taken name is refused, and its author is told who has it.
     `replace_system(name, fn)` gives a system new code, which runs from the next time it is due: it keeps its place, how
     often it runs and whether it is on, and its author is the new code's. Agent code can replace one of DaVinci's own
@@ -731,8 +733,9 @@ adopted into the doc (rev 151); the sync rebuild builds them.
     waits, also while the board opens again, and is told in order once there is one; after a crash that is also what came
     after the event that crashed, but nothing for the observer that is off. So by the time an observer runs, the component
     or the entity can be gone. A name belongs to the agent that has it: another agent's observer of that name is refused
-    and its author is told, while the same agent gives its own observer new code. `w.remove_observer(name)` takes one away,
-    for good. Notices such as WriteDropped are ordinary events to it.
+    and its author is told, as is one with a name of DaVinci's own, also while that one is stopped, and the same agent gives
+    its own observer new code. `w.remove_observer(name)` takes one away, for good. Notices such as WriteDropped are ordinary
+    events to it.
   - The code process and the agent process end with the board process through a pidfd on it, watched by a thread of their
     own, so which node thread started them no longer matters (review L5; PR_SET_PDEATHSIG followed that thread).
   - Clang CLI limits decided by the user: 1024 clients at once, 64 MB a request, 256 MB of unread answers, one request

@@ -6,7 +6,7 @@
 namespace dv::code_process {
 
 CodeProcessController::CodeProcessController(SharedWorld& shared, World& w, Id board, HostSettings settings)
-    : w_(w), record_(w, board), host_(shared, std::move(settings)), systems_(w, host_), observers_(w, host_) {
+    : w_(w), record_(w, board), host_(shared, std::move(settings)), telling_(w, host_), systems_(w, host_, telling_), observers_(w, host_, telling_) {
     std::optional<SessionState> saved = record_.read();
     // A saved session this node cannot read stays as it is, for whoever can; this run's session is not saved over it.
     if (saved) host_.set_session(std::move(*saved));
@@ -18,11 +18,10 @@ CodeProcessController::CodeProcessController(SharedWorld& shared, World& w, Id b
         if (saving) record_.write(s, part);
     };
     host_.on_registered = [this](const Registered& r, uint16_t agent) {
-        last_agent_ = agent;
-        kept_.reset();
-        systems_.add(r.systems, agent);
-        observers_.add(r.observers, agent);
+        const ProblemsTo told(w_, [&](const std::string& why) { host_.tell(agent, why); });
+        carry_out(r, agent);
     };
+    host_.on_asked = [this](const Registered& r, uint16_t agent) { carry_out(r, agent); };
     host_.on_loaded = [this](const LoadResult& r) {
         systems_.loaded(r.registered);
         observers_.loaded(r.registered);
@@ -32,6 +31,7 @@ CodeProcessController::CodeProcessController(SharedWorld& shared, World& w, Id b
     library_system(w, "dv.code_process", [this](World&) { poll(); });
     library_system(w, "dv.code_process.observers", [this](World&) {
         observers_.round();
+        telling_.tell();
         keep_session();
     });
 }
@@ -62,6 +62,13 @@ void CodeProcessController::open_systems() {
     systems_.open(host_.session());
     observers_.open(host_.session().observers);
     for (uint16_t agent : host_.session().authors_off) w_.enable_author(agent, false);
+}
+
+void CodeProcessController::carry_out(const Registered& asked, uint16_t agent) {
+    last_agent_ = agent;
+    kept_.reset();
+    systems_.add(asked.systems, agent);
+    observers_.add(asked.observers, agent);
 }
 
 // Saved in the step it changed in, so a board that opens again runs what this one ran.

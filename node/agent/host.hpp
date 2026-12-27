@@ -115,6 +115,8 @@ public:
     std::function<void(const CompileResult&)> on_compiled;
     // What a snippet from `agent` asked for, as soon as it started.
     std::function<void(const Registered&, uint16_t agent)> on_registered;
+    // What a turn of `agent` asked for, at its place among what else the turn changed.
+    std::function<void(const Registered&, uint16_t agent)> on_asked;
     // Every code process that becomes the running one, with what its load did.
     std::function<void(const LoadResult&)> on_loaded;
     std::function<void(const Crash&)> on_crash;
