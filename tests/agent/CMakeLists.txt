@@ -16,6 +16,7 @@ add_executable(dv_board_process_tests
   node_test.cpp
   observers_test.cpp
   pairing_test.cpp
+  real_changes_test.cpp
   session_record_test.cpp
   shared_world_test.cpp
   systems_test.cpp
