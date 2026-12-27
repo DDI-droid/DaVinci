@@ -2,16 +2,18 @@
 #include <cstdint>
 #include <span>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
+#include "davinci/payloads.hpp"
 #include "davinci/world.hpp"
 
 // What only the board process may apply from a turn: payloads, then structural changes and events, in the turn's order.
 namespace dv::code_process {
 
-enum class Command : uint16_t { Payload = 1, Register, Create, Destroy, Set, Remove, Parent, Copy, Event };
+enum class Command : uint16_t { Payload = 1, Register, Create, Destroy, Set, Remove, Parent, Copy, Event, Fetch };
 
-// The code process's side: its world is deferred; the payloads agents' code puts wait for the turn's end.
+// The code process's side: its world is deferred; the payloads agents' code puts, and those it misses, wait for the turn's end.
 class TurnCommands {
 public:
     explicit TurnCommands(World& w);
@@ -22,8 +24,12 @@ public:
     std::vector<std::byte> take();
 
 private:
+    // Notes a payload that is not here, for the board process to bring; `ask` lets it ask a peer.
+    bool miss(Hash128 h, bool ask);
+
     World& w_;
     std::vector<std::span<const std::byte>> puts_;
+    std::unordered_map<Hash128, bool, Hash128Hash> missed_;
 };
 
 // The board process's side: each command is a write of the board's world; what does not fit is refused.
