@@ -657,14 +657,14 @@ adopted into the doc (rev 151); the sync rebuild builds them.
     board steps at the machine's own step rate, from when the system was added, set or last ran. Counting goes on over a
     restart; time while the main node is off doesn't count. One that couldn't run when it was due runs once when it can.
     One that runs once is removed after it ran and its name is free.
-    When an agent's code for one of DaVinci's own ran once, DaVinci's own code runs again, as often as before; agent code
-    can't tell a system of DaVinci's own that no agent replaced to run once.
+    That goes for an agent's code for one of DaVinci's own too: DaVinci's own code doesn't come back by itself, also not
+    when the board opens again. Agent code can't tell a system of DaVinci's own that no agent replaced to run once.
     `dv::code_process::once(fn)` is such a system without a name; what it prints comes back with its snippet's answer.
   - A name belongs to one system. `system` with a taken name is refused, and its author is told who has it.
     `replace_system(name, fn)` gives a system new code, which runs from the next time it is due: it keeps its place, how
     often it runs and whether it is on, and its author is the new code's. Agent code can replace one of DaVinci's own
     too. DaVinci's own code stays beside it and runs whenever the agent's can't: while no code process is attached, after a
-    crash, or while its author is off.
+    crash, or while its author is off. Once the agent's code has ended, neither runs.
   - Agent code can't change six of DaVinci's own in any way, and its author is told why: `dv.save`, `dv.payloads`,
     `dv.derive` and `dv.text.changed` have to see every step, and `dv.code_process` and `dv.code_process.observers` run
     agent code. DaVinci's own C++ can change them.
@@ -674,8 +674,8 @@ adopted into the doc (rev 151); the sync rebuild builds them.
     are on, their author, and whether their code crashed; agent code reads the list as it was when the step began.
   - The board's session keeps the snippets, which give the code back, and the systems the board runs of them: name,
     behavior, author, how often and from which step its seconds count, on or off, and whether one stands in for one of
-    DaVinci's own. A board that opens again runs exactly those, so nothing that ran once runs again. It also keeps its
-    observers' authors and the authors that are off.
+    DaVinci's own. A board that opens again runs exactly those, so nothing that ran once runs again. It also keeps which of
+    DaVinci's own are gone, its observers' authors and the authors that are off.
   - Agent code's world is deferred (provisional decision 1, on the core's deferred mode): it reads and writes the values
     of components elements already carry in place; creates, deletes, adds, removes, reparenting, copies, types new to the
     board, payloads it stores, routed writes and events go back with the turn's answer as commands, payloads first,

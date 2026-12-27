@@ -497,21 +497,18 @@ void World::replace_system(const std::string& name, SystemFn fn, Author author) 
 
 bool World::restore_system(const std::string& name) {
     if (!replaced(name)) return false;
-    give_back(system_named(name));
+    System& s = system_named(name);
+    s.code = std::exchange(s.own, nullptr);
+    s.how_often = s.own_how_often;
+    s.author = {};
+    s.crashed = false;
+    ++systems_version_;
     return true;
 }
 
 bool World::replaced(const std::string& name) const {
     const auto at = find_system(name);
     return at != systems_->end() && (*at)->own;
-}
-
-void World::give_back(System& s) {
-    s.code = std::exchange(s.own, nullptr);
-    s.how_often = s.own_how_often;
-    s.author = {};
-    s.crashed = false;
-    ++systems_version_;
 }
 
 void World::set_how_often(const std::string& name, HowOften how_often) {
@@ -655,7 +652,7 @@ void World::write_as(Author author) {
     author_ = author;
 }
 
-// Its code, or DaVinci's own that it stands in for while it can't run. A system whose work wasn't done stays due; one that ran once goes, or gives DaVinci's own its place back.
+// Its code, or DaVinci's own that it stands in for while it can't run. A system whose work wasn't done stays due; one that ran once goes.
 void World::run_one(System& s) {
     const auto run = [&](std::shared_ptr<const SystemFn> code, Author author) {
         write_as(author);
@@ -671,9 +668,7 @@ void World::run_one(System& s) {
     if (s.set_again) return;
     s.since = step_number();
     if (s.how_often.seconds > 0) ++systems_version_;
-    if (!s.how_often.once) return;
-    if (!s.own) drop_system(s);
-    else if (ran) give_back(s);
+    if (ran && s.how_often.once) drop_system(s);
 }
 
 // A system added meanwhile waits for the phase to run again; one removed or switched off is skipped.

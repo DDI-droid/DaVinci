@@ -58,14 +58,15 @@ void CodeProcessController::poll() {
 
 // In the first step, when all of DaVinci's own systems are there, also those added after this opened.
 void CodeProcessController::open_systems() {
-    systems_.open(host_.session().systems);
+    systems_.open(host_.session());
     for (uint16_t agent : host_.session().authors_off) w_.enable_author(agent, false);
 }
 
 // Saved in the step it changed in, so a board that opens again runs what this one ran.
 void CodeProcessController::keep_session() {
     if (std::exchange(kept_, w_.systems_version()) == w_.systems_version()) return;
-    host_.keep(systems_.kept(), w_.authors_off());
+    systems_.forget_ended();
+    host_.keep(systems_.kept(), systems_.gone(), w_.authors_off());
 }
 
 // A turn of its own, only when the list changed and there is agents' code to read it.

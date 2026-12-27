@@ -132,6 +132,8 @@ struct SessionState {
     std::vector<std::string> snippets;
     std::vector<uint64_t> disabled;
     std::vector<KeptSystem> systems;
+    // DaVinci's own whose replacement ended, which don't come back by themselves.
+    std::vector<std::string> gone;
     // Each observer's behavior and the agent that wrote it.
     std::vector<std::pair<uint64_t, uint16_t>> observers;
     std::vector<uint16_t> authors_off;

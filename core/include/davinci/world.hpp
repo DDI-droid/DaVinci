@@ -363,7 +363,7 @@ public:
     void replace_system(const std::string& name, SystemFn fn);
     // An agent's code for a system. One of DaVinci's own keeps its code beside it, which runs whenever the agent's can't.
     void replace_system(const std::string& name, SystemFn fn, Author author);
-    // Gives a system of DaVinci's own its code back, and how often that ran; false when no agent's code stands in for it. Agents' code that runs once does so by itself.
+    // Gives a system of DaVinci's own its code back, and how often that ran; false when no agent's code stands in for it.
     bool restore_system(const std::string& name);
     // Whether an agent's code stands in for one of DaVinci's own.
     bool replaced(const std::string& name) const;
@@ -527,7 +527,6 @@ private:
     SystemList::const_iterator find_system(const std::string& name) const;
     void add_system(SystemList::const_iterator at, System s, SystemFn fn);
     void drop_system(System& s);
-    void give_back(System& s);
     System& system_named(const std::string& name) const;
     void run_phase(Phase phase);
     void run_one(System& s);
