@@ -460,7 +460,7 @@ std::string hears(const std::string& name, Id e) {
 TEST_CASE("agent system: everything one agent wrote goes off and on together, observers too, and stays off over a restart of the board") {
     AgentBoard b;
     REQUIRE(b.attach());
-    const Id heard7 = counter(b), heard8 = counter(b), eight = counter(b);
+    const Id heard7 = counter(b), heard8 = counter(b), eight = counter(b), waits = counter(b);
     compile_as(b, 7, system_snippet("7", b.counted, "r->hz += 1;") + hears("7 hears", heard7));
     compile_as(b, 8, system_snippet("8", eight, "r->hz += 1;") + hears("8 hears", heard8));
     const std::vector<Id> all{b.counted, heard7, eight, heard8};
@@ -483,7 +483,12 @@ TEST_CASE("agent system: everything one agent wrote goes off and on together, ob
     REQUIRE(b.attach());
     CHECK(grew() == std::vector<float>{0, 0, 1, 1});
     CHECK_FALSE(info_of(*b.world, "7").author_on);
+    // Run-once code it sends meanwhile is answered at once, and runs when its agent is on again.
+    const std::string once = kHeaders + top_level("once([](dv::World& w) { w.write<dv::StepRate>(" + id_of(waits) + ")->hz += 1; })");
+    CHECK(compile_as(b, 7, once).output.find("switched off") != std::string::npos);
+    CHECK(b.count(waits) == 0);
     compile_as(b, 0, kHeaders + top_level("enable_author(7, true)"));
+    CHECK(b.count(waits) == 1);
     CHECK(grew() == std::vector<float>{1, 1, 1, 1});
     compile_as(b, 0, kHeaders + top_level("enable_author(0, false)"));
     CHECK(b.notices("can't be switched off") == 1);
