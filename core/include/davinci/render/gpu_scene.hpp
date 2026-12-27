@@ -88,6 +88,8 @@ public:
     // Item indices in draw order: each element's items together, elements in draw order.
     const std::vector<uint32_t>& order() const { return order_; }
     size_t size() const { return members_.size(); }
+    // Whether something the entity's items need had not arrived at the last update.
+    bool waits(Id id) const { return waiting_.contains(id.v); }
     Atlas& atlas() { return atlas_; }
 
     // What changed since the last call, for the device copies: written slot ranges, and whether the order changed.

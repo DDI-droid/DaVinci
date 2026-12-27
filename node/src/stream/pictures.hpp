@@ -69,6 +69,8 @@ private:
         float wanted = 0;
         uint64_t wanted_since = 0;
         bool changed = true, animated = false, refused = false, failed = false;
+        // Whether something it is drawn from had not arrived when it was drawn last.
+        bool lacks = false;
         // The last steps it was drawn at, was in a view, and could not be drawn.
         uint64_t step = 0, seen = 0, failed_at = 0;
     };
