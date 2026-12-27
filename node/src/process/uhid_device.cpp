@@ -27,7 +27,6 @@ constexpr const char* kHidrawClass = "/sys/class/hidraw";
 constexpr const char* kInputDevicePrefix = "input";
 constexpr const char* kHidrawPrefix = "hidraw";
 constexpr const char* kNodePrefixes[] = {"event", "js"};
-constexpr const char* kPhys = "davinci";
 // A node udev has not made usable yet is looked at again this often, besides each change in /dev/input.
 constexpr std::chrono::milliseconds kRecheck{50};
 constexpr size_t kInotifyBuffer = 4096;
@@ -106,7 +105,7 @@ std::shared_ptr<UhidDevice> UhidDevice::create(const input::HidDescription& desc
     if (!fd) return fail(std::string("cannot open ") + kUhidPath + " (the node's user needs a udev rule for it): " + std::strerror(errno));
     std::string unique = new_unique();
     put_text(c.name, name);
-    put_text(c.phys, kPhys);
+    put_text(c.phys, input::kVirtualPort);
     put_text(c.uniq, unique);
     c.rd_size = uint16_t(descriptor.size());
     std::memcpy(c.rd_data, descriptor.data(), descriptor.size());

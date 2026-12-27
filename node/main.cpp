@@ -31,6 +31,7 @@
 #include "davinci/net/quic/quic_stack.hpp"
 #include "davinci/process/processes.hpp"
 #include "davinci/save.hpp"
+#include "devices/devices.hpp"
 #include "node_process.hpp"
 #include "pairing.hpp"
 
@@ -373,6 +374,7 @@ int run_board(const Args& args, const dv::node_process::Tell& tell) {
     sync_config.timing.steps_per_second = rate();
     // Outlives the saver, so programs get their grace once the save is closed.
     process::Processes processes(*world);
+    device::Devices devices(*world, library.picking());
     save::Saver saver(*world, args.board, board_id);
     sync::TreeSync tree_sync(*world, network, sync_config);
     wires::Wires event_wires(*world, network);

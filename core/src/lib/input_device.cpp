@@ -5,6 +5,7 @@
 #include <cstring>
 #include <vector>
 
+#include "davinci/lib/device.hpp"
 #include "davinci/payloads.hpp"
 
 namespace dv::input {
@@ -33,6 +34,8 @@ void register_device_types(World& w) {
     w.component<InputDevice>(Storage::Sparse);
     w.component<HidDescription>(Storage::Sparse);
     w.component<OutputReport>(Storage::Sparse, kTypeNoSync | kTypeNoSave);
+    w.component<device::Hardware>(Storage::Sparse);
+    w.component<device::HardwareState>(Storage::Sparse, kTypeNoCopy);
 }
 
 std::optional<hid::Value> control_of(const Input& in) {
@@ -41,19 +44,23 @@ std::optional<hid::Value> control_of(const Input& in) {
     return std::nullopt;
 }
 
-Id create_device(World& w, Id parent, std::string_view name, uint16_t vendor, uint16_t product, std::span<const uint8_t> descriptor,
-                 uint32_t version) {
-    std::vector<hid::Field> fields;
-    if (descriptor.empty() || !hid::read(descriptor, fields)) return {};
+HidDescription describe(World& w, std::string_view name, uint16_t vendor, uint16_t product, std::span<const uint8_t> descriptor, uint32_t version) {
     HidDescription d;
     d.descriptor = w.payloads().put(descriptor.data(), descriptor.size(), w.step_number());
     d.version = version;
     d.vendor = vendor;
     d.product = product;
     std::memcpy(d.name, name.data(), std::min(name.size(), kDeviceNameBytes - 1));
+    return d;
+}
+
+Id create_device(World& w, Id parent, std::string_view name, uint16_t vendor, uint16_t product, std::span<const uint8_t> descriptor,
+                 uint32_t version) {
+    std::vector<hid::Field> fields;
+    if (descriptor.empty() || !hid::read(descriptor, fields)) return {};
     Id id = w.create(parent);
     if (!id) return {};
-    if (w.set(id, d) && w.add<InputDevice>(id)) return id;
+    if (w.set(id, describe(w, name, vendor, product, descriptor, version)) && w.add<InputDevice>(id)) return id;
     w.destroy(id);
     return {};
 }

@@ -75,6 +75,10 @@ if(TARGET dv_process AND TARGET davinci-launch)
   add_subdirectory(process)
 endif()
 
+if(TARGET dv_devices)
+  add_subdirectory(devices)
+endif()
+
 if(TARGET dv_process AND TARGET davinci-compositor)
   add_subdirectory(compositor)
 endif()
