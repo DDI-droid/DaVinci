@@ -76,15 +76,19 @@ private:
     void bind_types();
     bool is_shape(TypeId t);
     bool update_bounds(Id id);
+    bool set_bounds(Id id, const Bounds& b);
+    bool size_drawing(Id id);
     bool drop_bounds(Id id);
     void assign_order_key(World& w, Id id);
 
     World& w_;
     Id root_;
-    TypeId t_place_ = kNoType, t_world_ = kNoType, t_bounds_ = kNoType;
+    TypeId t_place_ = kNoType, t_world_ = kNoType, t_bounds_ = kNoType, t_drawing_ = kNoType;
     // Whether this library's systems are the world's, which a second library on it leaves alone.
     bool installed_ = false;
     std::unordered_set<uint64_t> bounds_waiting_;
+    // Entities whose bounds are the size their drawing gives.
+    std::unordered_set<uint64_t> sized_;
     // Payload arrivals when waiting bounds were last tried.
     uint64_t arrivals_seen_ = 0;
     std::vector<std::pair<TypeGetter, BoundsFn>> bounds_from_;
