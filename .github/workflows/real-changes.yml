@@ -1,0 +1,63 @@
+name: real-changes
+
+# Main against the change: a measurement on this branch only, never merged. The other workflows are taken out here, so it alone runs.
+on:
+  push:
+    branches: [bench/real-changes-pr]
+
+concurrency:
+  group: real-changes-pr
+  cancel-in-progress: true
+
+jobs:
+  # Each built apart and asked for the same things by turns on one machine.
+  measure:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 150
+    env:
+      SESSIONS: 4
+      ROUNDS: 3
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: Toolchain
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
+          sudo apt-get update -qq -o Acquire::Retries=3
+          sudo apt-get install -y -qq ninja-build libssl-dev llvm-18-dev libclang-18-dev libclang-cpp18-dev libclang-common-18-dev
+      - name: Build
+        run: |
+          for way in main pr eager; do
+            bash bench/changes/variant.sh $way "$RUNNER_TEMP/$way"
+            cmake -S "$RUNNER_TEMP/$way" -B "$RUNNER_TEMP/$way/build" -G Ninja -DCMAKE_BUILD_TYPE=Release -DDV_BUILD_BENCH=ON -DDV_BUILD_TESTS=OFF -DDV_BUILD_QUIC=ON
+            cmake --build "$RUNNER_TEMP/$way/build" --target bench_changes
+          done
+      - name: The machine code of a write by id
+        run: |
+          for way in main pr eager; do
+            program="$RUNNER_TEMP/$way/build/bench/bench_changes"
+            objdump -d --no-show-raw-insn --disassemble="$(nm "$program" | awk '/write_each/ {print $3; exit}')" "$program" > "write-$way.txt"
+            wc -l "write-$way.txt"
+          done
+      - name: Measure
+        run: |
+          lscpu | grep -E 'Architecture|Model name|^CPU\(s\)|L2|L3' | tee tables.md
+          for way in main pr eager; do programs="$programs $way=$RUNNER_TEMP/$way/build/bench/bench_changes"; done
+          # Main twice: how far apart two runs of the same program are.
+          programs="$programs main-again=$RUNNER_TEMP/main/build/bench/bench_changes"
+          python3 bench/changes/measure.py $programs >> tables.md
+          cat tables.md | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: real-changes-${{ matrix.runner }}
+          path: |
+            tables.md
+            results.json
+            log-*.txt
+            write-*.txt

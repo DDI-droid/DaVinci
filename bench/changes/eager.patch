@@ -1,0 +1,22 @@
+diff --git a/core/include/davinci/world.hpp b/core/include/davinci/world.hpp
+index e7ea6e1..69faa04 100644
+--- a/core/include/davinci/world.hpp
++++ b/core/include/davinci/world.hpp
+@@ -520,11 +520,15 @@ template <class T> Mut<T> World::write(Handle h) {
+     DV_CHECK(t < s_->meta.n, "write: entity has no unbound type");
+     const Store::Seat seat = s_->seat_of(h);
+     const uint32_t place = *seat.place;
+-    if (std::byte* v = s_->placed(place, t, detail::kStoredSize<T>)) return Mut<T>(reinterpret_cast<T*>(v), s_, kept(), t, place >> kBlockShift, place & kRowMask);
++    if (std::byte* v = s_->placed(place, t, detail::kStoredSize<T>)) {
++        if (DV_UNLIKELY(deferred_)) kept_.row(t, place >> kBlockShift, place & kRowMask);
++        return Mut<T>(reinterpret_cast<T*>(v), s_, nullptr, t, place >> kBlockShift, place & kRowMask);
++    }
+     Pool* p = s_->meta[t].pool >= 0 ? &s_->pools[size_t(s_->meta[t].pool)] : nullptr;
+     const int32_t at = p ? s_->pool_index_at(*p, seat.slot) : -1;
+     DV_CHECK(at >= 0, "write: entity has no %s", s_->type(t).name.p);
+-    return Mut<T>(reinterpret_cast<T*>(s_->pool_at(*p, uint32_t(at))), s_, kept(), *p, uint32_t(at));
++    if (DV_UNLIKELY(deferred_)) kept_.row(t, uint32_t(at) >> kRowBits, uint32_t(at) & kRowMask);
++    return Mut<T>(reinterpret_cast<T*>(s_->pool_at(*p, uint32_t(at))), s_, nullptr, *p, uint32_t(at));
+ }
+ 
+ template <class... Ts> Query<Ts...> World::query() {
