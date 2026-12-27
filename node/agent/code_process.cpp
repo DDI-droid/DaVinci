@@ -17,7 +17,7 @@ namespace dv::code_process {
 namespace {
 
 constexpr const char* kNoCode = "the code process has no code for it";
-// What an observer of a tag event, which has no bytes, is handed.
+// What an observer is handed that hears something without bytes: a tag, or that a component was added.
 alignas(std::max_align_t) constexpr std::byte kTagEvent[1] = {};
 
 // Agent code's part of a turn: newly registered types bound first, its commands returned with the answer.
@@ -51,7 +51,7 @@ Answer run_system(CodeProcessRuntime& rt, std::span<const std::byte> call) {
     return Answer{kRunSystem, encode(out)};
 }
 
-// One observer round: each event to its observers in order, each named so a crash disables only it.
+// One observer round, in order: each observer is named while it runs, so a crash disables only it.
 Answer run_observers(CodeProcessRuntime& rt, std::span<const std::byte> call) {
     ObserverRound round;
     ObserversOutcome out;
@@ -62,14 +62,13 @@ Answer run_observers(CodeProcessRuntime& rt, std::span<const std::byte> call) {
     World& w = rt.world();
     auto failed = [&](uint64_t b) { return std::any_of(out.errors.begin(), out.errors.end(), [&](const auto& e) { return e.first == b; }); };
     out.commands = run_agent_code(rt, [&] {
-        for (const HeardEvent& e : round.events)
-            for (uint64_t b : e.behaviors) {
-                rt.turns().set_running(b);
-                w.set_event_step(e.step);
-                const void* event = e.event.empty() ? kTagEvent : e.event.data();
-                std::string error = guarded([&] { return Behaviors::get().run_observer(b, w, e.id, event); });
-                if (!error.empty() && !failed(b)) out.errors.push_back({b, std::move(error)});
-            }
+        for (const HeardEvent& e : round.events) {
+            rt.turns().set_running(e.behavior);
+            w.set_event_step(e.step);
+            const void* event = e.event.empty() ? kTagEvent : e.event.data();
+            std::string error = guarded([&] { return Behaviors::get().run_observer(e.behavior, w, e.id, event); });
+            if (!error.empty() && !failed(e.behavior)) out.errors.push_back({e.behavior, std::move(error)});
+        }
         w.set_event_step(World::kNoEventStep);
     });
     return Answer{kRunObservers, encode(out)};

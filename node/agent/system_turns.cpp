@@ -67,6 +67,7 @@ void SystemTurns::open(const SessionState& kept) {
         }
         w_.set_counts_from(k.name, k.counts_from);
         w_.enable_system(k.name, k.on);
+        if (k.entity) w_.set_entity(k.name, k.entity);
     }
 }
 
@@ -93,9 +94,11 @@ void SystemTurns::start(const SystemEntry& s, uint16_t agent) {
                               ". This one is not added; give it another name, or change that one with replace_system");
         return;
     }
+    if (s.entity && !w_.alive(s.entity)) return host_.tell(agent, "system " + name + ": its entity is not on the board, so it is not added");
     host_.allow(s.behavior);
     systems_[name] = Entry{s.behavior, agent};
     w_.agent_system(name, turn_of(name), s.how_often, agent_author(agent));
+    if (s.entity) w_.set_entity(name, s.entity);
     if (s.name.empty() && !w_.author_enabled(agent)) host_.once_ran(s.behavior, "this agent is switched off, so its once() code waits until it is on again\n");
 }
 
@@ -156,7 +159,7 @@ std::vector<KeptSystem> SystemTurns::kept() const {
         const auto e = systems_.find(s.name);
         if (e == systems_.end()) continue;
         const uint64_t from = s.how_often.seconds > 0 ? w_.counts_from(s.name) : 0;
-        out.push_back({std::move(s.name), e->second.behavior, e->second.agent, s.how_often, s.on, e->second.replaced, from});
+        out.push_back({std::move(s.name), e->second.behavior, e->second.agent, s.how_often, s.on, e->second.replaced, from, s.entity});
     }
     return out;
 }
