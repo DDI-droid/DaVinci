@@ -213,32 +213,31 @@ TEST_CASE("wire: a link that went and came back between two steps is on another 
 }
 
 TEST_CASE("wire: two machines with a direct connection send each other's events over it, and through the main node once it is gone") {
-    Wired main{main_node("wires-main")};
-    Wired x{joining("wires-x", dv::MachineKind::Node, main.machine)}, y{joining("wires-y", dv::MachineKind::Node, main.machine)};
-    Forest forest{main.machine, {&x.machine, &y.machine}};
-    const Id xe = join(forest, x.machine), ye = join(forest, y.machine);
-    const Id entity = main.world().create(xe);
-    main.world().set(entity, SendTo<Ping>{ye});
-    const Id direct = dv::machines::connect(main.world(), xe, ye);
-    REQUIRE(forest.until([&] { return x.world().has<SendTo<Ping>>(entity) && up(x.world(), xe, ye) && up(y.world(), ye, xe); }));
+    DirectRig r;
+    const Id there = r.wired<Ping>(r.x, r.xe, r.ye), back = r.wired<Ping>(r.y, r.ye, r.xe);
+    // Each hears its own events too, so the second one's have numbers of their own.
+    const auto both_raise = [&](uint32_t number) {
+        r.x.world().emit(there, Ping{number});
+        r.y.world().emit(back, Ping{number + 10});
+    };
+    const auto both_heard = [&](size_t events) { return r.x.pings.size() == events && r.y.pings.size() == events; };
     // What reaches the main node now is lost there.
-    main.world().enable_system("dv.receive_events", false);
-    x.world().emit(entity, Ping{1});
-    REQUIRE(forest.until([&] { return !y.pings.empty(); }));
-    forest.run(kSettle);
-    CHECK(y.pings == std::vector<uint32_t>{1});
+    r.main.world().enable_system("dv.receive_events", false);
+    both_raise(1);
+    REQUIRE(r.forest.until([&] { return both_heard(2); }));
 
-    main.world().destroy(direct);
-    REQUIRE(forest.until([&] { return !dv::machines::end_to(x.world(), xe, ye); }));
-    x.world().emit(entity, Ping{2});
-    forest.run(kSettle);
-    CHECK(y.pings == std::vector<uint32_t>{1});
-    main.world().enable_system("dv.receive_events", true);
-    x.world().emit(entity, Ping{3});
-    REQUIRE(forest.until([&] { return y.pings.size() > 1; }));
-    forest.run(kSettle);
-    CHECK(y.pings == std::vector<uint32_t>{1, 3});
-    CHECK(main.pings.empty());
+    r.main.world().destroy(r.direct);
+    REQUIRE(r.forest.until([&] { return !dv::machines::end_to(r.x.world(), r.xe, r.ye) && !dv::machines::end_to(r.y.world(), r.ye, r.xe); }));
+    both_raise(2);
+    r.forest.run(kSettle);
+    CHECK(both_heard(3));
+    r.main.world().enable_system("dv.receive_events", true);
+    both_raise(3);
+    REQUIRE(r.forest.until([&] { return both_heard(5); }));
+    r.forest.run(kSettle);
+    CHECK(r.x.pings == std::vector<uint32_t>{1, 11, 2, 3, 13});
+    CHECK(r.y.pings == std::vector<uint32_t>{11, 1, 12, 13, 3});
+    CHECK(r.main.pings.empty());
 }
 
 TEST_CASE("wire: 5,000 events of one step, more than a link's send queue holds, all arrive in the order they were raised") {

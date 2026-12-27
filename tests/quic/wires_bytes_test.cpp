@@ -107,6 +107,49 @@ TEST_CASE("wire: an event that names bytes of a component both machines hold doe
     CHECK(stats_to(r.pad.machine, r.pad_machine, kMainMachine).bytes_sent - before < kLittle);
 }
 
+TEST_CASE("wire: an event from the main node brings the words that a component outside the iPad's tree names, without being asked for them") {
+    Rig r;
+    r.w().type<Shape>();
+    const Id entity = r.wired<Said>(r.pad_machine);
+    const Bytes words = bytes(100, 1);
+    const Hash128 named = r.w().payloads().put(words.data(), words.size());
+    r.w().set(r.w().create(), Shape{named});
+    r.forest.run(kSettle);
+    REQUIRE(r.w().payloads().refs(named) == 1);
+    r.w().emit(entity, Said{1, named});
+    r.w().step();
+    // It can't answer a request any more.
+    r.w().enable_system("dv.send_events", false);
+    REQUIRE(r.forest.until([&] { return !r.pad.said.empty(); }));
+    CHECK((r.pad.words == std::vector<Bytes>{words}));
+}
+
+TEST_CASE("wire: over a direct connection each event brings the words that a component of its machine names, without being asked for them") {
+    DirectRig r;
+    r.main.world().type<Shape>();
+    const Id there = r.wired<Said>(r.x, r.xe, r.ye), back = r.wired<Said>(r.y, r.ye, r.xe);
+    const auto shaped = [&](Wired& on, Id entity, const Bytes& words) {
+        const Hash128 named = r.main.world().payloads().put(words.data(), words.size());
+        r.main.world().set(entity, Shape{named});
+        REQUIRE(r.forest.until([&] { return on.world().has<Shape>(entity) && on.world().payloads().has(named) && on.world().payloads().refs(named) == 1; }));
+        return named;
+    };
+    const Bytes of_x = bytes(100, 1), of_y = bytes(100, 2);
+    const Hash128 x_named = shaped(r.x, there, of_x), y_named = shaped(r.y, back, of_y);
+    r.main.world().enable_system("dv.receive_events", false);
+    r.x.world().emit(there, Said{1, x_named});
+    r.y.world().emit(back, Said{2, y_named});
+    for (Wired* from : {&r.x, &r.y}) {
+        from->world().step();
+        // It can't answer a request any more.
+        from->world().enable_system("dv.send_events", false);
+    }
+    // Each hears its own event first.
+    REQUIRE(r.forest.until([&] { return r.x.said.size() == 2 && r.y.said.size() == 2; }));
+    CHECK((r.x.words == std::vector<Bytes>{of_x, of_y}));
+    CHECK((r.y.words == std::vector<Bytes>{of_y, of_x}));
+}
+
 TEST_CASE("wire: an event waits for words the other side had and freed since, and the events after it wait with it") {
     Rig r(false, freed_soon());
     const Id entity = r.wired<Said>(kMainMachine);
@@ -120,6 +163,27 @@ TEST_CASE("wire: an event waits for words the other side had and freed since, an
     r.settled([&] { return r.main.said.size() == 3; });
     CHECK(r.main.said == Numbers{1, 2, 3});
     CHECK((r.main.words == std::vector<Bytes>{words, words, {}}));
+}
+
+TEST_CASE("wire: an event that waits for words it asked for is gone with its link, and those raised after the link is back are heard") {
+    Rig r(true, freed_soon());
+    const Id entity = r.wired<Said>(kMainMachine);
+    const auto sent = [&] { return stats_to(r.pad.machine, r.pad_machine, kMainMachine).bytes_sent; };
+    const auto missed = [&] { return undelivered(r.pad.machine, r.pad_machine, kMainMachine); };
+    const Hash128 named = say(r.pw(), entity, 1, bytes(10 * kLong, 1));
+    r.pw().payloads().pin(named, true);
+    r.settled([&] { return r.main.said.size() == 1; });
+    REQUIRE(r.forest.until([&] { return !r.w().payloads().has(named) && missed() == 0; }));
+    const uint64_t before = sent();
+    r.pw().emit(entity, Said{2, named});
+    REQUIRE(r.forest.until([&] { return sent() > before + kLong / 5; }));
+    r.relay->block(true);
+    REQUIRE(missed() > 0);
+    REQUIRE(r.main.said.size() == 1);
+    REQUIRE(r.forest.until([&] { return missed() == 0; }));
+    r.pw().emit(entity, Said{3, {}});
+    r.settled([&] { return r.main.said.size() > 1; });
+    CHECK(r.main.said == Numbers{1, 3});
 }
 
 TEST_CASE("wire: an event whose words are nowhere isn't heard on the other machine, and those after it are") {
