@@ -89,10 +89,10 @@ struct Desk {
     }
     // What an agent does to see the Pencil: it asks for its position, and hears of it once the iPad knows.
     void ask() {
-        const dv::TypeId position = w().type<PencilPosition>();
-        dv::live_sync(w(), pencil, 60, 0, std::span<const dv::TypeId>(&position, 1));
+        ask_only_for(w().type<PencilPosition>());
         REQUIRE(forest.until([&] { return pw().has<dv::LiveSync>(pencil); }));
     }
+    void ask_only_for(dv::TypeId type) { dv::live_sync(w(), pencil, 60, 0, std::span<const dv::TypeId>(&type, 1)); }
     uint64_t datagrams() { return pad.stack->link_stats(pad.network->main_link())->datagrams_sent; }
 };
 
@@ -165,6 +165,19 @@ TEST_CASE("sync: once code no longer asks for the Pencil's position it goes from
     d.move(Phase::Hover, hovered);
     REQUIRE(d.forest.until([&] { return d.w().has<PencilPosition>(d.pencil); }));
     d.w().remove<dv::LiveSync>(d.pencil);
+    double newest = 0;
+    for (int step = 0; step < kSettle; ++step) newest = d.move(Phase::Hover, hovered);
+    CHECK_FALSE(d.w().has<PencilPosition>(d.pencil));
+    CHECK(d.at(d.pw()) == newest);
+}
+
+TEST_CASE("sync: once code asks for something else than the Pencil's position it goes from the main node and stays on the iPad") {
+    Desk d;
+    d.ask();
+    int hovered = 0;
+    d.move(Phase::Hover, hovered);
+    REQUIRE(d.forest.until([&] { return d.w().has<PencilPosition>(d.pencil); }));
+    d.ask_only_for(d.w().type<dv::Placement>());
     double newest = 0;
     for (int step = 0; step < kSettle; ++step) newest = d.move(Phase::Hover, hovered);
     CHECK_FALSE(d.w().has<PencilPosition>(d.pencil));
