@@ -27,7 +27,7 @@ struct HostSettings {
     size_t turn_bytes = size_t(64) << 20;
     WaitSettings wait;
     RestartSettings restart;
-    // Notices kept for the Clang CLI between looks; the oldest go first.
+    // Notices kept for the Clang CLI between looks, so many of each agent's; the oldest go first.
     size_t notices_kept = 64;
     // Both leave a core dump when they crash, for debugging the node.
     bool core_dumps = false;
@@ -103,7 +103,7 @@ public:
     // The code process's state, and the notices `agent` has not seen yet; every agent reads them all, each from its place.
     StatusReport look(uint16_t agent = 0);
     // Something the Clang CLI reads at its next look.
-    void notice(std::string text);
+    void notice(const std::string& text);
     // A problem with the code of `agent`, for the agent; every one goes through here.
     void tell(uint16_t agent, const std::string& text);
 
@@ -190,6 +190,7 @@ private:
     std::string next_build_;
     struct Notice {
         uint64_t seq;
+        uint16_t agent;
         std::string text;
     };
     std::deque<Notice> notices_;

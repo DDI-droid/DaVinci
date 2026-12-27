@@ -114,6 +114,8 @@ void ObserverTurns::take_away(const std::string& name) {
 }
 
 void ObserverTurns::listen(const ObserverEntry& e, uint16_t agent) {
+    // What is refused to new code is new too.
+    wrong_.erase(agent);
     const TypeId t = register_agent_type(w_, e.type);
     if (t == kNoType) {
         remove(e.name);
