@@ -129,9 +129,11 @@ void QuicStack::Impl::start() {
     if (!open_sockets()) return;
 
     std::call_once(algorithms_registered, [] { picoquic_register_all_congestion_control_algorithms(); });
-    quic = picoquic_create(static_cast<std::uint32_t>(std::max<std::size_t>(2 * config.limits.max_links + 8, kMinConnectionTable)), config.identity.certificate_file.c_str(),
-                           config.identity.key_file.c_str(), nullptr, nullptr, &Impl::on_event, &default_binding, nullptr, nullptr, nullptr,
-                           picoquic_current_time(), nullptr, nullptr, nullptr, 0);
+    std::optional<quic::ResetSeed> seed = quic::reset_seed(config.identity.key_file);
+    if (seed)
+        quic = picoquic_create(static_cast<std::uint32_t>(std::max<std::size_t>(2 * config.limits.max_links + 8, kMinConnectionTable)), config.identity.certificate_file.c_str(),
+                               config.identity.key_file.c_str(), nullptr, nullptr, &Impl::on_event, &default_binding, nullptr, nullptr, seed->data(),
+                               picoquic_current_time(), nullptr, nullptr, nullptr, 0);
     if (quic == nullptr) {
         failure = "cannot create the QUIC context: " + config.identity.certificate_file + " or " + config.identity.key_file + " is unreadable";
         return;
