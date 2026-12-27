@@ -8,6 +8,7 @@
 
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
@@ -26,6 +27,55 @@ namespace node_run {
 // Hard caps on the code process of every node a test starts.
 inline constexpr const char* kCompileMs = "10000";
 inline constexpr const char* kMemoryMb = kSanitized ? "0" : "2048";
+
+inline std::string text_of(const std::string& path) {
+    std::ifstream in(path);
+    return std::string(std::istreambuf_iterator<char>(in), {});
+}
+
+// Gone, or a zombie waiting for whoever adopted it to reap it.
+inline bool ended(pid_t pid) {
+    std::ifstream stat("/proc/" + std::to_string(pid) + "/stat");
+    std::string all;
+    if (!std::getline(stat, all)) return true; // It can also be reaped between the open and the read.
+    size_t paren = all.rfind(')');
+    return paren != std::string::npos && paren + 2 < all.size() && all[paren + 2] == 'Z';
+}
+
+// Whether it holds within the time given.
+template <class Done> bool within(std::chrono::milliseconds time, Done&& done) {
+    const auto until = std::chrono::steady_clock::now() + time;
+    while (!done()) {
+        if (std::chrono::steady_clock::now() > until) return false;
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    return true;
+}
+
+// The processes this one started and has not yet seen end.
+inline std::vector<pid_t> children_of(pid_t pid) {
+    const std::string id = std::to_string(pid);
+    std::ifstream children("/proc/" + id + "/task/" + id + "/children");
+    return std::vector<pid_t>(std::istream_iterator<pid_t>(children), {});
+}
+
+// The board process a node process has now, which is the same program; 0 while it has none.
+inline pid_t board_process(pid_t node) {
+    const auto name = [](pid_t pid) { return text_of("/proc/" + std::to_string(pid) + "/comm"); };
+    for (pid_t child : children_of(node))
+        if (name(child) == name(node)) return child;
+    return 0;
+}
+
+// Waits for the board process a node process starts once the one `before` has crashed; 0 if none comes.
+inline pid_t next_board_process(pid_t node, pid_t before = 0) {
+    pid_t now = 0;
+    const bool started = within(std::chrono::seconds(10), [&] {
+        now = board_process(node);
+        return now != 0 && now != before;
+    });
+    return started ? now : 0;
+}
 
 // davinci-node on a board directory with the real code process, under a hard open-files limit if given.
 struct Node {
@@ -55,11 +105,15 @@ struct Node {
         pid = 0;
         return status;
     }
+    // Kills its board process too, which alone would still save, into a folder the test is removing.
     ~Node() {
-        if (pid) {
-            kill(pid, SIGKILL);
-            waitpid(pid, nullptr, 0);
-        }
+        if (!pid) return;
+        const pid_t board = board_process(pid);
+        kill(pid, SIGKILL);
+        waitpid(pid, nullptr, 0);
+        if (!board) return;
+        kill(board, SIGKILL);
+        within(kPatience, [&] { return ended(board); });
     }
 };
 
@@ -92,9 +146,11 @@ inline bool attached(const std::string& board) {
     return false;
 }
 
-inline std::string text_of(const std::string& path) {
-    std::ifstream in(path);
-    return std::string(std::istreambuf_iterator<char>(in), {});
+// The code process's pid, as --status gives it; 0 when it gives none.
+inline pid_t code_process_pid(const std::string& board) {
+    std::string out = clang(board, "--status").output;
+    size_t at = out.find(", pid ");
+    return at == std::string::npos ? 0 : pid_t(std::atoi(out.c_str() + at + 6));
 }
 
 // What the node wrote after `start` on its line, once it has.

@@ -1,0 +1,189 @@
+// The node process: what it starts, and what it does when its board process ends, with the programs the user runs.
+#include <doctest/doctest.h>
+#include <signal.h>
+#include <sys/wait.h>
+
+#include <algorithm>
+#include <chrono>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <sstream>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "node_support.hpp"
+
+using namespace node_run;
+using namespace std::chrono_literals;
+
+namespace {
+
+using Clock = std::chrono::steady_clock;
+
+constexpr const char* kNoBoardProcess = "the node process has no board process";
+constexpr const char* kCrashed = "the board process crashed";
+
+// How the kernel maps the board's world in a process; empty where it isn't mapped.
+std::string world_flags(pid_t pid) {
+    std::ifstream smaps("/proc/" + std::to_string(pid) + "/smaps");
+    bool world = false;
+    for (std::string line; std::getline(smaps, line);) {
+        if (line.find("davinci-world") != std::string::npos) world = true;
+        else if (world && line.starts_with("VmFlags:")) return line + " ";
+    }
+    return {};
+}
+
+// The memory a process holds for itself, as the kernel counts it.
+std::string own_memory(pid_t pid) {
+    std::istringstream status(text_of("/proc/" + std::to_string(pid) + "/status"));
+    for (std::string line; std::getline(status, line);)
+        if (line.starts_with("RssAnon:")) return line;
+    return {};
+}
+
+size_t count_of(const std::string& text, const std::string& part) {
+    size_t n = 0;
+    for (size_t at = text.find(part); at != std::string::npos; at = text.find(part, at + 1)) ++n;
+    return n;
+}
+
+// The address and key of every start in the log, in order.
+std::vector<std::string> listened_on(const std::string& log) {
+    const std::string start = "listening on ";
+    std::istringstream lines(text_of(log));
+    std::vector<std::string> out;
+    for (std::string line; std::getline(lines, line);)
+        if (line.starts_with(start)) out.push_back(line.substr(start.size(), line.find(',') - start.size()));
+    return out;
+}
+
+// A node that ends by itself: its exit code, and everything it said.
+Run ends_by_itself(const std::string& board, const std::string& log, std::vector<std::string> extra = {}) {
+    Node node(board, log, kCompileMs, std::move(extra));
+    int status = 0;
+    waitpid(node.pid, &status, 0);
+    node.pid = 0;
+    return {WIFEXITED(status) ? WEXITSTATUS(status) : -1, text_of(log)};
+}
+
+// Agents' code with a system that counts the board's steps, and code that prints the count.
+constexpr const char* kCounting = R"cpp(
+#include <cstdint>
+#include "agent/api.hpp"
+struct Counted {
+    int64_t steps = 0;
+};
+dv::code_process::once([](dv::World& w) { w.set(w.create(), Counted{}); });
+dv::code_process::system("count", [](dv::World& w) { w.query<Counted>().each([](dv::Id, Counted& c) { c.steps += 1; }); });
+)cpp";
+constexpr const char* kPrintCount = R"cpp(
+#include <string>
+#include "agent/api.hpp"
+dv::code_process::once([](dv::World& w) {
+    w.query<const Counted>().each([](dv::Id, const Counted& c) { dv::code_process::print("counted " + std::to_string(c.steps) + "\n"); });
+});
+)cpp";
+
+int64_t counted(const std::string& board) {
+    const std::string start = "counted ", said = clang(board, "", kPrintCount).output;
+    const size_t at = said.find(start);
+    return at == std::string::npos ? -1 : std::atoll(said.c_str() + at + start.size());
+}
+
+} // namespace
+
+TEST_CASE("node process: it has no world and runs no agents' code; its one child is the board process, which has both") {
+    ScratchDir dir;
+    const std::string board = dir.path + "/board", log = dir.path + "/node.log";
+    Node node(board, log);
+    REQUIRE_MESSAGE(attached(board), text_of(log));
+    const pid_t its_board = board_process(node.pid), code_process = code_process_pid(board);
+    REQUIRE_MESSAGE(its_board > 0, kNoBoardProcess);
+    CHECK(children_of(node.pid) == std::vector<pid_t>{its_board});
+    CHECK(children_of(its_board) == std::vector<pid_t>{code_process});
+    CHECK(world_flags(node.pid).empty());
+    // Its terabyte of address space stays out of a core dump, which the next start would wait for.
+    CHECK(world_flags(its_board).find(" dd ") != std::string::npos);
+    std::printf("node process: its own memory, %s; the board process's, %s\n", own_memory(node.pid).c_str(), own_memory(its_board).c_str());
+}
+
+TEST_CASE("node process: when the board process crashes the board comes back from its save on the same port with the same key; agents' code runs again, and the old code process is gone") {
+    ScratchDir dir;
+    const std::string board = dir.path + "/board", log = dir.path + "/node.log";
+    Node node(board, log);
+    REQUIRE_MESSAGE(attached(board), text_of(log));
+    const Run made = clang(board, "", kCounting);
+    REQUIRE_MESSAGE(made.code == 0, made.output);
+    REQUIRE(within(kPatience, [&] { return counted(board) > 0; }));
+    const int64_t steps = counted(board);
+    const pid_t crashing = board_process(node.pid), code_process = code_process_pid(board);
+    REQUIRE_MESSAGE(crashing > 0, kNoBoardProcess);
+    REQUIRE(code_process > 0);
+
+    kill(crashing, SIGSEGV);
+    REQUIRE_MESSAGE(next_board_process(node.pid, crashing) > 0, text_of(log));
+    CHECK(within(10s, [&] { return ended(code_process); }));
+    REQUIRE_MESSAGE(attached(board), text_of(log));
+    CHECK(code_process_pid(board) != code_process);
+    CHECK_MESSAGE(within(kPatience, [&] { return counted(board) > steps; }), text_of(log));
+    const std::vector<std::string> starts = listened_on(log);
+    REQUIRE_MESSAGE(starts.size() == 2, text_of(log));
+    CHECK(starts[0] == starts[1]);
+    CHECK_MESSAGE(count_of(text_of(log), kCrashed) == 1, text_of(log));
+}
+
+TEST_CASE("node process: a board that cannot be opened ends it with its message and exit code, and is not tried again") {
+    ScratchDir dir;
+    const std::string broken = dir.path + "/broken";
+    std::filesystem::create_directories(broken);
+    std::ofstream(broken + "/snap-00000000000000000001.dvs") << "no snapshot";
+    const Run unreadable = ends_by_itself(broken, dir.path + "/unreadable.log");
+    CHECK(unreadable.code == 1);
+    CHECK(unreadable.output == "cannot load the board in " + broken + ": cannot read the snapshot in " + broken + "\n");
+
+    const Run wrong = ends_by_itself(dir.path + "/none", dir.path + "/wrong.log", {"--no-such-option"});
+    CHECK(wrong.code == 2);
+    CHECK_MESSAGE(wrong.output.find("usage: davinci-node [--board DIR] [--port N]") == 0, wrong.output);
+
+    const std::string log = dir.path + "/node.log";
+    Node node(dir.path + "/board", log);
+    const std::string listening = said(log, "listening on 127.0.0.1:"), port = listening.substr(0, listening.find('#'));
+    const Run taken = ends_by_itself(dir.path + "/other", dir.path + "/taken.log", {"--port", port});
+    CHECK(taken.code == 1);
+    CHECK_MESSAGE(count_of(taken.output, "cannot start the network: ") == 1, taken.output);
+    CHECK_MESSAGE(count_of(taken.output, kCrashed) == 0, taken.output);
+}
+
+TEST_CASE("node process: a board that crashes each time it opens is started again after growing pauses, said each time, and a stop during one ends it at once") {
+    ScratchDir dir;
+    const std::string log = dir.path + "/node.log";
+    Node node(dir.path + "/board", log);
+    pid_t opening = next_board_process(node.pid);
+    REQUIRE_MESSAGE(opening > 0, kNoBoardProcess);
+    std::vector<Clock::duration> pauses;
+    for (int i = 0; i < 4; ++i) {
+        const auto crashed = Clock::now();
+        kill(opening, SIGSEGV);
+        opening = next_board_process(node.pid, opening);
+        REQUIRE_MESSAGE(opening > 0, text_of(log));
+        pauses.push_back(Clock::now() - crashed);
+        std::printf("node process: started again %.0f ms after crash %d\n", std::chrono::duration<double, std::milli>(pauses.back()).count(), i + 1);
+    }
+    CHECK(std::is_sorted(pauses.begin(), pauses.end()));
+    CHECK(pauses[1] >= 500ms);
+    CHECK(pauses[2] >= 1s);
+    CHECK(pauses[3] >= 2s);
+
+    kill(opening, SIGSEGV);
+    REQUIRE(within(10s, [&] { return count_of(text_of(log), kCrashed) == 5; }));
+    const auto asked = Clock::now();
+    const int status = node.stop();
+    CHECK(Clock::now() - asked < 2s);
+    CHECK(WIFEXITED(status));
+    CHECK(WEXITSTATUS(status) == 0);
+}

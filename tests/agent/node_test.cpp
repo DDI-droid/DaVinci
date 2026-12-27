@@ -24,22 +24,6 @@ using namespace node_run;
 
 namespace {
 
-// The code process's pid, as --status gives it; 0 when it gives none.
-pid_t code_process_pid(const std::string& board) {
-    std::string out = clang(board, "--status").output;
-    size_t at = out.find(", pid ");
-    return at == std::string::npos ? 0 : pid_t(std::atoi(out.c_str() + at + 6));
-}
-
-// Gone, or a zombie waiting for whoever adopted it to reap it.
-bool ended(pid_t pid) {
-    std::ifstream stat("/proc/" + std::to_string(pid) + "/stat");
-    std::string all;
-    if (!std::getline(stat, all)) return true; // It can also be reaped between the open and the read.
-    size_t paren = all.rfind(')');
-    return paren != std::string::npos && paren + 2 < all.size() && all[paren + 2] == 'Z';
-}
-
 // An environment variable with another value, or none, for the nodes started while this lives.
 struct Variable {
     std::string name;
@@ -240,20 +224,20 @@ TEST_CASE("node: a key that has lost its certificate is kept, as every iPad is p
     node.stop();
 }
 
-TEST_CASE("node: a code process never outlives its node, even one killed without a chance to stop it") {
+TEST_CASE("node: a code process never outlives its node, even one killed without a chance to stop it; nor does the board process, which saves and stops") {
     ScratchDir dir;
     std::string board = dir.path + "/board", log = dir.path + "/node.log";
     Node node(board, log);
     REQUIRE_MESSAGE(attached(board), log);
-    pid_t code_process = code_process_pid(board);
+    pid_t code_process = code_process_pid(board), its_board = board_process(node.pid);
     REQUIRE(code_process > 0);
+    REQUIRE_MESSAGE(its_board > 0, "the node process has no board process");
     CHECK_FALSE(ended(code_process));
     kill(node.pid, SIGKILL);
     waitpid(node.pid, nullptr, 0);
     node.pid = 0;
-    auto until = std::chrono::steady_clock::now() + std::chrono::seconds(10);
-    while (!ended(code_process) && std::chrono::steady_clock::now() < until) std::this_thread::sleep_for(std::chrono::milliseconds(20));
-    CHECK(ended(code_process));
+    CHECK(within(std::chrono::seconds(10), [&] { return ended(code_process) && ended(its_board); }));
+    CHECK_MESSAGE(text_of(log).find("stopped at step ") != std::string::npos, text_of(log));
 }
 
 TEST_CASE("node: a hard limit on open files too low for 1024 Clang CLI clients serves fewer and logs why once") {
