@@ -1,5 +1,5 @@
 # Agent code: the board process the tests start, and the tests.
-add_executable(dv_test_board_process test_board_process.cpp)
+add_executable(dv_test_board_process test_code_process.cpp)
 target_link_libraries(dv_test_board_process PRIVATE dv_board_process dv_warnings)
 target_link_options(dv_test_board_process PRIVATE "LINKER:--whole-archive" "$<TARGET_FILE:dv_core>" "LINKER:--no-whole-archive")
 set_target_properties(dv_test_board_process PROPERTIES ENABLE_EXPORTS ON)

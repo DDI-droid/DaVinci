@@ -1,5 +1,5 @@
 // The real board process the tests start, plus calls that write the world, crash, sleep or answer big on demand.
-#include "test_board_process.hpp"
+#include "test_code_process.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -8,7 +8,7 @@
 #include <thread>
 #include <unistd.h>
 
-#include "agent/board_process.hpp"
+#include "agent/code_process.hpp"
 #include "agent/commands.hpp"
 #include "davinci/bytes.hpp"
 

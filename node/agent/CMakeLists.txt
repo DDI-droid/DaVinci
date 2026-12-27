@@ -16,10 +16,10 @@ endif()
 
 # Everything but Clang itself, shared by the node, the board process and the tests.
 add_library(dv_board_process STATIC
-  board_process.cpp
-  board_process_runtime.cpp
+  code_process.cpp
+  code_process_runtime.cpp
   behaviors.cpp
-  board_process_controller.cpp
+  code_process_controller.cpp
   cli_server.cpp
   commands.cpp
   compile_service.cpp
@@ -63,7 +63,7 @@ else()
 endif()
 
 # The board process. Agent code links against the library inside it, so all of it is kept and exported.
-add_executable(davinci-board-process board_process_main.cpp)
+add_executable(davinci-board-process code_process_main.cpp)
 target_link_libraries(davinci-board-process PRIVATE dv_board_process dv_warnings)
 target_link_options(davinci-board-process PRIVATE "LINKER:--whole-archive" "$<TARGET_FILE:dv_core>" "LINKER:--no-whole-archive")
 set_target_properties(davinci-board-process PROPERTIES ENABLE_EXPORTS ON)

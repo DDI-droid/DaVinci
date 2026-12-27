@@ -5,7 +5,7 @@
 
 #include "agent/commands.hpp"
 #include "agent/host.hpp"
-#include "test_board_process.hpp"
+#include "test_code_process.hpp"
 #include "test_support.hpp"
 
 using namespace dv;

@@ -6,7 +6,7 @@
 
 #include <doctest/doctest.h>
 
-#include "agent/board_process_controller.hpp"
+#include "agent/code_process_controller.hpp"
 #include "davinci/framework.hpp"
 #include "davinci/lib/board.hpp"
 #include "test_support.hpp"
