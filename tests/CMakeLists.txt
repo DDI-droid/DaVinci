@@ -30,6 +30,7 @@ add_executable(dv_tests
   render_colour_test.cpp
   render_hbgpu_test.cpp
   packs_test.cpp
+  payloads_test.cpp
   pencil_test.cpp
   review_test.cpp
   save_test.cpp

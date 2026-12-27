@@ -1,5 +1,6 @@
 #pragma once
 #include <chrono>
+#include <functional>
 #include <string>
 #include <thread>
 #include <vector>
@@ -9,6 +10,7 @@
 #include "agent/code_process_controller.hpp"
 #include "davinci/framework.hpp"
 #include "davinci/lib/board.hpp"
+#include "davinci/save.hpp"
 #include "test_support.hpp"
 
 namespace agent_board {
@@ -89,6 +91,28 @@ struct AgentBoard {
         return n;
     }
 };
+
+// The main node stops, and starts again from the disk; what it adds of its own is there before its agents' code opens.
+inline void restart_from_disk(AgentBoard& b, std::unique_ptr<save::Saver>& saver, const std::string& dir, const std::function<void()>& add_own = [] {}) {
+    b.code_process_controller.reset();
+    saver.reset();
+    b.library.reset();
+    b.world.reset();
+    b.shared.reset();
+    b.compiled.clear();
+    b.shared = SharedWorld::create(0, test_place(), nullptr);
+    REQUIRE(b.shared);
+    save::Loaded loaded = save::load(dir, [&] { return b.shared->make_world(); });
+    REQUIRE_MESSAGE(loaded.world, loaded.error);
+    CHECK(loaded.warning == "");
+    b.world = std::move(loaded.world);
+    b.world->payloads().backing = save::payload_reader(dir);
+    b.library = std::make_unique<board::Library>(*b.world);
+    b.root = b.library->open();
+    saver = std::make_unique<save::Saver>(*b.world, dir, 1);
+    add_own();
+    b.open();
+}
 
 inline constexpr const char* kHeaders = "#include \"davinci/framework.hpp\"\n#include \"agent/api.hpp\"\n";
 
