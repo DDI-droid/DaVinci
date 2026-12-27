@@ -591,6 +591,7 @@ World::System& World::system_named(const std::string& name) const {
 }
 
 World::SystemAsk& World::ask(SystemAsk::Kind kind, const std::string& name) {
+    queue(StructChange::Kind::Ask, {});
     SystemAsk& a = asks_.emplace_back();
     a.kind = kind;
     a.name = name;

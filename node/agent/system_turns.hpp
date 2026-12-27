@@ -6,7 +6,7 @@
 #include <vector>
 
 #include "agent/host.hpp"
-#include "agent/once.hpp"
+#include "agent/telling.hpp"
 #include "agent/turn_commands.hpp"
 #include "davinci/world.hpp"
 
@@ -15,14 +15,14 @@ namespace dv::code_process {
 // The board process's side of agent systems: each is a board system whose run is one code-process turn.
 class SystemTurns {
 public:
-    SystemTurns(World& w, Host& host);
+    SystemTurns(World& w, Host& host, Telling& telling);
     ~SystemTurns();
     SystemTurns(const SystemTurns&) = delete;
     SystemTurns& operator=(const SystemTurns&) = delete;
 
     // The systems the board's session kept, in their order, before a code process is there to run them.
     void open(const SessionState& kept);
-    // What a compile or a turn asked for, in order. A new system runs last in Systems, after all of DaVinci's own, unless it says where.
+    // What a compile or a turn asked for, in order; the board reports what it refuses. A new system runs last in Systems, after all of DaVinci's own, unless it says where.
     void add(const std::vector<SystemEntry>& asked, uint16_t agent);
     // A code process loaded the session: a system it has no code for, or whose code crashed one, stays off until it's replaced.
     void loaded(const Registered& loaded);
@@ -44,19 +44,21 @@ private:
         bool placed = false;
         // The answer to its snippet waits for it.
         bool awaited = false;
-        // What its code last failed with, and whether it took longer than a step: each is told once.
-        std::string error;
+        // What its last turn printed, and what went wrong in it: the next is told only what is new.
+        std::string printed, wrong;
+        // Whether it took longer than a step, which is told once.
         bool slow = false;
-        PrintedBefore printed;
     };
     void open(const KeptSystem& k);
     void change(const SystemEntry& s, uint16_t agent);
     void start(const SystemEntry& s, uint16_t agent);
     void start_own(const std::string& name, uint16_t agent);
-    void refuse(const SystemEntry& s, uint16_t agent, const std::string& why);
+    void refuse(const std::string& why);
+    // Whoever waits for run-once code gets the reason as its answer.
+    void refuse(const SystemEntry& s, const std::string& why);
     void replace(const SystemEntry& s, uint16_t agent);
     void set_how_often(const SystemEntry& s, uint16_t agent);
-    bool changeable(const std::string& name, uint16_t agent);
+    bool changeable(const std::string& name);
     // What agents' code set on one of DaVinci's own systems, for the session to keep.
     void note_setting(const std::string& name, uint16_t agent);
     void apply_setting(const KeptSystem& k);
@@ -64,11 +66,12 @@ private:
     World::SystemFn turn_of(const std::string& name);
     void run(const std::string& name);
     void finish(const std::string& name, bool once, std::span<const std::byte> answer);
-    void ran_once(const std::string& name, Entry& e, const SystemOutcome& out);
+    void crashed(uint64_t behavior);
     void answer_awaited();
 
     World& w_;
     Host& host_;
+    Telling& telling_;
     std::map<std::string, Entry> systems_;
     // DaVinci's own that agents' code changed and left DaVinci's.
     std::map<std::string, KeptSystem> settings_;

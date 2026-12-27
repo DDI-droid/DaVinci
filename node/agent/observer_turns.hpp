@@ -1,11 +1,13 @@
 #pragma once
 #include <cstdint>
+#include <map>
 #include <memory>
 #include <span>
 #include <string>
 #include <vector>
 
 #include "agent/host.hpp"
+#include "agent/telling.hpp"
 #include "davinci/world.hpp"
 
 namespace dv::code_process {
@@ -13,14 +15,14 @@ namespace dv::code_process {
 // The board process's side of agent observers: each is one of the board's too, and what an agent's heard in a round goes to them as one turn.
 class ObserverTurns {
 public:
-    ObserverTurns(World& w, Host& host);
+    ObserverTurns(World& w, Host& host, Telling& telling);
     ~ObserverTurns();
     ObserverTurns(const ObserverTurns&) = delete;
     ObserverTurns& operator=(const ObserverTurns&) = delete;
 
     // Those the board's session kept, before a code process is there to run them.
     void open(const std::vector<KeptObserver>& kept);
-    // A compile's or a turn's observers: a new name hears from now on, the agent's own that hears the same runs its new behavior, another agent's name is refused.
+    // A compile's or a turn's observers: a new name hears from now on, the agent's own that hears the same runs its new behavior, a name of DaVinci's or another agent's is refused.
     void add(const std::vector<ObserverEntry>& observers, uint16_t agent);
     // A code process loaded the session: an observer it has no code for goes.
     void loaded(const Registered& loaded);
@@ -40,7 +42,6 @@ private:
         TypeId type = kNoType;
         // What it last failed with, so one failing on every event is told once.
         std::string error = {};
-        PrintedBefore printed = {};
     };
     struct Heard {
         std::shared_ptr<Observer> by;
@@ -52,7 +53,9 @@ private:
     void forget_ended();
     const Observer* named(const std::string& name) const;
     void listen(const ObserverEntry& e, uint16_t agent);
-    void take_away(const std::string& name, uint16_t agent);
+    void refuse(const std::string& why);
+    bool davincis(const std::string& name) const;
+    void take_away(const std::string& name);
     void remove(const std::string& name);
     void hear(const std::shared_ptr<Observer>& o, Id id, const void* value);
     bool too_late(const Heard& h) const;
@@ -62,11 +65,13 @@ private:
 
     World& w_;
     Host& host_;
+    Telling& telling_;
     // Shared with the board's observer of each.
     std::vector<std::shared_ptr<Observer>> observers_;
     // What is still to be told, in order.
     std::vector<Heard> heard_;
-    PrintedBefore reported_;
+    // What went wrong in each agent's last turn, beside its observers' own failures.
+    std::map<uint16_t, std::string> wrong_;
 };
 
 } // namespace dv::code_process

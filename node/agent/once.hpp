@@ -3,19 +3,7 @@
 #include <string>
 #include <string_view>
 
-#include "davinci/world.hpp"
-
 namespace dv::code_process {
-
-// What code that runs again and again printed last: its agent is told what is new, at most once a second.
-class PrintedBefore {
-public:
-    bool news(World& w, const std::string& printed);
-
-private:
-    std::string last_;
-    uint64_t next_step_ = 0;
-};
 
 // Which request a thread runs code for: the run-once systems it adds are counted, as its answer waits for them, and print() goes to that answer.
 class OnceQueue {

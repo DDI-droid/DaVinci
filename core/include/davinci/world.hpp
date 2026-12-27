@@ -169,7 +169,7 @@ template <class... Given, class F> PlainCode plain_function(const F& fn) {
     using Plain = void (*)(Given...);
     constexpr bool kPlain = std::is_convertible_v<const F&, Plain>;
 #ifdef DV_AGENT_CODE
-    static_assert(kPlain, "the code of a system or an observer is a plain function, so it can't capture anything: keep the value in a component, or find the entity in the function with single<T>() or a query");
+    static_assert(kPlain, "the code of a system or an observer is a plain function that returns nothing and takes (World&), (World&, Id) or (World&, Id, const T&). It can't capture anything: keep the value in a component, or find the entity in the function with single<T>() or a query");
 #endif
     if constexpr (kPlain) return {reinterpret_cast<void*>(static_cast<Plain>(fn)), sizeof...(Given)};
     else return {};
@@ -237,7 +237,8 @@ struct RaisedEvent {
 
 // A change to the store's structure a deferred world queued instead of making, for the process that owns the store; an event, for it to emit.
 struct StructChange {
-    enum class Kind : uint8_t { Create, Destroy, Set, Remove, Parent, Copy, Twin, Register, Event, ToFront, PlaceAbove };
+    // Ask: the next of take_asks().
+    enum class Kind : uint8_t { Create, Destroy, Set, Remove, Parent, Copy, Twin, Register, Event, ToFront, PlaceAbove, Ask };
     Kind kind = Kind::Create;
     // The entity; Create, Copy, Twin: the id reserved for the new one.
     Id id;

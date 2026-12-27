@@ -28,9 +28,20 @@ void put_set(Writer& w, Id id, TypeId t, bool has_value, std::span<const std::by
     w.bytes(value.data(), value.size());
 }
 
-void put_change(CommandBuffer& cb, const StructChange& c) {
+Registered registered(World::SystemAsk& a) {
+    using Kind = World::SystemAsk::Kind;
+    Registered r;
+    const uint64_t behavior = a.code ? Behaviors::get().behavior(a.code) : 0;
+    if (a.kind == Kind::Observe || a.kind == Kind::RemoveObserver)
+        r.observers.push_back({std::move(a.name), behavior, std::move(a.type), a.hears, a.entity, a.existing, a.kind == Kind::RemoveObserver});
+    else r.systems.push_back({std::move(a.name), behavior, a.kind, a.how_often, a.agent, a.on, a.entity, std::move(a.place)});
+    return r;
+}
+
+void put_change(CommandBuffer& cb, const StructChange& c, std::vector<World::SystemAsk>::iterator& next_ask) {
     using K = StructChange::Kind;
     switch (c.kind) {
+    case K::Ask: add(cb, Command::Asked, [&](Writer& w) { put_registered(w, registered(*next_ask++)); }); return;
     case K::Register:
         add(cb, Command::Register, [&](Writer& w) {
             w.u32(c.type);
@@ -86,7 +97,7 @@ void put_change(CommandBuffer& cb, const StructChange& c) {
 // Applies one turn's commands, holding what the turn's registrations bound its placeholders to.
 class Applier {
 public:
-    Applier(World& board, CommandsApplied& out) : w_(board), out_(out) {
+    Applier(World& board, CommandsApplied& out, const std::function<void(const Registered&)>& ask) : w_(board), out_(out) {
         on(Command::Payload, [this](Reader& r) {
             std::span<const std::byte> v = bytes_of(r);
             return [this, v] { w_.payloads().put(v.data(), v.size(), w_.board_step()); };
@@ -147,8 +158,8 @@ public:
             Id id = r.id(), below = r.id();
             return [this, id, below] { done(order::place_above(w_, id, below)); };
         });
-        on(Command::Asked, [this](Reader& r) {
-            return [this, asked = get_registered(r)] { out_.asked = asked; };
+        on(Command::Asked, [&ask](Reader& r) {
+            return [&ask, asked = get_registered(r)] { ask(asked); };
         });
         on(Command::Event, [this](Reader& r) {
             Id id = r.id();
@@ -234,24 +245,16 @@ std::vector<std::byte> TurnCommands::take() {
     missed_.clear();
     // From here on they are the board's.
     w_.payloads().sweep(~uint64_t(0), 0);
-    for (const StructChange& c : w_.take_structure()) put_change(cb, c);
-    Registered asked;
-    for (World::SystemAsk& a : w_.take_asks()) {
-        using Kind = World::SystemAsk::Kind;
-        const uint64_t behavior = a.code ? Behaviors::get().behavior(a.code) : 0;
-        if (a.kind == Kind::Observe || a.kind == Kind::RemoveObserver)
-            asked.observers.push_back({std::move(a.name), behavior, std::move(a.type), a.hears, a.entity, a.existing, a.kind == Kind::RemoveObserver});
-        else asked.systems.push_back({std::move(a.name), behavior, a.kind, a.how_often, a.agent, a.on, a.entity, std::move(a.place)});
-    }
-    if (!asked.empty()) add(cb, Command::Asked, [&](Writer& w) { put_registered(w, asked); });
+    std::vector<World::SystemAsk> asks = w_.take_asks();
+    auto next_ask = asks.begin();
+    for (const StructChange& c : w_.take_structure()) put_change(cb, c, next_ask);
     return cb.take();
 }
 
-CommandsApplied apply_commands(World& board, std::span<const std::byte> commands) {
+CommandsApplied apply_commands(World& board, std::span<const std::byte> commands, const std::function<void(const Registered&)>& ask) {
     CommandsApplied out;
-    const auto own = std::exchange(board.on_error, [&out](const std::string& why) { out.reported += why + "\n"; });
-    Applier(board, out).apply(commands);
-    board.on_error = own;
+    const ProblemsTo reported(board, [&out](const std::string& why) { out.reported += why + "\n"; });
+    Applier(board, out, ask).apply(commands);
     return out;
 }
 

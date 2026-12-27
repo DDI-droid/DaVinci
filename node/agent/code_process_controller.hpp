@@ -29,12 +29,15 @@ public:
 private:
     CodeProcessController(SharedWorld& shared, World& w, Id board, HostSettings settings);
     void open_systems();
+    // What agents' code asked of the systems and observers.
+    void carry_out(const Registered& asked, uint16_t agent);
     void keep_session();
     void show_systems();
 
     World& w_;
     SessionRecord record_;
     Host host_;
+    Telling telling_;
     SystemTurns systems_;
     ObserverTurns observers_;
     std::unique_ptr<CliServer> cli_;

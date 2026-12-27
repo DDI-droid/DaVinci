@@ -27,7 +27,7 @@ bool heard_by(const ObserverRound& round, uint64_t behavior) {
 
 } // namespace
 
-ObserverTurns::ObserverTurns(World& w, Host& host) : w_(w), host_(host) {}
+ObserverTurns::ObserverTurns(World& w, Host& host, Telling& telling) : w_(w), host_(host), telling_(telling) {}
 
 ObserverTurns::~ObserverTurns() {
     for (const auto& o : observers_) w_.remove_observer(board_name(o->entry.name));
@@ -63,26 +63,31 @@ std::vector<KeptObserver> ObserverTurns::kept() const {
 }
 
 void ObserverTurns::open(const std::vector<KeptObserver>& kept) {
-    for (const KeptObserver& k : kept)
+    for (const KeptObserver& k : kept) {
+        const ProblemsTo told(w_, [&](const std::string& why) { host_.tell(k.agent, why); });
         if (!gone(k.entry.entity)) listen(k.entry, k.agent);
+    }
 }
 
 void ObserverTurns::add(const std::vector<ObserverEntry>& observers, uint16_t agent) {
     forget_ended();
     for (const ObserverEntry& e : observers) {
         const Observer* had = named(e.name);
-        if (e.removed) take_away(e.name, agent);
-        else if (e.name.empty()) host_.tell(agent, "an observer of agents' code needs a name, by which it is replaced and removed, so this one is not added");
+        if (e.removed) take_away(e.name);
+        else if (e.name.empty()) refuse("an observer of agents' code needs a name, by which it is replaced and removed, so this one is not added");
+        else if (davincis(e.name)) refuse("an observer named " + e.name + " is in the library: it is DaVinci's own. This one is not added; give it another name");
         else if (had && had->agent != agent)
-            host_.tell(agent, "an observer named " + e.name + " already runs on the board: it is agent " + std::to_string(had->agent) + "'s. This one is not added; give it another name");
-        else if (!e.behavior) host_.tell(agent, "observer " + e.name + " is not added: its code is no function that a snippet defines");
-        else if (gone(e.entity)) host_.tell(agent, "observer " + e.name + ": its entity is not on the board, so it is not added");
+            refuse("an observer named " + e.name + " already runs on the board: it is agent " + std::to_string(had->agent) + "'s. This one is not added; give it another name");
+        else if (!e.behavior) refuse("observer " + e.name + " is not added: its code is no function that a snippet defines");
+        else if (gone(e.entity)) refuse("observer " + e.name + ": its entity is not on the board, so it is not added");
         else {
             host_.allow(e.behavior);
             listen(e, agent);
         }
     }
 }
+
+void ObserverTurns::refuse(const std::string& why) { w_.report("%s", why.c_str()); }
 
 // One of an entity went with it, also when that entity is back under its own id since.
 bool ObserverTurns::ended(const Observer& o) const { return gone(o.entry.entity) || !w_.has_observer(board_name(o.entry.name)); }
@@ -95,18 +100,24 @@ void ObserverTurns::forget_ended() {
     });
 }
 
+// Also one that is stopped.
+bool ObserverTurns::davincis(const std::string& name) const {
+    const std::vector<World::LibraryInfo> library = w_.library();
+    return std::any_of(library.begin(), library.end(), [&](const World::LibraryInfo& o) { return o.observer && o.name == name; });
+}
+
 // An agent's own by this name, or else DaVinci's, which stays in its library.
-void ObserverTurns::take_away(const std::string& name, uint16_t agent) {
+void ObserverTurns::take_away(const std::string& name) {
     if (behavior(name)) remove(name);
     else if (w_.has_observer(name)) w_.stop_observer(name);
-    else host_.tell(agent, "there is no observer named " + name + " to remove");
+    else refuse("there is no observer named " + name + " to remove");
 }
 
 void ObserverTurns::listen(const ObserverEntry& e, uint16_t agent) {
     const TypeId t = register_agent_type(w_, e.type);
     if (t == kNoType) {
         remove(e.name);
-        host_.tell(agent, "observer " + e.name + ": its type " + e.type.name + " cannot be on this board, so it hears nothing");
+        refuse("observer " + e.name + ": its type " + e.type.name + " cannot be on this board, so it hears nothing");
         return;
     }
     const Observer next{e, agent, t};
@@ -196,7 +207,7 @@ void ObserverTurns::turn(std::vector<Heard> told, uint16_t agent) {
     if (host_.call(kRunObservers, body.size()) == Waited::Answered) return finish(call, agent, host_.answer());
     for (const auto& o : observers_)
         if (heard_by(call, o->entry.behavior) && host_.disabled(o->entry.behavior))
-            host_.tell(agent, "observer " + o->entry.name + ": its code crashed or ran past its deadline, so it is off");
+            host_.tell(o->agent, "observer " + o->entry.name + ": its code crashed or ran past its deadline, so it is off");
     const auto left = told.begin() + ptrdiff_t(std::min(host_.begun(), told.size()));
     heard_.insert(heard_.begin(), std::make_move_iterator(left), std::make_move_iterator(told.end()));
     std::erase_if(heard_, [&](const Heard& h) { return host_.disabled(h.event.behavior); });
@@ -209,21 +220,20 @@ void ObserverTurns::finish(const ObserverRound& call, uint16_t agent, std::span<
         host_.tell(agent, "agent code's observers answered their turn with something unreadable");
         return;
     }
-    CommandsApplied applied = apply_commands(w_, out.commands);
-    if (!applied.error.empty()) host_.tell(agent, "agent code's observers' commands stopped at " + applied.error);
     for (const auto& o : observers_) {
         if (!heard_by(call, o->entry.behavior)) continue;
         std::string error;
         for (const auto& [behavior, why] : out.errors)
             if (behavior == o->entry.behavior) error = why;
-        if (error != o->error && !error.empty()) host_.tell(agent, "observer " + o->entry.name + ": " + error);
+        if (error != o->error && !error.empty()) telling_.say(agent, "observer " + o->entry.name, error);
         o->error = error;
         for (const auto& [behavior, text] : out.printed)
-            if (behavior == o->entry.behavior && o->printed.news(w_, text)) host_.tell(agent, "observer " + o->entry.name + " printed: " + text);
+            if (behavior == o->entry.behavior) telling_.say(agent, "observer " + o->entry.name + " printed", text);
     }
-    if (reported_.news(w_, applied.reported)) host_.tell(agent, "its observers: " + applied.reported);
-    // Last, as it can change who hears what.
-    if (!applied.asked.empty()) host_.on_registered(applied.asked, agent);
+    // After their own, as it can change who hears what.
+    const CommandsApplied applied = apply_commands(w_, out.commands, [&](const Registered& asked) { host_.on_asked(asked, agent); });
+    const std::string wrong = applied.reported + (applied.error.empty() ? "" : "their commands stopped at " + applied.error + "\n");
+    if (std::exchange(wrong_[agent], wrong) != wrong && !wrong.empty()) telling_.say(agent, "its observers", wrong);
 }
 
 } // namespace dv::code_process
