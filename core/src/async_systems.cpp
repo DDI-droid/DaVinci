@@ -19,7 +19,7 @@ using Clock = std::chrono::steady_clock;
 
 // How long a step that comes late still leaves a waiting copy.
 constexpr auto kPause = std::chrono::milliseconds(1);
-// What is written of all pushes in one step, about 1 to 3 ms; the rest waits for the next.
+// What is written of all pushes in one step, about 0.5 ms on CI; the rest waits for the next.
 constexpr size_t kCommandsPerStep = 5000;
 // How long a system that should stop has, before it's ended.
 constexpr auto kGrace = std::chrono::seconds(2);
