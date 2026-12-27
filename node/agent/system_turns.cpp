@@ -43,8 +43,7 @@ std::string too_long(World& w, uint64_t ns) {
 SystemTurns::SystemTurns(World& w, Host& host) : w_(w), host_(host) {}
 
 SystemTurns::~SystemTurns() {
-    for (const auto& [name, e] : systems_)
-        if (!w_.restore_system(name)) w_.remove_system(name);
+    for (const auto& [name, e] : systems_) w_.remove_system(name);
 }
 
 World::SystemFn SystemTurns::turn_of(const std::string& name) {
@@ -55,12 +54,12 @@ void SystemTurns::open(const SessionState& kept) {
     gone_ = kept.gone;
     for (const std::string& name : gone_) w_.remove_system(name);
     for (const KeptSystem& k : kept.systems) {
-        if (w_.has_system(k.name) != k.stands_in) {
-            host_.tell(k.agent, "system " + k.name + " is not back: " + (k.stands_in ? "the board has none of that name now" : "the board has another of that name now"));
+        if (w_.has_system(k.name) != k.replaced) {
+            host_.tell(k.agent, "system " + k.name + " is not back: " + (k.replaced ? "the board has none of that name now" : "the board has another of that name now"));
             continue;
         }
-        systems_[k.name] = Entry{k.behavior, k.agent, k.stands_in};
-        if (k.stands_in) {
+        systems_[k.name] = Entry{k.behavior, k.agent, k.replaced};
+        if (k.replaced) {
             w_.replace_system(k.name, turn_of(k.name), agent_author(k.agent));
             w_.set_how_often(k.name, k.how_often);
         } else {
@@ -104,8 +103,8 @@ void SystemTurns::replace(const SystemEntry& s, uint16_t agent) {
     if (!changeable(s.name, agent)) return;
     host_.allow(s.behavior);
     const auto had = systems_.find(s.name);
-    const bool stands_in = had == systems_.end() || had->second.stands_in;
-    systems_[s.name] = Entry{s.behavior, agent, stands_in};
+    const bool replaced = had == systems_.end() || had->second.replaced;
+    systems_[s.name] = Entry{s.behavior, agent, replaced};
     w_.replace_system(s.name, turn_of(s.name), agent_author(agent));
 }
 
@@ -136,8 +135,8 @@ std::string SystemTurns::holder(const std::string& name, uint16_t agent) const {
 void SystemTurns::forget_ended() {
     std::erase_if(systems_, [&](const auto& s) {
         const auto& [name, e] = s;
-        const bool ended = !(e.stands_in ? w_.replaced(name) : w_.has_system(name));
-        if (ended && e.stands_in) gone_.push_back(name);
+        const bool ended = !w_.has_system(name);
+        if (ended && e.replaced) gone_.push_back(name);
         return ended;
     });
 }
@@ -157,7 +156,7 @@ std::vector<KeptSystem> SystemTurns::kept() const {
         const auto e = systems_.find(s.name);
         if (e == systems_.end()) continue;
         const uint64_t from = s.how_often.seconds > 0 ? w_.counts_from(s.name) : 0;
-        out.push_back({std::move(s.name), e->second.behavior, e->second.agent, s.how_often, s.on, e->second.stands_in, from});
+        out.push_back({std::move(s.name), e->second.behavior, e->second.agent, s.how_often, s.on, e->second.replaced, from});
     }
     return out;
 }
