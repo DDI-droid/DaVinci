@@ -48,6 +48,8 @@ std::vector<std::string> GpuScene::kinds() const {
 
 // Maker inputs rebuild items; placement moves refresh subtree records, bounds changes refresh records.
 void GpuScene::observe(std::span<const Change> changes, std::span<const LoggedOp> ops) {
+    // The first update takes in the whole board.
+    if (!started_) return;
     const Store& s = w_.store();
     watched_ = {w_.type<RenderDescription>(), w_.type<RenderOn>()};
     for (const auto& [type, maker] : makers_) {
