@@ -309,6 +309,38 @@ TEST_CASE("devices: both sticks moving together leave one position an axis betwe
     CHECK(std::is_sorted(b.heard.begin(), b.heard.end(), [](const auto& one, const auto& other) { return one.second.time_ns < other.second.time_ns; }));
 }
 
+TEST_CASE("devices: two pads whose sticks move at once leave one position an axis each, before and after a press on one of them") {
+    if (!has_uhid()) return;
+    DeviceBoard b;
+    Plugged one("DaVinci first pad", pad()), two("DaVinci second pad", pad());
+    const Id left = b.world->create(b.root), right = b.world->create(b.root);
+    b.reading(one, left);
+    b.reading(two, right);
+    constexpr uint32_t kX = desktop(hid::kX), kY = desktop(hid::kY);
+    // Which pad's unread input comes first is chance, so each part is read before the next begins.
+    const auto both_move = [&](int32_t from, int32_t to, const std::vector<hid::Value>& held) {
+        for (int32_t at = from; at <= to; ++at) {
+            one.now({{kX, at * 1000}, {kY, at * -1000}});
+            std::vector<hid::Value> second = {{kX, at * -1000}, {kY, at * 1000}};
+            second.insert(second.end(), held.begin(), held.end());
+            two.now(second);
+        }
+        std::this_thread::sleep_for(kQuiet);
+    };
+    both_move(1, 15, {});
+    both_move(15, 15, {{button(1), 1}});
+    both_move(16, 30, {{button(1), 1}});
+    b.world->step();
+
+    const auto heard_by = [&](Id target) {
+        std::vector<std::pair<Id, input::Input>> heard;
+        std::copy_if(b.heard.begin(), b.heard.end(), std::back_inserter(heard), [&](const auto& in) { return in.first == target; });
+        return lines(heard);
+    };
+    CHECK(heard_by(left) == lines(std::vector<Event>{axis(kX, 15000), axis(kY, -15000), axis(kX, 30000), axis(kY, -30000)}));
+    CHECK(heard_by(right) == lines(std::vector<Event>{axis(kX, -15000), axis(kY, 15000), down(button(1)), axis(kX, -30000), axis(kY, 30000)}));
+}
+
 TEST_CASE("devices: every key of a keyboard arrives as the usage it has") {
     if (!has_uhid()) return;
     DeviceBoard b;
