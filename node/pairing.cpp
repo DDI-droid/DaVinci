@@ -1,14 +1,27 @@
 #include "pairing.hpp"
 
+#include <fcntl.h>
 #include <mdns.h>
 #include <netinet/in.h>
+#include <openssl/crypto.h>
+#include <openssl/rand.h>
 #include <poll.h>
 #include <strings.h>
+#include <sys/file.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/un.h>
+#include <unistd.h>
 
+#include <algorithm>
 #include <array>
 #include <cerrno>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
+#include <ctime>
+#include <filesystem>
+#include <fstream>
 #include <qrcodegen.hpp>
 #include <string_view>
 #include <utility>
@@ -33,10 +46,120 @@ constexpr int kPacketsPerPoll = 32;
 constexpr std::size_t kPacketBytes = 9000;
 // The library reads a question's type and class just past a name that ends the packet.
 constexpr std::size_t kReadPast = 16;
+constexpr auto kCodeLives = std::chrono::minutes(15);
+constexpr mode_t kOwnerOnly = S_IRUSR | S_IWUSR;
+constexpr int kMostAsking = 8;
 
 mdns_string_t text(std::string_view s) { return {s.data(), s.size()}; }
 
+std::string today() {
+    const std::time_t now = std::time(nullptr);
+    std::tm day{};
+    localtime_r(&now, &day);
+    char date[16];
+    return std::string(date, std::strftime(date, sizeof(date), "%Y-%m-%d", &day));
+}
+
+// The folder of the list, held while a program changes the list, so two never do at once.
+class Folder {
+public:
+    explicit Folder(const std::string& file) {
+        const std::string folder = std::filesystem::path(file).parent_path().string();
+        fd_ = ::open(folder.empty() ? "." : folder.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+        if (fd_ >= 0) ::flock(fd_, LOCK_EX);
+    }
+    ~Folder() {
+        if (fd_ >= 0) ::close(fd_);
+    }
+    Folder(const Folder&) = delete;
+    Folder& operator=(const Folder&) = delete;
+    // Makes a name given in it last through a crash.
+    bool sync() const { return fd_ >= 0 && ::fsync(fd_) == 0; }
+
+private:
+    int fd_ = -1;
+};
+
+// A socket for programs on this machine, and its address; no socket when the path is too long for one.
+int local_socket(const std::string& path, sockaddr_un& address, int flags) {
+    address = {};
+    address.sun_family = AF_UNIX;
+    if (path.size() >= sizeof(address.sun_path)) {
+        errno = ENAMETOOLONG;
+        return -1;
+    }
+    std::memcpy(address.sun_path, path.c_str(), path.size());
+    return ::socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC | flags, 0);
+}
+
 } // namespace
+
+Paired::Paired(std::string file, std::function<Clock::time_point()> now) : file_(std::move(file)), now_(std::move(now)) {}
+
+std::vector<Device> Paired::list() const {
+    std::vector<Device> devices;
+    std::ifstream file(file_);
+    for (Device d; file >> d.key >> d.kind >> d.since;) devices.push_back(d);
+    return devices;
+}
+
+// Read from the file every time, so whatever another board or a command changed counts at once.
+bool Paired::has(const std::string& key) const {
+    const std::vector<Device> devices = list();
+    return std::any_of(devices.begin(), devices.end(), [&](const Device& d) { return d.key == key; });
+}
+
+bool Paired::expects_one() const { return now_() < until_.load(); }
+
+std::string Paired::new_code() {
+    until_ = RAND_bytes(code_.data(), int(code_.size())) == 1 ? now_() + kCodeLives : Clock::time_point::min();
+    return code();
+}
+
+std::string Paired::code() const {
+    if (!expects_one()) return {};
+    std::string hex;
+    for (const std::uint8_t byte : code_) {
+        char digits[3];
+        std::snprintf(digits, sizeof(digits), "%02x", byte);
+        hex += digits;
+    }
+    return hex;
+}
+
+bool Paired::pair(const std::string& key, MachineKind kind, const net::PairingCode& code) {
+    if (!expects_one() || CRYPTO_memcmp(code.data(), code_.data(), code.size()) != 0) return false;
+    const Device device{key, kind == MachineKind::IPad ? "iPad" : "node", today()};
+    if (!change([&](std::vector<Device>& devices) { devices.push_back(device); })) {
+        std::fprintf(stderr, "cannot pair a device: its key cannot be saved in %s: %s\n", file_.c_str(), std::strerror(errno));
+        return false;
+    }
+    until_ = Clock::time_point::min();
+    code_ = {};
+    const std::string name = key.substr(0, kNameKeyChars);
+    std::printf("a new device is paired: %s %s; if it isn't yours, take it off with: davinci-node unpair %s\n", device.kind.c_str(), name.c_str(), name.c_str());
+    std::fflush(stdout);
+    return true;
+}
+
+bool Paired::remove(const std::string& key) {
+    return change([&](std::vector<Device>& devices) { std::erase_if(devices, [&](const Device& d) { return d.key == key; }); });
+}
+
+// The new list is whole on disk before it takes the old one's name, and counts once that name is on disk too.
+bool Paired::change(const std::function<void(std::vector<Device>&)>& edit) const {
+    const Folder folder(file_);
+    std::vector<Device> devices = list();
+    edit(devices);
+    std::string text;
+    for (const Device& d : devices) text += d.key + " " + d.kind + " " + d.since + "\n";
+    const std::string unnamed = file_ + ".new";
+    const int fd = ::open(unnamed.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, kOwnerOnly);
+    if (fd < 0) return false;
+    const bool whole = ::write(fd, text.data(), text.size()) == ssize_t(text.size()) && ::fsync(fd) == 0;
+    ::close(fd);
+    return whole && std::rename(unnamed.c_str(), file_.c_str()) == 0 && folder.sync();
+}
 
 std::string reachable(const std::string& listening) {
     sockaddr_storage address{}, elsewhere{}, source{};
@@ -54,25 +177,22 @@ std::string reachable(const std::string& listening) {
     return {};
 }
 
-Paired::Paired(std::string file, std::function<Clock::time_point()> now) : file_(std::move(file)), now_(std::move(now)) {}
+std::string link(const std::string& address, const std::string& key, const std::string& code) {
+    return "davinci://join?address=" + address + (code.empty() ? "" : "&code=" + code) + "&key=" + key;
+}
 
-std::vector<Device> Paired::list() const { return {}; }
-
-bool Paired::has(const std::string&) const { return true; }
-
-bool Paired::expects_one() const { return true; }
-
-std::string Paired::new_code() { return {}; }
-
-std::string Paired::code() const { return {}; }
-
-bool Paired::pair(const std::string&, MachineKind, const net::PairingCode&) { return true; }
-
-bool Paired::remove(const std::string&) { return false; }
-
-std::optional<std::string> ask_for_link(const std::string&) { return {}; }
-
-std::string link(const std::string& address, const std::string& key, const std::string&) { return "davinci://join?address=" + address + "&key=" + key; }
+std::optional<std::string> ask_for_link(const std::string& socket) {
+    sockaddr_un address;
+    const int fd = local_socket(socket, address, 0);
+    std::optional<std::string> answer;
+    if (fd >= 0 && ::connect(fd, reinterpret_cast<const sockaddr*>(&address), sizeof(address)) == 0) {
+        answer.emplace();
+        std::array<char, 512> part;
+        for (ssize_t n; (n = ::read(fd, part.data(), part.size())) > 0;) answer->append(part.data(), std::size_t(n));
+    }
+    if (fd >= 0) ::close(fd);
+    return answer;
+}
 
 bool dialable(const std::string& host) {
     sockaddr_storage address{};
@@ -203,15 +323,26 @@ void Advertiser::poll() {
     }
 }
 
-Invitation::Invitation(World& w, Paired& paired, std::string key, const std::string&, std::function<std::string()> where,
+Invitation::Invitation(World& w, Paired& paired, std::string key, const std::string& socket, std::function<std::string()> where,
                        std::function<void(const std::string& address)> show, const std::string& named)
     : w_(w), paired_(paired), key_(std::move(key)), named_(named), where_(std::move(where)), show_(std::move(show)) {
+    sockaddr_un address;
+    asked_ = local_socket(socket, address, SOCK_NONBLOCK);
+    ::unlink(socket.c_str());
+    // Only its owner may ask, from the moment it has a name.
+    if (asked_ < 0 || ::fchmod(asked_, kOwnerOnly) != 0 || ::bind(asked_, reinterpret_cast<const sockaddr*>(&address), sizeof(address)) != 0 ||
+        ::listen(asked_, kMostAsking) != 0)
+        w_.report("pairing: davinci-node pair cannot reach this board through %s: %s", socket.c_str(), std::strerror(errno));
     if (!named_.empty()) show_(named_);
     move_to(where_());
     library_system(w_, "dv.pairing", [this](World&) { poll(); });
 }
 
-Invitation::~Invitation() { w_.remove_system("dv.pairing"); }
+// The socket's name stays, as a board that opened since may have taken it.
+Invitation::~Invitation() {
+    w_.remove_system("dv.pairing");
+    if (asked_ >= 0) ::close(asked_);
+}
 
 void Invitation::move_to(const std::string& address) {
     address_ = address;
@@ -224,12 +355,22 @@ void Invitation::move_to(const std::string& address) {
     if (named_.empty()) show_(address_);
 }
 
+// Whoever asks gets a link with a new code, and nothing while this machine has no address.
+void Invitation::answer() {
+    for (int fd; (fd = ::accept4(asked_, nullptr, nullptr, SOCK_CLOEXEC)) >= 0; ::close(fd)) {
+        const std::string& address = named_.empty() ? address_ : named_;
+        const std::string text = address.empty() ? std::string() : link(address, key_, paired_.new_code());
+        ::send(fd, text.data(), text.size(), MSG_NOSIGNAL);
+    }
+}
+
 void Invitation::poll() {
     if (const Addresses* own = w_.get<Addresses>(kMainMachine); own && std::memcmp(own, &own_, sizeof(own_)) != 0) {
         own_ = *own;
         if (const std::string address = where_(); address != address_) move_to(address);
     }
     if (advertiser_) advertiser_->poll();
+    if (asked_ >= 0) answer();
 }
 
 } // namespace dv::pairing
