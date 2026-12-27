@@ -1,6 +1,7 @@
 #pragma once
 #include <map>
 #include <memory>
+#include <optional>
 #include <unordered_map>
 
 #include "davinci/lib/order.hpp"
@@ -27,6 +28,8 @@ struct RenderOptions {
     uint32_t methods = ~0u;
     // Draws this entity alone, with nothing under or over it; none draws them all.
     Id only;
+    // When the frame shows, in seconds of a steady clock; with it, what another machine moves is drawn evenly between that machine's steps.
+    std::optional<double> shown_at;
 };
 
 struct Refusal {
@@ -43,6 +46,8 @@ struct RenderResult {
     // Elements drawn by descriptions of their own, and items the GPU scene gave the GPU to cull and draw.
     uint32_t drawn = 0;
     uint32_t scene_items = 0;
+    // The board step the frame shows, which input made on it carries.
+    uint64_t step = 0;
     std::vector<Refusal> refused;
     // Why the device failed the whole rendering; empty when it did not.
     std::string failed;

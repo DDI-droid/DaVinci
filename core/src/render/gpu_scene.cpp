@@ -88,6 +88,12 @@ bool GpuScene::drawn_here(Id id) {
     return (methods_ & (1u << uint32_t(on ? on->method : RenderMethod::IPadNative))) != 0;
 }
 
+void GpuScene::show_at(double) {}
+
+std::optional<WorldPlacement> GpuScene::drawn_at(Id id) const { return w_.read<WorldPlacement>(id); }
+
+uint64_t GpuScene::shown_step() const { return w_.board_step(); }
+
 void GpuScene::update(uint32_t methods) {
     if (!started_ || methods != methods_) {
         methods_ = methods;

@@ -17,6 +17,7 @@ add_executable(dv_quic_tests
   pencil_test.cpp
   reach_test.cpp
   share_test.cpp
+  smoothing_test.cpp
   sync_board_test.cpp
   sync_crash_test.cpp
   sync_sim_test.cpp

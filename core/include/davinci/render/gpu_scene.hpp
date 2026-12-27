@@ -2,6 +2,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string>
 #include <unordered_map>
@@ -75,6 +76,13 @@ public:
     void add_maker(std::string type, ItemMaker maker, std::vector<std::string> also = {});
     // The component types that have makers, sorted.
     std::vector<std::string> kinds() const;
+
+    // Draws what another machine moves evenly between that machine's steps, from the first call on: as it is at this time, in seconds of a steady clock.
+    void show_at(double seconds);
+    // Where an entity is drawn, its place on the board or on its way there; none without one.
+    std::optional<WorldPlacement> drawn_at(Id id) const;
+    // The board step that is drawn.
+    uint64_t shown_step() const;
 
     // Brings items, element records and draw order up to date for the elements drawn by `methods`, one bit per RenderMethod.
     void update(uint32_t methods);
