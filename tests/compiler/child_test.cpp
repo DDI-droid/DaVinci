@@ -28,7 +28,9 @@ std::vector<std::vector<std::byte>> make_libraries() {
     std::unique_ptr<Compiler> compiler = open_compiler();
     std::vector<std::vector<std::byte>> made;
     for (int i = 0; i < kSnippets; ++i) {
-        CHECK_FALSE(compiler->compile(snippets::misspelled(i)).ok);
+        const Compiled refused = compiler->compile(snippets::misspelled(i));
+        CHECK_FALSE(refused.ok);
+        CHECK_MESSAGE(refused.diagnostics.find("stepz") != std::string::npos, refused.diagnostics);
         const Compiled c = compiler->compile(snippets::small(i));
         REQUIRE_MESSAGE(c.ok, c.diagnostics);
         REQUIRE(compiler->started(true) == "");
