@@ -166,8 +166,8 @@ private:
         uint64_t registry_seen = 0;
         BucketSums sums;
         StepIn in;
-        // On the main node, elements whose state answers a refused change, with whether their subtree goes too.
-        std::unordered_map<uint64_t, bool> answers;
+        // On the main node, entities whose state answers a refused change.
+        std::unordered_set<uint64_t> answers;
         // On a machine, the mark of the state frames arriving outside a step, and the join it waits for the answer to.
         Mark mark;
         uint64_t join = 0;
@@ -284,7 +284,9 @@ private:
     void take_element(Peer& p, Reader r, uint64_t step, uint64_t through, bool state);
     void take_place(Id id, Id parent);
     void destroy_tree(Id id);
+    Id place_of(Id id) const;
     bool own_under(Id id) const;
+    void drop_kept_place(Id id, bool mine);
     void keep_place(Id id, Id place, bool gone);
     void keep_value(Id id, TypeId wire, const std::vector<std::byte>* value);
     void apply_kept();

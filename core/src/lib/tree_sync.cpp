@@ -998,6 +998,8 @@ void TreeSync::apply_step(Peer& p, StepIn& s) {
     });
     p.mark = std::move(mark);
     p.applied = s.step;
+    // A place that would have closed a loop may be free by now, before what was above it goes.
+    apply_kept();
     delete_kept();
     show_hidden();
     trim_outbox(s.saved);
@@ -1064,8 +1066,9 @@ void TreeSync::apply_main(Peer& p, uint64_t step, uint64_t through, bool state, 
         const Id parent = r.id();
         const auto hid = hidden_.find(id.v);
         if (r.failed() || (!s_.alive(id) && hid == hidden_.end())) return;
-        if (const auto k = kept_.find(id.v); k != kept_.end()) k->second.gone = false;
-        if (own_place(id) > through) {
+        const bool mine = own_place(id) > through;
+        drop_kept_place(id, mine);
+        if (mine) {
             if (!state) keep_place(id, parent, false);
             return;
         }
@@ -1103,19 +1106,16 @@ void TreeSync::take_element(Peer& p, Reader r, uint64_t step, uint64_t through, 
     const uint32_t n = r.u32();
     if (r.failed() || !id.counter()) return;
     const bool mine = own_place(id) > through;
-    if (const auto k = kept_.find(id.v); k != kept_.end()) k->second.gone = false;
+    drop_kept_place(id, mine);
     if (const auto hid = hidden_.find(id.v); hid != hidden_.end() && !mine) hid->second.parent = parent;
     show(id);
     if (!s_.alive(id) && !hidden_.count(id.v)) {
         if (mine) return;
         if (parent && !s_.alive(parent)) hidden_[id.v].parent = parent;
         else s_.create_with_id(id, parent);
-    } else if (s_.alive(id) && s_.parent(id) != parent) {
-        if (mine) {
-            if (!state) keep_place(id, parent, false);
-        } else {
-            take_place(id, parent);
-        }
+    } else if (s_.alive(id)) {
+        if (!mine) take_place(id, parent);
+        else if (!state) keep_place(id, parent, false);
     }
     const bool shown = s_.alive(id);
     if (shown) p.held.set(id, true);
@@ -1167,12 +1167,8 @@ void TreeSync::take_element(Peer& p, Reader r, uint64_t step, uint64_t through, 
 // The main node's place for an element the machine did not move: one the tree does not hold hides it, and one that would close a loop with the machine's own pending moves waits beside until those are done.
 void TreeSync::take_place(Id id, Id parent) {
     if (!parent) return;
-    if (!s_.alive(parent)) return hide(id, parent);
-    if (s_.set_parent(id, parent)) {
-        if (const auto k = kept_.find(id.v); k != kept_.end()) k->second.place.reset();
-        return;
-    }
-    keep_place(id, parent, false);
+    if (!s_.alive(parent)) hide(id, parent);
+    else if (!s_.set_parent(id, parent)) keep_place(id, parent, false);
 }
 
 void TreeSync::destroy_tree(Id id) {
@@ -1189,10 +1185,18 @@ void TreeSync::destroy_tree(Id id) {
     }
 }
 
+// Where an entity stands, or stood when it was hidden.
+Id TreeSync::place_of(Id id) const {
+    const auto hid = hidden_.find(id.v);
+    return hid == hidden_.end() ? s_.parent(id) : hid->second.parent;
+}
+
 bool TreeSync::own_under(Id id) const {
     for (const auto& [v, o] : own_) {
         if (!o.structure || v == id.v) continue;
-        for (Id up = s_.parent(Id(v)); up; up = s_.parent(up))
+        // Hidden entities can name each other round a loop.
+        std::unordered_set<uint64_t> met;
+        for (Id up = place_of(Id(v)); up && met.insert(up.v).second; up = place_of(up))
             if (up == id) return true;
     }
     return false;
@@ -1202,6 +1206,14 @@ void TreeSync::keep_place(Id id, Id place, bool gone) {
     Kept& k = kept_[id.v];
     k.place = gone ? std::nullopt : std::optional<Id>(place);
     k.gone = gone;
+}
+
+// The main node has the entity, somewhere: what was kept of its delete, and of its place unless the machine changed that itself, is older.
+void TreeSync::drop_kept_place(Id id, bool mine) {
+    const auto k = kept_.find(id.v);
+    if (k == kept_.end()) return;
+    k->second.gone = false;
+    if (!mine) k->second.place.reset();
 }
 
 void TreeSync::keep_value(Id id, TypeId wire, const std::vector<std::byte>* value) {
@@ -1331,7 +1343,7 @@ void TreeSync::show_hidden() {
     std::vector<Id> ready, gone;
     for (const auto& [v, h] : hidden_) {
         if (!h.parent || s_.alive(h.parent)) ready.push_back(Id(v));
-        else if (!hidden_.count(h.parent.v) && !own_place(h.parent) && !waiting_.count(h.parent.v)) gone.push_back(Id(v));
+        else if (!hidden_.count(h.parent.v) && !own_place(h.parent) && !waiting_.count(h.parent.v) && !own_under(Id(v))) gone.push_back(Id(v));
     }
     for (Id id : ready) show(id);
     for (Id id : gone) drop_hidden(id);
@@ -1419,10 +1431,14 @@ void TreeSync::judged(Peer& p, uint64_t step, uint64_t applied, Msg kind, Id id,
     on_judged(j);
 }
 
-// A refused change is answered with the main node's state of its element, and of everything under it for a delete.
+// A refused change is answered with the main node's state of its entity, and of everything under it now for a delete.
 void TreeSync::answer(Peer& p, Id id, bool subtree) {
-    bool& whole = p.answers[id.v];
-    whole = whole || subtree;
+    std::vector<Id> below{id};
+    for (size_t i = 0; i < below.size(); ++i) {
+        p.answers.insert(below[i].v);
+        if (!subtree) return;
+        for (Handle kid : w_.kids(below[i])) below.push_back(kid.id);
+    }
 }
 
 // One change of a machine's, judged against the main node's own: refused only where it overlaps a main-node change made after the main-node step it was made with.
@@ -1668,8 +1684,7 @@ void TreeSync::write_answers(Peer& p, FrameWriter& f) {
     // An answer is part of this step, so a machine catching up past a lost link gets it too.
     const uint64_t now = w_.step_number();
     std::vector<std::pair<size_t, Id>> order;
-    std::unordered_set<uint64_t> sent;
-    for (const auto& [v, subtree] : p.answers) {
+    for (uint64_t v : p.answers) {
         const Id id(v);
         if (!in_tree(p, id)) {
             write_destroy(f, id);
@@ -1677,11 +1692,7 @@ void TreeSync::write_answers(Peer& p, FrameWriter& f) {
             if (!s_.alive(id)) changes_.deleted(id, now);
             continue;
         }
-        std::vector<Id> below{id};
-        for (size_t i = 0; i < below.size() && subtree; ++i)
-            for (Handle kid : w_.kids(below[i])) below.push_back(kid.id);
-        for (Id e : below)
-            if (sent.insert(e.v).second) order.emplace_back(depth(w_, e), e);
+        order.emplace_back(depth(w_, id), id);
     }
     std::sort(order.begin(), order.end());
     for (const auto& [d, e] : order) {
