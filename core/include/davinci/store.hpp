@@ -412,6 +412,8 @@ struct Store {
     int16_t* col_index = nullptr;
     uint32_t stride = 0, table_cap = 0;
     Vec<StructOp> log;
+    // The last step whose log was longer than kLogKeep.
+    uint64_t long_log_step = 0;
     Vec<LastValue> last_values;
     Vec<std::byte> last_bytes;
     // How many types keep last values.
@@ -605,9 +607,11 @@ struct Store {
         empty(last_values);
         empty(last_bytes);
     }
+    // A log with room for more goes back once none was as long for kIdleSteps; freed every step, its pages would be faulted in every step.
     static constexpr size_t kLogKeep = 1 << 16;
     template <class T> void empty(Vec<T>& v) {
-        if (v.cap > kLogKeep) v.free(arena);
+        if (v.n > kLogKeep) long_log_step = step;
+        if (v.cap > kLogKeep && long_log_step + kIdleSteps <= step) v.free(arena);
         else v.clear();
     }
     void keep_last(TypeId t, bool on);
