@@ -369,7 +369,7 @@ private:
     uint64_t arrivals_seen_ = 0;
     // How much of this step's changes sync has read: the main node stamps them, a machine cuts them into its step.
     size_t stamped_changes_ = 0, stamped_ops_ = 0;
-    // The main node: what dv.share runs.
+    // The main node: what dv.share does.
     std::unique_ptr<share::Share> share_;
     // The snapshot being received, whose elements stay at Joined.
     std::unique_ptr<IdSet> snapshot_;
