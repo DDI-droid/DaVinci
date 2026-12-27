@@ -38,12 +38,13 @@ inline size_t take_pairs(size_t n, std::vector<int32_t>& a, std::vector<int32_t>
     calls::take_pairs(a.data() + a.size() - n, n, b.data() + b.size() - n, n);
     return n;
 }
-inline size_t point_pairs(F32 x, F32 y, F32 r, float cell, std::vector<int32_t>& a_out, std::vector<int32_t>& b_out) {
+// The iPad has its own limits.
+inline size_t point_pairs(F32 x, F32 y, F32 r, float cell, std::vector<int32_t>& a_out, std::vector<int32_t>& b_out, Limits) {
     return take_pairs(calls::point_pairs(x, y, r, cell), a_out, b_out);
 }
 // The grid itself is on the iPad; here nx_ is its number.
-inline void Grid::build(F32 minx, F32 miny, F32 maxx, F32 maxy, float cell) { nx_ = calls::grid(minx, miny, maxx, maxy, cell); }
-inline size_t Grid::pairs(F32 x, F32 y, F32 r, std::vector<int32_t>& point_out, std::vector<int32_t>& box_out) const {
+inline void Grid::build(F32 minx, F32 miny, F32 maxx, F32 maxy, float cell, Limits) { nx_ = calls::grid(minx, miny, maxx, maxy, cell); }
+inline size_t Grid::pairs(F32 x, F32 y, F32 r, std::vector<int32_t>& point_out, std::vector<int32_t>& box_out, Limits) const {
     return nx_ ? take_pairs(calls::grid_pairs(nx_, x, y, r), point_out, box_out) : 0;
 }
 
