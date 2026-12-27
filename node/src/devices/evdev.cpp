@@ -192,12 +192,17 @@ void Evdev::take(const input_event& e, std::vector<Input>& done) {
     if (e.code == REL_HWHEEL) moved(Kind::Scroll, {by, 0});
 }
 
-// Does what brings the keys and axes to where they are now, after the kernel had no room for all their events.
-void Evdev::catch_up(std::vector<Input>& done) {
+void Evdev::look_at_keys(std::vector<Input>& done) {
     const uint64_t time = now();
     Codes<KEY_MAX> down;
     ::ioctl(fd_.get(), EVIOCGKEY(sizeof(down.bits)), down.bits.data());
     for (uint16_t code = 0; code < KEY_MAX; ++code) press(code, down[code], time, done);
+}
+
+// Does what brings the keys and axes to where they are now, after the kernel had no room for all their events.
+void Evdev::catch_up(std::vector<Input>& done) {
+    look_at_keys(done);
+    const uint64_t time = now();
     for (const auto& [code, axis] : axes_) {
         input_absinfo info{};
         if (::ioctl(fd_.get(), EVIOCGABS(code), &info) == 0) move(code, info.value, time, done);
