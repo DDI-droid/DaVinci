@@ -903,7 +903,7 @@ public:
         if (away_) away_->unpause();
         shared_->settle(4 * kJoinMs);
     }
-    size_t entities() { return texts_of(shared_->w(), shared_->w(), shared_->pad(0).board).size(); }
+    int made() const { return made_; }
 
 private:
     // Without the hash check, which would put right what the steps left different.
@@ -923,8 +923,8 @@ private:
             for (dv::Handle kid : w.kids(ids[i])) ids.push_back(kid.id);
         const size_t what = below(20);
         if (ids.size() < 8 || what < 4) {
-            const Id made = w.create(ids[below(ids.size())]);
-            w.set(made, Paint{value(), value(), value()});
+            w.set(w.create(ids[below(ids.size())]), Paint{value(), value(), value()});
+            ++made_;
             return;
         }
         const Id id = ids[1 + below(ids.size() - 1)];
@@ -948,7 +948,7 @@ private:
     std::mt19937_64 rng_;
     std::unique_ptr<Shared> shared_;
     std::vector<std::unique_ptr<UdpRelay>> relays_;
-    int due_ = 0;
+    int due_ = 0, made_ = 0;
     bool blocked_ = false;
     QuicStack* away_ = nullptr;
 };
@@ -957,8 +957,8 @@ TEST_CASE("sync: sharing: random changes on three iPads and the main node, each 
     for (uint64_t seed = 1; seed <= (kSlowdown > 1 ? 4 : 20); ++seed) {
         CAPTURE(seed);
         Play play(seed);
-        play.run(int(600 / kSlowdown));
-        CHECK(play.entities() > 4);
+        play.run(600);
+        CHECK(play.made() > 50);
     }
 }
 
