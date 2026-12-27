@@ -12,6 +12,8 @@ struct AgentSession {
     Hash128 snippets;
     // Payload: the ids of behaviors disabled after a crash, eight bytes each.
     Hash128 disabled;
+    // Payload: the systems the board runs of them and their settings, its observers' authors, and the authors that are off.
+    Hash128 systems;
 };
 
 // Reads and writes the board's agent session where the board keeps it.
@@ -32,7 +34,7 @@ private:
 
 } // namespace dv::code_process
 
-DV_FIELDS(dv::code_process::AgentSession, snippets, disabled)
+DV_FIELDS(dv::code_process::AgentSession, snippets, disabled, systems)
 
 namespace dv {
 template <> struct ComponentTraits<code_process::AgentSession> {

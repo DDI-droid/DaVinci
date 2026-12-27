@@ -38,8 +38,12 @@ public:
         bool prev_active_;
     };
 
-    // Both throw outside a scope: behaviors are registered by a snippet's top-level code.
-    void add_system(std::string name, SystemFn fn);
+    // All throw outside a scope: a snippet's top-level code registers behaviors.
+    void add_system(std::string name, SystemFn fn, HowOften how_often = {});
+    void add_once(SystemFn fn);
+    void replace_system(std::string name, SystemFn fn);
+    void set_how_often(std::string name, HowOften how_often);
+    void enable_author(uint16_t agent, bool on);
     // `describe` is called once the snippet compiled, when the layouts of the structs it defined are known.
     void add_observer(std::string name, TypeDesc (*describe)(), ObserverFn fn);
 
@@ -55,6 +59,7 @@ public:
 private:
     struct StagedSystem {
         SystemEntry entry;
+        // None for a setting, and for a name this snippet took already.
         std::shared_ptr<const SystemFn> fn;
     };
     struct StagedObserver {
@@ -63,6 +68,7 @@ private:
         TypeDesc (*describe)();
         std::shared_ptr<const ObserverFn> fn;
     };
+    void stage(SystemEntry entry, SystemFn fn = {});
     template <class Fn> std::shared_ptr<const Fn> kept(const std::unordered_map<uint64_t, std::shared_ptr<const Fn>>& from, uint64_t behavior);
 
     // Only the compile thread stages; the turn thread runs what was kept.

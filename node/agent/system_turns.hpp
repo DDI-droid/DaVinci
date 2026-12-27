@@ -14,25 +14,40 @@ namespace dv::code_process {
 class SystemTurns {
 public:
     SystemTurns(World& w, Host& host);
+    // DaVinci's own code runs again where an agent's stood in for it.
     ~SystemTurns();
     SystemTurns(const SystemTurns&) = delete;
     SystemTurns& operator=(const SystemTurns&) = delete;
 
-    // A compile's systems: a new name runs last in Systems, after all of DaVinci's own; a known one runs its new behavior from the next turn.
-    void add(const std::vector<SystemEntry>& systems, uint16_t agent);
-    // What a process that loaded the session registered: those systems stay or join, any other leaves the order.
-    void loaded(const std::vector<SystemEntry>& systems);
+    // The systems the board's session kept, in their order, before a code process is there to run them.
+    void open(const std::vector<KeptSystem>& kept);
+    // What a compile asked for, in order. A new system runs last in Systems, after all of DaVinci's own.
+    void add(const std::vector<SystemEntry>& asked, uint16_t agent);
+    // A code process loaded the session: a system it has no code for, or whose code crashed one, stays off until it's replaced.
+    void loaded(const std::vector<SystemEntry>& loaded);
+    // The systems as the session keeps them.
+    std::vector<KeptSystem> kept();
+    bool empty() const { return systems_.empty(); }
     // The behavior a system of agent code runs now; 0 for a name agent code has no system by.
     uint64_t behavior(const std::string& name) const;
 
 private:
     struct Entry {
         uint64_t behavior = 0;
-        // What it last failed with, so a system failing every step is told once.
+        uint16_t agent = 0;
+        bool stands_in = false;
+        // What its code last failed with, and whether it took longer than a step: each is told once.
         std::string error;
+        bool slow = false;
     };
+    void start(const SystemEntry& s, uint16_t agent);
+    void replace(const SystemEntry& s, uint16_t agent);
+    bool changeable(const std::string& name, uint16_t agent);
+    std::string holder(const std::string& name, uint16_t agent) const;
+    World::SystemFn turn_of(const std::string& name);
+    void forget_ended();
     void run(const std::string& name);
-    void finish(const std::string& name, std::span<const std::byte> answer);
+    void finish(const std::string& name, bool once, std::span<const std::byte> answer);
 
     World& w_;
     Host& host_;

@@ -40,6 +40,10 @@ void put_registered(Writer& w, const Registered& m) {
     for (const SystemEntry& s : m.systems) {
         w.str(s.name);
         w.u64(s.behavior);
+        w.u8(uint8_t(s.ask));
+        put_how_often(w, s.how_often);
+        w.u16(s.agent);
+        w.u8(s.on);
     }
     w.var(m.observers.size());
     for (const ObserverEntry& o : m.observers) {
@@ -55,6 +59,10 @@ Registered get_registered(Reader& r) {
     for (SystemEntry& s : m.systems) {
         s.name = r.str();
         s.behavior = r.u64();
+        s.ask = SystemEntry::Ask(r.u8());
+        s.how_often = get_how_often(r);
+        s.agent = r.u16();
+        s.on = r.u8() != 0;
     }
     m.observers.resize(count_of(r));
     for (ObserverEntry& o : m.observers) {
@@ -187,6 +195,7 @@ std::vector<std::byte> encode(const SystemOutcome& m) {
     Writer w;
     w.str(m.error);
     w.bytes(m.commands.data(), m.commands.size());
+    w.str(m.output);
     return std::move(w.buf());
 }
 
@@ -195,6 +204,39 @@ bool decode(std::span<const std::byte> b, SystemOutcome& m) {
     m.error = r.str();
     std::pair<const std::byte*, size_t> commands = r.bytes();
     if (!r.failed()) m.commands.assign(commands.first, commands.first + commands.second);
+    m.output = r.str();
+    return finished(r);
+}
+
+std::vector<std::byte> encode(const std::vector<World::SystemInfo>& m) {
+    Writer w;
+    w.var(m.size());
+    for (const World::SystemInfo& s : m) {
+        w.str(s.name);
+        w.u8(uint8_t(s.phase));
+        put_how_often(w, s.how_often);
+        w.u8(s.on);
+        w.u8(s.author_on);
+        w.u16(s.author.device);
+        w.u16(s.author.agent);
+        w.u8(s.crashed);
+    }
+    return std::move(w.buf());
+}
+
+bool decode(std::span<const std::byte> b, std::vector<World::SystemInfo>& m) {
+    Reader r = reader_of(b);
+    m.resize(count_of(r));
+    for (World::SystemInfo& s : m) {
+        s.name = r.str();
+        s.phase = World::Phase(r.u8());
+        s.how_often = get_how_often(r);
+        s.on = r.u8() != 0;
+        s.author_on = r.u8() != 0;
+        s.author.device = r.u16();
+        s.author.agent = r.u16();
+        s.crashed = r.u8() != 0;
+    }
     return finished(r);
 }
 
@@ -289,6 +331,16 @@ TypeDesc get_desc(Reader& r) {
     std::span<const std::byte> defaults = bytes_of(r);
     d.defaults.assign(defaults.begin(), defaults.end());
     return d;
+}
+
+void put_how_often(Writer& w, HowOften h) {
+    w.u8(h.once);
+    w.put(h.seconds);
+}
+
+HowOften get_how_often(Reader& r) {
+    const bool once = r.u8() != 0;
+    return {once, r.get<double>()};
 }
 
 std::string cli_dir(const std::string& board) { return board + "/" + kClangCliDirName; }

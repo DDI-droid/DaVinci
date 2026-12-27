@@ -41,10 +41,12 @@ template <class F> std::string guarded(F&& run) {
 // One system's turn: its behavior runs on the world, named as running so a crash disables it.
 Answer run_system(CodeProcessRuntime& rt, std::span<const std::byte> call) {
     Reader r(call.data(), call.size());
-    uint64_t behavior = r.u64();
-    if (r.failed() || !r.done()) return Answer{kRunSystem, encode(SystemOutcome{"the code process could not read the system's turn", {}})};
+    const uint64_t behavior = r.u64();
+    const bool once = r.u8() != 0;
+    if (r.failed() || !r.done()) return Answer{kRunSystem, encode(SystemOutcome{"the code process could not read the system's turn", {}, {}})};
     SystemOutcome out;
-    rt.turns().set_running(behavior);
+    OnceQueue::Scope printing(OnceQueue::kReplay, once ? &out.output : nullptr);
+    rt.turns().set_running(once ? kOnceAction | behavior : behavior);
     out.commands = run_agent_code(rt, [&] { out.error = guarded([&] { return Behaviors::get().run_system(behavior, rt.world()); }); });
     return Answer{kRunSystem, encode(out)};
 }
@@ -73,11 +75,10 @@ Answer run_observers(CodeProcessRuntime& rt, std::span<const std::byte> call) {
     return Answer{kRunObservers, encode(out)};
 }
 
-Answer run_once(CodeProcessRuntime& rt) {
-    auto running = [&rt](uint64_t request) { rt.turns().set_running(request ? kOnceAction | request : 0); };
-    OnceAnswer a;
-    a.commands = run_agent_code(rt, [&] { a.outputs = OnceQueue::get().run_all(rt.world(), running); });
-    return Answer{kRunOnce, encode(a)};
+Answer show_systems(CodeProcessRuntime& rt, std::span<const std::byte> call) {
+    std::vector<World::SystemInfo> systems;
+    if (decode(call, systems)) rt.world().mirror_systems(std::move(systems));
+    return Answer{kShowSystems, {}};
 }
 
 } // namespace
@@ -89,7 +90,7 @@ void run_code_process(int argc, char** argv, const std::function<void(CodeProces
     std::string path = rt.args().engine.empty() ? engine_beside_executable() : rt.args().engine;
     std::unique_ptr<Engine> engine = load_engine(path, default_engine_options(), &error);
     if (!engine) quit("%s", error.c_str());
-    rt.on(kRunOnce, [&rt](std::span<const std::byte>) { return run_once(rt); });
+    rt.on(kShowSystems, [&rt](std::span<const std::byte> call) { return show_systems(rt, call); });
     rt.on(kRunSystem, [&rt](std::span<const std::byte> call) { return run_system(rt, call); });
     rt.on(kRunObservers, [&rt](std::span<const std::byte> call) { return run_observers(rt, call); });
     if (install) install(rt);

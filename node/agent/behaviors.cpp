@@ -1,5 +1,6 @@
 #include "agent/behaviors.hpp"
 
+#include <algorithm>
 #include <stdexcept>
 #include <xxhash.h>
 
@@ -12,9 +13,15 @@ namespace {
 thread_local std::string_view t_snippet;
 thread_local bool t_active = false;
 constexpr std::string_view kObserverMark = "observer:";
+constexpr std::string_view kOnceMark = "once:";
 
 void require_scope(const char* what) {
     if (!t_active) throw std::logic_error(std::string(what) + " registers from a snippet's top-level code only");
+}
+
+std::string named(std::string name) {
+    if (name.empty()) throw std::invalid_argument("a system needs a name");
+    return name;
 }
 
 } // namespace
@@ -43,10 +50,38 @@ Behaviors::Scope::~Scope() {
     t_active = prev_active_;
 }
 
-void Behaviors::add_system(std::string name, SystemFn fn) {
+void Behaviors::stage(SystemEntry entry, SystemFn fn) {
+    const bool taken = entry.ask == SystemEntry::Ask::Add && std::any_of(staged_systems_.begin(), staged_systems_.end(),
+                                                                          [&](const StagedSystem& s) { return s.fn && s.entry.behavior == entry.behavior; });
+    staged_systems_.push_back({std::move(entry), fn && !taken ? std::make_shared<const SystemFn>(std::move(fn)) : nullptr});
+}
+
+void Behaviors::add_system(std::string name, SystemFn fn, HowOften how_often) {
     require_scope("dv::code_process::system");
-    uint64_t behavior = behavior_of(t_snippet, name);
-    staged_systems_.push_back({SystemEntry{std::move(name), behavior}, std::make_shared<const SystemFn>(std::move(fn))});
+    const uint64_t behavior = behavior_of(t_snippet, name);
+    stage({named(std::move(name)), behavior, SystemEntry::Ask::Add, how_often}, std::move(fn));
+}
+
+void Behaviors::add_once(SystemFn fn) {
+    require_scope("dv::code_process::once");
+    const uint64_t behavior = behavior_of(t_snippet, std::string(kOnceMark) + std::to_string(staged_systems_.size()));
+    stage({"", behavior, SystemEntry::Ask::Add, once()}, std::move(fn));
+}
+
+void Behaviors::replace_system(std::string name, SystemFn fn) {
+    require_scope("dv::code_process::replace_system");
+    const uint64_t behavior = behavior_of(t_snippet, name);
+    stage({named(std::move(name)), behavior, SystemEntry::Ask::Replace}, std::move(fn));
+}
+
+void Behaviors::set_how_often(std::string name, HowOften how_often) {
+    require_scope("dv::code_process::set_how_often");
+    stage({named(std::move(name)), 0, SystemEntry::Ask::SetHowOften, how_often});
+}
+
+void Behaviors::enable_author(uint16_t agent, bool on) {
+    require_scope("dv::code_process::enable_author");
+    stage({"", 0, SystemEntry::Ask::EnableAuthor, {}, agent, on});
 }
 
 void Behaviors::add_observer(std::string name, TypeDesc (*describe)(), ObserverFn fn) {
@@ -59,7 +94,7 @@ Registered Behaviors::commit() {
     Registered out;
     std::lock_guard lock(mu_);
     for (StagedSystem& s : staged_systems_) {
-        systems_[s.entry.behavior] = std::move(s.fn);
+        if (s.fn) systems_[s.entry.behavior] = std::move(s.fn);
         out.systems.push_back(std::move(s.entry));
     }
     for (StagedObserver& o : staged_observers_) {
@@ -95,13 +130,15 @@ bool Behaviors::run_observer(uint64_t behavior, World& w, Id id, const void* eve
     return fn != nullptr;
 }
 
-void system(std::string name, std::function<void(World&)> fn, HowOften) { Behaviors::get().add_system(std::move(name), std::move(fn)); }
+void system(std::string name, std::function<void(World&)> fn, HowOften how_often) {
+    Behaviors::get().add_system(std::move(name), std::move(fn), how_often);
+}
 
-void replace_system(std::string name, std::function<void(World&)> fn) { Behaviors::get().add_system(std::move(name), std::move(fn)); }
+void replace_system(std::string name, std::function<void(World&)> fn) { Behaviors::get().replace_system(std::move(name), std::move(fn)); }
 
-void set_how_often(std::string, HowOften) {}
+void set_how_often(std::string name, HowOften how_often) { Behaviors::get().set_how_often(std::move(name), how_often); }
 
-void enable_author(uint16_t, bool) {}
+void enable_author(uint16_t agent, bool on) { Behaviors::get().enable_author(agent, on); }
 
 void observe(std::string name, TypeDesc (*describe)(), World::ObserverFn fn) {
     Behaviors::get().add_observer(std::move(name), describe, std::move(fn));

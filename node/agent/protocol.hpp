@@ -50,19 +50,28 @@ constexpr uint64_t kMarkerValue = kCompilingSnippet - 1;
 // Turn kinds every code process knows: the answer to a call nothing handles, and the call for an answer's next part.
 constexpr uint32_t kUnknownCall = 0xFFFFFFFFu;
 constexpr uint32_t kContinueCall = 0xFFFFFFFEu;
-// The turn that runs the once-actions compiles queued; and what the turn thread names as running during one.
-constexpr uint32_t kRunOnce = 0xFFFFFFFDu;
-constexpr uint64_t kOnceAction = uint64_t(1) << 63;
-// The turn that runs one system of agent code, named by its behavior (u64), which is never 0 and never has kOnceAction.
+// The turn that brings the list World::systems() gives agent code (World::SystemInfo each); its answer is empty.
+constexpr uint32_t kShowSystems = 0xFFFFFFFDu;
+// The turn that runs one system of agent code, named by its behavior (u64), and whether it runs once (u8).
 constexpr uint32_t kRunSystem = 0xFFFFFFFCu;
+// What the turn thread adds to the behavior it names while that runs once: it never runs again, so a crash disables nothing.
+constexpr uint64_t kOnceAction = uint64_t(1) << 63;
 constexpr uint64_t kBehaviorMask = kOnceAction - 1;
 // The turn that runs agent code's observers for what one round of the board's observers heard (an ObserverRound).
 constexpr uint32_t kRunObservers = 0xFFFFFFFBu;
 
-// A system agent code registered: its name in the step's order, and the behavior its current code is.
+// One thing agent code asked of the board's systems.
 struct SystemEntry {
+    enum class Ask : uint8_t { Add, Replace, SetHowOften, EnableAuthor };
+    // The system's name in the step's order; empty for one that once(fn) made, which the board names.
     std::string name;
+    // What its code is, when it brings code.
     uint64_t behavior = 0;
+    Ask ask = Ask::Add;
+    HowOften how_often;
+    // Which author EnableAuthor switches, and to what.
+    uint16_t agent = 0;
+    bool on = true;
     bool operator==(const SystemEntry&) const = default;
 };
 
@@ -73,7 +82,7 @@ struct ObserverEntry {
     TypeDesc event;
 };
 
-// What a snippet, or a whole session, registered, in the order it did.
+// What a snippet, or a whole session, asked for, in the order it did.
 struct Registered {
     std::vector<SystemEntry> systems;
     std::vector<ObserverEntry> observers;
@@ -104,14 +113,30 @@ enum class CodeProcessState : uint8_t { Starting, Attached, Waiting, Stopped };
 // Its name for the Clang CLI; "unknown" for a number no state has.
 const char* state_name(uint8_t state);
 
-// What the board's agent session is: the snippets that compiled, in order, and the behaviors disabled after a crash.
+// A system of agent code as the board runs it. The snippets only give its code back when they compile again.
+struct KeptSystem {
+    std::string name;
+    uint64_t behavior = 0;
+    uint16_t agent = 0;
+    HowOften how_often;
+    bool on = true;
+    // It stands in for one of DaVinci's own.
+    bool stands_in = false;
+    bool operator==(const KeptSystem&) const = default;
+};
+
+// What the board's agent session is: the snippets that compiled, in order, the behaviors disabled after a crash, and what the board runs of them.
 struct SessionState {
     std::vector<std::string> snippets;
     std::vector<uint64_t> disabled;
+    std::vector<KeptSystem> systems;
+    // Each observer's behavior and the agent that wrote it.
+    std::vector<std::pair<uint64_t, uint16_t>> observers;
+    std::vector<uint16_t> authors_off;
     bool operator==(const SessionState&) const = default;
 };
 
-// The code process's state for the Clang CLI, and what happened since its last look.
+// The code process's state for the Clang CLI, and what happened since its last look. Of the session it carries the snippets and the disabled behaviors.
 struct StatusReport {
     uint8_t state = 0;
     int32_t pid = 0;
@@ -144,7 +169,7 @@ struct CompileResult {
     uint64_t id = 0;
     bool ok = false;
     std::string diagnostics;
-    // What the snippet and its once-actions printed, and how many once-actions it queued.
+    // What the snippet and its once() code printed, and how many once() calls it made.
     std::string output;
     uint32_t once = 0;
     // The failure damaged the session, which must be renewed; or the snippet was not compiled, in a damaged session.
@@ -153,10 +178,11 @@ struct CompileResult {
     Registered registered;
 };
 
-// A kRunSystem turn's answer: why the system did not finish (empty if it did) and its commands.
+// A kRunSystem turn's answer: why the system did not finish (empty if it did), its commands, and what it printed if it runs once.
 struct SystemOutcome {
     std::string error;
     std::vector<std::byte> commands;
+    std::string output;
 };
 
 // The Clang CLI's status question; each agent has its own place in the notices.
@@ -173,6 +199,8 @@ std::vector<std::byte> encode(const StatusReport& m);
 std::vector<std::byte> encode(const SystemOutcome& m);
 std::vector<std::byte> encode(const ObserverRound& m);
 std::vector<std::byte> encode(const ObserversOutcome& m);
+std::vector<std::byte> encode(const std::vector<World::SystemInfo>& m);
+bool decode(std::span<const std::byte> b, std::vector<World::SystemInfo>& m);
 bool decode(std::span<const std::byte> b, AskRequest& m);
 bool decode(std::span<const std::byte> b, SystemOutcome& m);
 bool decode(std::span<const std::byte> b, ObserverRound& m);
@@ -181,6 +209,8 @@ bool decode(std::span<const std::byte> b, ObserversOutcome& m);
 // A component or event type's layout, as agent code and the board process send it to each other.
 void put_desc(Writer& w, const TypeDesc& d);
 TypeDesc get_desc(Reader& r);
+void put_how_often(Writer& w, HowOften h);
+HowOften get_how_often(Reader& r);
 bool decode(std::span<const std::byte> b, LoadRequest& m);
 bool decode(std::span<const std::byte> b, LoadResult& m);
 bool decode(std::span<const std::byte> b, CompileRequest& m);

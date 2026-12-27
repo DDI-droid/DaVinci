@@ -12,8 +12,6 @@
 #include <algorithm>
 #include <cstring>
 
-#include "agent/once.hpp"
-
 extern char** environ;
 
 namespace dv::code_process {
@@ -167,18 +165,19 @@ void Host::read(Process& p, bool& ready, LoadResult& loaded) {
             p.damaged = true;
             retiring_ = true;
         }
-        if (r.ok && !r.registered.empty() && on_registered) on_registered(r.registered, sent_.front().agent);
-        if (r.ok && r.once) {
-            session_.snippets.push_back(std::move(sent_.front().source));
-            sent_.pop_front();
-            session_changed();
-            awaiting_once_.push_back(std::move(r));
-            continue;
-        }
-        if (r.ok) session_.snippets.push_back(std::move(sent_.front().source));
+        Pending done = std::move(sent_.front());
         sent_.pop_front();
-        if (r.ok) session_changed();
-        if (on_compiled) on_compiled(r);
+        if (r.ok && r.once) awaiting_once_.push_back({r, r.once});
+        if (r.ok) {
+            session_.snippets.push_back(std::move(done.source));
+            for (const ObserverEntry& o : r.registered.observers) {
+                std::erase_if(session_.observers, [&](const auto& had) { return had.first == o.behavior; });
+                session_.observers.emplace_back(o.behavior, done.agent);
+            }
+            if (!r.registered.empty() && on_registered) on_registered(r.registered, done.agent);
+            session_changed();
+        }
+        if ((!r.ok || !r.once) && on_compiled) on_compiled(r);
     }
 }
 
@@ -189,6 +188,7 @@ void Host::wake() {
 
 void Host::poll() {
     reap();
+    answer_ran();
     if (state_ == CodeProcessState::Waiting && Clock::now() >= restart_at_) restart();
     if (now_) pump_running();
     if (next_) pump_successor();
@@ -197,7 +197,6 @@ void Host::poll() {
         next_ = spawn();
         if (!next_) no_successor();
     }
-    if (!awaiting_once_.empty() && attached()) run_once();
 }
 
 void Host::restart() {
@@ -232,30 +231,40 @@ void Host::pump_successor() {
     else if (next_->ready) become_running(std::move(next_));
 }
 
-void Host::run_once() {
-    if (call(kRunOnce, 0) != Waited::Answered) return;
-    OnceAnswer a;
-    bool ok = decode(answer(), a);
-    if (ok && on_commands) on_commands(a.commands);
-    std::vector<CompileResult> done = std::move(awaiting_once_);
-    awaiting_once_.clear();
-    for (CompileResult& r : done) {
-        for (const OnceOutput& o : a.outputs)
-            if (o.request == r.id) r.output += o.output;
-        if (!ok) r.diagnostics += "the code process answered its once-actions turn with something unreadable\n";
-        if (on_compiled) on_compiled(r);
-    }
+// The first snippet still waiting for this once() code; the same text sent twice has the same behaviors.
+Host::Awaiting* Host::awaiting(uint64_t behavior) {
+    for (Awaiting& a : awaiting_once_)
+        for (const SystemEntry& s : a.result.registered.systems)
+            if (a.left && s.name.empty() && s.behavior == behavior) return &a;
+    return nullptr;
 }
 
-// The process that held them ended, so the once-actions never ran; the snippets themselves compiled and stay.
-void Host::fail_awaiting(const std::string& why) {
-    std::vector<CompileResult> failed = std::move(awaiting_once_);
-    awaiting_once_.clear();
-    for (CompileResult& r : failed) {
-        r.ok = false;
-        r.diagnostics += "compiled, but its once-actions did not run: the code process " + why + "\n";
+bool Host::once_ran(uint64_t behavior, const std::string& output) {
+    Awaiting* a = awaiting(behavior);
+    if (!a) return false;
+    a->result.output += output;
+    --a->left;
+    return true;
+}
+
+bool Host::once_failed(uint64_t behavior) {
+    Awaiting* a = awaiting(behavior);
+    if (!a) return false;
+    a->result.ok = false;
+    a->result.diagnostics += "compiled, but its run-once code did not finish: the code process " + last_end_ + "\n";
+    --a->left;
+    return true;
+}
+
+// In the step after the last of its once() code ran, so the answer finds what that made as the board shows it.
+void Host::answer_ran() {
+    std::vector<CompileResult> done;
+    std::erase_if(awaiting_once_, [&](Awaiting& a) {
+        if (!a.left) done.push_back(std::move(a.result));
+        return !a.left;
+    });
+    for (const CompileResult& r : done)
         if (on_compiled) on_compiled(r);
-    }
 }
 
 pid_t Host::pid() const { return now_ ? now_->pid : 0; }
@@ -310,8 +319,17 @@ void Host::notice(std::string text) {
     while (notices_.size() > settings_.notices_kept) notices_.pop_front();
 }
 
+void Host::tell(uint16_t agent, const std::string& text) { notice((agent ? "for agent " + std::to_string(agent) + ": " : "") + text); }
+
 void Host::session_changed() {
     if (on_session) on_session(session_);
+}
+
+void Host::keep(std::vector<KeptSystem> systems, std::vector<uint16_t> authors_off) {
+    if (session_.systems == systems && session_.authors_off == authors_off) return;
+    session_.systems = std::move(systems);
+    session_.authors_off = std::move(authors_off);
+    session_changed();
 }
 
 std::string Host::describe(Ending why, int status) const {
@@ -434,7 +452,7 @@ Waited Host::ended(bool in_turn, Ending why) {
     c.compile_overdue = why == Ending::CompileOverdue;
     if (why != Ending::Died) c.what = describe(why, c.status);
     blame(c, loading);
-    fail_awaiting(c.what);
+    last_end_ = c.what;
     for (Pending& p : sent_) requeue(std::move(p));
     sent_.clear();
     if (Clock::now() - started >= settings_.restart.healthy) crashes_in_a_row_ = 0;
@@ -512,7 +530,7 @@ void Host::blame(const Crash& c, const std::vector<std::string>& loaded) {
     switch (culprit(c)) {
     case Culprit::None: return;
     case Culprit::Turn:
-        // A once-action never runs again, so there is nothing to disable.
+        // What runs once never runs again, so there is nothing to disable.
         if (!c.running || (c.running & kOnceAction) || disabled(c.running)) return;
         session_.disabled.push_back(c.running);
         notice("behavior " + std::to_string(c.running) + " is disabled: the code process ended while it ran");

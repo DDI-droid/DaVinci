@@ -462,11 +462,20 @@ private:
 
     struct System {
         std::string name;
-        SystemFn fn;
         Author author;
+        HowOften how_often;
         Phase phase = Phase::Systems;
         bool agents = false;
         bool enabled = true;
+        bool crashed = false;
+        // Its own code said how often to run while it ran, so this run doesn't end it.
+        bool set_again = false;
+        // The step it was added, set or last ran in.
+        uint64_t since = 0;
+        // Shared, so code that replaces itself runs to its end.
+        std::shared_ptr<const SystemFn> code;
+        // DaVinci's own code, while an agent's stands in for it.
+        std::shared_ptr<const SystemFn> own;
     };
     using SystemList = std::vector<std::shared_ptr<System>>;
     struct Observer {
@@ -508,8 +517,11 @@ private:
     bool reshape(TypeId from, TypeId to, const std::vector<std::byte>& defaults);
     void apply_commands();
     SystemList::const_iterator find_system(const std::string& name) const;
-    void add_system(SystemList::const_iterator at, System s);
+    void add_system(SystemList::const_iterator at, System s, SystemFn fn);
+    void drop_system(System& s);
+    System& system_named(const std::string& name) const;
     void run_phase(Phase phase);
+    void run_one(System& s);
     void write_as(Author author);
     void dispatch_observers();
     void keep_for_publish(std::vector<std::byte>& heard);

@@ -1,27 +1,16 @@
 #pragma once
 #include <cstdint>
-#include <functional>
-#include <mutex>
-#include <span>
 #include <string>
-#include <vector>
-
-#include "davinci/world.hpp"
+#include <string_view>
 
 namespace dv::code_process {
 
-// What one request's once-actions printed.
-struct OnceOutput {
-    uint64_t request = 0;
-    std::string output;
-};
-
-// Once-actions wait here from the compile that queued them to the turn that runs them; print() goes to the current request.
+// Which request a thread runs code for: its once() calls are counted for the board process, and print() goes to its answer.
 class OnceQueue {
 public:
     static OnceQueue& get();
 
-    // While a scope lives on a thread, once() queues for `request` and print() appends to `out`; request 0 replays.
+    // While a scope lives on a thread, that thread works for `request` and print() appends to `out`; request 0 replays.
     class Scope {
     public:
         Scope(uint64_t request, std::string* out);
@@ -33,30 +22,18 @@ public:
     };
     static constexpr uint64_t kReplay = 0;
 
-    void add(std::function<void(World&)> action);
+    void add();
     void print(std::string_view text);
-    // How many actions `request` queued; dropped when its snippet failed.
-    size_t queued(uint64_t request);
-    void drop(uint64_t request);
-
-    // Runs every queued action in order; what each request's actions printed, in the order they ran.
-    std::vector<OnceOutput> run_all(World& w, const std::function<void(uint64_t)>& running);
+    // How many once() calls `request`, the last to compile, made; none when its snippet failed.
+    size_t queued(uint64_t request) const { return request == request_ ? calls_ : 0; }
+    void drop(uint64_t request) {
+        if (request == request_) calls_ = 0;
+    }
 
 private:
-    struct Action {
-        uint64_t request;
-        std::function<void(World&)> fn;
-    };
-    std::mutex mu_;
-    std::vector<Action> actions_;
+    // Only the compile thread's.
+    uint64_t request_ = kReplay;
+    size_t calls_ = 0;
 };
-
-// The answer of a kRunOnce turn: each request's output, and the commands its actions left for the board process.
-struct OnceAnswer {
-    std::vector<OnceOutput> outputs;
-    std::vector<std::byte> commands;
-};
-std::vector<std::byte> encode(const OnceAnswer& a);
-bool decode(std::span<const std::byte> b, OnceAnswer& a);
 
 } // namespace dv::code_process

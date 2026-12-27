@@ -234,11 +234,22 @@ struct TreeSync::Disk {
 };
 
 TreeSync::TreeSync(World& w, net::Links& links, SyncConfig config) : w_(w), s_(w.store()), links_(links), config_(std::move(config)) {
+    // The numbers begin again with each step. publish() leaves them at 0, so any left here say the last step was not sent: the comparison looks at every bucket for it.
+    const auto begin = [this, begun = std::make_shared<uint64_t>(~uint64_t(0))] {
+        const uint64_t now = w_.step_number();
+        if (std::exchange(*begun, now) == now) return;
+        if (stamped_changes_ || stamped_ops_)
+            for (auto& [m, p] : peers_) p->sums.mark_all();
+        stamped_changes_ = stamped_ops_ = 0;
+    };
     if (config_.main) {
         run_ = random64();
         began_ = w_.step_number();
         first_next_.assign(s_.next_counters.begin(), s_.next_counters.end());
-        library_system(w_, "dv.sync.stamp", [this](World&) { stamp_main(); });
+        library_system(w_, "dv.sync.stamp", [this, begin](World&) {
+            begin();
+            stamp_main();
+        });
     } else {
         w_.follow_registry(true);
         s_.wire_mapped = true;
@@ -259,7 +270,10 @@ TreeSync::TreeSync(World& w, net::Links& links, SyncConfig config) : w_(w), s_(w
         return false;
     };
     links_.handle(net::TrafficKind::State, [this](net::Arrival&& a) { inbox_.push_back(std::move(a)); });
-    library_system(w_, "dv.sync", [this](World&) { step(); });
+    library_system(w_, "dv.sync", [this, begin](World&) {
+        begin();
+        step();
+    });
     library_system(w_, "dv.sync.send", [this](World&) { publish(); });
 }
 
@@ -410,8 +424,6 @@ uint64_t TreeSync::any_step(Id id) const {
 
 // What arrived is applied before this step's systems run, as the other side's author.
 void TreeSync::step() {
-    // The world's lists begin again each step, also after one whose publish() was switched off.
-    stamped_changes_ = stamped_ops_ = 0;
     own_author_ = w_.author();
     w_.collect(own_author_);
     // Changes made since the last step were made with what the tree held then, before a delete among them ends a wait.
@@ -1710,7 +1722,7 @@ void TreeSync::update_done(Peer& p) {
     if (!had || *had != cursor) w_.set(p.machine, cursor);
 }
 
-// Main-node changes to the machines' trees, stamped with their step as they are made, so a machine's change made before it had them is refused; saved with the forest in that step.
+// Main-node changes to the machines' trees, stamped with their step as they are made, so a machine's change made before it had them is refused; saved with the forest in that step. What a returning machine catches up on is noted here too, also of a step that isn't sent.
 void TreeSync::stamp_main() { stamp(w_.step_changes(), w_.step_ops()); }
 
 void TreeSync::stamp(std::span<const Change> changes, std::span<const LoggedOp> ops) {
@@ -1718,13 +1730,17 @@ void TreeSync::stamp(std::span<const Change> changes, std::span<const LoggedOp> 
     std::vector<std::pair<Id, TypeId>> marks;
     for (; stamped_ops_ < ops.size(); ++stamped_ops_) {
         const LoggedOp& o = ops[stamped_ops_];
-        if (o.author.agent == kSyncAgent) continue;
         const Op op = o.op.op;
+        if (op == Op::Create) index_.add(o.op.id);
+        if (op == Op::Destroy) changes_.deleted(o.op.id, now);
+        else changes_.changed(o.op.id, now);
+        if (o.author.agent == kSyncAgent) continue;
         if (op == Op::Create || op == Op::Parent) marks.emplace_back(o.op.id, kNoType);
         else if ((op == Op::Add || op == Op::Remove) && o.op.type < s_.type_count() && synced(s_, o.op.type)) marks.emplace_back(o.op.id, o.op.type);
     }
     for (; stamped_changes_ < changes.size(); ++stamped_changes_) {
         const Change& c = changes[stamped_changes_];
+        changes_.changed(c.id, now);
         if (c.author.agent != kSyncAgent && c.type < s_.type_count() && synced(s_, c.type)) marks.emplace_back(c.id, c.type);
     }
     for (const auto& [id, t] : marks) stamp_one(id, t, now);
@@ -2053,6 +2069,7 @@ void TreeSync::on_want_buckets(Peer& p, Reader& r) {
         for (Id id : ids) {
             each_component(w_, id, [&](TypeId t, const void* v, size_t) { offer(p, s_.type(t), v); });
             encode_element(w_, id, f.w, config_.timing.zero_run);
+            if (!p.structure.count(id.v)) p.held.set(id, true);
         }
         f.end();
     }
@@ -2147,18 +2164,11 @@ void TreeSync::publish() {
     const std::span<const Change> changes = w_.step_changes();
     const std::span<const LoggedOp> ops = w_.step_ops();
     const uint64_t now = w_.step_number();
-    for (const LoggedOp& o : ops)
-        if (o.op.op == Op::Create) index_.add(o.op.id);
     forget_waits(ops);
     const bool sweep = config_.timing.summary_every && now % config_.timing.summary_every == 0;
     if (config_.main) {
         stamp(changes, ops);
         stamped_changes_ = stamped_ops_ = 0;
-        for (const LoggedOp& o : ops) {
-            if (o.op.op == Op::Destroy) changes_.deleted(o.op.id, now);
-            else changes_.changed(o.op.id, now);
-        }
-        for (const Change& c : changes) changes_.changed(c.id, now);
         for (auto& [m, p] : peers_) {
             if (!p->joined) {
                 // The answer to a machine turned away waits here until the stack takes it.
@@ -2171,6 +2181,8 @@ void TreeSync::publish() {
         }
         if (sweep) changes_.forget_before(now > config_.timing.catch_up_steps ? now - config_.timing.catch_up_steps : 0);
     } else {
+        for (const LoggedOp& o : ops)
+            if (o.op.op == Op::Create) index_.add(o.op.id);
         Peer& p = *main_;
         if (!p.machine)
             if (const Id machine = links_.machine()) know_machine(machine);
