@@ -1,5 +1,8 @@
 #include "support.hpp"
 
+#include <chrono>
+#include <cstdio>
+
 using namespace quic_test;
 
 namespace {
@@ -13,6 +16,41 @@ std::vector<Record> events(std::size_t count) {
 SendResult send_all(QuicStack& stack, LinkId link, const std::vector<Record>& records) { return stack.send(link, std::span<const Record>(records)); }
 
 void no_redial(QuicConfig& config) { config.reconnect_min_ms = config.reconnect_max_ms = 60000; }
+
+// The network's times as the app and the node have them, not the tests' shorter ones.
+void as_shipped(QuicConfig& config) {
+    config.idle_timeout_ms = QuicConfig{}.idle_timeout_ms;
+    config.reconnect_min_ms = QuicConfig{}.reconnect_min_ms;
+}
+
+// A dialer and a listener that can be killed and started again.
+struct Restart {
+    Pair pair{as_shipped, as_shipped};
+    UdpRelay relay{address_of(*pair.server)};
+
+    Restart() {
+        pair.dial_address = relay.address();
+        pair.connect();
+    }
+
+    // Ends the listener as a killed process ends, its goodbye never heard, and starts one with this identity on the same port.
+    void listener(const std::string& identity) {
+        QuicConfig config = make_config(make_identity(identity), {address_of(*pair.server)});
+        as_shipped(config);
+        relay.block(true);
+        pair.server_side.reset();
+        pair.server.reset();
+        pair.server = std::make_unique<QuicStack>(std::move(config));
+        REQUIRE(pair.server->error().empty());
+        pair.server_side = std::make_unique<Side>(*pair.server);
+        relay.block(false);
+    }
+
+    void send_event() {
+        const Record event = event_record();
+        pair.client->send(Pair::kLink, std::span<const Record>(&event, 1));
+    }
+};
 
 bool server_holds(Pair& pair, std::uint64_t connections) {
     return pair.wait(
@@ -187,4 +225,44 @@ TEST_CASE("quic: a peer that dials again with the same key replaces its inbound 
             return pair.server_side->sink.done.count(sent.first_id) != 0;
         },
         10000));
+}
+
+TEST_CASE("quic: a listener killed and started again on the same port with the same key has its dialer back within two seconds if it sends, else soon after its next keep-alive") {
+    bool sends = true;
+    int within_ms = int(2000 * kSlowdown);
+    SUBCASE("the dialer sends") {}
+    SUBCASE("the dialer has nothing to send") {
+        sends = false;
+        within_ms += int(QuicConfig{}.idle_timeout_ms / 3);
+    }
+    Restart restart;
+    restart.listener("server");
+    const auto started = std::chrono::steady_clock::now();
+    REQUIRE(restart.pair.wait(
+        [&] {
+            if (sends) restart.send_event();
+            return restart.pair.client_side->ups >= 2;
+        },
+        60000));
+    const double away_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count();
+    std::printf("RECONNECT %s: connected again %.0f ms after the listener started again\n", sends ? "sending" : "idle", away_ms);
+    CHECK(away_ms < within_ms);
+}
+
+TEST_CASE("quic: a listener started on the same port with another key cannot end the connection its dialer had") {
+    Restart restart;
+    restart.listener("stranger");
+    // It knows nobody, so what it sends are resets, the answer to a connection it does not know.
+    REQUIRE(restart.pair.wait(
+        [&] {
+            restart.send_event();
+            return restart.pair.server->totals().segments_sent > 0;
+        },
+        10000));
+    CHECK_FALSE(restart.pair.wait(
+        [&] {
+            restart.send_event();
+            return restart.pair.client_side->downs > 0;
+        },
+        2000));
 }
