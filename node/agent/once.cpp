@@ -2,6 +2,7 @@
 
 #include "agent/api.hpp"
 #include "agent/behaviors.hpp"
+#include "davinci/framework.hpp"
 
 namespace dv::code_process {
 
@@ -9,6 +10,13 @@ namespace {
 thread_local uint64_t t_request = OnceQueue::kReplay;
 thread_local std::string* t_out = nullptr;
 } // namespace
+
+bool PrintedBefore::news(World& w, const std::string& printed) {
+    if (printed.empty() || printed == last_ || w.step_number() < next_step_) return false;
+    last_ = printed;
+    next_step_ = w.step_number() + uint64_t(steps_per_second(w));
+    return true;
+}
 
 OnceQueue& OnceQueue::get() {
     static OnceQueue q;
@@ -35,10 +43,7 @@ void OnceQueue::print(std::string_view text) {
     if (t_out) t_out->append(text);
 }
 
-void once(std::function<void(World&)> fn) {
-    Behaviors::get().add_once(std::move(fn));
-    OnceQueue::get().add();
-}
+void once(SystemFn fn) { Behaviors::get().add_once(fn.plain()); }
 
 void print(std::string_view text) { OnceQueue::get().print(text); }
 

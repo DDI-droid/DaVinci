@@ -17,6 +17,12 @@ struct Record {
     TypeDesc desc;
 };
 
+// A function that can be a system's or an observer's code: its symbol, a name that is the same whenever its snippet is compiled, and how many it takes of a world, an entity and a value.
+struct Function {
+    std::string symbol, name;
+    uint8_t takes = 0;
+};
+
 // One snippet compiled.
 struct Code {
     // Its place in the session; the names it defines contain it.
@@ -28,6 +34,8 @@ struct Code {
     std::vector<std::byte> library;
     // The structs it defined that can be components, laid out by the compiler.
     std::vector<Record> records;
+    // The functions it defines that can be a system's or an observer's code.
+    std::vector<Function> functions;
     // The functions and variables it defines, for later snippets.
     std::vector<std::string> names;
 };

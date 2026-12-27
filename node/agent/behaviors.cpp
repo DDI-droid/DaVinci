@@ -5,6 +5,7 @@
 #include <xxhash.h>
 
 #include "agent/api.hpp"
+#include "agent/once.hpp"
 
 namespace dv::code_process {
 
@@ -14,6 +15,7 @@ thread_local std::string_view t_snippet;
 thread_local bool t_active = false;
 constexpr std::string_view kObserverMark = "observer:";
 constexpr std::string_view kOnceMark = "once:";
+constexpr std::string_view kFunctionMark = "function:";
 
 void require_scope(const char* what) {
     if (!t_active) throw std::logic_error(std::string(what) + " registers from a snippet's top-level code only");
@@ -22,6 +24,11 @@ void require_scope(const char* what) {
 std::string named(std::string name) {
     if (name.empty()) throw std::invalid_argument("a system needs a name");
     return name;
+}
+
+PlainCode function(PlainCode code) {
+    if (!code.at) throw std::invalid_argument("the code of a system or an observer is a plain function, not a lambda that captures");
+    return code;
 }
 
 } // namespace
@@ -33,6 +40,10 @@ uint64_t behavior_of(std::string_view snippet, std::string_view name) {
 
 uint64_t observer_behavior_of(std::string_view snippet, std::string_view name) {
     return behavior_of(snippet, std::string(kObserverMark) + std::string(name));
+}
+
+uint64_t function_behavior_of(std::string_view snippet, std::string_view name) {
+    return behavior_of(snippet, std::string(kFunctionMark) + std::string(name));
 }
 
 Behaviors& Behaviors::get() {
@@ -50,28 +61,29 @@ Behaviors::Scope::~Scope() {
     t_active = prev_active_;
 }
 
-void Behaviors::stage(SystemEntry entry, SystemFn fn) {
+void Behaviors::stage(SystemEntry entry, PlainCode code) {
     const bool taken = entry.ask == SystemEntry::Ask::Add && std::any_of(staged_systems_.begin(), staged_systems_.end(),
-                                                                          [&](const StagedSystem& s) { return s.fn && s.entry.behavior == entry.behavior; });
-    staged_systems_.push_back({std::move(entry), fn && !taken ? std::make_shared<const SystemFn>(std::move(fn)) : nullptr});
+                                                                          [&](const StagedSystem& s) { return s.code.at && s.entry.behavior == entry.behavior; });
+    if (entry.awaited()) OnceQueue::get().add();
+    staged_systems_.push_back({std::move(entry), taken ? PlainCode{} : code});
 }
 
-void Behaviors::add_system(std::string name, SystemFn fn, HowOften how_often, Id entity) {
+void Behaviors::add_system(std::string name, PlainCode code, HowOften how_often, Id entity) {
     require_scope("dv::code_process::system");
     const uint64_t behavior = behavior_of(t_snippet, name);
-    stage({.name = named(std::move(name)), .behavior = behavior, .how_often = how_often, .entity = entity}, std::move(fn));
+    stage({.name = named(std::move(name)), .behavior = behavior, .how_often = how_often, .entity = entity}, function(code));
 }
 
-void Behaviors::add_once(SystemFn fn) {
+void Behaviors::add_once(PlainCode code) {
     require_scope("dv::code_process::once");
     const uint64_t behavior = behavior_of(t_snippet, std::string(kOnceMark) + std::to_string(staged_systems_.size()));
-    stage({"", behavior, SystemEntry::Ask::Add, once()}, std::move(fn));
+    stage({"", behavior, SystemEntry::Ask::Add, once()}, function(code));
 }
 
-void Behaviors::replace_system(std::string name, SystemFn fn) {
+void Behaviors::replace_system(std::string name, PlainCode code) {
     require_scope("dv::code_process::replace_system");
     const uint64_t behavior = behavior_of(t_snippet, name);
-    stage({named(std::move(name)), behavior, SystemEntry::Ask::Replace}, std::move(fn));
+    stage({named(std::move(name)), behavior, SystemEntry::Ask::Replace}, function(code));
 }
 
 void Behaviors::set_how_often(std::string name, HowOften how_often) {
@@ -84,21 +96,26 @@ void Behaviors::enable_author(uint16_t agent, bool on) {
     stage({"", 0, SystemEntry::Ask::EnableAuthor, {}, agent, on});
 }
 
-void Behaviors::add_observer(ObserverEntry entry, TypeDesc (*describe)(), ObserverFn fn) {
+void Behaviors::add_observer(ObserverEntry entry, TypeDesc (*describe)(), PlainCode code) {
     require_scope("dv::code_process::on");
     entry.behavior = observer_behavior_of(t_snippet, entry.name);
-    staged_observers_.push_back({std::move(entry), describe, std::make_shared<const ObserverFn>(std::move(fn))});
+    staged_observers_.push_back({std::move(entry), describe, function(code)});
 }
 
-Registered Behaviors::commit() {
+Registered Behaviors::commit(const std::vector<std::pair<std::string, PlainCode>>& functions) {
     Registered out;
     std::lock_guard lock(mu_);
+    for (const auto& [name, code] : functions) {
+        const uint64_t behavior = functions_.try_emplace(code.at, function_behavior_of(t_snippet, name)).first->second;
+        code_[behavior] = code;
+        out.functions.push_back(behavior);
+    }
     for (StagedSystem& s : staged_systems_) {
-        if (s.fn) systems_[s.entry.behavior] = std::move(s.fn);
+        if (s.code.at) code_[s.entry.behavior] = s.code;
         out.systems.push_back(std::move(s.entry));
     }
     for (StagedObserver& o : staged_observers_) {
-        observers_[o.entry.behavior] = std::move(o.fn);
+        code_[o.entry.behavior] = o.code;
         o.entry.type = o.describe();
         out.observers.push_back(std::move(o.entry));
     }
@@ -112,41 +129,41 @@ void Behaviors::drop() {
     staged_observers_.clear();
 }
 
-template <class Fn>
-std::shared_ptr<const Fn> Behaviors::kept(const std::unordered_map<uint64_t, std::shared_ptr<const Fn>>& from, uint64_t behavior) {
+uint64_t Behaviors::behavior(void* function) {
     std::lock_guard lock(mu_);
-    auto it = from.find(behavior);
-    return it == from.end() ? nullptr : it->second;
+    const auto at = functions_.find(function);
+    return at == functions_.end() ? 0 : at->second;
 }
 
-bool Behaviors::run_system(uint64_t behavior, World& w) {
-    std::shared_ptr<const SystemFn> fn = kept(systems_, behavior);
-    if (fn) (*fn)(w);
-    return fn != nullptr;
+// What a value is only its code knows, which takes it by reference; here it is an address.
+bool Behaviors::run(uint64_t behavior, World& w, Id id, const void* value) {
+    PlainCode code;
+    {
+        std::lock_guard lock(mu_);
+        const auto found = code_.find(behavior);
+        if (found == code_.end()) return false;
+        code = found->second;
+    }
+    if (code.takes == 1) reinterpret_cast<void (*)(World&)>(code.at)(w);
+    else if (code.takes == 2) reinterpret_cast<void (*)(World&, Id)>(code.at)(w, id);
+    else reinterpret_cast<void (*)(World&, Id, const void*)>(code.at)(w, id, value);
+    return true;
 }
 
-bool Behaviors::run_observer(uint64_t behavior, World& w, Id id, const void* event) {
-    std::shared_ptr<const ObserverFn> fn = kept(observers_, behavior);
-    if (fn) (*fn)(w, id, event);
-    return fn != nullptr;
+void system(std::string name, SystemFn fn, HowOften how_often) { Behaviors::get().add_system(std::move(name), fn.plain(), how_often); }
+
+void system(Id entity, std::string name, EntityFn fn, HowOften how_often) {
+    Behaviors::get().add_system(std::move(name), fn.plain(), how_often, entity);
 }
 
-void system(std::string name, std::function<void(World&)> fn, HowOften how_often) {
-    Behaviors::get().add_system(std::move(name), std::move(fn), how_often);
-}
-
-void system(Id entity, std::string name, std::function<void(World&, Id)> fn, HowOften how_often) {
-    Behaviors::get().add_system(std::move(name), [entity, fn = std::move(fn)](World& w) { fn(w, entity); }, how_often, entity);
-}
-
-void replace_system(std::string name, std::function<void(World&)> fn) { Behaviors::get().replace_system(std::move(name), std::move(fn)); }
+void replace_system(std::string name, SystemFn fn) { Behaviors::get().replace_system(std::move(name), fn.plain()); }
 
 void set_how_often(std::string name, HowOften how_often) { Behaviors::get().set_how_often(std::move(name), how_often); }
 
 void enable_author(uint16_t agent, bool on) { Behaviors::get().enable_author(agent, on); }
 
 void observe(World::Hears what, Id entity, std::string name, TypeDesc (*describe)(), World::ObserverFn fn, Existing existing) {
-    Behaviors::get().add_observer({.name = std::move(name), .hears = what, .entity = entity, .existing = existing}, describe, std::move(fn));
+    Behaviors::get().add_observer({.name = std::move(name), .hears = what, .entity = entity, .existing = existing}, describe, fn.plain());
 }
 
 } // namespace dv::code_process

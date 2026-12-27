@@ -80,6 +80,12 @@ std::vector<std::byte> encode(const Code& code) {
         w.str(r.cxx_name);
         put_desc(w, r.desc);
     }
+    w.var(code.functions.size());
+    for (const Function& f : code.functions) {
+        w.str(f.symbol);
+        w.str(f.name);
+        w.u8(f.takes);
+    }
     w.var(code.names.size());
     for (const std::string& name : code.names) w.str(name);
     return std::move(w.buf());
@@ -95,6 +101,12 @@ bool decode(std::span<const std::byte> bytes, Code& code) {
     for (Record& record : code.records) {
         record.cxx_name = r.str();
         record.desc = get_desc(r);
+    }
+    code.functions.resize(count_of(r));
+    for (Function& f : code.functions) {
+        f.symbol = r.str();
+        f.name = r.str();
+        f.takes = r.u8();
     }
     code.names.resize(count_of(r));
     for (std::string& name : code.names) name = r.str();

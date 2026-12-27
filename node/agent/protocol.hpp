@@ -1,5 +1,6 @@
 #pragma once
 #include <cstdint>
+#include <set>
 #include <span>
 #include <string>
 #include <utility>
@@ -62,9 +63,9 @@ constexpr uint64_t kMarkerValue = kStartingSnippet - 1;
 // Turn kinds every code process knows: the answer to a call nothing handles, and the call for an answer's next part.
 constexpr uint32_t kUnknownCall = 0xFFFFFFFFu;
 constexpr uint32_t kContinueCall = 0xFFFFFFFEu;
-// The turn that brings the list World::systems() gives agent code (World::SystemInfo each); its answer is empty.
+// The turn that brings what agents' code's world says of the board's systems (World::Mirrored); its answer is empty.
 constexpr uint32_t kShowSystems = 0xFFFFFFFDu;
-// The turn that runs one system of agent code, named by its behavior (u64), and whether it runs once (u8).
+// The turn that runs one system of agent code, named by its behavior (u64), whether it runs once (u8), and the entity it belongs to.
 constexpr uint32_t kRunSystem = 0xFFFFFFFCu;
 // What the turn thread adds to the behavior it names while that runs once: it never runs again, so a crash disables nothing.
 constexpr uint64_t kOnceAction = uint64_t(1) << 63;
@@ -74,19 +75,23 @@ constexpr uint32_t kRunObservers = 0xFFFFFFFBu;
 
 // One thing agent code asked of the board's systems.
 struct SystemEntry {
-    enum class Ask : uint8_t { Add, Replace, SetHowOften, EnableAuthor };
+    using Ask = World::SystemAsk::Kind;
     // The system's name in the step's order; empty for one that once(fn) made, which the board names.
     std::string name;
     // What its code is, when it brings code.
     uint64_t behavior = 0;
     Ask ask = Ask::Add;
     HowOften how_often;
-    // Which author EnableAuthor switches, and to what.
+    // Which author EnableAuthor switches; Enable, EnableAuthor: on or off.
     uint16_t agent = 0;
     bool on = true;
     // The one an added system belongs to, if any.
     Id entity;
+    // Where an added one goes.
+    World::Place place;
     bool operator==(const SystemEntry&) const = default;
+    // Whether the answer to its snippet waits for it: code that runs once, now.
+    bool awaited() const { return ask == Ask::Add && how_often == dv::once(); }
 };
 
 // An observer agent code registered: its name, the behavior its current code is, and what it hears, of which type and entity.
@@ -97,13 +102,20 @@ struct ObserverEntry {
     World::Hears hears = World::Hears::Event;
     Id entity;
     Existing existing = Existing::Skip;
+    // Nothing is added: the one by this name goes.
+    bool removed = false;
+    bool operator==(const ObserverEntry&) const = default;
 };
 
 // What a snippet, or a whole session, asked for, in the order it did.
 struct Registered {
     std::vector<SystemEntry> systems;
     std::vector<ObserverEntry> observers;
+    // The behaviors of the functions it defines, which a turn can hand in as code.
+    std::vector<uint64_t> functions;
     bool empty() const { return systems.empty() && observers.empty(); }
+    // Everything it brings code for.
+    std::set<uint64_t> behaviors() const;
 };
 
 // What one observer of agent code heard in a round: an event, or a component's value; for one that was added, no bytes.
@@ -119,9 +131,9 @@ struct ObserverRound {
     std::vector<HeardEvent> events;
 };
 
-// The answer of a kRunObservers turn: the first failure of each observer that failed, and the commands they left.
+// The answer of a kRunObservers turn: the first failure of each observer that failed, what they printed, and the commands they left.
 struct ObserversOutcome {
-    std::vector<std::pair<uint64_t, std::string>> errors;
+    std::vector<std::pair<uint64_t, std::string>> errors, printed;
     std::vector<std::byte> commands;
 };
 
@@ -133,6 +145,7 @@ const char* state_name(uint8_t state);
 // A system of agent code as the board runs it. The snippets only give its code back when they load again.
 struct KeptSystem {
     std::string name;
+    // 0 for one of DaVinci's own, which only keeps what agents' code set on it.
     uint64_t behavior = 0;
     uint16_t agent = 0;
     HowOften how_often;
@@ -143,6 +156,8 @@ struct KeptSystem {
     uint64_t counts_from = 0;
     // The one it belongs to, if any.
     Id entity;
+    // Its neighbour, for one that agents' code placed.
+    World::Place place;
     bool operator==(const KeptSystem&) const = default;
 };
 
@@ -154,15 +169,20 @@ struct KeptSnippet {
     bool operator==(const KeptSnippet&) const = default;
 };
 
+struct KeptObserver {
+    ObserverEntry entry;
+    uint16_t agent = 0;
+    bool operator==(const KeptObserver&) const = default;
+};
+
 // What the board's agent session is: its snippets, in order, the behaviors disabled after a crash, and what the board runs of them.
 struct SessionState {
     std::vector<KeptSnippet> snippets;
     std::vector<uint64_t> disabled;
     std::vector<KeptSystem> systems;
-    // DaVinci's own that agents' code replaced and that ran once, which don't come back by themselves.
-    std::vector<std::string> gone;
-    // Each observer's behavior and the agent that wrote it.
-    std::vector<std::pair<uint64_t, uint16_t>> observers;
+    // DaVinci's own that agents' code stopped or replaced, which don't come back by themselves.
+    std::vector<std::string> gone, gone_observers;
+    std::vector<KeptObserver> observers;
     std::vector<uint16_t> authors_off;
     // The code process's build the snippets were compiled for; for any other their code counts for nothing.
     std::string build;
@@ -228,14 +248,14 @@ struct CompileResult {
     uint64_t id = 0;
     bool ok = false;
     std::string diagnostics;
-    // What the snippet and its once() code printed, and how many once() calls it made.
+    // What the snippet and its run-once code printed, and how many of its systems run once.
     std::string output;
     uint32_t once = 0;
     // What it registered, in order; nothing unless it started.
     Registered registered;
 };
 
-// A kRunSystem turn's answer: why the system did not finish (empty if it did), its commands, and what it printed if it runs once.
+// A kRunSystem turn's answer: why the system did not finish (empty if it did), its commands, and what it printed.
 struct SystemOutcome {
     std::string error;
     std::vector<std::byte> commands;
@@ -259,8 +279,8 @@ std::vector<std::byte> encode(const StatusReport& m);
 std::vector<std::byte> encode(const SystemOutcome& m);
 std::vector<std::byte> encode(const ObserverRound& m);
 std::vector<std::byte> encode(const ObserversOutcome& m);
-std::vector<std::byte> encode(const std::vector<World::SystemInfo>& m);
-bool decode(std::span<const std::byte> b, std::vector<World::SystemInfo>& m);
+std::vector<std::byte> encode(const World::Mirrored& m);
+bool decode(std::span<const std::byte> b, World::Mirrored& m);
 bool decode(std::span<const std::byte> b, AskRequest& m);
 bool decode(std::span<const std::byte> b, SystemOutcome& m);
 bool decode(std::span<const std::byte> b, ObserverRound& m);
@@ -270,6 +290,12 @@ using compiler::get_desc;
 using compiler::put_desc;
 void put_how_often(Writer& w, HowOften h);
 HowOften get_how_often(Reader& r);
+void put_place(Writer& w, const World::Place& p);
+World::Place get_place(Reader& r);
+void put_observer(Writer& w, const ObserverEntry& o);
+ObserverEntry get_observer(Reader& r);
+void put_registered(Writer& w, const Registered& m);
+Registered get_registered(Reader& r);
 bool decode(std::span<const std::byte> b, Hello& m);
 bool decode(std::span<const std::byte> b, OpenRequest& m);
 bool decode(std::span<const std::byte> b, CompiledCode& m);

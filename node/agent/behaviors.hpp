@@ -1,7 +1,5 @@
 #pragma once
 #include <cstdint>
-#include <functional>
-#include <memory>
 #include <mutex>
 #include <string>
 #include <string_view>
@@ -18,11 +16,11 @@ namespace dv::code_process {
 uint64_t behavior_of(std::string_view snippet, std::string_view name);
 // An observer's behavior, apart from a system's of the same name.
 uint64_t observer_behavior_of(std::string_view snippet, std::string_view name);
+// A function's behavior, for code handed in without a snippet's top level.
+uint64_t function_behavior_of(std::string_view snippet, std::string_view name);
 
 class Behaviors {
 public:
-    using SystemFn = std::function<void(World&)>;
-    using ObserverFn = World::ObserverFn;
     static Behaviors& get();
 
     // While a scope lives on a thread, registrations stage for the snippet starting there, whose text names them.
@@ -39,43 +37,44 @@ public:
     };
 
     // All throw outside a scope: a snippet's top-level code registers behaviors.
-    void add_system(std::string name, SystemFn fn, HowOften how_often = {}, Id entity = {});
-    void add_once(SystemFn fn);
-    void replace_system(std::string name, SystemFn fn);
+    void add_system(std::string name, PlainCode code, HowOften how_often = {}, Id entity = {});
+    void add_once(PlainCode code);
+    void replace_system(std::string name, PlainCode code);
     void set_how_often(std::string name, HowOften how_often);
     void enable_author(uint16_t agent, bool on);
     // `describe` is called once the snippet started, when the layouts of the structs it defined are known.
-    void add_observer(ObserverEntry entry, TypeDesc (*describe)(), ObserverFn fn);
+    void add_observer(ObserverEntry entry, TypeDesc (*describe)(), PlainCode code);
 
-    // The snippet started: what it staged is kept and returned, in order, for the board process.
-    Registered commit();
+    // The snippet started: what it staged is kept and returned, in order, for the board process, and its functions are known by name.
+    Registered commit(const std::vector<std::pair<std::string, PlainCode>>& functions = {});
     // The snippet failed: what it staged never runs.
     void drop();
 
-    // Runs a behavior's code; false when this process has none by that number.
-    bool run_system(uint64_t behavior, World& w);
-    bool run_observer(uint64_t behavior, World& w, Id id, const void* event);
+    // The behavior of a function that a snippet defines, the same in every process; 0 for any other.
+    uint64_t behavior(void* function);
+
+    // Runs a system's code, with the entity it belongs to, or an observer's, with whom it hears of and what; false when this process has none by that number.
+    bool run(uint64_t behavior, World& w, Id id = {}, const void* value = nullptr);
 
 private:
     struct StagedSystem {
         SystemEntry entry;
         // None for a setting, and for a name this snippet took already.
-        std::shared_ptr<const SystemFn> fn;
+        PlainCode code;
     };
     struct StagedObserver {
         ObserverEntry entry;
         TypeDesc (*describe)();
-        std::shared_ptr<const ObserverFn> fn;
+        PlainCode code;
     };
-    void stage(SystemEntry entry, SystemFn fn = {});
-    template <class Fn> std::shared_ptr<const Fn> kept(const std::unordered_map<uint64_t, std::shared_ptr<const Fn>>& from, uint64_t behavior);
+    void stage(SystemEntry entry, PlainCode code = {});
 
     // Only the load thread stages; the turn thread runs what was kept.
     std::vector<StagedSystem> staged_systems_;
     std::vector<StagedObserver> staged_observers_;
     std::mutex mu_;
-    std::unordered_map<uint64_t, std::shared_ptr<const SystemFn>> systems_;
-    std::unordered_map<uint64_t, std::shared_ptr<const ObserverFn>> observers_;
+    std::unordered_map<uint64_t, PlainCode> code_;
+    std::unordered_map<void*, uint64_t> functions_;
 };
 
 } // namespace dv::code_process

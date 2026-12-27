@@ -3,9 +3,21 @@
 #include <string>
 #include <string_view>
 
+#include "davinci/world.hpp"
+
 namespace dv::code_process {
 
-// Which request a thread runs code for: its once() calls are counted for the board process, and print() goes to its answer.
+// What code that runs again and again printed last: its agent is told what is new, at most once a second.
+class PrintedBefore {
+public:
+    bool news(World& w, const std::string& printed);
+
+private:
+    std::string last_;
+    uint64_t next_step_ = 0;
+};
+
+// Which request a thread runs code for: the run-once systems it adds are counted, as its answer waits for them, and print() goes to that answer.
 class OnceQueue {
 public:
     static OnceQueue& get();
@@ -24,7 +36,7 @@ public:
 
     void add();
     void print(std::string_view text);
-    // How many once() calls `request`, the last to start, made.
+    // How many run-once systems `request`, the last to start, added.
     size_t queued(uint64_t request) const { return request == request_ ? calls_ : 0; }
 
 private:

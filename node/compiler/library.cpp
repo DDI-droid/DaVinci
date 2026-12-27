@@ -2,6 +2,7 @@
 
 #include <clang/CodeGen/BackendUtil.h>
 #include <lld/Common/Driver.h>
+#include <llvm/Demangle/Demangle.h>
 #include <llvm/IR/Constants.h>
 #include <llvm/IR/IRBuilder.h>
 #include <llvm/Linker/Linker.h>
@@ -10,7 +11,10 @@
 #include <sys/mman.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <set>
+
+#include "compiler/text.hpp"
 
 LLD_HAS_DRIVER(elf)
 
@@ -20,6 +24,51 @@ namespace {
 
 // The session's namespace as it stands in a mangled name.
 constexpr llvm::StringLiteral kMangledSession = "4__dv";
+// How Clang names a lambda outside any function, with a number after it.
+constexpr llvm::StringLiteral kLambda = "$_";
+
+// Whether a function can be a system's or an observer's code: it is the session's and takes a world, an entity and a value, or the first of these.
+bool can_be_code(const llvm::Function& f) {
+    if (f.isDeclarationForLinker() || !f.getName().contains(kMangledSession)) return false;
+    if (!f.getReturnType()->isVoidTy() || f.arg_empty() || f.arg_size() > 3) return false;
+    const auto takes = [&](unsigned i, bool entity) { return i >= f.arg_size() || (entity ? f.getArg(i)->getType()->isIntegerTy(64) : f.getArg(i)->getType()->isPointerTy()); };
+    return takes(0, false) && takes(1, true) && takes(2, false);
+}
+
+// A static function that can be code of the board's has a name for all, as variables have: whoever uses it later uses the first one.
+void share_functions(llvm::Module& part) {
+    for (llvm::Function& f : part) {
+        if (!f.hasLocalLinkage() || !f.hasAddressTaken() || !can_be_code(f)) continue;
+        f.setLinkage(llvm::GlobalValue::WeakODRLinkage);
+        f.setDSOLocal(false);
+    }
+}
+
+// Calls f(number) for each numbered lambda in a name and puts what it gives in its place.
+template <class F> std::string with_lambdas(llvm::StringRef name, F&& f) {
+    std::string out;
+    for (size_t at; (at = name.find(kLambda)) != llvm::StringRef::npos;) {
+        out += name.take_front(at + kLambda.size());
+        name = name.drop_front(at + kLambda.size());
+        uint64_t number = 0;
+        name.consumeInteger(10, number);
+        out += std::to_string(f(number));
+    }
+    return out + name.str();
+}
+
+// Clang counts lambdas through the whole session; a function's name counts them from its snippet's first.
+std::vector<Function> functions_in(const llvm::Module& m) {
+    std::vector<Function> all;
+    uint64_t first = UINT64_MAX;
+    for (const llvm::Function& f : m) {
+        if (f.hasLocalLinkage() || !can_be_code(f)) continue;
+        all.push_back({f.getName().str(), without_session(llvm::demangle(f.getName())), uint8_t(f.arg_size())});
+        with_lambdas(all.back().name, [&](uint64_t number) { return first = std::min(first, number); });
+    }
+    for (Function& f : all) f.name = with_lambdas(f.name, [&](uint64_t number) { return number - first; });
+    return all;
+}
 
 // Inline code that exists already is used from there; the optimizer still sees its body.
 void leave_out_known(llvm::Module& m, const Names& names) {
@@ -91,6 +140,7 @@ void share_variables(llvm::Module& part, llvm::StringSet<>& made) {
 }
 
 std::string make_library(clang::CompilerInstance& ci, std::vector<std::unique_ptr<llvm::Module>> parts, const Names& names, Code& code) {
+    for (const std::unique_ptr<llvm::Module>& part : parts) share_functions(*part);
     llvm::Module& m = *parts.front();
     for (size_t i = 1; i < parts.size(); ++i)
         if (llvm::Linker::linkModules(m, std::move(parts[i]))) return "error: the snippet's parts don't fit together\n";
@@ -98,6 +148,7 @@ std::string make_library(clang::CompilerInstance& ci, std::vector<std::unique_pt
     if (llvm::GlobalVariable* made = m.getGlobalVariable("llvm.compiler.used")) made->eraseFromParent();
     code.start = "dv_start_" + std::to_string(code.number);
     leave_out_known(m, names);
+    code.functions = functions_in(m);
     add_start(m, code.start);
 
     const int object = memfd_create("object", MFD_CLOEXEC), library = memfd_create("library", MFD_CLOEXEC);
