@@ -1,17 +1,57 @@
 #pragma once
+#include <atomic>
+#include <chrono>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
+#include <vector>
 
 #include "davinci/framework.hpp"
+#include "davinci/net/network.hpp"
 
-// How an iPad finds this main node: a link with its address and key, as text and as a QR code, and the same over Bonjour.
+// How an iPad finds this main node and is let in: a link with its address, its key and a code, as text and as a QR code; and the first two over Bonjour.
 namespace dv::pairing {
+
+// A device on the list: its key's hash, "iPad" or "node", and the day it was paired.
+struct Device {
+    std::string key, kind, since;
+};
+
+// The devices paired with this main node, in a file beside its key that every board uses; and the code that lets one more in, kept only in memory.
+class Paired final : public net::PairedDevices {
+public:
+    using Clock = std::chrono::steady_clock;
+
+    explicit Paired(std::string file, std::function<Clock::time_point()> now = Clock::now);
+    std::vector<Device> list() const;
+    // Takes a device off the list; true once that is saved. A main node that runs closes its link within a second.
+    bool remove(const std::string& key);
+    // A new code for one device, in hex, good for fifteen minutes; it takes the place of the one before.
+    std::string new_code();
+    // The code that waits for a device; empty if none does.
+    std::string code() const;
+
+    bool has(const std::string& key) const override;
+    bool expects_one() const override;
+    bool pair(const std::string& key, MachineKind kind, const net::PairingCode& code) override;
+
+private:
+    bool change(const std::function<void(std::vector<Device>&)>& edit) const;
+
+    std::string file_;
+    std::function<Clock::time_point()> now_;
+    net::PairingCode code_{};
+    std::atomic<Clock::time_point> until_{Clock::time_point::min()};
+};
 
 // Where an iPad on this network reaches a node listening at `listening` ("ip:port"); for every interface, the address this machine's own traffic leaves from, or empty while it has none.
 std::string reachable(const std::string& listening);
 
-std::string link(const std::string& address, const std::string& key);
+std::string link(const std::string& address, const std::string& key, const std::string& code = {});
+
+// Asks the main node that listens on this socket for a link with a new code: nothing when none does, empty while it has no address.
+std::optional<std::string> ask_for_link(const std::string& socket);
 
 // Whether an iPad can dial this as a main node's address without its port: an IPv4 address, as the node listens on, and not a loopback one.
 bool dialable(const std::string& host);
@@ -37,24 +77,28 @@ private:
     std::unique_ptr<Impl> impl_;
 };
 
-// The main node's link for iPads and its Bonjour answers, at the address `where` gives as this machine's addresses change; `show` gets each new link, empty while there is no address. A `named` address is the link's instead, always.
+// Where iPads find the main node: its Bonjour answers, and its links for whoever asks on `socket`, at the address `where` gives as this machine's addresses change; `show` gets each new address, empty while there is none. A `named` address is the links' instead, always.
 class Invitation {
 public:
-    Invitation(World& w, std::string key, std::function<std::string()> where, std::function<void(const std::string& link)> show, const std::string& named = {});
+    Invitation(World& w, Paired& paired, std::string key, const std::string& socket, std::function<std::string()> where,
+               std::function<void(const std::string& address)> show, const std::string& named = {});
     ~Invitation();
     Invitation(const Invitation&) = delete;
     Invitation& operator=(const Invitation&) = delete;
-    // Follows the main node's Addresses, and answers the Bonjour questions that have come; the system dv.pairing runs it as each step begins.
+    // Follows the main node's Addresses, and answers who has asked; the system dv.pairing runs it as each step begins.
     void poll();
 
 private:
     void move_to(const std::string& address);
+    void answer();
 
     World& w_;
+    Paired& paired_;
+    int asked_ = -1;
     Addresses own_;
     std::string key_, address_, named_;
     std::function<std::string()> where_;
-    std::function<void(const std::string& link)> show_;
+    std::function<void(const std::string& address)> show_;
     std::unique_ptr<Advertiser> advertiser_;
 };
 

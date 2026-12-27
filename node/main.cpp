@@ -202,7 +202,7 @@ constexpr std::string_view kPort = "port ", kLink = "link ";
 // Prints the link an iPad pairs with, and its QR code on a terminal; without an address there is no link.
 void show_link(const std::string& link) {
     if (link.empty()) std::printf("this machine has no network address, so no iPad can reach the board yet\n");
-    else std::printf("pair an iPad with this main node, once for all its boards: %s\n", link.c_str());
+    else std::printf("iPads that are paired with this main node find it at %s\n", link.c_str());
     if (!link.empty() && isatty(STDOUT_FILENO)) std::fputs(dv::pairing::qr_code(link).c_str(), stdout);
     std::fflush(stdout);
 }
@@ -344,10 +344,13 @@ int run_board(const Args& args, const dv::node_process::Tell& tell) {
     std::fflush(stdout);
     const std::string port = addresses.empty() ? std::string() : addresses.front().substr(addresses.front().rfind(':') + 1);
     if (!port.empty()) tell(std::string(kPort) + port);
+    pairing::Paired paired{std::string()};
     std::unique_ptr<pairing::Invitation> invitation;
     if (args.all_interfaces && !addresses.empty()) {
-        invitation = std::make_unique<pairing::Invitation>(*world, stack.key(), [&addresses] { return pairing::reachable(addresses.front()); },
-                                                           [&tell](const std::string& link) { tell(std::string(kLink) + link); },
+        const auto show = [&tell, &stack](const std::string& address) {
+            tell(std::string(kLink) + (address.empty() ? std::string() : pairing::link(address, stack.key())));
+        };
+        invitation = std::make_unique<pairing::Invitation>(*world, paired, stack.key(), std::string(), [&addresses] { return pairing::reachable(addresses.front()); }, show,
                                                            args.address.empty() ? std::string() : args.address + ":" + port);
     } else {
         std::printf("only this machine reaches the board; to pair an iPad, start davinci-node with --all-interfaces\n");

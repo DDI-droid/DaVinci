@@ -1,8 +1,11 @@
 #include <doctest/doctest.h>
+#include <fcntl.h>
 #include <signal.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
+#include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cinttypes>
 #include <cstdio>
@@ -11,6 +14,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <thread>
@@ -24,23 +28,6 @@ using namespace node_run;
 
 namespace {
 
-// An environment variable with another value, or none, for the nodes started while this lives.
-struct Variable {
-    std::string name;
-    std::optional<std::string> was;
-    Variable(std::string n, const std::optional<std::string>& value) : name(std::move(n)) {
-        if (const char* now = std::getenv(name.c_str())) was = now;
-        put(value);
-    }
-    ~Variable() { put(was); }
-    Variable(const Variable&) = delete;
-    Variable& operator=(const Variable&) = delete;
-    void put(const std::optional<std::string>& value) const {
-        if (value) setenv(name.c_str(), value->c_str(), 1);
-        else unsetenv(name.c_str());
-    }
-};
-
 // The key of the main node that opens this board, as it prints it.
 std::string key_with(const std::string& board, std::vector<std::string> extra = {}) {
     static int runs = 0;
@@ -53,10 +40,50 @@ std::string key_with(const std::string& board, std::vector<std::string> extra = 
     return listening.substr(at + 1, listening.find(',', at) - at - 1);
 }
 
-bool only_its_owner_reads(const std::string& path) {
-    using std::filesystem::perms;
-    return (std::filesystem::status(path).permissions() & (perms::group_all | perms::others_all)) == perms::none;
-}
+// A terminal the node writes to, and all it has shown.
+class Terminal {
+public:
+    Terminal() : fd_(posix_openpt(O_RDWR | O_NOCTTY | O_CLOEXEC | O_NONBLOCK)) {
+        REQUIRE(fd_ >= 0);
+        REQUIRE(grantpt(fd_) == 0);
+        REQUIRE(unlockpt(fd_) == 0);
+        name = ptsname(fd_);
+        reader_ = std::thread([this] {
+            while (!closed_) {
+                char part[4096];
+                const ssize_t n = read(fd_, part, sizeof(part));
+                if (n > 0) {
+                    const std::lock_guard<std::mutex> guard(lock_);
+                    shown_.append(part, size_t(n));
+                } else {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+                }
+            }
+        });
+    }
+    ~Terminal() {
+        closed_ = true;
+        reader_.join();
+        close(fd_);
+    }
+    Terminal(const Terminal&) = delete;
+    Terminal& operator=(const Terminal&) = delete;
+    std::string shown() const {
+        const std::lock_guard<std::mutex> guard(lock_);
+        return shown_;
+    }
+    bool shows(const std::string& text) const {
+        return within(kPatience, [&] { return shown().find(text) != std::string::npos; });
+    }
+    std::string name;
+
+private:
+    int fd_;
+    std::atomic<bool> closed_{false};
+    mutable std::mutex lock_;
+    std::string shown_;
+    std::thread reader_;
+};
 
 } // namespace
 
@@ -135,12 +162,94 @@ TEST_CASE("node: without --all-interfaces no iPad can reach it, so it says how t
     CHECK_MESSAGE(said.find("--all-interfaces") != std::string::npos, said);
 }
 
+TEST_CASE("node: on a terminal it shows a code and its QR code while nothing is paired yet, and no code once something is") {
+    ScratchDir dir;
+    const Variable data("XDG_DATA_HOME", dir.path + "/data");
+    const std::string board = dir.path + "/board", start = "davinci://join?address=";
+    const Terminal terminal;
+    {
+        Node node(board, terminal.name, kCompileMs, {"--all-interfaces"});
+        REQUIRE_MESSAGE(terminal.shows("\x1b[0m"), terminal.shown());
+        const std::string shown = terminal.shown(), link = shown.substr(std::min(shown.size(), shown.find(start)));
+        const std::string code = part_of(link, "code");
+        CHECK(code.size() == 32);
+        CHECK(part_of(link, "key").size() == 64);
+        CHECK(shown.find("15 minutes") != std::string::npos);
+        node.stop();
+    }
+    // Another start, another code.
+    const std::string first = part_of(terminal.shown(), "code");
+    {
+        const Terminal next;
+        Node node(board, next.name, kCompileMs, {"--all-interfaces"});
+        REQUIRE_MESSAGE(next.shows("\x1b[0m"), next.shown());
+        CHECK(part_of(next.shown(), "code") != first);
+        node.stop();
+    }
+    std::ofstream(dir.path + "/data/davinci/paired") << std::string(64, 'a') << " iPad 2026-12-27\n";
+    const Terminal last;
+    Node node(board, last.name, kCompileMs, {"--all-interfaces"});
+    REQUIRE_MESSAGE(last.shows("davinci-node pair"), last.shown());
+    CHECK(last.shown().find(start) != std::string::npos);
+    CHECK(last.shown().find("code=") == std::string::npos);
+    node.stop();
+}
+
+TEST_CASE("node: davinci-node pair gives the running main node's link with a new code each time, to its user only; the log never has one") {
+    ScratchDir dir;
+    const Variable data("XDG_DATA_HOME", dir.path + "/data");
+    const std::string log = dir.path + "/node.log";
+    const Run none = node_command("pair");
+    CHECK(none.code == 1);
+    CHECK_MESSAGE(none.output.find("--all-interfaces") != std::string::npos, none.output);
+
+    Node node(dir.path + "/board", log, kCompileMs, {"--all-interfaces"});
+    const std::string known = said(log, "find it at ");
+    CHECK(part_of(known, "code").empty());
+    CHECK(only_its_owner_reads(dir.path + "/data/davinci/node.sock"));
+    const std::string first = new_link(), second = new_link();
+    for (const std::string& link : {first, second}) {
+        CHECK(part_of(link, "address") == part_of(known, "address"));
+        CHECK(part_of(link, "key") == part_of(known, "key"));
+        CHECK(part_of(link, "code").size() == 32);
+        CHECK(text_of(log).find(part_of(link, "code")) == std::string::npos);
+    }
+    CHECK(part_of(first, "code") != part_of(second, "code"));
+    CHECK(text_of(log).find("code=") == std::string::npos);
+    node.stop();
+    CHECK(node_command("pair").code == 1);
+}
+
+TEST_CASE("node: davinci-node unpair lists the paired devices, and takes one off by the start of its key when that names just one") {
+    ScratchDir dir;
+    const Variable data("XDG_DATA_HOME", dir.path + "/data");
+    const std::string folder = dir.path + "/data/davinci", list = folder + "/paired";
+    const Run empty = node_command("unpair");
+    CHECK(empty.code == 0);
+    CHECK_MESSAGE(empty.output.find("no device is paired") != std::string::npos, empty.output);
+
+    const std::string ipad = "ab" + std::string(62, '1') + " iPad 2026-12-27\n", node = "ac" + std::string(62, '2') + " node 2026-12-26\n";
+    std::ofstream(list) << ipad << node;
+    const Run all = node_command("unpair");
+    CHECK(all.code == 0);
+    CHECK_MESSAGE(all.output.find("iPad ab1111") != std::string::npos, all.output);
+    CHECK_MESSAGE(all.output.find("node ac2222") != std::string::npos, all.output);
+    CHECK(node_command("unpair a").code == 1);
+    CHECK(node_command("unpair b").code == 1);
+    CHECK(text_of(list) == ipad + node);
+    const Run off = node_command("unpair ab11");
+    CHECK_MESSAGE(off.code == 0, off.output);
+    CHECK(text_of(list) == node);
+    CHECK(only_its_owner_reads(list));
+    CHECK(node_command("forget ab11").code == 2);
+}
+
 TEST_CASE("node: --address says what goes into the pairing link, with the port the node listens on; one no iPad could dial stops the start before the board opens") {
     ScratchDir dir;
     const std::string board = dir.path + "/board", log = dir.path + "/node.log";
     {
         Node node(board, log, kCompileMs, {"--all-interfaces", "--address", "100.64.0.7"});
-        const std::string link = said(log, "once for all its boards: "), listening = said(log, "listening on 0.0.0.0");
+        const std::string link = said(log, "find it at "), listening = said(log, "listening on 0.0.0.0");
         const size_t hash = listening.find('#');
         REQUIRE_MESSAGE(hash != std::string::npos, listening);
         CHECK(link == "davinci://join?address=100.64.0.7" + listening.substr(0, hash) + "&key=" + listening.substr(hash + 1, 64));
