@@ -455,11 +455,24 @@ std::vector<std::uint8_t> dialer_id(const std::uint8_t* packet, std::size_t byte
 
 // A slow link is busy with one datagram for as long as it takes at its rate. It doesn't sleep, since a short sleep ends late on macOS.
 void UdpRelay::forward(int socket, const std::uint8_t* data, std::size_t bytes, const sockaddr_in& to) {
-    if (const std::size_t rate = rate_.load()) {
-        const auto sent = std::chrono::steady_clock::now() + std::chrono::microseconds(1000000 * bytes / rate);
-        while (std::chrono::steady_clock::now() < sent) std::this_thread::yield();
+    const std::size_t rate = rate_.load();
+    if (!rate) {
+        ::sendto(socket, data, bytes, 0, reinterpret_cast<const sockaddr*>(&to), sizeof(to));
+        return;
     }
-    ::sendto(socket, data, bytes, 0, reinterpret_cast<const sockaddr*>(&to), sizeof(to));
+    const auto sent = std::chrono::steady_clock::now() + std::chrono::microseconds(1000000 * bytes / rate);
+    while (std::chrono::steady_clock::now() < sent) {
+        deliver();
+        std::this_thread::yield();
+    }
+    under_way_.push_back({sent + std::chrono::microseconds(delay_us_.load()), socket, {data, data + bytes}, to});
+}
+
+void UdpRelay::deliver() {
+    for (; !under_way_.empty() && under_way_.front().due <= std::chrono::steady_clock::now(); under_way_.pop_front()) {
+        const UnderWay& one = under_way_.front();
+        ::sendto(one.socket, one.bytes.data(), one.bytes.size(), 0, reinterpret_cast<const sockaddr*>(&one.to), sizeof(one.to));
+    }
 }
 
 void UdpRelay::run() {
@@ -469,7 +482,11 @@ void UdpRelay::run() {
     bool client_known = false;
     pollfd fds[2] = {{front_, POLLIN, 0}, {back_, POLLIN, 0}};
     while (!stop_.load()) {
-        if (::poll(fds, 2, 20) <= 0) continue;
+        deliver();
+        if (::poll(fds, 2, under_way_.empty() ? 20 : 0) <= 0) {
+            if (!under_way_.empty()) std::this_thread::yield();
+            continue;
+        }
         if (fds[0].revents & POLLIN) {
             sockaddr_in from{};
             socklen_t length = sizeof(from);
