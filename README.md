@@ -50,6 +50,21 @@ The node prints a link and its QR code: scan it with the iPad's camera to pair, 
 Its key is the same for every board you open: `node.key` and `node.crt` in `~/.local/share/davinci`, or in `$XDG_DATA_HOME/davinci` when that is set.
 `--key` and `--cert` name another pair.
 
+Only paired iPads get in. The link carries a code that pairs one iPad, within 15 minutes; it is kept in memory only, so starting the node again ends it.
+The node shows a code when it starts in a terminal and nothing is paired yet. For another iPad, or when the output goes to a log, ask the running node for one:
+
+```
+./davinci-node-linux-x64/davinci-node pair
+```
+
+The list of paired devices is the file `paired` beside the key. This shows it, and with a device's key, or the start of it, takes that device off:
+
+```
+./davinci-node-linux-x64/davinci-node unpair
+```
+
+A device that is taken off loses its connection within a second and needs a new code to come back.
+
 `davinci-node` runs as two processes: the node process, and the board process it starts, which holds the board. If the board process crashes, the node
 process starts it again from its save, and the iPad connects again by itself. Ctrl-C saves the board and stops both, and so does closing the terminal,
 unless you start `davinci-node` with `nohup`.
