@@ -2,6 +2,7 @@
 #include <memory>
 #include <string>
 #include <utility>
+#include <vector>
 
 #include "agent/cli_server.hpp"
 #include "agent/host.hpp"
@@ -36,9 +37,10 @@ private:
     SystemTurns systems_;
     ObserverTurns observers_;
     std::unique_ptr<CliServer> cli_;
-    // World::systems_version() as the session last kept the list, and as which code process was last shown it.
+    // World::systems_version() as the session last kept the list, and as which code process was last shown it, with what it was shown.
     uint64_t kept_ = 0;
     std::pair<pid_t, uint64_t> shown_;
+    std::vector<std::byte> shown_list_;
     bool opened_ = false, list_too_long_ = false;
     // Whose snippet compiled last.
     uint16_t last_agent_ = 0;

@@ -4,18 +4,18 @@
 #include <string>
 #include <utility>
 #include <vector>
-#include <sys/types.h>
 
-#include "agent/shared_world.hpp"
+#include "compiler/code.hpp"
 #include "davinci/bytes.hpp"
+#include "davinci/world.hpp"
 
 namespace dv::code_process {
 
-// Frames between the board process and the code process, and on the Clang CLI's socket.
+// Frames between the board process, the agent process and the code process, and on the Clang CLI's socket.
 enum class Msg : uint32_t {
-    // Code process: the world is mapped and the session loaded; turns may start. Carries a LoadResult.
+    // Code process: the session is loaded and turns may start. Carries a LoadResult.
     Ready = 1,
-    // Code process, and the node to the CLI: what one Compile did. Carries a CompileResult.
+    // Code process, and the node to the CLI: what became of one snippet. Carries a CompileResult.
     Compiled = 2,
     // Node to the CLI: a fresh session has taken over. Carries its LoadResult.
     Retired = 3,
@@ -25,14 +25,26 @@ enum class Msg : uint32_t {
     Busy = 5,
     // Node to the CLI, then it closes: the board runs without agent code. Carries the cause and how to fix it as text.
     Off = 6,
-    // Board process, first of all: the snippets to compile again before turns start. Carries a LoadRequest.
+    // Code process, first of all: which build it is and what it offers agents' code. Carries a Hello.
+    Hello = 7,
+    // Agent process: what came of one Compile. Carries a CompiledCode.
+    Code = 8,
+    // Board process to the code process: the session's compiled code is in its file (kCodeFd). Empty.
     Load = 16,
-    // Board process, and the CLI to the node: C++ to compile into the board's session. Carries a CompileRequest.
+    // Board process to the agent process, and the CLI to the node: C++ for the board's session. Carries a CompileRequest.
     Compile = 17,
     // CLI: retire the session for a fresh one. Empty.
     Retire = 18,
     // CLI: how is the code process. Carries an AskRequest.
     Ask = 19,
+    // Board process to the code process: one more snippet's compiled code, to load and run. Carries a StartRequest.
+    Start = 20,
+    // Board process to the agent process, before anything else: a new compiler for this code process. Carries an OpenRequest.
+    Open = 21,
+    // Board process to the agent process: a snippet compiled before, whose names later ones use. Carries its compiler::Code.
+    Know = 22,
+    // Board process to the agent process: whether the snippet compiled last has started (u8).
+    Started = 23,
 };
 
 // The Clang CLI's socket, in a directory of the board's that only the node's user may enter.
@@ -41,11 +53,11 @@ constexpr const char* kCliSocketName = "clang.sock";
 std::string cli_dir(const std::string& board);
 std::string cli_socket(const std::string& board);
 
-// What a new code process names as running while it compiles snippet i of its session: kLoadingSnippet | i.
+// What a new code process names as running while it loads snippet i of its session: kLoadingSnippet | i.
 constexpr uint64_t kLoadingSnippet = uint64_t(1) << 63;
-// ... and while it compiles the snippet a Compile sent: kCompilingSnippet | its id.
-constexpr uint64_t kCompilingSnippet = uint64_t(1) << 62;
-constexpr uint64_t kMarkerValue = kCompilingSnippet - 1;
+// ... and while it starts the snippet a Start sent: kStartingSnippet | its id.
+constexpr uint64_t kStartingSnippet = uint64_t(1) << 62;
+constexpr uint64_t kMarkerValue = kStartingSnippet - 1;
 
 // Turn kinds every code process knows: the answer to a call nothing handles, and the call for an answer's next part.
 constexpr uint32_t kUnknownCall = 0xFFFFFFFFu;
@@ -118,7 +130,7 @@ enum class CodeProcessState : uint8_t { Starting, Attached, Waiting, Stopped };
 // Its name for the Clang CLI; "unknown" for a number no state has.
 const char* state_name(uint8_t state);
 
-// A system of agent code as the board runs it. The snippets only give its code back when they compile again.
+// A system of agent code as the board runs it. The snippets only give its code back when they load again.
 struct KeptSystem {
     std::string name;
     uint64_t behavior = 0;
@@ -134,9 +146,17 @@ struct KeptSystem {
     bool operator==(const KeptSystem&) const = default;
 };
 
-// What the board's agent session is: the snippets that compiled, in order, the behaviors disabled after a crash, and what the board runs of them.
+// A snippet that compiled and started: its source, the agent that wrote it, and its compiler::Code as bytes, empty where it no longer compiles.
+struct KeptSnippet {
+    std::string source;
+    uint16_t agent = 0;
+    std::vector<std::byte> code;
+    bool operator==(const KeptSnippet&) const = default;
+};
+
+// What the board's agent session is: its snippets, in order, the behaviors disabled after a crash, and what the board runs of them.
 struct SessionState {
-    std::vector<std::string> snippets;
+    std::vector<KeptSnippet> snippets;
     std::vector<uint64_t> disabled;
     std::vector<KeptSystem> systems;
     // DaVinci's own that agents' code replaced and that ran once, which don't come back by themselves.
@@ -144,10 +164,14 @@ struct SessionState {
     // Each observer's behavior and the agent that wrote it.
     std::vector<std::pair<uint64_t, uint16_t>> observers;
     std::vector<uint16_t> authors_off;
+    // The code process's build the snippets were compiled for; for any other their code counts for nothing.
+    std::string build;
     bool operator==(const SessionState&) const = default;
 };
+// The parts of it that change and are saved each on its own.
+enum class SessionPart : uint8_t { Snippets, Disabled, Systems };
 
-// The code process's state for the Clang CLI, and what happened since its last look. Of the session it carries the snippets and the disabled behaviors.
+// The code process's state for the Clang CLI, and what happened since its last look. Of the session it carries the sources and the disabled behaviors.
 struct StatusReport {
     uint8_t state = 0;
     int32_t pid = 0;
@@ -158,8 +182,32 @@ struct StatusReport {
     uint64_t resident = 0;
 };
 
-struct LoadRequest {
-    std::vector<std::string> sources;
+struct Hello {
+    std::string build;
+    // The program and its libraries: agents' code may use what they export.
+    std::vector<std::string> exports;
+};
+
+struct OpenRequest {
+    std::vector<std::string> exports;
+    // How long one compile may take.
+    uint32_t deadline_ms = 0;
+};
+
+struct CompiledCode {
+    uint64_t id = 0;
+    bool ok = false;
+    // Clang's errors and warnings.
+    std::string diagnostics;
+    // A compiler::Code.
+    std::vector<std::byte> code;
+    // Nothing compiles any more: the compiler couldn't take in the session's code, which has to be compiled again.
+    bool lost = false;
+};
+
+struct StartRequest {
+    uint64_t id = 0;
+    std::vector<std::byte> code;
 };
 
 struct LoadResult {
@@ -183,9 +231,7 @@ struct CompileResult {
     // What the snippet and its once() code printed, and how many once() calls it made.
     std::string output;
     uint32_t once = 0;
-    // The failure damaged the session, which must be renewed; or the snippet was not compiled, in a damaged session.
-    bool damaged = false, not_compiled = false;
-    // What it registered, in order; nothing unless it compiled.
+    // What it registered, in order; nothing unless it started.
     Registered registered;
 };
 
@@ -202,7 +248,10 @@ struct AskRequest {
 };
 
 std::vector<std::byte> encode(const AskRequest& m);
-std::vector<std::byte> encode(const LoadRequest& m);
+std::vector<std::byte> encode(const Hello& m);
+std::vector<std::byte> encode(const OpenRequest& m);
+std::vector<std::byte> encode(const CompiledCode& m);
+std::vector<std::byte> encode(const StartRequest& m);
 std::vector<std::byte> encode(const LoadResult& m);
 std::vector<std::byte> encode(const CompileRequest& m);
 std::vector<std::byte> encode(const CompileResult& m);
@@ -217,35 +266,20 @@ bool decode(std::span<const std::byte> b, SystemOutcome& m);
 bool decode(std::span<const std::byte> b, ObserverRound& m);
 bool decode(std::span<const std::byte> b, ObserversOutcome& m);
 
-// A component or event type's layout, as agent code and the board process send it to each other.
-void put_desc(Writer& w, const TypeDesc& d);
-TypeDesc get_desc(Reader& r);
+using compiler::get_desc;
+using compiler::put_desc;
 void put_how_often(Writer& w, HowOften h);
 HowOften get_how_often(Reader& r);
-bool decode(std::span<const std::byte> b, LoadRequest& m);
+bool decode(std::span<const std::byte> b, Hello& m);
+bool decode(std::span<const std::byte> b, OpenRequest& m);
+bool decode(std::span<const std::byte> b, CompiledCode& m);
+bool decode(std::span<const std::byte> b, StartRequest& m);
 bool decode(std::span<const std::byte> b, LoadResult& m);
 bool decode(std::span<const std::byte> b, CompileRequest& m);
 bool decode(std::span<const std::byte> b, CompileResult& m);
 bool decode(std::span<const std::byte> b, StatusReport& m);
 
-// The descriptors the code process starts with, in this order from kFirstFd.
-enum : int { kFirstFd = 3, kWorldFd = kFirstFd, kTurnsFd, kControlFd, kHandedFds = 3 };
-
-// What the board process tells the code process on its command line.
-struct CodeProcessArgs {
-    WorldPlace place;
-    pid_t parent = 0;
-    // The Clang engine library; empty means the one beside the code process executable.
-    std::string engine;
-    // Leave crashes to the system's core dumps; otherwise the code process dies and is restarted at once.
-    bool core_dumps = false;
-    // The code process's data memory limit in bytes (RLIMIT_DATA); 0 for none.
-    uint64_t memory_limit = 0;
-    // A failed parse names the argument.
-    std::string error;
-};
-
-CodeProcessArgs parse_code_process_args(int argc, char** argv);
-std::string world_arg(const WorldPlace& p);
+// The descriptors the code process starts with, in this order from kFirstFd; the agent process has only its socket, the first.
+enum : int { kFirstFd = 3, kWorldFd = kFirstFd, kTurnsFd, kCodeFd, kControlFd };
 
 } // namespace dv::code_process

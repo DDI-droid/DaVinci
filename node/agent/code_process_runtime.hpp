@@ -8,6 +8,7 @@
 #include <utility>
 #include <vector>
 
+#include "agent/program.hpp"
 #include "agent/protocol.hpp"
 #include "agent/shared_world.hpp"
 #include "agent/turn_commands.hpp"
@@ -35,12 +36,11 @@ public:
     TurnCommands& commands() { return *commands_; }
     Turns& turns() { return *turns_; }
     int control() const { return kControlFd; }
-    const CodeProcessArgs& args() const { return args_; }
 
     using Handler = std::function<Answer(std::span<const std::byte> call)>;
     void on(uint32_t kind, Handler h) { handlers_[kind] = std::move(h); }
 
-    // Marks the calling thread as the turn or the compile thread, so a fault on it is blamed on what that thread runs.
+    // Marks the calling thread as the turn or the load thread, so a fault on it is blamed on what that thread runs.
     static void as_thread(Faulted role);
     // A control frame to the board process; safe from any thread.
     bool send(uint32_t kind, std::span<const std::byte> body);
@@ -50,7 +50,6 @@ public:
 private:
     void reply(const Answer& a);
 
-    CodeProcessArgs args_;
     std::unique_ptr<SharedWorld> shared_;
     std::unique_ptr<World> world_;
     std::unique_ptr<TurnCommands> commands_;
@@ -58,8 +57,5 @@ private:
     std::unordered_map<uint32_t, Handler> handlers_;
     std::mutex send_mu_;
 };
-
-// Ends the code process with a reason the board process finds in its log.
-[[noreturn]] void quit(const char* fmt, ...);
 
 } // namespace dv::code_process

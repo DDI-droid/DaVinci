@@ -91,7 +91,7 @@ TEST_CASE("commands: a turn's commands larger than its message reach the board p
     REQUIRE(shared);
     HostSettings s;
     s.program = DV_TEST_CODE_PROCESS;
-    s.engine = DV_CLANG_ENGINE;
+    s.agent_program = DV_AGENT_PROCESS_BIN;
     s.turn_bytes = size_t(1) << 20;
     Host host(*shared, s);
     host.start();

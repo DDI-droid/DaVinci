@@ -6,9 +6,9 @@
 
 namespace dv::code_process {
 
-// The board's agent session in the world, on a node-owned element under the board element: saved, never synced.
+// The board's agent session in the world, on an entity of the main node's under the board's root: saved, never synced.
 struct AgentSession {
-    // Payload: the snippets in order, each length-prefixed; a new snippet only appends, so packs store just its bytes.
+    // Payload: the build they were compiled for, then the snippets in order, source and code; a new one only appends, so packs store just its bytes.
     Hash128 snippets;
     // Payload: the ids of behaviors disabled after a crash, eight bytes each.
     Hash128 disabled;
@@ -22,8 +22,8 @@ public:
     SessionRecord(World& w, Id board);
     // Empty when the board has none yet; nothing when one is saved but cannot be read.
     std::optional<SessionState> read();
-    // Makes the session element the first time.
-    void write(const SessionState& s);
+    // Writes this part and leaves the others as they are; the first time it makes the entity.
+    void write(const SessionState& s, SessionPart part);
 
 private:
     Id find();

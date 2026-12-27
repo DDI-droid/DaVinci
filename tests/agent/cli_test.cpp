@@ -43,7 +43,7 @@ struct CliNode {
         board = board_world(*shared);
         HostSettings s;
         s.program = DV_TEST_CODE_PROCESS;
-        s.engine = DV_CLANG_ENGINE;
+        s.agent_program = DV_AGENT_PROCESS_BIN;
         s.turn_bytes = size_t(1) << 20;
         host = std::make_unique<Host>(*shared, s);
         std::string error;
@@ -281,7 +281,7 @@ TEST_CASE("Clang CLI: a client that never reads its answers is dropped once they
     CliLimits limits;
     limits.pending = size_t(1) << 20;
     CliNode n(geteuid(), limits);
-    n.host->set_session(SessionState{{std::string(size_t(64) << 10, 'x')}, {}});
+    n.host->set_session(session_of({std::string(size_t(64) << 10, 'x')}));
     int fd = n.connect();
     // Written as the node reads, never blocking: the test is the node too, so a full socket would wait forever.
     FrameWriter asks;

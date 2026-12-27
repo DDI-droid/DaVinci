@@ -27,7 +27,7 @@ struct WaitSettings {
 enum class Waited : uint8_t { Answered, Gone, Overdue, Broken };
 
 // Which of the code process's threads took a fault, as its fault handler records it.
-enum class Faulted : uint32_t { None = 0, Turn = 1, Compile = 2 };
+enum class Faulted : uint32_t { None = 0, Turn = 1, Load = 2 };
 
 // A board step handed to the code process and back through shared memory, which the board process never trusts.
 class Turns {
@@ -69,8 +69,8 @@ public:
     // How many events of an observers' turn have begun; the board process starts it at 0.
     void set_begun(uint32_t events);
     uint32_t begun() const;
-    void set_compiling(uint64_t what);
-    uint64_t compiling() const;
+    void set_loading(uint64_t what);
+    uint64_t loading() const;
     // The code process's fault handler records which thread faulted, so the board process need not wait for a core dump.
     void set_faulted(Faulted f);
     Faulted faulted() const;

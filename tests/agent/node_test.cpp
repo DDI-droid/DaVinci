@@ -22,6 +22,7 @@
 #include <vector>
 
 #include "agent/protocol.hpp"
+#include "compiler/snippets.hpp"
 #include "node_support.hpp"
 
 using namespace node_run;
@@ -110,13 +111,13 @@ TEST_CASE("node: davinci-node runs the code process; C++ sent through the CLI is
     CHECK_MESSAGE(more.code == 0, more.output);
 }
 
-TEST_CASE("node: the compile deadline is a node setting, and a snippet Clang never finishes is stopped by it") {
+TEST_CASE("node: the compile deadline is a node setting, and a snippet that never finishes is stopped by it") {
     ScratchDir dir;
     std::string board = dir.path + "/board", log = dir.path + "/node.log";
     Node node(board, log, "2000");
     REQUIRE_MESSAGE(attached(board), log);
     auto before = std::chrono::steady_clock::now();
-    Run hung = clang(board, "", "int broken( {\n");
+    Run hung = clang(board, "", snippets::endless());
     CHECK(std::chrono::steady_clock::now() - before < std::chrono::seconds(30));
     CHECK(hung.code == 1);
     CHECK_MESSAGE(hung.output.find("compile deadline of 2000 ms") != std::string::npos, hung.output);

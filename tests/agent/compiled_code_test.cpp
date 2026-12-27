@@ -1,10 +1,16 @@
 // Agents' code is compiled once, in the agent process; the code process loads what came of it and runs it.
 #include <signal.h>
 
+#include <algorithm>
 #include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <utility>
 
 #include "agent_board.hpp"
+#include "compiler/snippets.hpp"
 #include "node_support.hpp"
 
 using namespace agent_board;
@@ -27,6 +33,44 @@ pid_t agent_process() {
     for (pid_t child : node_run::children_of(getpid()))
         if (node_run::text_of("/proc/" + std::to_string(child) + "/comm").starts_with("davinci-agent-p")) return child;
     return 0;
+}
+
+// What a process holds in memory, in MB.
+double resident_mb(pid_t pid) {
+    const std::string status = node_run::text_of("/proc/" + std::to_string(pid) + "/status");
+    const size_t at = status.find("VmRSS:");
+    return at == std::string::npos ? 0 : std::atof(status.c_str() + at + 6) / 1024;
+}
+
+// A snippet of the compiler's tests, calling what agents' code calls.
+std::string for_agents(std::string text) {
+    for (const auto& [theirs, ours] : {std::pair{"compiler/api.hpp", "agent/api.hpp"}, std::pair{"test::system", "dv::code_process::system"}})
+        for (size_t at; (at = text.find(theirs)) != std::string::npos;) text.replace(at, std::strlen(theirs), ours);
+    return text;
+}
+
+// Adds a snippet, whose systems run in the step its answer comes in.
+double sent_to_run_ms(AgentBoard& b, const std::string& source) {
+    const auto sent = std::chrono::steady_clock::now();
+    const CompileResult r = b.compile(source);
+    REQUIRE_MESSAGE(r.ok, r.diagnostics);
+    return ms(std::chrono::steady_clock::now() - sent);
+}
+
+// The same code process as another build of DaVinci: its program with another mark of its linker.
+std::string other_build(AgentBoard& b) {
+    const std::string mark = host(b).session().build.substr(0, 40);
+    REQUIRE(mark.size() == 40);
+    std::string bytes;
+    for (size_t i = 0; i < mark.size(); i += 2) bytes += char(std::stoi(mark.substr(i, 2), nullptr, 16));
+    std::string program = node_run::text_of(DV_TEST_CODE_PROCESS);
+    const size_t at = program.find(bytes);
+    REQUIRE(at != std::string::npos);
+    program[at] = char(program[at] ^ 1);
+    const std::string path = b.dir.path + "/other-build";
+    std::ofstream(path, std::ios::binary) << program;
+    std::filesystem::permissions(path, std::filesystem::perms::owner_all);
+    return path;
 }
 
 // The n-th snippet of a board: a system of its own, and a function that uses the one before it.
@@ -130,12 +174,14 @@ TEST_CASE("compiled code: a full board is back at once after a crash, and after 
     fill(b, kBoard);
     all_run(b, kBoard);
 
+    const uint64_t compiles = host(b).agent_process().compiles();
     const auto killed = std::chrono::steady_clock::now();
     kill(host(b).pid(), SIGKILL);
     all_run(b, kBoard);
     const auto stood_still = std::chrono::steady_clock::now() - killed;
     std::printf("RESULT %d snippets: a new code process runs them all %.1f ms after the old one was killed\n", kBoard, ms(stood_still));
     CHECK(stood_still < kBackAtOnce);
+    CHECK(host(b).agent_process().compiles() == compiles);
 
     const size_t starts = host(b).starts();
     CHECK_FALSE(b.compile("int broken = no_such_name;\n").ok);
@@ -144,4 +190,78 @@ TEST_CASE("compiled code: a full board is back at once after a crash, and after 
     all_run(b, kBoard + 1);
     std::printf("RESULT %d snippets: after an error, the next one runs %.1f ms after it was sent\n", kBoard, ms(std::chrono::steady_clock::now() - sent));
     CHECK(host(b).starts() == starts);
+
+    double saving = 0;
+    host(b).on_session = [&, save = host(b).on_session](const SessionState& s, SessionPart part) {
+        const auto from = std::chrono::steady_clock::now();
+        save(s, part);
+        saving += ms(std::chrono::steady_clock::now() - from);
+    };
+    const double ten = sent_to_run_ms(b, for_agents(snippets::small(1000)));
+    size_t code = 0;
+    for (const KeptSnippet& s : host(b).session().snippets) code += s.code.size();
+    std::printf("RESULT %d snippets: their %.1f MB of compiled code took %.1f ms to save\n", kBoard, double(code) / 1e6, saving);
+    const double two_hundred = sent_to_run_ms(b, for_agents(snippets::large(2000)));
+    std::printf("RESULT %d snippets: 10 lines run %.0f ms after they were sent, 200 lines %.0f ms\n", kBoard, ten, two_hundred);
+    std::printf("RESULT %d snippets: the code process holds %.0f MB, the agent process %.0f MB\n", kBoard, resident_mb(host(b).pid()), resident_mb(agent_process()));
+}
+
+TEST_CASE("compiled code: a board that opens again runs from the saved code, and what ran once doesn't run again; for another build its sources are compiled again while it steps") {
+    AgentBoard b;
+    REQUIRE(b.attach());
+    fill(b, 3);
+    REQUIRE(b.compile(std::string(kHeaders) + "dv::code_process::once([](dv::World& w) { w.write<dv::StepRate>(" + id_of(b.other) + ")->hz += 1; });\n").ok);
+    all_run(b, 3);
+    CHECK(b.count(b.other) == 1);
+    kill(host(b).pid(), SIGKILL);
+    REQUIRE(b.step_until([&] { return host(b).starts() == 2; }));
+    REQUIRE(b.attach());
+
+    HostSettings settings = test_settings();
+    uint64_t compiles = 0;
+    const std::string build = host(b).session().build;
+    SUBCASE("the same build") {}
+    SUBCASE("another build") {
+        settings.program = other_build(b);
+        compiles = 4;
+    }
+    b.code_process_controller.reset();
+    b.compiled.clear();
+    b.open(settings);
+    all_run(b, 3);
+    CHECK(host(b).agent_process().compiles() == compiles);
+    CHECK((host(b).session().build == build) == (compiles == 0));
+    CHECK(b.count(b.other) == 1);
+    const CompileResult next = b.compile(nth(b, 3));
+    CHECK_MESSAGE(next.ok, next.diagnostics);
+    all_run(b, 4);
+}
+
+TEST_CASE("compiled code: compiles go through beside threads that wait for, read and write agents' replies all the time") {
+    HostSettings settings = test_settings();
+    settings.agent_program = DV_TEST_AGENT_PROCESS;
+    AgentBoard b(settings);
+    REQUIRE(b.attach());
+    fill(b, kBoard / 3);
+    all_run(b, kBoard / 3);
+}
+
+TEST_CASE("compiled code: a run of a system that counts seconds saves no snippet again and shows agents' code no list it has") {
+    AgentBoard b;
+    REQUIRE(b.attach());
+    const std::string every = std::string(kHeaders) + "dv::code_process::system(\"counts seconds\", [](dv::World& w) { w.write<dv::StepRate>(" + id_of(b.counted) +
+                              ")->hz += 1; }, dv::every(1));\n";
+    REQUIRE(b.compile(every).ok);
+    REQUIRE(b.compile(system_snippet("each step", b.other, "r->hz += 1;")).ok);
+    REQUIRE(b.step_until([&] { return b.count() == 1; }));
+    std::vector<SessionPart> saved;
+    host(b).on_session = [&, save = host(b).on_session](const SessionState& s, SessionPart part) {
+        saved.push_back(part);
+        save(s, part);
+    };
+    REQUIRE(b.step_until([&] { return b.count() == 2; }));
+    CHECK(saved == std::vector{SessionPart::Systems});
+    // What the code process was called for last: the turn of a system, not the list.
+    b.code_process_controller->poll();
+    CHECK(host(b).answer_kind() != kShowSystems);
 }

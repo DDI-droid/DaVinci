@@ -6,9 +6,8 @@
 #include <thread>
 
 #include "agent/behaviors.hpp"
-#include "agent/compile_service.hpp"
 #include "agent/compiled_types.hpp"
-#include "agent/engine.hpp"
+#include "agent/load_service.hpp"
 #include "agent/once.hpp"
 #include "davinci/bytes.hpp"
 
@@ -87,15 +86,11 @@ Answer show_systems(CodeProcessRuntime& rt, std::span<const std::byte> call) {
 void run_code_process(int argc, char** argv, const std::function<void(CodeProcessRuntime&)>& install) {
     CodeProcessRuntime rt(argc, argv);
     use_compiled_layouts();
-    std::string error;
-    std::string path = rt.args().engine.empty() ? engine_beside_executable() : rt.args().engine;
-    std::unique_ptr<Engine> engine = load_engine(path, default_engine_options(), &error);
-    if (!engine) quit("%s", error.c_str());
     rt.on(kShowSystems, [&rt](std::span<const std::byte> call) { return show_systems(rt, call); });
     rt.on(kRunSystem, [&rt](std::span<const std::byte> call) { return run_system(rt, call); });
     rt.on(kRunObservers, [&rt](std::span<const std::byte> call) { return run_observers(rt, call); });
     if (install) install(rt);
-    std::thread([&rt, e = engine.get()] { serve_compiles(rt, *e); }).detach();
+    std::thread([&rt] { serve_loads(rt); }).detach();
     rt.serve();
 }
 

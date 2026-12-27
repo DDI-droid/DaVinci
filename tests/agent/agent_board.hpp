@@ -3,6 +3,7 @@
 #include <functional>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include <doctest/doctest.h>
@@ -30,7 +31,7 @@ struct AgentBoard {
     // What a node system placed before agent code's systems saw of the count, each step.
     std::vector<float> before;
 
-    AgentBoard() {
+    explicit AgentBoard(HostSettings settings = test_settings()) {
         shared = SharedWorld::create(0, test_place(), nullptr);
         REQUIRE(shared);
         world = board_world(*shared);
@@ -42,13 +43,13 @@ struct AgentBoard {
         world->set(other, StepRate{0});
         world->system("test.before", [this](World&) { before.push_back(count()); });
         world->step();
-        open();
+        open(std::move(settings));
     }
 
     // Opens the board's agent code as the node does when it starts.
-    void open() {
+    void open(HostSettings settings = test_settings()) {
         std::string error;
-        code_process_controller = CodeProcessController::open(*shared, *world, root, dir.path, test_settings(), &error);
+        code_process_controller = CodeProcessController::open(*shared, *world, root, dir.path, std::move(settings), &error);
         REQUIRE_MESSAGE(code_process_controller, error);
         auto prev = code_process_controller->host().on_compiled;
         code_process_controller->host().on_compiled = [this, prev](const CompileResult& r) {
