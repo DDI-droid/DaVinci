@@ -153,7 +153,7 @@ private:
 
     Picture& picture_;
     Place place_;
-    // The last record's, while its picture is not shown yet.
+    // The last record's, and whether something is drawn since the last picture that was shown.
     Head head_;
     bool drawn_ = false;
 };

@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstring>
 #include <initializer_list>
+#include <utility>
 
 #include "davinci/bytes.hpp"
 
@@ -247,6 +248,25 @@ bool Place::take(const Record& r) {
     return true;
 }
 
-bool Follower::take(std::span<const std::byte>) { return true; }
+bool Follower::take(std::span<const std::byte> bytes) {
+    const std::optional<Record> r = read(bytes);
+    if (r && (r->head.begins || r->head.step >= head_.step) && place_.take(*r) && draw(*r)) return true;
+    place_.lose();
+    drawn_ = false;
+    return false;
+}
+
+bool Follower::draw(const Record& r) {
+    const Head& h = r.head;
+    // What a beginning finds unshown may have lost its last records.
+    if (h.step > head_.step && !h.begins && !show()) return false;
+    if (h.begins || h.surface.number != head_.surface.number) picture_.begin(h.surface);
+    head_ = h;
+    if (!(r.kind == Kind::Squares ? picture_.draw(h.surface, r.squares) : picture_.draw(h.surface, r.video))) return false;
+    drawn_ = true;
+    return !h.last || show();
+}
+
+bool Follower::show() { return !std::exchange(drawn_, false) || !head_.whole || picture_.show(head_); }
 
 } // namespace dv::surface
