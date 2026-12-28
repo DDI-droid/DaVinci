@@ -694,7 +694,7 @@ TEST_CASE("node picture: code limits how often a playing video comes and how lar
 TEST_CASE("node picture: a slow encoder, a zoom and a stream without room, and the reader ends with the surface") {
     if (!device()) return;
     RawEncoders encoders;
-    encoders.takes_ms = 25;
+    encoders.takes_steps = 3;
     Stage s(&encoders, {640, 480});
     const Id id = s.spot({0, 0, 0}, {640, 480});
     s.w->set(id, PictureStream{.encoder = true});
@@ -705,12 +705,13 @@ TEST_CASE("node picture: a slow encoder, a zoom and a stream without room, and t
         if (i == 90) s.stream(id).room = false;
         if (i == 110) s.stream(id).room = true;
         s.w->set(id, moving(i));
-        s.run();
+        s.run(encoders);
         under_way += !s.picture(id).idle();
         full += !s.picture(id).free();
     }
     CHECK(under_way > 50);
     CHECK(full > 20);
+    encoders.takes_steps = 0;
     s.step(5 * kStill);
     Follower f{RawDecoder{}};
     f.follow(s.stream(id));
@@ -839,7 +840,7 @@ TEST_CASE("node picture: beside a playing video the newest change goes ahead of 
 TEST_CASE("node picture: what changed once and was too much for one picture comes with the next ones, however slow the encoder") {
     if (!device()) return;
     RawEncoders encoders;
-    encoders.takes_ms = 25;
+    encoders.takes_steps = 3;
     Stage s(&encoders, {1280, 720});
     const Id id = s.spot({0, 0, 0}, {1280, 720});
     s.w->set(id, PictureStream{.encoder = true});
@@ -855,13 +856,14 @@ TEST_CASE("node picture: what changed once and was too much for one picture come
         for (; videos < pictures && Clock::now() < enough; videos += count(s.records(id), Kind::Video)) {
             look.colour = {1, 0.02f * float(at_step++ % 50), 0, 1};
             s.w->set(id, look);
-            s.run();
+            s.run(encoders);
         }
-        REQUIRE(videos >= pictures);
+        CHECK(videos >= pictures);
     };
     play(5);
     look.mark = {};
     play(12);
+    encoders.takes_steps = 0;
     Follower f{RawDecoder{}};
     f.follow(s.stream(id));
     size_t white = 0;
@@ -873,7 +875,7 @@ TEST_CASE("node picture: what changed once and was too much for one picture come
 TEST_CASE("node picture: readers who come while a slow encoder works get a beginning, and those before them go on") {
     if (!device()) return;
     RawEncoders encoders;
-    encoders.takes_ms = 25;
+    encoders.takes_steps = 3;
     Stage s(&encoders);
     const Id id = s.spot({0, 0, 0}, {kWidth, kHeight});
     s.w->set(id, PictureStream{.encoder = true});
@@ -882,8 +884,9 @@ TEST_CASE("node picture: readers who come while a slow encoder works get a begin
     for (int i = 0; i < 160; ++i) {
         if (i % 40 == 39) readers.emplace_back(RawDecoder{}).join(s.stream(id));
         s.w->set(id, moving(i));
-        s.run();
+        s.run(encoders);
     }
+    encoders.takes_steps = 0;
     s.step(3 * kStill);
     CHECK(beginnings(s.records(id)) == readers.size());
     for (Follower& f : readers) {
