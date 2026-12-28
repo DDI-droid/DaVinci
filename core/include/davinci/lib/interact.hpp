@@ -183,6 +183,8 @@ private:
 Vec2d constrain(const Draggable& d, Vec2d start, Vec2d proposed);
 Vec2 constrain(const Resizable& r, Vec2 start, Vec2 proposed);
 float constrain(const Rotatable& r, float proposed);
+// Where a drag between two board points brings an entity, from where it stood in its parent as the drag began.
+Placement dragged(const Draggable& d, const Placement& start, const WorldPlacement& parent, Vec2d from, Vec2d to);
 
 // The rotation about the board's normal of a quaternion, and back.
 float angle_of(const Quat& q);
