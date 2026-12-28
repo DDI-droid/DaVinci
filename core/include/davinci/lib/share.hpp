@@ -30,6 +30,9 @@ void keep_own(World& w, Id entity, std::span<const TypeId> types = {});
 // The same entity in that machine's tree; null if it has none there.
 Id in_tree(World& w, Id entity, Id machine);
 
+// Where an event on this entity is raised on the main node: on the one it was copied from, as what observers change there reaches every copy, or on itself when either is one iPad's own.
+Id raised_on(World& w, Id entity);
+
 // Gives each iPad's tree what changed in the others'. With one iPad there is nothing to do.
 class Share {
 public:

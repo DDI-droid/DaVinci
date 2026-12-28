@@ -30,6 +30,13 @@ Id original_of(World& w, Id entity) {
     return copy ? copy->of : entity;
 }
 
+// The entity, or something above it, is one iPad's own.
+bool kept_own(World& w, Id entity) {
+    for (Id up = entity; up; up = w.parent(up))
+        if (const NotShared* mark = w.get<NotShared>(up); mark && !mark->types) return true;
+    return false;
+}
+
 // The component's field that this one is, or is a part of.
 std::string_view field_of(const FieldInfo& f) {
     const std::string_view name = f.name.view();
@@ -55,6 +62,11 @@ Id in_tree(World& w, Id entity, Id machine) {
         if (c.of == original && there(id)) found = id;
     });
     return found;
+}
+
+Id raised_on(World& w, Id entity) {
+    const Id original = original_of(w, entity);
+    return w.alive(original) && !kept_own(w, entity) && !kept_own(w, original) ? original : entity;
 }
 
 Share::Share(World& w) : w_(w), s_(w.store()), turn_(w.step_number()) {
