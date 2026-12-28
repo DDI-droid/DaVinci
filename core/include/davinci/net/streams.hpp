@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <memory>
 #include <optional>
+#include <vector>
 
 #include "davinci/net/buffer.hpp"
 #include "davinci/net/links.hpp"
@@ -123,6 +124,8 @@ private:
     std::shared_ptr<Flows> flows_;
     // Set by the observers of what the wiring is made of.
     std::shared_ptr<bool> changed_;
+    // The links it was wired with.
+    std::vector<net::LinkId> open_;
     std::chrono::steady_clock::time_point states_at_;
 };
 
