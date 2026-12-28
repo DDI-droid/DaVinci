@@ -208,11 +208,12 @@ public:
     Id create(Id parent = {}) { return Id(calls::create(parent.v)); }
     bool destroy(Handle h) { return calls::destroy(h.id.v); }
     bool alive(Handle h) const { return calls::alive(h.id.v); }
-    Id copy(Id id) { return copy(id, parent(id)); }
+    // Under the parent of the one it copies.
+    Id copy(Id id) { return Id(calls::twin(id.v)); }
     Id copy(Id id, Id parent) { return Id(calls::copy(id.v, parent.v)); }
 
     template <class T> bool set(Handle h, const T& v) { return calls::set(h.id.v, detail::type<T>(), detail::is_tag<T>() ? nullptr : &v); }
-    template <class T> bool add(Handle h) { return calls::set(h.id.v, detail::type<T>(), nullptr); }
+    template <class T> bool add(Handle h) { return calls::add(h.id.v, detail::type<T>()); }
     template <class T> bool remove(Handle h) { return calls::remove(h.id.v, detail::type<T>()); }
     template <class T> bool has(Handle h) { return calls::has(h.id.v, detail::type<T>()); }
     template <class T> const T* get(Handle h) { return static_cast<const T*>(calls::value(h.id.v, detail::type<T>(), false)); }

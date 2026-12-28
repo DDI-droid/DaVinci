@@ -58,6 +58,7 @@ void turn_as_on_the_main_node(World& w, void (*code)(World&)) {
         case StructChange::Kind::PlaceAbove: order::place_above(w, c.id, c.source); break;
         case StructChange::Kind::Event: w.send_raw(c.id, c.type, value, c.value.size()); break;
         case StructChange::Kind::Register: FAIL("a component the world doesn't know"); break;
+        case StructChange::Kind::Ask: FAIL("a call that an iPad's code doesn't have"); break;
         }
     }
 }

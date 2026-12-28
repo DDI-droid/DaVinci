@@ -6,6 +6,7 @@
 
 #include "code.hpp"
 #include "davinci/agent_types.hpp"
+#include "davinci/lib/order.hpp"
 
 void dv_wasm_say(std::string* why, const char* text, size_t size) { why->assign(text, size); }
 
@@ -22,25 +23,28 @@ namespace {
 // What a turn asked for, made in that order.
 void make(World& w, const std::vector<StructChange>& changes) {
     for (const StructChange& c : changes) {
-        const void* value = c.has_value ? c.value.data() : nullptr;
+        const void* value = c.value.empty() ? nullptr : c.value.data();
         switch (c.kind) {
         case StructChange::Kind::Create: w.create_with_id(c.id, c.parent); break;
         case StructChange::Kind::Destroy: w.destroy(c.id); break;
-        case StructChange::Kind::Set: w.set_raw(c.id, c.type, value); break;
+        case StructChange::Kind::Set: c.has_value ? w.set_raw(c.id, c.type, value) : w.add_raw(c.id, c.type, value); break;
         case StructChange::Kind::Remove: w.remove_raw(c.id, c.type); break;
         case StructChange::Kind::Parent: w.set_parent(c.id, c.parent); break;
         case StructChange::Kind::Copy: w.copy_as(c.source, c.parent, c.id); break;
+        case StructChange::Kind::Twin: w.copy_as(c.source, w.parent(c.source), c.id); break;
+        case StructChange::Kind::ToFront: order::to_front(w, c.id); break;
+        case StructChange::Kind::PlaceAbove: order::place_above(w, c.id, c.source); break;
         case StructChange::Kind::Event: w.send_raw(c.id, c.type, value, c.value.size()); break;
-        // The world knew every component of the code when it was loaded.
-        case StructChange::Kind::Register: break;
+        // The world knew every component of the code when it was loaded, and an iPad's code has no call that asks for a system.
+        case StructChange::Kind::Register:
+        case StructChange::Kind::Ask: break;
         }
     }
 }
 
 void add_system(World& w, const Code::Entry& system, World::SystemFn run, const Place& place, Author author) {
-    if (!place.before.empty()) w.system_before(place.before, system.name, std::move(run), system.how_often, author);
-    else if (!place.after.empty()) w.system_after(place.after, system.name, std::move(run), system.how_often, author);
-    else w.agent_system(system.name, std::move(run), system.how_often, author);
+    const bool before = !place.before.empty();
+    w.agent_system(system.name, std::move(run), system.how_often, author, World::Place{World::Phase::Systems, before ? place.before : place.after, before});
 }
 
 } // namespace
@@ -114,7 +118,7 @@ std::string add(World& w, const std::string& name, std::span<const std::byte> wa
     const bool observes = entry.heard.has_value();
     if (observes ? w.has_observer(name) : w.has_system(name)) return std::string(observes ? "an observer" : "a system") + " named " + name + " is already there";
     if (!code->bind()) return code->why;
-    if (observes) w.observe(World::Hears::Event, code->type(*entry.heard), name, [code, &entry](World&, Id id, const void* event) { code->hear(entry, id, event); }, {Id{}, Existing::Skip, author});
+    if (observes) w.observe(World::Hears::Event, code->type(*entry.heard), name, [code, &entry](World&, Id id, const void* event) { code->hear(entry, id, event); }, {Id{}, Existing::Skip, author, /*agents=*/true});
     else add_system(w, entry, [code, &entry](World&) { code->run(entry); }, place, author);
     return {};
 }

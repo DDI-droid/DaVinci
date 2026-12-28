@@ -202,6 +202,13 @@ bool set(Code& c, Id id, uint32_t type, uint32_t value) {
     return true;
 }
 
+// Starts from the code's own defaults, as the board's type may have none.
+bool add(Code& c, Id id, uint32_t type) {
+    const TypeId t = c.type(type);
+    const std::vector<std::byte>& start = c.components[type].defaults;
+    return c.world.add_raw(id, t, start.empty() ? nullptr : start.data());
+}
+
 bool remove(Code& c, Id id, uint32_t type) { return c.world.remove_raw(id, c.type(type)); }
 
 bool send(Code& c, Id id, uint32_t type, uint32_t event) {
@@ -212,6 +219,7 @@ bool send(Code& c, Id id, uint32_t type, uint32_t event) {
 
 Id create(Code& c, Id parent) { return c.world.create(parent); }
 Id copy(Code& c, Id id, Id parent) { return c.world.copy(id, parent); }
+Id twin(Code& c, Id id) { return c.world.copy(id); }
 bool destroy(Code& c, Id id) { return c.world.destroy(id); }
 bool alive(Code& c, Id id) { return c.world.alive(id); }
 Id parent(Code& c, Id id) { return c.world.parent(id); }
@@ -231,8 +239,7 @@ uint32_t device(Code& c) { return c.world.device(); }
 uint64_t step_number(Code& c) { return c.world.step_number(); }
 uint64_t board_step(Code& c) { return c.world.board_step(); }
 uint64_t event_step(Code& c) { return c.world.event_step(); }
-// What a step should take, until the World measures its steps.
-double step_seconds(Code& c) { return 1.0 / dv::steps_per_second(c.world); }
+double step_seconds(Code& c) { return c.world.step_seconds(); }
 Id root(Code& c) { return dv::root(c.world); }
 float steps_per_second(Code& c, float fallback) { return dv::steps_per_second(c.world, fallback); }
 
@@ -304,8 +311,8 @@ std::span<const dv_wasm_call> calls() {
     static const dv_wasm_call offered[] = {
         DV_OFFER_AT(Loading, type), DV_OFFER_AT(Loading, field), DV_OFFER_AT(Loading, type_done), DV_OFFER_AT(Loading, system), DV_OFFER_AT(Loading, on),
         DV_OFFER(query), DV_OFFER(next), DV_OFFER(count),
-        DV_OFFER(value), DV_OFFER(missing), DV_OFFER(has), DV_OFFER(set), DV_OFFER(remove), DV_OFFER(send),
-        DV_OFFER(create), DV_OFFER(copy), DV_OFFER(destroy), DV_OFFER(alive), DV_OFFER(parent), DV_OFFER(set_parent), DV_OFFER(kids),
+        DV_OFFER(value), DV_OFFER(missing), DV_OFFER(has), DV_OFFER(set), DV_OFFER(add), DV_OFFER(remove), DV_OFFER(send),
+        DV_OFFER(create), DV_OFFER(copy), DV_OFFER(twin), DV_OFFER(destroy), DV_OFFER(alive), DV_OFFER(parent), DV_OFFER(set_parent), DV_OFFER(kids),
         DV_OFFER(device), DV_OFFER(step_number), DV_OFFER(board_step), DV_OFFER(event_step), DV_OFFER(step_seconds), DV_OFFER(root), DV_OFFER(steps_per_second),
         DV_OFFER_AT(Always, print), DV_OFFER_AT(Always, stop),
         DV_OFFER_BULK(add, bulk::add), DV_OFFER_BULK(sub, bulk::sub), DV_OFFER_BULK(mul, bulk::mul), DV_OFFER_BULK(div, bulk::div),

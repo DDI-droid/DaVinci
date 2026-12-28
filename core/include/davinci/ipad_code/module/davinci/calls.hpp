@@ -28,11 +28,13 @@ DV_CALL(value) void* value(uint64_t id, uint32_t type, bool write);
 [[noreturn]] DV_CALL(missing) void missing(uint32_t type);
 DV_CALL(has) bool has(uint64_t id, uint32_t type);
 DV_CALL(set) bool set(uint64_t id, uint32_t type, const void* value);
+DV_CALL(add) bool add(uint64_t id, uint32_t type);
 DV_CALL(remove) bool remove(uint64_t id, uint32_t type);
 DV_CALL(send) bool send(uint64_t id, uint32_t type, const void* event);
 
 DV_CALL(create) uint64_t create(uint64_t parent);
 DV_CALL(copy) uint64_t copy(uint64_t id, uint64_t parent);
+DV_CALL(twin) uint64_t twin(uint64_t id);
 DV_CALL(destroy) bool destroy(uint64_t id);
 DV_CALL(alive) bool alive(uint64_t id);
 DV_CALL(parent) uint64_t parent(uint64_t id);
