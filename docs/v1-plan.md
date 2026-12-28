@@ -759,7 +759,7 @@ adopted into the doc (rev 151); the sync rebuild builds them.
     comes back with its line, and the snippet is refused. The bytes are payloads that stay, in memory and in saves, while
     an entity is drawn by a description that names them. An entity whose new description isn't all on a machine yet keeps
     its look there. Where its description can't be drawn, it is drawn as its kind is, that machine sets `RenderFailure`
-    on it with the reason, and the agent that brought the shader is told.
+    on it with the reason, which is never saved, and the agent that brought the shader is told.
   - The code process and the agent process end with the board process through a pidfd on it, watched by a thread of their
     own, so which node thread started them no longer matters (review L5; PR_SET_PDEATHSIG followed that thread).
   - Several iPads on one board: agent code makes an entity once, under the board of any one iPad, and `dv.share` copies it
