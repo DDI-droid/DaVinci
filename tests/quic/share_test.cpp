@@ -651,10 +651,10 @@ TEST_CASE("sync: sharing: what the main node changes in every step an iPad can e
         back = back || b.w().alive(balls[1]);
         return s.nowhere(balls);
     };
-    CHECK(s.forest.until(gone));
+    REQUIRE(s.forest.until(gone));
     for (int i = 0; i < 60; ++i) {
         s.forest.run(1);
-        CHECK(gone());
+        back = back || !gone();
     }
     CHECK_FALSE(back);
     s.settle();
