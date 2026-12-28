@@ -17,7 +17,7 @@ constexpr const char* kVariable = "DAVINCI_BOARD";
 constexpr size_t kMostFiles = 2;
 
 // One message with files, over a socket for packets.
-inline bool send_files(int socket, const void* data, size_t size, std::initializer_list<int> files) {
+inline bool send_files(int socket, const void* data, size_t size, std::initializer_list<int> files, int flags) {
     iovec part{const_cast<void*>(data), size};
     alignas(cmsghdr) char room[CMSG_SPACE(kMostFiles * sizeof(int))] = {};
     msghdr message{};
@@ -30,7 +30,7 @@ inline bool send_files(int socket, const void* data, size_t size, std::initializ
     header->cmsg_type = SCM_RIGHTS;
     header->cmsg_len = CMSG_LEN(files.size() * sizeof(int));
     std::memcpy(CMSG_DATA(header), files.begin(), files.size() * sizeof(int));
-    return ::sendmsg(socket, &message, MSG_NOSIGNAL) == ssize_t(size);
+    return ::sendmsg(socket, &message, flags | MSG_NOSIGNAL) == ssize_t(size);
 }
 
 // As recvmsg: the bytes that came, 0 when the other end is closed.

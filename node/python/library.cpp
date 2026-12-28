@@ -114,28 +114,30 @@ std::vector<TypeId> types_of(World& w, const uint32_t* types, uint32_t n) {
 
 const char* put(std::string text) { return (mine().text = std::move(text)).c_str(); }
 
-void ask(int channel, int answer) {
+// The end of a socket over which the board answers this thread with a copy, once it was asked.
+thread_local process::Fd asked;
+
+void ask(int channel) {
     int kind = 0;
     socklen_t size = sizeof(kind);
     if (::getsockopt(channel, SOL_SOCKET, SO_TYPE, &kind, &size) != 0 || kind != SOCK_SEQPACKET)
         refuse("the way to the board, descriptor " + std::to_string(channel) + ", isn't open in this process: whatever started it has to pass it on, as subprocess does with pass_fds");
-    const char asks = 1;
-    if (!python::send_files(channel, &asks, sizeof(asks), {answer})) refuse(std::string("the board can't be asked: ") + std::strerror(errno));
-}
-
-OwnCopy* new_copy(int channel) {
     int ends[2];
     if (::socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, ends) != 0) refuse(std::string("no socket: ") + std::strerror(errno));
-    auto c = std::make_unique<OwnCopy>();
-    c->socket.reset(ends[0]);
-    process::Fd boards(ends[1]);
-    ask(channel, boards.get());
-    boards.reset();
+    process::Fd answer(ends[0]);
+    const process::Fd boards(ends[1]);
+    const char asks = 1;
+    if (!python::send_files(channel, &asks, sizeof(asks), {boards.get()}, 0)) refuse(std::string("the board can't be asked: ") + std::strerror(errno));
+    asked = std::move(answer);
+}
 
+// None when a signal came first.
+OwnCopy* new_copy() {
+    auto c = std::make_unique<OwnCopy>();
     std::vector<process::Fd> files;
-    ssize_t came = 0;
-    do came = python::receive_files(c->socket.get(), &c->place, sizeof(c->place), files, 0);
-    while (came < 0 && errno == EINTR);
+    const ssize_t came = python::receive_files(asked.get(), &c->place, sizeof(c->place), files, 0);
+    if (came < 0 && errno == EINTR) return nullptr;
+    c->socket = std::move(asked);
     if (came != sizeof(c->place) || files.size() != 2) refuse("the board gave no copy, as it is closing");
     if (const std::string why = code_process::check_place(c->place); !why.empty()) refuse("the board can't be mapped here: " + why);
     void* const place = reinterpret_cast<void*>(c->place.address);
@@ -148,29 +150,43 @@ OwnCopy* new_copy(int channel) {
     return c.release();
 }
 
+bool lost(const OwnCopy& c) { return was_let_go(*static_cast<CopyBlock*>(c.block)); }
+
+void hand_in() {
+    push(outside_loops("push"));
+    if (lost(*own)) refuse("the board let go of this copy, as when its agent was switched off, and takes no push of it: get a new one with davinci.connect()");
+}
+
 } // namespace
 
 DV_CALL const char* dv_error() { return error.c_str(); }
 
+// 0 when a signal came first: Python's handlers run, and the next call waits on.
 DV_CALL int dv_connect(int channel) {
     return checked([&] {
-        own = new_copy(channel);
-        return 0;
+        if (!asked) ask(channel);
+        OwnCopy* const c = new_copy();
+        if (c) own = c;
+        return int(c != nullptr);
     });
 }
+
+// Whether the program needs a new copy; not inside a loop over the one it had.
+DV_CALL int dv_lost() { return own && !own->world->iterating() && lost(*own); }
 
 // Hands in the rest, as the program is done.
 DV_CALL int dv_close() {
     return checked([] {
-        push(outside_loops("push"));
+        hand_in();
         let_go(*static_cast<CopyBlock*>(own->block));
         own = nullptr;
         return 0;
     });
 }
 
-// In a process that was just forked: the copy stays its parent's, and this one can connect for itself.
+// The process can connect for itself again: it was just forked and the copy stays its parent's, or the board let go of it.
 DV_CALL void dv_forget() {
+    asked.reset();
     if (!own) return;
     own->socket.reset();
     ::munmap(reinterpret_cast<void*>(own->place.address), own->place.reserve);
@@ -183,7 +199,7 @@ DV_CALL int dv_pull() {
 }
 DV_CALL int dv_push() {
     return checked([] {
-        push(outside_loops("push"));
+        hand_in();
         return 0;
     });
 }

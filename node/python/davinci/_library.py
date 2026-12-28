@@ -26,6 +26,7 @@ wait = _call(_WAITING, "wait", c_int, c_uint64, c_double)
 
 error = _call(_QUICK, "error", c_char_p)
 forget = _call(_QUICK, "forget", None)
+lost = _call(_QUICK, "lost", c_int)
 type_names = _call(_QUICK, "type_names", c_char_p)
 type = _call(_QUICK, "type", c_int64, c_char_p)
 size = _call(_QUICK, "size", c_uint32, c_uint32)
