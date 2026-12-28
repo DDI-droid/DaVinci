@@ -64,7 +64,7 @@ struct Inbox;
 class Producer {
 public:
     Producer() = default;
-    // False takes nothing: the stream is Ordered and no consumer has room yet, so put it again later. With no consumer it takes the record and drops it.
+    // False takes nothing: the stream is Ordered and even its fastest consumer has no room yet, so put it again later. With no consumer it takes the record and drops it.
     bool put(Record record);
     // Whether a record put now would go to some consumer at once, and then put takes it; code that makes records on demand waits until then.
     bool ready() const;
