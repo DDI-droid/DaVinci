@@ -1,0 +1,44 @@
+name: probe-share
+
+# One job for the sharing work, on its probe branch only.
+on:
+  push: {}
+
+jobs:
+  share:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: Toolchain
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
+          sudo apt-get update -qq -o Acquire::Retries=3
+          sudo apt-get install -y -qq ninja-build libssl-dev ccache llvm-18-dev libclang-18-dev libclang-cpp18-dev libclang-common-18-dev liblld-18-dev zlib1g-dev libzstd-dev
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/ccache
+          key: probe-share-${{ github.sha }}
+          restore-keys: probe-share-
+      - name: Configure
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DDV_WERROR=ON -DDV_BUILD_BENCH=ON -DDV_BUILD_CODE_PROCESS=ON -DDV_BUILD_QUIC=ON -DCMAKE_CXX_COMPILER_LAUNCHER=ccache -DCMAKE_C_COMPILER_LAUNCHER=ccache
+      - name: Build
+        run: cmake --build build --target dv_quic_tests dv_tests dv_code_process_tests bench_share -- -k 0
+      - name: Bench
+        run: |
+          sudo sysctl -w net.core.rmem_max=33554432 net.core.wmem_max=33554432
+          for name in main first second third; do
+            openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 2 -subj "/CN=$name" -keyout "$name.key" -out "$name.pem" 2>/dev/null
+          done
+          for i in 1 2; do ./build/bench/bench_share main.pem main.key first.pem first.key second.pem second.key third.pem third.key; done
+      - name: Core
+        if: always()
+        run: ./build/tests/dv_tests
+      - name: QUIC
+        if: always()
+        run: ./build/tests/quic/dv_quic_tests --duration=true
+      - name: Agent code
+        if: always()
+        run: timeout 1200 stdbuf -oL ./build/tests/agent/dv_code_process_tests --duration=true
