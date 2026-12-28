@@ -9,6 +9,7 @@
 #include <thread>
 
 #include "davinci/ipad_code/ipad_code.hpp"
+#include "davinci/lib/order.hpp"
 #include "davinci/lib/routing.hpp"
 #include "modules.hpp"
 #include "worlds.hpp"
@@ -44,14 +45,17 @@ void turn_as_on_the_main_node(World& w, void (*code)(World&)) {
     const std::vector<StructChange> changes = w.take_structure();
     w.set_deferred(false);
     for (const StructChange& c : changes) {
-        const void* value = c.has_value ? c.value.data() : nullptr;
+        const void* value = c.value.empty() ? nullptr : c.value.data();
         switch (c.kind) {
         case StructChange::Kind::Create: w.create_with_id(c.id, c.parent); break;
         case StructChange::Kind::Destroy: w.destroy(c.id); break;
-        case StructChange::Kind::Set: w.set_raw(c.id, c.type, value); break;
+        case StructChange::Kind::Set: c.has_value ? w.set_raw(c.id, c.type, value) : w.add_raw(c.id, c.type, value); break;
         case StructChange::Kind::Remove: w.remove_raw(c.id, c.type); break;
         case StructChange::Kind::Parent: w.set_parent(c.id, c.parent); break;
         case StructChange::Kind::Copy: w.copy_as(c.source, c.parent, c.id); break;
+        case StructChange::Kind::Twin: w.copy_as(c.source, w.parent(c.source), c.id); break;
+        case StructChange::Kind::ToFront: order::to_front(w, c.id); break;
+        case StructChange::Kind::PlaceAbove: order::place_above(w, c.id, c.source); break;
         case StructChange::Kind::Event: w.send_raw(c.id, c.type, value, c.value.size()); break;
         case StructChange::Kind::Register: FAIL("a component the world doesn't know"); break;
         }
@@ -156,6 +160,49 @@ TEST_CASE("every call does what it does on the main node") {
     CHECK(seen.children > 50);
     CHECK(seen.picked == 20);
     CHECK(seen.in_boxes != 0);
+}
+
+TEST_CASE("add starts from the code's own defaults and leaves a value that is there, and a copy goes beside an entity made in the same turn") {
+    auto native = worlds::with_root(), ipad = worlds::with_root();
+    // What the compiler tells of an agent's own struct has no defaults, so its board has none.
+    TypeDesc health = describe<fight::Health>();
+    health.defaults.clear();
+    native->component(health);
+    ipad->component(health);
+    native->agent_system("beginnings", [](World& w) { turn_as_on_the_main_node(w, beginnings); });
+    REQUIRE(add(*ipad, "beginnings", "calls") == "");
+    native->step();
+    ipad->step();
+    CHECK(difference(*native, *ipad) == "");
+    std::vector<double> points;
+    for (const Id made : ipad->kids(root(*ipad))) points.push_back(ipad->get<fight::Health>(made)->points);
+    std::ranges::sort(points);
+    CHECK(points == std::vector<double>{3, 10, 10});
+}
+
+TEST_CASE("step_seconds is what the world measured") {
+    auto w = worlds::with_fighters(1);
+    REQUIRE(add(*w, "clock", "calls") == "");
+    double measured = 0;
+    for (int i = 0; i < 20; ++i) {
+        w->step();
+        measured += w->step_seconds();
+    }
+    CHECK(measured > 0);
+    CHECK(w->get<Placement>(root(*w))->pos.x == measured);
+}
+
+TEST_CASE("an agent's code on an iPad is none of DaVinci's own") {
+    auto w = worlds::with_fighters(1);
+    w->system("one", [](World&) {});
+    REQUIRE(add(*w, "seldom", "calls", {.after = "one"}) == "");
+    REQUIRE(add(*w, "held up", "calls", {.before = "one"}) == "");
+    REQUIRE(add(*w, "clock", "calls") == "");
+    REQUIRE(add(*w, "hurt", "calls") == "");
+    std::vector<std::string> own;
+    for (const World::LibraryInfo& s : w->library()) own.push_back(s.name);
+    CHECK(std::ranges::count(own, "one") == 1);
+    for (const std::string agents : {"seldom", "held up", "clock", "hurt"}) CHECK_MESSAGE(std::ranges::count(own, agents) == 0, agents);
 }
 
 TEST_CASE("tapping this toggles that") {

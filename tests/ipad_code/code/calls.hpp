@@ -95,6 +95,15 @@ inline void structure(dv::World& w, dv::Id root, fight::Seen& seen) {
     if (w.alive(seen.first_child)) w.destroy(seen.first_child);
 }
 
+// What starts with what: a component added, one added over a value, and a copy of an entity that this turn makes.
+inline void beginnings(dv::World& w) {
+    const dv::Id root = dv::root(w), added = w.create(root), given = w.create(root);
+    w.add<fight::Health>(added);
+    w.set(given, fight::Health{3, 1});
+    w.add<fight::Health>(given);
+    w.copy(added);
+}
+
 // The bulk operations that bodies.hpp doesn't use.
 inline void columns(fight::Seen& seen) {
     using namespace dv::bulk;

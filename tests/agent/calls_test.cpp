@@ -89,6 +89,7 @@ TEST_CASE("agent calls: a snippet's static functions and helpers are handed in b
     REQUIRE(b.attach());
     const Id shared = counter(b), own = counter(b);
     float shared_by = 2, owned_by = 0;
+    std::string again = top_level("system(\"later\", tick)");
     SUBCASE("a function, by a later snippet") {
         compile_as(b, 7, kHeaders + adds("static void tick", shared) + top_level("system(\"a\", tick)"));
         compile_as(b, 8, kHeaders + top_level("system(\"b\", tick)"));
@@ -101,6 +102,7 @@ TEST_CASE("agent calls: a snippet's static functions and helpers are handed in b
         compile_as(b, 7, kHeaders + ("static void hand_in(dv::World& w, const char* name) { w.system(name, [](dv::World& w) " + plus(shared, "1") + "); }\n") + now("hand_in(w, \"a\");"));
         compile_as(b, 8, kHeaders + now("hand_in(w, \"b\");") + top_level("system(\"c\", [](dv::World& w) " + plus(own, "1") + ")"));
         owned_by = 1;
+        again = now("hand_in(w, \"later\");");
     }
     const auto run_on = [&] {
         const float was = b.count(shared), had = b.count(own);
@@ -112,6 +114,10 @@ TEST_CASE("agent calls: a snippet's static functions and helpers are handed in b
     reload(b);
     run_on();
     reopen(b);
+    run_on();
+    // The compiler is a new one by now, and has only read the code that hands it in here.
+    compile_as(b, 9, kHeaders + again);
+    ++shared_by;
     run_on();
     CHECK(b.notices("no longer loads") == 0);
 }

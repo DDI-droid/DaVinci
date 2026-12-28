@@ -1080,6 +1080,14 @@ TEST_CASE("node picture: one the GPU has no room for is left out until it is sma
     CHECK(f.shown().surface.width == 1024);
 }
 
+TEST_CASE("node picture: dv.render leaves DaVinci's library with the pictures, also while it is stopped") {
+    Stage s;
+    REQUIRE(s.w->in_library("dv.render"));
+    s.w->stop_system("dv.render");
+    s.pictures.reset();
+    CHECK_FALSE(s.w->in_library("dv.render"));
+}
+
 TEST_CASE("node picture: what a picture is drawn with stays, however many others the same step draws") {
     if (!device()) return;
     Stage s;
