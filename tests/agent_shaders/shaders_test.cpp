@@ -11,6 +11,7 @@
 #include "davinci/payloads.hpp"
 #include "davinci/render/renderer.hpp"
 #include "davinci/save.hpp"
+#include "drawing.hpp"
 #include "render/slang_compiler.hpp"
 
 #if DV_RENDER_NODE
@@ -31,79 +32,7 @@ constexpr float kSquare = 128;
 constexpr uint64_t kGrace = 600;
 constexpr uint16_t kAuthor = 7;
 
-// A shader that fills an entity's bounds with stripes of a colour, on a paler one.
-std::string stripes(const std::string& colour) {
-    return R"(import davinci;
-
-ConstantBuffer<View> view;
-StructuredBuffer<Element> entity;
-
-struct Varyings {
-    float4 position : SV_Position;
-    float2 local : LOCAL;
-};
-
-[shader("vertex")]
-Varyings corners(uint vertex : SV_VertexID) {
-    float2 corner = float2(float(vertex & 1u), float((vertex >> 1u) & 1u));
-    Varyings o;
-    o.local = lerp(entity[0].bmin.xy, entity[0].bmax.xy, corner);
-    o.position = clip_position(view, from_camera(view, entity[0], float3(o.local, 0.0)));
-    return o;
-}
-
-[shader("fragment")]
-float4 colour(Varyings i) : SV_Target {
-    float paler = fmod(i.local.x + i.local.y + 1024.0, 16.0) < 8.0 ? 1.0 : 0.6;
-    return float4(float3()" + colour + R"() * paler, 1.0);
-}
-)";
-}
-
 constexpr Vec4 kGreen{0, 1, 0, 1}, kOrange{1, 0.25f, 0, 1};
-const std::string kGreenStripes = stripes("0.0, 1.0, 0.0"), kOrangeStripes = stripes("1.0, 0.25, 0.0");
-
-// A snippet that gives an entity a drawing by this shader; `entity` is the shader's name for the entity's record.
-std::string drawing(Id id, const std::string& slang, const std::string& entity = "entity") {
-    return R"cpp(#include "agent/api.hpp"
-#include "davinci/render/shader.hpp"
-
-using namespace dv::render;
-
-constexpr const char* kStripes = R"slang()cpp" + slang + R"cpp()slang";
-
-Resource from_world(const char* name, Kind kind, Source source) {
-    Resource r;
-    r.name = name;
-    r.kind = kind;
-    r.origin = Origin::World;
-    r.world.source = source;
-    return r;
-}
-
-dv::code_process::once([](dv::World& w) {
-    Pipeline p;
-    p.shader = dv::code_process::shader(w, kStripes);
-    p.vertex = "corners";
-    p.fragment = "colour";
-    p.topology = Topology::TriangleStrip;
-    Command draw;
-    draw.pipeline = 0;
-    draw.binds = {{"view", 1}, {")cpp" + entity + R"cpp(", 2}};
-    draw.count[0] = Count::of(4);
-    Pass pass;
-    pass.name = "stripes";
-    pass.color = {{0, Load::Keep, {}}};
-    pass.commands = {draw};
-    Description d;
-    d.resources = {from_world("target", Kind::Texture, Source::Target), from_world("view", Kind::Buffer, Source::View),
-                   from_world("entity", Kind::Buffer, Source::Element)};
-    d.pipelines = {p};
-    d.passes = {pass};
-    w.set()cpp" + id_of(id) + R"cpp(, dv::RenderDescription{put(w, d), {128, 128}});
-});
-)cpp";
-}
 
 // Its record first, then its code.
 std::vector<Hash128> shader_of(World& w, Id id) {
@@ -139,6 +68,13 @@ struct Board : AgentBoard {
     }
 
     CompileResult hand_in(const std::string& source) { return compile(source, kAuthor); }
+
+    // What the author hears about this, each notice once.
+    std::vector<std::string> heard(const std::string& about) {
+        std::vector<std::string> notices = code_process_controller->host().look(kAuthor).notices;
+        std::erase_if(notices, [&](const std::string& n) { return n.find(about) == std::string::npos; });
+        return notices;
+    }
 
     // As the board runs, which now and then frees what nothing uses.
     void run(uint64_t steps) {
@@ -214,6 +150,17 @@ struct Viewer {
     void check_stripes(Vec4) const {}
 };
 #endif
+
+// Draws what can't be drawn, for this reason; without a device it is written as an iPad would.
+void fail_to_draw(Board& b, Viewer& screen, const std::string& name, const std::string& why) {
+    if (const std::vector<Refusal> refused = screen.draw(name); !refused.empty()) {
+        CHECK(refused[0].reason == why);
+        return;
+    }
+    RenderFailure failure{b.world->get<RenderDescription>(b.square)->description.lo, {}};
+    std::strncpy(failure.why, why.c_str(), sizeof(failure.why) - 1);
+    b.world->set(b.square, failure);
+}
 
 // The line of a snippet that a text is on.
 std::string line_of(const std::string& source, const std::string& text) {
@@ -305,22 +252,68 @@ TEST_CASE("agents' shaders: whoever wrote a drawing that a machine can't draw is
     REQUIRE(b.hand_in(drawing(b.square, kGreenStripes, "entities")).ok);
     b.step();
     Viewer screen(b);
-    std::string why = "the shader has no parameter 'entities'";
-    if (const std::vector<Refusal> refused = screen.draw("agent-shader-failed"); refused.empty()) {
-        // No device here: as an iPad would write it.
-        RenderFailure failure{b.world->get<RenderDescription>(b.square)->description.lo, {}};
-        std::strncpy(failure.why, why.c_str(), sizeof(failure.why) - 1);
-        b.world->set(b.square, failure);
-    } else {
-        CHECK(refused[0].reason == why);
-    }
+    const std::string why = "the shader has no parameter 'entities'";
+    fail_to_draw(b, screen, "agent-shader-failed", why);
     b.run(10);
     screen.draw("agent-shader-failed");
     b.run(10);
-    const std::vector<std::string> notices = b.code_process_controller->host().look(kAuthor).notices;
-    const auto about = [&](const std::string& n) { return n.find(why) != std::string::npos; };
-    REQUIRE(std::count_if(notices.begin(), notices.end(), about) == 1);
-    const std::string told = *std::find_if(notices.begin(), notices.end(), about);
-    CHECK_MESSAGE(told.find("for agent 7: ") == 0, told);
-    CHECK_MESSAGE(told.find(std::to_string(b.square.v)) != std::string::npos, told);
+    const std::vector<std::string> told = b.heard(why);
+    REQUIRE(told.size() == 1);
+    CHECK_MESSAGE(told[0].find("for agent 7: ") == 0, told[0]);
+    CHECK_MESSAGE(told[0].find(std::to_string(b.square.v)) != std::string::npos, told[0]);
+}
+
+TEST_CASE("agents' shaders: after a restart nobody is told again of a drawing that works by now") {
+    Board b;
+    REQUIRE(b.hand_in(drawing(b.square, kGreenStripes)).ok);
+    b.step();
+    read_also(*b.world, b.square, "dv::board::Background");
+    b.step();
+    const std::string why = lacks("dv::board::Background");
+    {
+        Viewer screen(b);
+        fail_to_draw(b, screen, "agent-shader-lacks", why);
+        b.run(10);
+        CHECK(b.heard(why).size() == 1);
+        b.world->set(b.square, board::Background{});
+        CHECK(screen.draw("agent-shader-has").empty());
+        screen.check_stripes(kGreen);
+        b.run(10);
+    }
+    b.restart();
+    Viewer again(b);
+    CHECK(again.draw("agent-shader-has-restarted").empty());
+    again.check_stripes(kGreen);
+    b.run(10);
+    CHECK(b.heard(why).empty());
+}
+
+TEST_CASE("agents' shaders: code reads the shader it brought in its next turn too, when only a description it put names it") {
+    Board b;
+    const CompileResult r = b.hand_in(R"cpp(#include "agent/api.hpp"
+#include "davinci/framework.hpp"
+#include "davinci/render/shader.hpp"
+
+constexpr const char* kStripes = R"slang()cpp" + kGreenStripes + R"cpp()slang";
+
+dv::code_process::system("reads", [](dv::World& w) {
+    static dv::Hash128 shader;
+    static int turns = 0;
+    ++turns;
+    if (turns == 1) {
+        shader = dv::code_process::shader(w, kStripes);
+        dv::render::Pipeline p;
+        p.shader = shader;
+        p.vertex = "corners";
+        p.fragment = "colour";
+        dv::render::Description d;
+        d.pipelines = {p};
+        put(w, d);
+    }
+    if (turns == 2) w.write<dv::StepRate>()cpp" + id_of(b.counted) + R"cpp()->hz = dv::render::get_shader(w, shader) ? 1 : -1;
+});
+)cpp");
+    REQUIRE_MESSAGE(r.ok, r.diagnostics);
+    REQUIRE(b.step_until([&] { return b.count() != 0; }));
+    CHECK(b.count() == 1);
 }

@@ -6,6 +6,10 @@ target_include_directories(dv_agent_shader_tests SYSTEM PRIVATE ${PROJECT_SOURCE
 target_compile_definitions(dv_agent_shader_tests PRIVATE DV_TEST_CODE_PROCESS="$<TARGET_FILE:davinci-code-process>" DV_AGENT_PROCESS_BIN="$<TARGET_FILE:davinci-agent-process>"
                            DV_SHADERS_DIR="${PROJECT_SOURCE_DIR}/shaders" DV_HARFBUZZ_DIR="${PROJECT_SOURCE_DIR}/third_party/harfbuzz/src")
 add_dependencies(dv_agent_shader_tests davinci-code-process davinci-agent-process)
+if(TARGET dv_quic)
+  target_sources(dv_agent_shader_tests PRIVATE ipad_test.cpp ../quic/support.cpp)
+  target_link_libraries(dv_agent_shader_tests PRIVATE dv_quic)
+endif()
 if(TARGET dv_render_node)
   target_sources(dv_agent_shader_tests PRIVATE ../gpu/exchange.cpp ../gpu/vulkan_hook.cpp)
   target_link_libraries(dv_agent_shader_tests PRIVATE dv_render_node)
