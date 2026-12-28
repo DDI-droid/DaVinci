@@ -141,6 +141,10 @@ class World:
         except (AttributeError, ArgumentError, TypeError):
             raise _wrong("send(id, event)", id, value=event) from None
 
+    def tell_author(self, text):
+        """Tells whoever asked for the program something, with the next push."""
+        checked(_library.tell_author(text.encode()))
+
     def create(self, parent=0, *values):
         """A new entity under the parent, with these components; its id."""
         for value in values:
