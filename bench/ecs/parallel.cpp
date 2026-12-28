@@ -30,7 +30,7 @@ DV_FIELDS(bench::H, x, y, z, w)
 namespace {
 
 constexpr uint32_t kEntities = 1'000'000;
-constexpr uint32_t kThreads[] = {1, 2, 4, 8};
+constexpr uint32_t kThreads[] = {1, 2, 3, 4, 8};
 
 double now_us() { return std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
 
@@ -39,8 +39,14 @@ double at(std::vector<double> v, double quantile) {
     return v[size_t(quantile * double(v.size() - 1))];
 }
 
-void forget_changes(World& w) {
+void work_for(double us) {
+    for (const double until = now_us() + us; now_us() < until;) {}
+}
+
+// What comes after a step: its changes are taken, and until the next one the other threads fall asleep.
+void end_step(World& w) {
     w.store().drain_changes([](Id, TypeId, const void*) {});
+    work_for(1000);
 }
 
 // The middle time of 60 runs, without the first ones.
@@ -50,7 +56,7 @@ template <class F> double middle(World& w, F&& pass) {
         const double from = now_us();
         pass();
         if (i >= 10) took.push_back(now_us() - from);
-        forget_changes(w);
+        end_step(w);
     }
     return at(took, 0.5);
 }
@@ -63,7 +69,7 @@ void one_big_query() {
         const Id e = w->create({}, board.tr[i], Bounds{});
         if (i % 100 == 0) w->set(e, Velocity{1, 2});
     }
-    forget_changes(*w);
+    end_step(*w);
     const auto bounds = [](Id, const Transform& t, Bounds& b) { updateBounds(t, b); };
     const auto moves = [](Id, Transform& t, const Velocity& v) { t.x += v.vx * kDt, t.y += v.vy * kDt; };
     const auto heavy = [](Id, const Transform& t, Bounds& b) { b.minx = std::sin(t.x) * std::cos(t.y) + std::sin(t.rot); };
@@ -100,7 +106,7 @@ void beside_each_other() {
     add("h", std::type_identity<H>{});
     w->system("to", [&](World& wd) {
         took.push_back(now_us() - from);
-        forget_changes(wd);
+        end_step(wd);
     });
     for (const uint32_t threads : kThreads) {
         w->set_threads(threads);
@@ -152,11 +158,8 @@ void worth_waking() {
             auto w = World::create(0);
             w->create({}, A{}, B{});
             w->set_threads(2, worth);
-            const auto works = [each] {
-                for (const double until = now_us() + each; now_us() < until;) {}
-            };
-            w->system("a", [=](Query<A>) { works(); });
-            w->system("b", [=](Query<B>) { works(); });
+            w->system("a", [each](Query<A>) { work_for(each); });
+            w->system("b", [each](Query<B>) { work_for(each); });
             std::vector<double> took;
             for (int i = 0; i < 180; ++i) {
                 std::this_thread::sleep_for(std::chrono::microseconds(16'000));
