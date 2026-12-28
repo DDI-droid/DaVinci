@@ -389,6 +389,7 @@ public:
     // The board's step: the node's own count; on an iPad, the latest node step it applied.
     uint64_t board_step() const { return follows_registry_ ? board_step_ : s_->step; }
     void set_board_step(uint64_t step) { board_step_ = step; }
+    void raise_live_step(uint64_t) {}
     // The last step whose changes are safely on disk; with nothing saving the world, every step counts.
     uint64_t durable_step() const { return durable_.load(std::memory_order_acquire); }
     // Called by whatever saves the world, from any thread.

@@ -68,7 +68,7 @@ struct Pad {
     GpuScene scene{*w, lib.order()};
     double now = 100;
     uint64_t step = 1000;
-    // Off, a change comes as a live value, without the step it was made in.
+    // Off, a change comes as a live value, whose step isn't whole here yet.
     bool stepped = true;
     // Records the last frame wrote.
     size_t written = 0;
@@ -92,7 +92,9 @@ struct Pad {
     }
     void arrive(const std::function<void(World&)>& change) {
         from_main(change);
-        if (stepped) w->set_board_step(++step);
+        ++step;
+        if (stepped) w->set_board_step(step);
+        else w->raise_live_step(step);
     }
     void frame() {
         now += kFrameSeconds;
@@ -110,7 +112,10 @@ struct Pad {
     }
     Id ball(Id parent, const Placement& p = {}) {
         Id id;
-        from_main([&](World& world) { id = make(world, parent, p); });
+        from_main([&](World& world) {
+            id = make(world, parent, p);
+            if (!stepped) world.set(id, LiveSync{});
+        });
         frame();
         return id;
     }
@@ -250,13 +255,88 @@ TEST_CASE("smoothing: steps that arrive up to 10 ms late leave no frame standing
     CHECK(xs.back() == kSpeed * kSteps);
 }
 
-TEST_CASE("smoothing: a live value, which comes without its step, is drawn evenly too") {
+TEST_CASE("smoothing: a live value, which comes before its step is whole, is drawn evenly too") {
     Pad pad;
     pad.stepped = false;
     const Id ball = pad.ball(pad.root);
     const std::vector<double> xs = rolled(pad, ball, 60, even, roll(ball));
     check_even(moves(xs), 0.1);
     CHECK(xs.back() == kSpeed * 60);
+}
+
+TEST_CASE("smoothing: live places that come unevenly, none in one step and two in another, are drawn as evenly as those of whole steps") {
+    constexpr int kSteps = 60;
+    // Of every four steps the second and the third come a step late, so one step brings none, the next one and the next two.
+    const Late late = [](int step) { return even(step) + (step % 4 == 2 || step % 4 == 3 ? kStepSeconds : 0); };
+    Pad whole, live;
+    live.stepped = false;
+    const Id plain = whole.ball(whole.root), ball = live.ball(live.root);
+    const std::vector<double> expected = rolled(whole, plain, kSteps, late, roll(plain)), xs = rolled(live, ball, kSteps, late, roll(ball));
+    MESSAGE("points moved in each frame, whole steps: " << listed(moves(expected), 24));
+    MESSAGE("points moved in each frame, live places: " << listed(moves(xs), 24));
+    check_even(moves(expected), 0.1);
+    check_even(moves(xs), 0.1);
+    CHECK(xs == expected);
+    CHECK(live.w->board_step() == 1000);
+}
+
+TEST_CASE("smoothing: whole steps and live places of the same steps, in either order and in different frames, are drawn evenly and side by side, at most a step and a half late") {
+    constexpr int kSteps = 60;
+    // How many frames after the first of a step its whole and its live place come, for every four steps in turn.
+    constexpr int kWhole[] = {0, 1, 2, 0}, kLive[] = {1, 0, 0, 1};
+    Pad pad;
+    const uint64_t began = pad.step;
+    const Id plain = pad.ball(pad.root), live = pad.ball(pad.root, at(0, 100));
+    pad.from_main([&](World& w) { w.set(live, LiveSync{}); });
+    std::vector<double> plain_xs{0}, live_xs{0};
+    int whole_steps = 0, live_steps = 0;
+    const auto comes = [](int frame, int step, const int (&later)[4]) { return step <= kSteps && 2 * step + later[step % 4] <= frame; };
+    for (int frame = 1; frame <= 2 * (kSteps + kSettle); ++frame) {
+        while (comes(frame, live_steps + 1, kLive)) {
+            pad.from_main([&](World& w) { place(w, live, at(kSpeed * ++live_steps, 100)); });
+            pad.w->raise_live_step(began + uint64_t(live_steps));
+        }
+        while (comes(frame, whole_steps + 1, kWhole)) {
+            pad.from_main([&](World& w) { place(w, plain, at(kSpeed * ++whole_steps, 0)); });
+            pad.w->set_board_step(began + uint64_t(whole_steps));
+        }
+        pad.frame();
+        plain_xs.push_back(pad.drawn(plain).x);
+        live_xs.push_back(pad.drawn(live).x);
+        CHECK(kSpeed * whole_steps - plain_xs.back() <= 1.5 * kSpeed + kStill);
+        CHECK(kSpeed * live_steps - live_xs.back() <= 1.5 * kSpeed + kStill);
+        if (frame > 2 + int(kFirstStep)) CHECK(std::abs(plain_xs.back() - live_xs.back()) < kStill);
+        CHECK(pad.scene.shown_step() <= pad.w->board_step());
+    }
+    check_even(moves(plain_xs), 1e-4);
+    check_even(moves(live_xs), 1e-4);
+    CHECK(plain_xs.back() == kSpeed * kSteps);
+    CHECK(live_xs.back() == kSpeed * kSteps);
+}
+
+TEST_CASE("smoothing: a live ball the main node moves in every second step only moves evenly too, though its place comes once more with the step between") {
+    Pad pad;
+    const uint64_t began = pad.step;
+    const Id ball = pad.ball(pad.root);
+    pad.from_main([&](World& w) { w.set(ball, LiveSync{}); });
+    const std::vector<double> xs = rolled(pad, ball, 60, even, [&](World& w, int step) {
+        place(w, ball, at(kSpeed * (step - step % 2), 0));
+        if (step % 2 == 0) w.raise_live_step(began + uint64_t(step));
+    });
+    check_even(moves(xs), 1e-4);
+    CHECK(xs.back() == kSpeed * 60);
+}
+
+TEST_CASE("smoothing: a live ball rolls on evenly after the main node started again from an earlier step") {
+    Pad pad;
+    pad.stepped = false;
+    const Id ball = pad.ball(pad.root);
+    double x = 0;
+    const Changes on = [&](World& w, int) { place(w, ball, at(x += kSpeed, 0)); };
+    rolled(pad, ball, 20, even, on);
+    pad.w->set_board_step(pad.step -= 500);
+    check_even(moves(rolled(pad, ball, 40, even, on)), 0.1);
+    CHECK(pad.drawn(ball).x == x);
 }
 
 TEST_CASE("smoothing: a ball that bounces is drawn all the way down, through every place it got") {
