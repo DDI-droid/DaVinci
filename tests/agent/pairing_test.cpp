@@ -358,6 +358,10 @@ TEST_CASE("pairing: while a device's key is saved it isn't paired yet and the co
     CHECK(quic_test::wait_until([&] { return paired.code().empty(); }, quic_test::kJoinMs));
     CHECK_FALSE(let_in(paired, other, dv::MachineKind::IPad, bytes_of_code(code)));
 
+    // Nobody heard that it was saved, which says nothing about its next code.
+    REQUIRE(paired.remove(kKey));
+    CHECK(let_in(paired, kKey, dv::MachineKind::IPad, bytes_of_code(paired.new_code())));
+
     // A code that was asked for while the list is saved waits for the next device.
     std::string next;
     const std::string third = paired.new_code();
