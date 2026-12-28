@@ -7,7 +7,9 @@
 #include <utility>
 
 #include "davinci/lib/ink.hpp"
+#include "davinci/lib/media.hpp"
 #include "davinci/render/world_data.hpp"
+#include "slow_files.hpp"
 #include "stage.hpp"
 
 #define STB_IMAGE_WRITE_IMPLEMENTATION
@@ -1007,6 +1009,46 @@ TEST_CASE("node picture: a payload that arrives draws only what lacked one") {
     s.step(2);
     CHECK(s.records(other).size() == 1);
     CHECK(s.pictures->drawings() == before + 1);
+}
+
+TEST_CASE("node picture: an image is drawn once it is decoded, and one that changes keeps its old look until then") {
+    if (!device()) return;
+    Stage s;
+    constexpr int kSide = 64;
+    const auto encoded = [](std::array<uint8_t, 4> colour) {
+        std::vector<uint8_t> texels;
+        for (int i = 0; i < kSide * kSide; ++i) texels.insert(texels.end(), colour.begin(), colour.end());
+        int length = 0;
+        unsigned char* png = stbi_write_png_to_mem(texels.data(), kSide * 4, kSide, kSide, 4, &length);
+        REQUIRE(png);
+        const std::vector<unsigned char> out(png, png + length);
+        STBIW_FREE(png);
+        return out;
+    };
+    const std::vector<unsigned char> red = encoded({255, 0, 0, 255}), blue = encoded({0, 0, 255, 255});
+    const Id shown = image::create(*s.w, red.data(), red.size(), Placement{}, s.lib.root());
+    s.w->set(shown, RenderOn{RenderMethod::NodeEncode});
+    s.w->set(shown, PictureStream{.exact_rate = 60});
+    load_all(*s.w);
+    s.step(2);
+    Follower f{RawDecoder{}};
+    // The surface's red is a little stronger than the image's, so neither comes out pure.
+    const auto shows = [&](size_t much, size_t little) {
+        f.follow(s.stream(shown));
+        const Bytes pixel = at(f.shown(), 0, 0);
+        CHECK(pixel[much] > 200);
+        CHECK(pixel[little] < 80);
+        CHECK(pixel[3] == 255);
+    };
+    shows(0, 2);
+
+    s.w->set(shown, image::Image{s.w->payloads().put(blue.data(), blue.size(), s.w->step_number()), kSide, kSide, 4, 0});
+    s.step();
+    shows(0, 2);
+    load_all(*s.w);
+    s.step(2);
+    shows(2, 0);
+    CHECK(s.reports.empty());
 }
 
 TEST_CASE("node picture: an encoder that fails is left alone for a while, and what moves goes exactly meanwhile") {
