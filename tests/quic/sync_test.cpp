@@ -1453,6 +1453,35 @@ TEST_CASE("sync: the hash check makes a machine's tree match the main node's cop
     CHECK(note_of(w, behind) == 60);
 }
 
+TEST_CASE("sync: while the hash check mends a thousand things, changes go on arriving with every step, both ways") {
+    constexpr int kThings = 1000, kMostBehind = 8;
+    Two t;
+    World& w = t.w();
+    World& xw = t.xw();
+    const Id down = make(w, t.xe, 0), up = make(w, t.xe, 0);
+    std::vector<Id> drifted;
+    for (int i = 0; i < kThings; ++i) drifted.push_back(make(w, t.xe, 1));
+    const auto all_right = [&] { return std::all_of(drifted.begin(), drifted.end(), [&](Id id) { return note_of(xw, id) == 1; }); };
+    REQUIRE(t.forest.until([&] { return all_right() && note_of(xw, down) == 0 && note_of(xw, up) == 0; }));
+    t.forest.run(5);
+    for (Id id : drifted) write_unsent(xw, {dv::kNodeDevice, dv::sync::kSyncAgent}, id, 50);
+
+    int step = 0, down_behind = 0, up_behind = 0;
+    while (!all_right() && step < 600) {
+        ++step;
+        w.set(down, Note{step});
+        xw.set(up, Note{step});
+        t.forest.step();
+        std::this_thread::sleep_for(std::chrono::duration<double, std::milli>(5 * kSlowdown));
+        down_behind = std::max(down_behind, step - note_of(xw, down));
+        up_behind = std::max(up_behind, step - note_of(w, up));
+    }
+    MESSAGE("all mended after " << step << " steps; the iPad was " << down_behind << " steps behind at most, the main node " << up_behind);
+    CHECK(all_right());
+    CHECK(down_behind <= kMostBehind);
+    CHECK(up_behind <= kMostBehind);
+}
+
 TEST_CASE("sync: the hash check finds an element that came into the machine's tree below one sync moved there") {
     Start main_start;
     main_start.sync.timing.summary_every = 30;
