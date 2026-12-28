@@ -11,6 +11,7 @@
 #include "davinci/framework.hpp"
 #include "davinci/lib/machines.hpp"
 #include "davinci/lib/share.hpp"
+#include "davinci/lib/surface_stream.hpp"
 #include "stream_flows.hpp"
 
 namespace dv::streams {
@@ -49,6 +50,7 @@ void register_types(World& w) {
     w.type<StreamSink>();
     w.type<StreamEnd>();
     w.type<StreamState>();
+    w.type<PictureState>();
 }
 
 Streams::Streams(World& w, net::Links& links)
