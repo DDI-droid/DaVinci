@@ -612,7 +612,7 @@ public:
     // An observer of a type known only by its number, as agents' code's is. It is told the event, the new value or the last one; for Added, nothing.
     void observe(Hears what, TypeId t, std::string name, ObserverFn fn, ObserverSettings settings);
 
-    // f(World&, Id, const E&) for each event of type E emitted this step.
+    // f(World&, Id, const E&) for each event of type E emitted this step. On a copy it listens there; for one on the board, hand in a system that runs once and adds it.
     template <class E, class F> void on(Id entity, std::string name, F&& fn, Author author = {}) {
         observe(Hears::Event, type<E>(), std::move(name), detail::with_value<E>(std::forward<F>(fn)), {entity, Existing::Skip, author});
     }
@@ -815,6 +815,8 @@ private:
     void apply_commands();
     // Whether systems are the board's to change, which hears of it with the rest of a turn or a push.
     bool asks() const { return deferred_ || copy_; }
+    // Whether an observer is the board's to remove: a copy's own are those of events.
+    bool asks_to_remove(const std::string& observer) const { return deferred_ || (copy_ && !has_observer(observer)); }
     SystemAsk& ask(SystemAsk::Kind kind, const std::string& name);
     void ask_add(std::string name, void* code, HowOften how_often, Place place, Id entity = {});
     void ask_observe(Hears what, TypeId t, const std::string& name, void* code, const ObserverSettings& settings);

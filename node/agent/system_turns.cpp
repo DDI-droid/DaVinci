@@ -50,14 +50,18 @@ World::Place place_of(const std::vector<World::SystemInfo>& all, size_t i) {
 
 } // namespace
 
-SystemTurns::SystemTurns(World& w, Host& host, Telling& telling) : w_(w), host_(host), telling_(telling) {}
+SystemTurns::SystemTurns(World& w, Host& host, Telling& telling) : w_(w), host_(host), telling_(telling) {
+    on_async_news(
+        w_, [this](const std::string& system, Author author, const std::string& what, bool ended) { heard(system, author.agent, what, ended); },
+        [this](Author author, std::span<const std::byte> ask) { asked(author.agent, ask); });
+}
 
 SystemTurns::~SystemTurns() {
     forget_ended();
     for (const auto& [name, e] : systems_) w_.stop_system(name);
     for (const std::string& name : agents_own_)
         if (w_.has_system(name)) w_.stop_system(name);
-    if (w_.has_system(World::kRunning)) on_async_news(w_, {});
+    on_async_news(w_, {});
 }
 
 World::SystemFn SystemTurns::turn_of(const std::string& name) {
@@ -90,25 +94,18 @@ void SystemTurns::open(const KeptSystem& k) {
 // Adds it, or gives it its code of now.
 void SystemTurns::run_beside(const std::string& name) {
     const Entry& e = systems_.at(name);
-    run_beside(name, host_.asynchronous(e.behavior), e.agent);
+    async_system(w_, name, host_.asynchronous(e.behavior), agent_author(e.agent));
 }
 
 void SystemTurns::run_in_agent_process(const std::string& name, const std::string& what, uint16_t agent) {
     agents_own_.insert(name);
-    run_beside(name, host_.in_agent_process(what), agent);
+    async_system(w_, name, host_.in_agent_process(what), agent_author(agent));
 }
 
 void SystemTurns::start_again(const std::set<uint64_t>& behaviors) {
     forget_ended();
     for (const auto& [name, e] : systems_)
         if (e.asynchronous && behaviors.contains(e.behavior) && !host_.disabled(e.behavior)) run_beside(name);
-}
-
-void SystemTurns::run_beside(const std::string& name, AsyncStart start, uint16_t agent) {
-    async_system(w_, name, std::move(start), agent_author(agent));
-    on_async_news(
-        w_, [this](const std::string& system, Author author, const std::string& what, bool ended) { heard(system, author.agent, what, ended); },
-        [this](Author author, std::span<const std::byte> ask) { asked(author.agent, ask); });
 }
 
 // What an asynchronous system handed in about the systems, as if its author had.

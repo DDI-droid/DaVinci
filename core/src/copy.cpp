@@ -908,7 +908,7 @@ void Copy::hand_value(Id id, TypeId t) {
 void Copy::hand_asks() {
     for (World::SystemAsk& a : w_->take_asks()) {
         if (!put_ask_) {
-            say("only agents' asynchronous systems can hand in systems");
+            say("only agents' asynchronous systems can hand in systems and observers");
             continue;
         }
         const std::vector<std::byte> ask = put_ask_(a);
@@ -930,9 +930,6 @@ void Copy::hand_events() {
 }
 
 void Copy::hand_lines() {
-    bool idle = false;
-    for (const World::Hears what : {World::Hears::Added, World::Hears::Changed, World::Hears::Removed}) idle |= !observed(what).empty();
-    if (idle) say("observers of components don't run on a copy, only observers of events do");
     for (const std::string& line : std::exchange(lines_, {})) command(Handed::Line, [&](Writer& w) { w.str(line); });
 }
 

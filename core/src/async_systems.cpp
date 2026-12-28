@@ -130,6 +130,8 @@ private:
         std::optional<Clock::time_point> stopped;
         // Why nothing more is taken from it.
         std::string broken;
+        // Its system was switched off meanwhile, so nothing more is taken from it, also once that is on again.
+        bool switched_off = false;
 
         bool replaced() const { return start != system->start; }
     };
@@ -264,7 +266,7 @@ void AsyncSystems::start_new() {
         // Numbers go round; 0 and the last are taken.
         last_number_ = uint16_t(last_number_ % (kFollows - 1) + 1);
         const uint64_t ids = w_.store().next_counter(w_.device());
-        Running r{s, last_number_, s->start, s->author, {}, {}, {}, {}, {}, {}, {}, {}};
+        Running r{s, last_number_, s->start, s->author, {}, {}, {}, {}, {}, {}, {}, {}, {}};
         try {
             r.run = (*s->start)({&w_.store(), steps_, ids, last_number_});
         } catch (const std::exception& e) {
@@ -298,11 +300,12 @@ uint64_t AsyncSystems::block_of_ids() {
     return first;
 }
 
-// Complete pushes, in the author's name. What a system that is switched off hands in is dropped.
+// Complete pushes, in the author's name. What a system hands in from when it is switched off until it has ended is dropped.
 void AsyncSystems::take(Running& r, Room& room) {
     CopyBlock& b = r.run->block();
     const uint64_t complete = b.complete.load(), handed = b.handed.load();
-    if (!r.broken.empty() || !w_.author_enabled(r.author.agent) || (listed(r) && !r.system->enabled)) {
+    r.switched_off |= !w_.author_enabled(r.author.agent) || (listed(r) && !r.system->enabled);
+    if (r.switched_off || !r.broken.empty()) {
         r.aside.clear();
         b.taken.store(handed);
         b.written.store(handed);
