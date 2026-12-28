@@ -30,6 +30,20 @@ struct PictureStream {
     uint32_t video_side = 0;
 };
 
+// How an iPad decodes a stream's pictures, beside StreamState on the entity that shows them; written by that iPad, twice a second at most, for the code that decides how they are sent.
+struct PictureState {
+    // Milliseconds from a video picture's record to its pixels, on average since this was last written; 0 when none came.
+    float video_ms = 0;
+    float pictures_per_second = 0;
+    // The videos that iPad decodes now, of all its streams.
+    uint32_t videos = 0;
+    // Whether its hardware decodes HEVC, and HEVC with an alpha layer.
+    uint8_t hevc = 0, hevc_alpha = 0;
+    // It could not decode the last video picture that came, so exact squares are the way to it.
+    uint8_t failed = 0;
+    uint8_t pad = 0;
+};
+
 namespace surface {
 
 // A picture goes in squares of this many pixels a side, numbered along the rows; those at the right and bottom edge are cut to it.
@@ -163,3 +177,5 @@ private:
 
 DV_FIELDS(dv::PictureStream, encoder, unseen, still_steps, few_squares, exact_rate, bits_per_second, video_rate, video_side)
 DV_SPARSE(dv::PictureStream)
+DV_FIELDS(dv::PictureState, video_ms, pictures_per_second, videos, hevc, hevc_alpha, failed, pad)
+DV_SPARSE(dv::PictureState)

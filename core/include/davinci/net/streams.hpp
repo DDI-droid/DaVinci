@@ -96,7 +96,7 @@ private:
     std::shared_ptr<Inbox> inbox_;
 };
 
-// Registers the four components, so every machine can wire a stream.
+// Registers the four components and PictureState, so every machine can wire a stream and say how it shows one.
 void register_types(World& w);
 
 // A machine's streams: the system dv.streams matches sinks to sources when the wiring changes, and records then go from thread to thread without it.
