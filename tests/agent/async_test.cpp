@@ -16,6 +16,7 @@
 #include "agent/async_process.hpp"
 #include "agent/protocol.hpp"
 #include "agent_code.hpp"
+#include "davinci/copy.hpp"
 #include "node_support.hpp"
 #include "test_code_process.hpp"
 #include "test_support.hpp"
@@ -46,7 +47,9 @@ struct Board {
         world->set(id, Counter{});
         on_async_news(*world, [this](const std::string& system, Author a, const std::string& what, bool) { told.push_back({a, system + ": " + what}); });
     }
-    void add(const std::string& name, const std::string& what) { async_system(*world, name, in_own_process(*shared, DV_TEST_ASYNC_SYSTEM, what), kAgent); }
+    void add(const std::string& name, const std::string& what) {
+        async_system(*world, name, [this, what](const CopyStart& copy) { return run_in_own_process(*shared, DV_TEST_ASYNC_SYSTEM, what, copy); }, kAgent);
+    }
     uint64_t value() const { return world->get<Counter>(id)->value; }
     bool step_until(const std::function<bool()>& done) {
         for (const auto late = Clock::now() + kSoon; !done(); world->step())
@@ -226,7 +229,7 @@ TEST_CASE("agent system: an asynchronous one that there is no memory for ends al
     CHECK(b.step_until([&] { return b.under(b.id).size() == 1; }));
 }
 
-TEST_CASE("agent system: agents' code can't replace or slow down an asynchronous one yet, and is told so") {
+TEST_CASE("agent system: agents' code can't replace or slow down one of DaVinci's own asynchronous ones, and is told so") {
     agent_board::AgentBoard b;
     World& w = *b.world;
     REQUIRE(b.attach());
@@ -235,12 +238,12 @@ TEST_CASE("agent system: agents' code can't replace or slow down an asynchronous
                       "dv::code_process::set_how_often(\"train\", dv::every(100));\n").ok);
     b.step();
     b.step();
-    CHECK(b.notices("agents' code can't change system train: it is asynchronous") == 2);
+    CHECK(b.notices("agents' code can't change system train: it is one of DaVinci's own asynchronous ones") == 2);
     for (const World::SystemInfo& s : w.systems())
         if (s.name == "train") CHECK((s.asynchronous && s.author == Author{} && s.how_often == HowOften{}));
 }
 
-TEST_CASE("agent system: agents' code stops one of DaVinci's asynchronous systems and starts it again, and is told that a turn can't add one yet") {
+TEST_CASE("agent system: agents' code stops one of DaVinci's asynchronous systems and starts it again") {
     std::atomic<int> began{0}, ended{0};
     agent_board::AgentBoard b;
     World& w = *b.world;
@@ -264,9 +267,6 @@ TEST_CASE("agent system: agents' code stops one of DaVinci's asynchronous system
     CHECK(b.step_until([&] { return ended == 2; }));
     CHECK(run("w.enable_system(\"train\", true);") == "");
     CHECK(b.step_until([&] { return began == 3; }));
-
-    CHECK(run("w.system(\"mine\", [](dv::World&) {}, dv::asynchronous);") == "system mine is not added: a turn can't add an asynchronous one yet\n");
-    CHECK_FALSE(w.has_system("mine"));
 }
 
 TEST_CASE("agent system: asynchronous ones end with the board") {

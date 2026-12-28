@@ -198,6 +198,7 @@ public:
     bool pull();
     void push();
     bool wait(Id entity, double seconds);
+    void tell_author(const std::string& text) { lines_.push_back(text); }
 
 private:
     // One thing as the board had it: an entity and its parent, or a value, whose bytes are in bytes_.
@@ -969,6 +970,7 @@ bool pull(World& w) { return Copy::of(w).pull(); }
 void push(World& w) { Copy::of(w).push(); }
 bool wait(World& w, Id entity, double seconds) { return Copy::of(w).wait(entity, seconds); }
 bool wait(World& w, double seconds) { return Copy::of(w).wait({}, seconds); }
+void tell_author(World& w, const std::string& text) { Copy::of(w).tell_author(text); }
 
 size_t copy_block_bytes() { return sizeof(CopyBlock); }
 

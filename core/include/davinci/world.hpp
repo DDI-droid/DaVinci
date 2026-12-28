@@ -654,6 +654,8 @@ public:
         void* code = nullptr;
         Place place;
         HowOften how_often;
+        // Add: it runs beside the steps.
+        bool asynchronous = false;
         // Enable, EnableAuthor: on or off; EnableAuthor: whom.
         bool on = true;
         uint16_t agent = 0;

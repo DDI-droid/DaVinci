@@ -38,6 +38,7 @@ public:
 
     // All throw outside a scope: a snippet's top-level code registers behaviors.
     void add_system(std::string name, PlainCode code, HowOften how_often = {}, Id entity = {});
+    void add_system(std::string name, PlainCode code, Asynchronous);
     void add_once(PlainCode code);
     void replace_system(std::string name, PlainCode code);
     void set_how_often(std::string name, HowOften how_often);

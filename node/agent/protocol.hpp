@@ -95,6 +95,8 @@ struct SystemEntry {
     Id entity;
     // Where an added one goes.
     World::Place place;
+    // An added one runs beside the steps.
+    bool asynchronous = false;
     bool operator==(const SystemEntry&) const = default;
     // Whether the answer to its snippet waits for it: code that runs once, now.
     bool awaited() const { return ask == Ask::Add && how_often == dv::once(); }
@@ -171,6 +173,7 @@ struct KeptSystem {
     Id entity;
     // Its neighbour, for one that agents' code placed.
     World::Place place;
+    bool asynchronous = false;
     bool operator==(const KeptSystem&) const = default;
 };
 

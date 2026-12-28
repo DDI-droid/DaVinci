@@ -96,6 +96,9 @@ public:
     // A behavior that crashed the code process; it stays disabled until its code is handed in again.
     bool disabled(uint64_t behavior) const;
     void allow(uint64_t behavior) { std::erase(session_.disabled, behavior); }
+    void disable(uint64_t behavior);
+    // Runs a behavior in a process of its own, beside the steps; it starts once the session's code counts for that program.
+    AsyncStart asynchronous(uint64_t behavior);
     // What the board runs of the session now; saved when it differs from what was kept.
     void keep(std::vector<KeptSystem> systems, std::vector<KeptObserver> observers, std::vector<std::string> gone, std::vector<std::string> gone_observers,
               std::vector<uint16_t> authors_off);
@@ -200,6 +203,7 @@ private:
     void rest_finished();
     // Snippets with code, each after those it needs: all of them, or without what has finished.
     std::vector<KeptSnippet*> to_load(bool finished_too);
+    std::vector<KeptSnippet*> with_needs(const std::function<bool(const KeptSnippet&)>& wanted);
 
     SharedWorld& world_;
     HostSettings settings_;

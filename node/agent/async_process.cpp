@@ -11,10 +11,10 @@
 #include <cstdlib>
 #include <cstring>
 #include <stdexcept>
+#include <vector>
 
 #include "agent/agent_components.hpp"
 #include "agent/child_process.hpp"
-#include "agent/program.hpp"
 #include "agent/turn_commands.hpp"
 #include "davinci/bytes.hpp"
 
@@ -22,9 +22,8 @@ namespace dv::code_process {
 
 namespace {
 
-// What the program finds open: the board's memory, to read only, and what it shares with its system.
-enum : int { kBoardFd = kFirstFd, kSharedFd };
-constexpr const char* kSystem = "--system";
+// In the place of the code process's turns: what the system shares with the board.
+constexpr int kSharedFd = kTurnsFd;
 // The lowest of the normal ones.
 constexpr int kLastPriority = 19;
 // Room behind the copy's block for what the system threw.
@@ -50,13 +49,14 @@ int read_only(int fd) { return open(("/proc/self/fd/" + std::to_string(fd)).c_st
 
 class ProcessRun final : public AsyncRun {
 public:
-    ProcessRun(const SharedWorld& world, const std::string& program, const std::string& what, const CopyStart& copy) {
-        const Descriptor shared{memfd_create("davinci-copy", MFD_CLOEXEC)}, board{read_only(world.fd())};
+    ProcessRun(const SharedWorld& world, const std::string& program, const std::string& what, const CopyStart& copy, int code_file) {
+        const Descriptor shared{memfd_create("davinci-copy", MFD_CLOEXEC)}, board{read_only(world.fd())}, code{code_file};
         if (shared.fd >= 0 && board.fd >= 0 && ftruncate(shared.fd, off_t(shared_bytes())) == 0) memory_ = map_shared(shared.fd);
         if (!memory_) throw std::runtime_error(std::string("no memory to share with it: ") + strerror(errno));
         block_ = &make_copy_block(memory_, copy);
-        const int files[] = {board.fd, shared.fd};
-        process_ = ChildProcess::start({program, "--world", world_arg(world.place()), "--parent", std::to_string(getpid()), kSystem, what}, files, &how_);
+        std::vector<int> files = {board.fd, shared.fd};
+        if (code.fd >= 0) files.push_back(code.fd);
+        process_ = ChildProcess::start({program, "--world", world_arg(world.place()), "--parent", std::to_string(getpid()), "--system", what}, files, &how_);
     }
     ~ProcessRun() override {
         process_.reset();
@@ -86,26 +86,22 @@ private:
 
 } // namespace
 
-AsyncStart in_own_process(SharedWorld& world, std::string program, std::string what) {
-    return [&world, program = std::move(program), what = std::move(what)](const CopyStart& copy) { return std::make_unique<ProcessRun>(world, program, what, copy); };
+std::unique_ptr<AsyncRun> run_in_own_process(const SharedWorld& world, const std::string& program, const std::string& what, const CopyStart& copy, int code_file) {
+    return std::make_unique<ProcessRun>(world, program, what, copy, code_file);
 }
 
-void run_async_process(int argc, char** argv, const std::function<World::SystemFn(const std::string& what)>& find) {
-    const ProgramArgs args = parse_program_args(argc, argv);
+void run_async_process(const ProgramArgs& args, const std::function<World::SystemFn(const std::string& what)>& find) {
     if (const std::string why = check_place(args.place); !why.empty()) quit("%s", why.c_str());
     void* const place = reinterpret_cast<void*>(args.place.address);
-    if (mmap(place, args.place.reserve, PROT_READ, MAP_SHARED | MAP_FIXED_NOREPLACE | MAP_NORESERVE, kBoardFd, 0) != place) quit("cannot map the board: %s", strerror(errno));
+    if (mmap(place, args.place.reserve, PROT_READ, MAP_SHARED | MAP_FIXED_NOREPLACE | MAP_NORESERVE, kWorldFd, 0) != place) quit("cannot map the board: %s", strerror(errno));
     std::byte* const memory = map_shared(kSharedFd);
     if (!memory) quit("cannot map what is shared: %s", strerror(errno));
     begin_program(args);
     // The steps come first. At idle priority it gets almost no time beside other programs that keep every core busy.
     setpriority(PRIO_PROCESS, 0, kLastPriority);
-    std::string what;
-    for (int i = 1; i + 1 < argc; ++i)
-        if (std::strcmp(argv[i], kSystem) == 0) what = argv[i + 1];
 
     try {
-        run_on_copy(*reinterpret_cast<CopyBlock*>(memory), find(what));
+        run_on_copy(*reinterpret_cast<CopyBlock*>(memory), find(args.system));
         std::_Exit(0);
     } catch (const std::exception& e) {
         std::snprintf(reinterpret_cast<char*>(memory + words_at()), kWordsBytes, "it threw: %s", e.what());

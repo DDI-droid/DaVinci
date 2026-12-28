@@ -10,7 +10,9 @@
 #include <cstring>
 #include <utility>
 
+#include "agent/async_process.hpp"
 #include "agent/program.hpp"
+#include "davinci/copy.hpp"
 
 namespace dv::code_process {
 
@@ -34,6 +36,20 @@ bool runs(const KeptSnippet& s, const std::set<uint64_t>& in_use) {
 
 // Whether a snippet's code goes on: the board runs some of it, or it registered nothing and is there for others to use.
 bool goes_on(const KeptSnippet& s, const std::set<uint64_t>& in_use) { return !s.rests && (s.behaviors.empty() || runs(s, in_use)); }
+
+// Where a new process finds the session's code.
+int new_code_file() {
+    const int file = memfd_create("davinci-code", MFD_CLOEXEC);
+    DV_CHECK(file >= 0, "no file for the session's code (%s)", std::strerror(errno));
+    return file;
+}
+
+void write_code(int file, const std::vector<KeptSnippet*>& snippets) {
+    Writer all;
+    for (const KeptSnippet* s : snippets) all.bytes(s->code.data(), s->code.size());
+    const bool whole = write(file, all.buf().data(), all.size()) == ssize_t(all.size());
+    DV_CHECK(whole, "the session's code could not be written (%s)", std::strerror(errno));
+}
 
 } // namespace
 
@@ -92,8 +108,7 @@ std::unique_ptr<Host::Process> Host::spawn() {
     std::string error;
     p->turns = Turns::create(settings_.turn_bytes, settings_.wait, &error);
     DV_CHECK(p->turns, "code process: %s", error.c_str());
-    p->code_file = memfd_create("davinci-code", MFD_CLOEXEC);
-    DV_CHECK(p->code_file >= 0, "code process: no file for its code (%s)", std::strerror(errno));
+    p->code_file = new_code_file();
     std::vector<std::string> c = command(settings_.program, settings_);
     c.insert(c.end(), {"--world", world_arg(world_.place())});
     const int files[] = {world_.fd(), p->turns->fd(), p->code_file};
@@ -136,14 +151,10 @@ void Host::meet(Process& p, const Hello& hello) {
 }
 
 void Host::load(Process& p) {
-    Writer all;
     p.loading.clear();
-    for (const KeptSnippet* s : to_load(true)) {
-        all.bytes(s->code.data(), s->code.size());
-        p.loading.push_back(s->source);
-    }
-    const bool whole = write(p.code_file, all.buf().data(), all.size()) == ssize_t(all.size());
-    DV_CHECK(whole, "code process: the session's code could not be written (%s)", std::strerror(errno));
+    const std::vector<KeptSnippet*> all = to_load(true);
+    for (const KeptSnippet* s : all) p.loading.push_back(s->source);
+    write_code(p.code_file, all);
     close(std::exchange(p.code_file, -1));
     p.load_since = Clock::now();
     p.child->send(Msg::Load, {});
@@ -281,6 +292,22 @@ std::span<const std::byte> Host::answer() const {
 
 bool Host::disabled(uint64_t behavior) const {
     return std::find(session_.disabled.begin(), session_.disabled.end(), behavior) != session_.disabled.end();
+}
+
+void Host::disable(uint64_t behavior) {
+    if (disabled(behavior)) return;
+    session_.disabled.push_back(behavior);
+    session_changed(SessionPart::Disabled);
+}
+
+AsyncStart Host::asynchronous(uint64_t behavior) {
+    return [this, behavior](const CopyStart& copy) -> std::unique_ptr<AsyncRun> {
+        // An attached code process means that the code was compiled for this build of the program.
+        if (!attached()) return nullptr;
+        const int code = new_code_file();
+        write_code(code, with_needs([&](const KeptSnippet& s) { return runs(s, {behavior}); }));
+        return run_in_own_process(world_, settings_.program, std::to_string(behavior), copy, code);
+    };
 }
 
 StatusReport Host::look(uint16_t agent) {
@@ -586,6 +613,10 @@ void Host::rest_finished() {
 
 std::vector<KeptSnippet*> Host::to_load(bool finished_too) {
     const std::set<uint64_t> used = in_use();
+    return with_needs([&](const KeptSnippet& s) { return finished_too || goes_on(s, used); });
+}
+
+std::vector<KeptSnippet*> Host::with_needs(const std::function<bool(const KeptSnippet&)>& wanted) {
     std::vector<KeptSnippet*> order;
     std::set<const KeptSnippet*> seen;
     const std::function<void(KeptSnippet&)> add = [&](KeptSnippet& s) {
@@ -595,7 +626,7 @@ std::vector<KeptSnippet*> Host::to_load(bool finished_too) {
         order.push_back(&s);
     };
     for (KeptSnippet& s : session_.snippets)
-        if (finished_too || goes_on(s, used)) add(s);
+        if (wanted(s)) add(s);
     return order;
 }
 
@@ -701,9 +732,8 @@ void Host::blame(const Crash& c, const std::vector<std::string>& loaded) {
     case Culprit::Turn:
         // What runs once never runs again, so there is nothing to disable.
         if (!c.running || (c.running & kOnceAction) || disabled(c.running)) return;
-        session_.disabled.push_back(c.running);
+        disable(c.running);
         notice("behavior " + std::to_string(c.running) + " is disabled: the code process ended while it ran");
-        session_changed(SessionPart::Disabled);
         return;
     case Culprit::Load: break;
     }

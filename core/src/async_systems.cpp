@@ -583,7 +583,11 @@ AsyncStart AsyncSystems::on_thread(World::SystemFn fn) const {
 }
 
 void World::system(std::string name, SystemFn fn, Asynchronous, Author author) {
-    if (deferred_) return report("system %s is not added: a turn can't add an asynchronous one yet", name.c_str());
+    if (deferred_) {
+        ask_add(std::move(name), fn.plain().at, {}, {});
+        asks_.back().asynchronous = true;
+        return;
+    }
     AsyncSystems& beside = AsyncSystems::of(*this);
     beside.add_own(name, beside.on_thread(std::move(fn)), author);
 }
