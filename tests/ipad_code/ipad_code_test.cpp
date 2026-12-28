@@ -8,6 +8,7 @@
 #include <ctime>
 #include <thread>
 
+#include "davinci/bytes.hpp"
 #include "davinci/ipad_code/ipad_code.hpp"
 #include "davinci/lib/order.hpp"
 #include "davinci/lib/routing.hpp"
@@ -138,6 +139,16 @@ TEST_CASE("bulk operations over whole columns give the same numbers as natively"
     steps(*native, 120);
     steps(*ipad, 120);
     CHECK(difference(*native, *ipad) == "");
+}
+
+// The order in which pairs push decides how the numbers round, so this also holds the order.
+TEST_CASE("bodies that push each other apart end on the same numbers on every machine") {
+    auto w = worlds::with_bodies(1000);
+    REQUIRE(add(*w, "bodies", "bodies") == "");
+    steps(*w, 300);
+    uint32_t sum = 0;
+    w->query<const bodies::Body>().each([&](Id, const bodies::Body& b) { sum = crc32c(&b, sizeof(b), sum); });
+    CHECK(sum == 1927577174);
 }
 
 TEST_CASE("every call does what it does on the main node") {
@@ -319,6 +330,16 @@ TEST_CASE("code that crashes or runs for 0.1 s ends only its own turn") {
         CHECK(w->get<Placement>(root(*w))->pos.x == x + 1);
         CHECK(reports.size() == 1);
     }
+}
+
+TEST_CASE("code isn't switched off for one body that is far from the others") {
+    auto w = worlds::with_root();
+    std::vector<std::string> reports;
+    reports_of(*w, reports);
+    REQUIRE(add(*w, "far body", "far_body") == "");
+    w->step();
+    // Each of 100 by 100 touches the next one along and the one above, and lies only in its own box.
+    CHECK(reports == std::vector<std::string>{"far body: 19800 near, 10001 inside"});
 }
 
 TEST_CASE("code that is switched off gives its memory back") {
