@@ -3,10 +3,12 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <filesystem>
 #include <iterator>
 #include <set>
 
 #include "davinci/process/launcher.hpp"
+#include "python/handover.hpp"
 
 extern char** environ;
 
@@ -17,6 +19,7 @@ namespace {
 constexpr const char* kLayerPathVar = "VK_LAYER_PATH";
 constexpr const char* kAddLayerPathVar = "VK_ADD_LAYER_PATH";
 constexpr const char* kLayersEnableVar = "VK_LOADER_LAYERS_ENABLE";
+constexpr const char* kPythonPathVar = "PYTHONPATH";
 constexpr const char* kSdlJoystickDisableUdevVar = "SDL_JOYSTICK_DISABLE_UDEV";
 constexpr char kPathSeparator = ':';
 constexpr char kLayerListSeparator = ',';
@@ -146,6 +149,20 @@ std::vector<std::string> current_environment() {
     std::vector<std::string> out;
     for (char** e = environ; e && *e; ++e) out.emplace_back(*e);
     return out;
+}
+
+LaunchSpec with_board(LaunchSpec spec, const std::string& python_path) {
+    spec.channels.push_back({python::kChannel, python::kVariable, ChannelKind::Packets});
+    Environment env(current_environment());
+    for (const auto& e : spec.env) env.apply(e);
+    env.append(kPythonPathVar, python_path, kPathSeparator);
+    spec.env.push_back(std::string(kPythonPathVar) + "=" + *env.get(kPythonPathVar));
+    return spec;
+}
+
+std::string beside_this_program(const std::string& name) {
+    std::error_code none;
+    return std::filesystem::read_symlink("/proc/self/exe", none).replace_filename(name);
 }
 
 } // namespace dv::process

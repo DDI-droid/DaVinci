@@ -18,7 +18,6 @@
 #include <algorithm>
 #include <atomic>
 #include <cerrno>
-#include <climits>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -226,12 +225,6 @@ ExitStatus status_of(const siginfo_t& info) {
     return {0, info.si_status};
 }
 
-std::string default_launcher() {
-    char exe[PATH_MAX] = {};
-    ssize_t n = ::readlink("/proc/self/exe", exe, sizeof(exe) - 1);
-    return n > 0 ? parent_of(std::string(exe, size_t(n))) + "/" + kLauncherName : kLauncherName;
-}
-
 // Loader variables travel under davinci-launch's prefix; it puts them back just before the app starts.
 void stash_loader_variables(std::vector<std::string>& env) {
     size_t n = std::strlen(kLoaderPrefix);
@@ -313,7 +306,7 @@ struct Supervisor::Proc {
 
 Supervisor::Supervisor(Cgroup root, Cgroup apps, SupervisorSettings settings)
     : root_(std::move(root)), apps_(std::move(apps)), settings_(std::move(settings)) {
-    if (settings_.launcher.empty()) settings_.launcher = default_launcher();
+    if (settings_.launcher.empty()) settings_.launcher = beside_this_program(kLauncherName);
 }
 
 std::unique_ptr<Supervisor> Supervisor::open(const SupervisorSettings& settings, std::string* error) {

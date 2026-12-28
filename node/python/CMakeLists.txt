@@ -1,0 +1,15 @@
+# What a Python program that DaVinci started imports: the package `davinci`, with the library it calls through ctypes, so it needs no headers of Python.
+add_library(davinci_python MODULE library.cpp ../agent/shared_world.cpp)
+target_include_directories(davinci_python PRIVATE ${PROJECT_SOURCE_DIR}/node ${PROJECT_SOURCE_DIR}/node/include)
+target_link_libraries(davinci_python PRIVATE dv_core dv_warnings)
+set(DV_PYTHON_PACKAGE_DIR ${CMAKE_CURRENT_BINARY_DIR}/davinci)
+set_target_properties(davinci_python PROPERTIES OUTPUT_NAME davinci LIBRARY_OUTPUT_DIRECTORY ${DV_PYTHON_PACKAGE_DIR})
+# Other modules of the program, such as NumPy, bring libraries of their own, so it shows none of its names but the calls.
+file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/exports.map "{ global: dv_*; local: *; };\n")
+target_link_options(davinci_python PRIVATE LINKER:--version-script,${CMAKE_CURRENT_BINARY_DIR}/exports.map)
+if(DV_CARRY_LIBRARIES)
+  target_link_options(davinci_python PRIVATE -static-libstdc++ -static-libgcc)
+endif()
+file(GLOB DV_PYTHON_FILES CONFIGURE_DEPENDS davinci/*.py)
+add_custom_target(dv_python_package ALL COMMAND ${CMAKE_COMMAND} -E copy_if_different ${DV_PYTHON_FILES} ${DV_PYTHON_PACKAGE_DIR} VERBATIM)
+add_dependencies(dv_python_package davinci_python)

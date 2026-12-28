@@ -1,5 +1,6 @@
 #include "davinci/process/keeper.hpp"
 
+#include <fcntl.h>
 #include <poll.h>
 #include <sys/eventfd.h>
 #include <unistd.h>
@@ -7,10 +8,12 @@
 #include <algorithm>
 #include <cstdio>
 
+#include "python/handover.hpp"
+
 namespace dv::process {
 
-Keeper::Keeper(SupervisorSettings settings)
-    : settings_(std::move(settings)), wake_(::eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC)), thread_([this] { keep(); }) {}
+Keeper::Keeper(SupervisorSettings settings, bool connects)
+    : settings_(std::move(settings)), connects_(connects), wake_(::eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC)), thread_([this] { keep(); }) {}
 
 Keeper::~Keeper() {
     {
@@ -118,6 +121,7 @@ void Keeper::start(Id program, Run& run) {
         std::snprintf(state.why, sizeof(state.why), "%s", why->c_str());
     } else {
         state.doing = Doing::Running;
+        tell_channel(program, run.handle);
     }
     tell(program, run, state);
 }
@@ -132,7 +136,7 @@ std::optional<std::string> Keeper::launch(Run& run) {
         if (!devices.back()) return why;
         run.devices[device] = {wish, devices.back()};
     }
-    const Launched launched = supervisor_->launch(run.wish.spec, devices);
+    const Launched launched = supervisor_->launch(connects_ ? with_board(run.wish.spec, settings_.python) : run.wish.spec, devices);
     if (!launched.handle) return launched.error;
     run.handle = launched.handle;
     run.launched = run.wish.program.launch;
@@ -172,6 +176,13 @@ void Keeper::tell(Id program, const Run& run, const ProcessState& state) {
 void Keeper::tell_plugged(Id device, const std::shared_ptr<UhidDevice>& plugged) {
     const std::lock_guard lock(mutex_);
     news_.plugged.push_back({device, plugged});
+}
+
+void Keeper::tell_channel(Id program, Handle handle) {
+    if (!connects_) return;
+    Fd channel(::fcntl(supervisor_->channel(handle, python::kChannel), F_DUPFD_CLOEXEC, 0));
+    const std::lock_guard lock(mutex_);
+    news_.channels.push_back({program, std::move(channel)});
 }
 
 void Keeper::tell_problem(const std::optional<std::string>& why) {
