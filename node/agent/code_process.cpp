@@ -86,7 +86,9 @@ Answer show_systems(CodeProcessRuntime& rt, std::span<const std::byte> call) {
     return Answer{kShowSystems, {}};
 }
 
-Answer take_over(std::span<const std::byte>) {
+// Types the last turn gave the board are bound while it still has their fields: later the old code would ask for those again.
+Answer take_over(CodeProcessRuntime& rt) {
+    rt.world().rebind_types();
     Behaviors::get().take_over();
     return Answer{kTakeOver, {}};
 }
@@ -100,7 +102,7 @@ void run_code_process(int argc, char** argv, const std::function<void(CodeProces
     rt.on(kShowSystems, [&rt](std::span<const std::byte> call) { return show_systems(rt, call); });
     rt.on(kRunSystem, [&rt](std::span<const std::byte> call) { return run_system(rt, call); });
     rt.on(kRunObservers, [&rt](std::span<const std::byte> call) { return run_observers(rt, call); });
-    rt.on(kTakeOver, take_over);
+    rt.on(kTakeOver, [&rt](std::span<const std::byte>) { return take_over(rt); });
     if (install) install(rt);
     // The step waits for each turn.
     ask_for_short_slices();
