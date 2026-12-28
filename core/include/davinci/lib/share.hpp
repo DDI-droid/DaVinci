@@ -1,4 +1,5 @@
 #pragma once
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <deque>
@@ -118,7 +119,9 @@ private:
     // How much it has read of the changes of which step, and the step it last had its turn in.
     size_t ops_read_ = 0, changes_read_ = 0;
     uint64_t read_step_ = 0, turn_ = 0;
-    TypeId unfinished_ = kNoType;
+    // What stays with the machine that made it, and a sink, whose stream is the same one in every tree.
+    std::array<TypeId, 4> never_{};
+    TypeId sink_ = kNoType;
     sync::ListCache lists_;
     std::vector<std::byte> value_;
 };

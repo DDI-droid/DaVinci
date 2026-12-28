@@ -9,6 +9,7 @@
 #include "davinci/lib/ink.hpp"
 #include "davinci/lib/machines.hpp"
 #include "davinci/lib/tree_sync.hpp"
+#include "davinci/net/streams.hpp"
 
 namespace dv::share {
 
@@ -84,7 +85,8 @@ void Share::copy_changes(bool again) {
     // Its own writes add to those lists while it reads them.
     const std::vector<LoggedOp> ops(all_ops.begin(), all_ops.end());
     const std::vector<Change> changes(all_changes.begin(), all_changes.end());
-    unfinished_ = s_.find_type(Reflect<ink::Unfinished>::name);
+    never_ = {s_.find_type(Reflect<ink::Unfinished>::name), s_.find_type(Reflect<StreamSource>::name), s_.find_type(Reflect<StreamEnd>::name), s_.find_type(Reflect<StreamState>::name)};
+    sink_ = s_.find_type(Reflect<StreamSink>::name);
     drop_trees();
     follow(ops, changes);
     find_trees(again);
@@ -401,16 +403,16 @@ void Share::level(const Fresh& f) {
     for (TypeId t : types) give(f.from, f.to, t, f.by, f.known);
 }
 
-// Makes a component of one entity what it is on another; known is one its iPad may be changing at this moment. The iPad that draws a stroke finishes it.
+// Makes a component of one entity what it is on another; known is one its iPad may be changing at this moment. The iPad that draws a stroke finishes it, and the machine that makes a stream makes it for every iPad.
 void Share::give(Id from, Id to, TypeId t, const Author& by, bool known) {
-    if (!sync::synced(s_, t) || t == unfinished_ || t == w_.type<NotShared>() || own(from, t) || own(to, t)) return;
+    if (!sync::synced(s_, t) || std::ranges::find(never_, t) != never_.end() || t == w_.type<NotShared>() || own(from, t) || own(to, t)) return;
     const TypeInfo& type = s_.type(t);
     const void* value = s_.get(from, t);
     const void* had = s_.get(to, t);
     if (value) {
         const auto* bytes = static_cast<const std::byte*>(value);
         value_.assign(bytes, bytes + type.size);
-        name_own(type, spot_of(to)->tree);
+        if (t != sink_) name_own(type, spot_of(to)->tree);
     }
     if (value ? had && (!type.size || same_value(type, had, value_.data())) : !had) return;
     write_as(by);
