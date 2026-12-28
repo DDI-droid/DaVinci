@@ -41,6 +41,20 @@ struct Chosen {
     int32_t number = 0;
 };
 struct Asleep {};
+enum class Mode : uint8_t { Off, Slow, Fast };
+struct Valve {
+    bool open = true;
+    Mode mode = Mode::Slow;
+    double level = 0.25;
+    uint16_t turns = 3;
+};
+// The same component before and after it got another field.
+struct Shape {
+    float width = 1;
+};
+struct TallShape {
+    float width = 1, height = 5;
+};
 struct Go {
     int32_t number = 0;
 };
@@ -57,12 +71,17 @@ DV_FIELDS(chart::Speed, x, y)
 DV_FIELDS(chart::Chosen, number)
 DV_SPARSE(chart::Chosen)
 DV_TAG(chart::Asleep)
+DV_FIELDS(chart::Valve, open, mode, level, turns)
+DV_FIELDS(chart::Shape, width)
+DV_FIELDS(chart::TallShape, width, height)
 DV_FIELDS(chart::Go, number)
 DV_LOCAL(chart::Go)
 DV_FIELDS(chart::Done, number, loss)
 DV_LOCAL(chart::Done)
 
 namespace dv::process::test {
+
+constexpr uint16_t kAgent = 7;
 
 inline std::unique_ptr<code_process::SharedWorld> shared_world() {
     std::string error;
@@ -89,6 +108,7 @@ struct PythonBoard {
         world.type<chart::Speed>();
         world.type<chart::Chosen>();
         world.type<chart::Asleep>();
+        world.type<chart::Valve>();
         world.type<chart::Go>();
         world.type<chart::Done>();
     }
@@ -102,6 +122,13 @@ struct PythonBoard {
         return spec;
     }
     Id run(const std::string& script, const std::vector<std::string>& args = {}) { return rig.program(python(script, args)); }
+    // The same as an agent asks for it.
+    Id run_for_agent(const std::string& script, const std::vector<std::string>& args = {}) {
+        Id program;
+        world.system("test.agent", [&](World&) { program = run(script, args); }, once(), Author{kLocalDevice, kAgent});
+        world.step();
+        return program;
+    }
     // Whatever writes the board does so inside a step, as copies read it between two.
     void in_step(std::function<void(World&)> write) {
         world.system("test.write", std::move(write), once());
@@ -109,12 +136,21 @@ struct PythonBoard {
     }
     std::string said(const std::string& script) const { return slurp(rig.dir.path + "/" + script + ".log"); }
 
+    // Waits for these words without a step of the board.
+    bool says(const std::string& script, const std::string& words) const {
+        const auto deadline = std::chrono::steady_clock::now() + kWait;
+        while (said(script).find(words) == std::string::npos && std::chrono::steady_clock::now() < deadline) std::this_thread::sleep_for(kBetweenSteps);
+        return said(script).find(words) != std::string::npos;
+    }
+
     bool until(const std::function<bool()>& done) { return rig.until(done, std::chrono::seconds(60)); }
     bool ended(Id program) const { return rig.state(program) && rig.state(program)->doing == Doing::Ended; }
-    bool has_program() const {
+    // How many copies programs have.
+    size_t programs() const {
         const std::vector<World::SystemInfo> all = world.systems();
-        return std::any_of(all.begin(), all.end(), [](const World::SystemInfo& s) { return s.name.rfind("dv.program.", 0) == 0; });
+        return size_t(std::count_if(all.begin(), all.end(), [](const World::SystemInfo& s) { return s.name.rfind("dv.program.", 0) == 0; }));
     }
+    bool has_program() const { return programs() > 0; }
     // Until the program ended by itself without a mistake and the board has all it handed in.
     void finish(Id program, const std::string& script) {
         const bool came = until([&] { return ended(program); });

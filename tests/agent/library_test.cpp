@@ -56,7 +56,7 @@ Names on_a_main_node() {
     all = both(all, all_run("system", Phase::Systems, {"dv.connection_ends", "dv.streams", "dv.lifetime", "dv.text.layout", "dv.ink.shape", "dv.video.clock", "dv.load", "dv.running"}));
     all = both(all, all_run("system", Phase::Observers, {"dv.sync.stamp", "dv.code_process.observers", "dv.share"}));
     all = both(all, all_run("system", Phase::Publish, {"dv.payloads", "dv.text.changed", "dv.derive", "dv.save", "dv.sync.send", "dv.send_events", "dv.streams.changed"}));
-    all = both(all, all_run("observer", Phase::Observers, {"dv.parent_gone", "dv.order", "dv.pairing", "dv.step_rate", "dv.let_go", "dv.ask_anew", "dv.unask", "dv.processes.input"}));
+    all = both(all, all_run("observer", Phase::Observers, {"dv.parent_gone", "dv.order", "dv.pairing", "dv.step_rate", "dv.let_go", "dv.ask_anew", "dv.unask", "dv.processes.input", "dv.processes.asked"}));
 #if DV_NODE_SCENE
     all = both(all, all_run("observer", Phase::Observers, {"dv.scene"}));
 #endif
