@@ -301,6 +301,7 @@ private:
     void unpin(Hidden& h);
     void replay_outbox(const Mark& mark);
     uint64_t own_place(Id id) const;
+    bool takes_children(Id id) const;
     uint64_t own_value(Id id, TypeId wire) const;
     uint64_t seen() const;
     bool restored_names(Hash128 h);
