@@ -2,7 +2,6 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
-#include <chrono>
 #include <condition_variable>
 #include <deque>
 #include <functional>
@@ -817,7 +816,8 @@ private:
     std::vector<std::string> stopped_systems_, stopped_observers_;
     bool still_due_ = false;
     bool runs_once_ = false;
-    std::optional<std::chrono::steady_clock::time_point> stepped_at_;
+    // When the last step began, in seconds.
+    std::optional<double> stepped_at_;
     // By what they hear.
     std::array<ObserversByType, 4> observers_;
     // Those yet to be told what is already there.
