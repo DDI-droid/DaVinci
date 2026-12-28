@@ -234,8 +234,11 @@ TEST_CASE("agents' shaders: a new version replaces the old one while it is drawn
     CHECK(screen.draw("agent-shader-new").empty());
     screen.check_stripes(kOrange);
 
+    // Metal source that came out the same for both stays.
+    std::vector<Hash128> unused = before;
+    std::erase_if(unused, [&](Hash128 h) { return std::find(now.begin(), now.end(), h) != now.end(); });
     b.run(3 * kGrace + 3);
-    CHECK(held(*b.world, before) == 0);
+    CHECK(held(*b.world, unused) == 0);
     CHECK(held(*b.world, now) == 4);
 
     // Back to the first look, whose shader the board has let go of.
