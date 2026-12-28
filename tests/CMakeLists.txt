@@ -15,6 +15,7 @@ add_executable(dv_tests
   input_test.cpp
   input_review_test.cpp
   interact_test.cpp
+  lasso_test.cpp
   lib_test.cpp
   loading_test.cpp
   machines_test.cpp

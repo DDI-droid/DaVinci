@@ -1,4 +1,5 @@
 #include "davinci/lib/interact.hpp"
+#include "davinci/lib/lasso.hpp"
 #include "davinci/lib/machines.hpp"
 
 #include <algorithm>
@@ -685,6 +686,7 @@ void register_types(World& w) {
     w.component<Erasable>(Storage::Table);
     w.component<ObjectEraser>(Storage::Sparse);
     w.component<ActiveTool>(Storage::Sparse);
+    register_lasso(w);
 }
 
 std::vector<TypeId> held_components(World& w, Hash128 list, TypeId fallback) {
@@ -760,6 +762,7 @@ void install(Router& router, Holds& holds, InteractSettings settings) {
     router.recognize("dv.resize", type_getter<Resizable>(), [&holds](Router&, Handle) { return std::make_unique<Manipulate>(GestureKind::Resize, holds); });
     router.recognize("dv.rotate", type_getter<Rotatable>(), [&holds](Router&, Handle) { return std::make_unique<Manipulate>(GestureKind::Rotate, holds); });
     router.recognize("dv.erase", machines::own_board_type, [&holds](Router&, Handle) { return std::make_unique<WholeEraser>(holds); });
+    install_lasso(router);
     router.recognize("dv.navigate", machines::own_board_type, [](Router&, Handle) { return std::make_unique<Navigate>(); });
     router.reserve_escape([edge = settings.escape_edge, travel = settings.escape_travel](Router&, Handle) {
         return std::make_unique<EscapeSwipe>(edge, travel);

@@ -27,6 +27,7 @@ add_executable(dv_code_process_tests
   compiled_code_test.cpp
   create_test.cpp
   host_test.cpp
+  lasso_test.cpp
   library_test.cpp
   many_snippets_test.cpp
   node_process_test.cpp
