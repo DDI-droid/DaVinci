@@ -9,6 +9,7 @@
 
 #include "davinci/framework.hpp"
 #include "davinci/lib/machines.hpp"
+#include "davinci/lib/share.hpp"
 #include "stream_flows.hpp"
 
 namespace dv::streams {
@@ -112,7 +113,11 @@ void Streams::match() {
         }
     }
     for (const auto& [sink, from] : receiving) w_.set(sink, StreamEnd{from, 1});
-    for (const auto& [stream, to] : sending) w_.set(w_.create(stream), StreamEnd{to});
+    for (const auto& [stream, to] : sending) {
+        const Id end = w_.create(stream);
+        w_.set(end, StreamEnd{to});
+        share::keep_own(w_, end);
+    }
 }
 
 // Tells the network thread what this machine's own tree says of its streams.
