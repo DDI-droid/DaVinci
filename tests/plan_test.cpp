@@ -87,6 +87,17 @@ struct Overlap {
     }
 };
 
+// Work of some length, and whether any of it was done elsewhere than on the step's own thread.
+struct Work {
+    std::atomic<bool> elsewhere{false};
+    const std::thread::id own = std::this_thread::get_id();
+    void run(std::chrono::microseconds time) {
+        work_for(time);
+        if (std::this_thread::get_id() != own) elsewhere = true;
+    }
+};
+constexpr auto kLong = std::chrono::microseconds(400);
+
 // Of 200 steps, those where nothing ran elsewhere than on the step's own thread; now and then a busy machine makes a short system seem long.
 int steps_without(World& w, std::atomic<bool>& elsewhere) {
     int stayed = 0;
@@ -200,32 +211,76 @@ TEST_CASE("commands: what a system creates, changes and deletes is done in its o
     CHECK(heard == 1);
 }
 
+TEST_CASE("commands: what a system wrote down before it threw isn't done in its next run") {
+    auto w = world_on(2);
+    bool throws = true;
+    w->system("makes", [&](Query<const t::Vel>, Commands& c) {
+        c.create({}, t::Pos{});
+        if (std::exchange(throws, false)) throw std::runtime_error("makes");
+    });
+    CHECK_THROWS_WITH_AS(w->step(), "makes", std::runtime_error);
+    w->step();
+    int made = 0;
+    w->query<const t::Pos>().each([&](Id, const t::Pos&) { ++made; });
+    CHECK(made == 1);
+}
+
 TEST_CASE("plan: a board has one thread until its machine gives more, and short systems stay on it") {
     auto w = small_world();
     w->create({}, t::Pos{}, t::Vel{}, t::Mass{});
-    std::atomic<bool> elsewhere{false};
-    auto time = std::chrono::microseconds(400);
-    const auto noted = [&, own = std::this_thread::get_id()] {
-        work_for(time);
-        if (std::this_thread::get_id() != own) elsewhere = true;
-    };
-    w->system("a", [&](Query<t::Pos>) { noted(); });
-    w->system("b", [&](Query<t::Vel>) { noted(); });
-    w->system("c", [&](Query<t::Mass>) { noted(); });
+    Work work;
+    auto time = kLong;
+    w->system("a", [&](Query<t::Pos>) { work.run(time); });
+    w->system("b", [&](Query<t::Vel>) { work.run(time); });
+    w->system("c", [&](Query<t::Mass>) { work.run(time); });
     for (int i = 0; i < 20; ++i) w->step();
-    CHECK_FALSE(elsewhere);
+    CHECK_FALSE(work.elsewhere);
 
     SUBCASE("what is worth waking another thread for is shared") {
         w->set_threads(4);
-        for (int i = 0; i < 200 && !elsewhere; ++i) w->step();
-        CHECK(elsewhere);
+        for (int i = 0; i < 200 && !work.elsewhere; ++i) w->step();
+        CHECK(work.elsewhere);
     }
     SUBCASE("what isn't stays") {
         w->set_threads(4);
         time = std::chrono::microseconds(0);
         w->step();
-        CHECK(steps_without(*w, elsewhere) > 190);
+        CHECK(steps_without(*w, work.elsewhere) > 190);
     }
+}
+
+TEST_CASE("plan: long systems stay shared when another one comes or goes") {
+    auto w = small_world();
+    w->create({}, t::Pos{}, t::Vel{}, t::Mass{});
+    w->set_threads(4);
+    Work work;
+    w->system("a", [&](Query<t::Pos>) { work.run(kLong); });
+    w->system("b", [&](Query<t::Vel>) { work.run(kLong); });
+    w->system("c", [&](Query<t::Mass>) { work.run(kLong); });
+    for (int i = 0; i < 200 && !work.elsewhere; ++i) w->step();
+    REQUIRE(work.elsewhere);
+    // On a busy machine another thread may come too late to one of these steps.
+    int shared = 0;
+    for (int i = 0; i < 20; ++i) {
+        w->system("once", [](World&) {}, once());
+        work.elsewhere = false;
+        w->step();
+        shared += work.elsewhere;
+    }
+    CHECK(shared > 10);
+}
+
+TEST_CASE("plan: long systems that run now and then are shared, also beside short ones that run in every step") {
+    auto w = small_world();
+    w->create({}, t::Pos{}, t::Vel{}, t::Mass{}, t::Link{});
+    w->set_threads(4);
+    Work work;
+    w->system("a", [](Query<t::Pos>) {});
+    w->system("b", [](Query<t::Vel>) {});
+    w->system("c", [&](Query<t::Mass>) { work.run(kLong); }, every(3.0 / 60));
+    w->system("d", [&](Query<t::Link>) { work.run(kLong); }, every(3.0 / 60));
+    for (int i = 0; i < 200; ++i) w->step();
+    CHECK(work.elsewhere);
 }
 
 TEST_CASE("plan: the threads for systems leave the two pools beside the steps their quarter each") {
@@ -305,6 +360,14 @@ TEST_CASE("plan: a query leaves out what without() names, for that run, also a c
     w->step();
     w->step();
     CHECK(found == std::vector{112, 112});
+}
+
+TEST_CASE("plan: a component that only without() names is known after the first run, so no later one looks for it again") {
+    auto w = world_on(2);
+    w->create({}, t::Pos{});
+    w->system("a", [](Query<const t::Pos> q) { q.without<t::Big>(); });
+    w->step();
+    CHECK(w->store().find_type(describe<t::Big>().name) != kNoType);
 }
 
 TEST_CASE("plan: a system whose component this world can't bind yet finds it once it can") {
@@ -432,6 +495,25 @@ TEST_CASE("par_each: what the parts create and delete comes in the order of the 
     several.w->system("makes", makes([](auto& q, auto f) { q.par_each(f); }));
     for (int i = 0; i < 5; ++i) CHECK(step_of(*one.w) == step_of(*several.w));
     CHECK(one.w->create() == several.w->create());
+}
+
+TEST_CASE("par_each: one inside another writes down what each() would, in the same order") {
+    auto w = world_on(2);
+    const Id rows[] = {w->create({}, t::Pos{0, 0}), w->create({}, t::Pos{1, 0})};
+    for (int i = 0; i < 2; ++i) w->create({}, t::Vel{});
+    // The second row waits for the first, so only the order in which the parts are put together is tested.
+    std::atomic<int> turn{0};
+    w->system("nests", [&](Query<const t::Pos> outer, Query<const t::Vel> inner, Commands& c) {
+        outer.par_each([&](Id id, const t::Pos& pos) {
+            while (turn != int(pos.x)) std::this_thread::yield();
+            c.set(id, t::Mass{1});
+            inner.par_each([&](Id, const t::Vel&) { c.set(id, t::Mass{2}); });
+            c.set(id, t::Mass{3});
+            ++turn;
+        });
+    });
+    w->step();
+    for (const Id id : rows) CHECK(w->get<t::Mass>(id)->kg == 3);
 }
 
 // Random plans of random systems: the same end and the same record on every run, however many threads.
