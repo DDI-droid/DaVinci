@@ -113,7 +113,7 @@ int Session::can(NV_ENC_CAPS what) {
     return value;
 }
 
-// NVIDIA's settings for the least delay: the fastest preset, no picture held back, and no more bits for one picture than its share.
+// NVIDIA's settings for the least delay: the fastest preset, no picture held back, and only one that needs no other gets more bits than its share.
 bool Session::configure(const VideoFormat& format, std::string* why) {
     const GUID codec = NV_ENC_CODEC_HEVC_GUID, preset = NV_ENC_PRESET_P1_GUID;
     constexpr NV_ENC_TUNING_INFO kTuning = NV_ENC_TUNING_INFO_ULTRA_LOW_LATENCY;
@@ -131,6 +131,8 @@ bool Session::configure(const VideoFormat& format, std::string* why) {
     bits.zeroReorderDelay = 1;
     bits.averageBitRate = bits.maxBitRate = format.bits_per_second;
     bits.vbvBufferSize = bits.vbvInitialDelay = format.bits_per_second / rate;
+    // Held to the others' share, the picture that shows everything at once would be a blur until its squares come exactly.
+    bits.lowDelayKeyFrameScale = 2;
     NV_ENC_CONFIG_HEVC& hevc = config.encodeCodecConfig.hevcConfig;
     hevc.idrPeriod = NVENC_INFINITE_GOPLENGTH;
     hevc.repeatSPSPPS = 1;
