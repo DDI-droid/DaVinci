@@ -10,7 +10,6 @@ namespace dv::render {
 
 namespace {
 
-constexpr uint32_t kMagic = 0x53525644; // "DVRS"
 constexpr uint32_t kMaxCompilersBytes = 256;
 
 bool fits(ParamKind p, Kind r) {
@@ -219,7 +218,7 @@ std::string check_component_layout(const Param& p, const TypeInfo& t) {
 
 std::vector<std::byte> encode(const Shader& s) {
     Writer w;
-    w.u32(kMagic);
+    w.u32(kShaderMagic);
     w.u32(kShaderVersion);
     w.var(s.entries.size());
     for (const EntryPoint& e : s.entries) {
@@ -256,7 +255,7 @@ std::optional<Shader> decode_shader(std::span<const std::byte> bytes, std::strin
         return std::nullopt;
     };
     Reader r(bytes.data(), bytes.size());
-    if (r.u32() != kMagic) return fail("not a shader");
+    if (r.u32() != kShaderMagic) return fail("not a shader");
     if (uint32_t v = r.u32(); v != kShaderVersion) return fail("unknown shader version " + std::to_string(v));
     bool ok = true;
     Shader s;
@@ -292,8 +291,14 @@ std::optional<Shader> decode_shader(std::span<const std::byte> bytes, std::strin
     return s;
 }
 
+bool may_name_payloads(std::span<const std::byte> start) {
+    const uint32_t magic = Reader(start).u32();
+    return magic == kDescriptionMagic || magic == kShaderMagic;
+}
+
 std::vector<Hash128> named_payloads(std::span<const std::byte> bytes) {
     std::vector<Hash128> out;
+    if (!may_name_payloads(bytes)) return out;
     const auto add = [&](Hash128 h) {
         if (h) out.push_back(h);
     };

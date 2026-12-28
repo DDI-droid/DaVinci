@@ -10,6 +10,7 @@
 namespace dv::render {
 
 constexpr uint32_t kNone = 0xFFFFFFFFu;
+constexpr uint32_t kDescriptionMagic = 0x44525644; // "DVRD"
 constexpr uint32_t kDescriptionVersion = 2;
 
 // Limits a decoded description must stay within, so data from a peer cannot exhaust memory.
