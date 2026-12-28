@@ -69,8 +69,6 @@ private:
         float wanted = 0;
         uint64_t wanted_since = 0;
         bool changed = true, animated = false, refused = false, failed = false;
-        // Whether something it is drawn from had not arrived when it was drawn last.
-        bool lacks = false;
         // The last steps it was drawn at, was in a view, and could not be drawn.
         uint64_t step = 0, seen = 0, failed_at = 0;
         // The steps in which a change waited for room, for its turn or for the last surface to be out.
@@ -103,7 +101,7 @@ private:
     // Every drawing goes through this one texture, one after another.
     render::DeviceHandle target_ = render::kNoHandle;
     uint32_t target_width_ = 0, target_height_ = 0;
-    uint64_t arrivals_ = 0, drawings_ = 0;
+    uint64_t drawings_ = 0;
     bool stopped_ = false;
 };
 
