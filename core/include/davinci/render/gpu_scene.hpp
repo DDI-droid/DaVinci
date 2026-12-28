@@ -102,6 +102,9 @@ public:
     void show_picture(Id id, const NodePicture& picture);
     // The picture an entity is drawn as; null once this device draws it itself again, which it does when RenderOn says so and all it needs is here.
     const NodePicture* picture(Id id) const;
+    void drop_picture(Id id);
+    // Whether this device draws the entity itself: where RenderOn says so and, if it drew it before that went to a node, until the first picture is here.
+    bool draws(Id id, uint32_t methods, bool drew) const;
 
     // Brings items, element records and draw order up to date for the elements drawn by `methods`, one bit per RenderMethod.
     void update(uint32_t methods);
@@ -148,8 +151,9 @@ private:
 
     void observe(std::span<const Change> changes, std::span<const LoggedOp> ops);
     const ItemMaker* maker_for(Id id) const;
-    bool drawn_here(Id id);
-    void remake(Id id);
+    bool drawn_here(Id id, bool drew) const;
+    bool make(Id id, bool drew, ItemBuilder& out);
+    void remake(Id id, bool drew);
     void refresh(Id id);
     void write(Id id, Member& m, const WorldPlacement& at);
     void remove(Id id);
@@ -163,6 +167,7 @@ private:
     std::map<std::string, Maker> makers_;
     std::unordered_set<TypeId> watched_;
     std::unordered_map<uint64_t, Member> members_;
+    std::unordered_map<uint64_t, NodePicture> pictures_;
     std::unordered_set<uint64_t> to_make_, to_refresh_, moved_, waiting_;
     std::unordered_set<uint64_t> plain_;
     std::vector<Item> items_;
