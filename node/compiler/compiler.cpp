@@ -49,7 +49,7 @@ struct Compiler::Known {
 };
 
 Compiler::Compiler(Settings settings, std::unique_ptr<Names> names, std::unique_ptr<Session> session)
-    : settings_(std::move(settings)), names_(std::move(names)), session_(std::move(session)) {}
+    : settings_(std::move(settings)), names_(std::move(names)), session_(std::move(session)), next_number_(settings_.first_number) {}
 
 Compiler::~Compiler() = default;
 

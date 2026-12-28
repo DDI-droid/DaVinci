@@ -233,6 +233,8 @@ struct OpenRequest {
     std::vector<std::string> exports;
     // How long one compile may take.
     uint32_t deadline_ms = 0;
+    // The number its first compile gets: the code process may have code with the ones before.
+    uint32_t first_number = 1;
 };
 
 struct CompiledCode {
@@ -249,6 +251,8 @@ struct CompiledCode {
     // The board's components it gives other fields, and the code that doesn't fit them.
     std::vector<TypeDesc> changed;
     std::vector<compiler::Unfit> unfit;
+    // The number its next compile gets.
+    uint32_t next_number = 1;
 };
 
 struct AgainRequest {

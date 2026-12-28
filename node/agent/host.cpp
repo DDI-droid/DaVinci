@@ -479,7 +479,9 @@ void Host::tell_unused(const std::vector<compiler::Unfit>& unfit) {
 // Only code that the board goes on running is in the way: what doesn't fit, and what lost its library as if nothing ran it.
 std::string Host::why_not() {
     const CompiledCode& code = *under_way_->code;
-    const std::set<uint64_t> used = in_use(under_way_->started->registered, under_way_->what.agent);
+    std::set<uint64_t> used = in_use(under_way_->started->registered, under_way_->what.agent);
+    // One that crashed is off until its code is handed in again.
+    std::erase_if(used, [&](uint64_t behavior) { return disabled(behavior); });
     const auto running = [&](uint32_t id) {
         const KeptSnippet* s = snippet(id);
         return s && runs(*s, used);

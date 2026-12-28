@@ -79,6 +79,8 @@ private:
     bool running_ = false, recompiling_ = false;
     // Compiles asked for, which number the answers, and the number of the one for all snippets again.
     uint64_t compiles_ = 0, again_ = 0;
+    // The compiler's own number for its next compile, from which another agent process goes on.
+    uint32_t next_number_ = 1;
     // When it was last asked, answered, began a compile, or took in more of what it was sent, and how much of that was left then.
     Clock::time_point went_on_{};
     size_t unsent_ = 0;

@@ -24,6 +24,8 @@ struct Settings {
     std::vector<std::string> exports;
     // A compile that takes longer is given up.
     std::chrono::milliseconds deadline{30'000};
+    // The first compile's; code with lower ones may be loaded, also some that this compiler never hears of.
+    uint32_t first_number = 1;
 };
 
 // What compiling one snippet did.
@@ -67,6 +69,8 @@ public:
     std::string started(bool ok);
     // Takes in code compiled before, oldest first. The problem, or empty; code with one stays out.
     std::string know(std::span<const Code> earlier);
+    // Which the next compile gets.
+    uint32_t next_number() const { return next_number_; }
     // Before each compile, of which one call can take many.
     std::function<void()> on_compile = [] {};
 
@@ -109,7 +113,7 @@ private:
     std::unique_ptr<Names> names_;
     std::unique_ptr<Session> session_;
     Child child_;
-    uint32_t next_number_ = 1;
+    uint32_t next_number_;
     // What has started, and the same with what was compiled last.
     Codes known_, next_;
     // Those whose headers can't be read, and why.
