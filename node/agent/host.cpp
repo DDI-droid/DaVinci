@@ -37,18 +37,11 @@ bool runs(const KeptSnippet& s, const std::set<uint64_t>& in_use) {
 // Whether a snippet's code goes on: the board runs some of it, or it registered nothing and is there for others to use.
 bool goes_on(const KeptSnippet& s, const std::set<uint64_t>& in_use) { return !s.rests && (s.behaviors.empty() || runs(s, in_use)); }
 
-// Where a new process finds the session's code.
-int new_code_file() {
-    const int file = memfd_create("davinci-code", MFD_CLOEXEC);
-    DV_CHECK(file >= 0, "no file for the session's code (%s)", std::strerror(errno));
-    return file;
-}
-
-void write_code(int file, const std::vector<KeptSnippet*>& snippets) {
+// What a new process loads.
+std::vector<std::byte> code_of(const std::vector<KeptSnippet*>& snippets) {
     Writer all;
     for (const KeptSnippet* s : snippets) all.bytes(s->code.data(), s->code.size());
-    const bool whole = write(file, all.buf().data(), all.size()) == ssize_t(all.size());
-    DV_CHECK(whole, "the session's code could not be written (%s)", std::strerror(errno));
+    return std::move(all.buf());
 }
 
 } // namespace
@@ -108,7 +101,8 @@ std::unique_ptr<Host::Process> Host::spawn() {
     std::string error;
     p->turns = Turns::create(settings_.turn_bytes, settings_.wait, &error);
     DV_CHECK(p->turns, "code process: %s", error.c_str());
-    p->code_file = new_code_file();
+    p->code_file = memfd_create("davinci-code", MFD_CLOEXEC);
+    DV_CHECK(p->code_file >= 0, "code process: no file for its code (%s)", std::strerror(errno));
     const int files[] = {world_.fd(), p->turns->fd(), p->code_file};
     ++starts_;
     p->child = ChildProcess::start(command(settings_.program, settings_, world_), files, &error);
@@ -150,9 +144,11 @@ void Host::meet(Process& p, const Hello& hello) {
 
 void Host::load(Process& p) {
     p.loading.clear();
-    const std::vector<KeptSnippet*> all = to_load(true);
-    for (const KeptSnippet* s : all) p.loading.push_back(s->source);
-    write_code(p.code_file, all);
+    const std::vector<KeptSnippet*> snippets = to_load(true);
+    for (const KeptSnippet* s : snippets) p.loading.push_back(s->source);
+    const std::vector<std::byte> all = code_of(snippets);
+    const bool whole = write(p.code_file, all.data(), all.size()) == ssize_t(all.size());
+    DV_CHECK(whole, "code process: the session's code could not be written (%s)", std::strerror(errno));
     close(std::exchange(p.code_file, -1));
     p.load_since = Clock::now();
     p.child->send(Msg::Load, {});
@@ -302,8 +298,7 @@ AsyncStart Host::asynchronous(uint64_t behavior) {
     return [this, behavior](const CopyStart& copy) -> std::unique_ptr<AsyncRun> {
         // An attached code process means that the code was compiled for this build of the program.
         if (!attached()) return nullptr;
-        const int code = new_code_file();
-        write_code(code, with_needs([&](const KeptSnippet& s) { return runs(s, {behavior}); }));
+        const std::vector<std::byte> code = code_of(with_needs([&](const KeptSnippet& s) { return runs(s, {behavior}); }));
         return run_in_own_process(world_, settings_.program, std::to_string(behavior), copy, code);
     };
 }

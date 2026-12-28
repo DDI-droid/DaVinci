@@ -18,7 +18,7 @@ constexpr double kForever = std::numeric_limits<double>::infinity();
 
 // Brings the copy up to date; false once the system should stop. Observers of events on the copy hear what came meanwhile.
 bool pull(World& w);
-// Hands in what the system changed since its last push, all of it or none; the board writes it at the end of a step. Agents' ones also hand in systems, with w.system() and the like.
+// Hands in what the system changed since its last push, all of it or none; the board writes it at the end of a step. Agents' ones also hand in systems and observers of components, with w.system(), w.on_set() and the like.
 void push(World& w);
 // Sleeps until something changes on the entity or an event comes for it, at most so many seconds, then pulls.
 bool wait(World& w, Id entity, double seconds = kForever);
