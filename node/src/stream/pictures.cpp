@@ -76,7 +76,7 @@ std::unique_ptr<Pictures> Pictures::make(World& w, const order::Index& order, Pi
 }
 
 Pictures::~Pictures() {
-    if (w_.has_system(kSystem)) w_.remove_system(kSystem);
+    w_.remove_system(kSystem);
     drawn_.clear();
     device_.destroy(target_);
 }
