@@ -430,11 +430,11 @@ void UdpRelay::drop_next(From from, std::size_t at_least, std::size_t at_most) {
 }
 
 bool UdpRelay::drops(From from, std::size_t bytes) {
-    if (blocked_.load()) {
+    Drop& drop = drops_[static_cast<std::size_t>(from)];
+    if (blocked_.load() || bytes > drop.passes.load()) {
         ++dropped_;
         return true;
     }
-    Drop& drop = drops_[static_cast<std::size_t>(from)];
     if (!drop.armed.load() || bytes < drop.at_least.load() || bytes > drop.at_most.load()) return false;
     drop.armed.store(false);
     ++dropped_;
