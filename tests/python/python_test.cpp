@@ -2,6 +2,7 @@
 
 #include <cstring>
 #include <set>
+#include <utility>
 
 #include "davinci/agent_types.hpp"
 
@@ -202,6 +203,17 @@ TEST_CASE("python: what a program changes is in the name of the one who asked fo
     REQUIRE(b.until([&] { return bool(program); }));
     b.finish(program, "training.py");
     CHECK(authors == std::set<uint16_t>{7});
+}
+
+TEST_CASE("python: what a program tells its author reaches the one who asked for the program") {
+    std::vector<std::pair<uint16_t, std::string>> heard;
+    PythonBoard b;
+    on_async_news(b.world, [&](const std::string&, Author author, const std::string& what, bool) { heard.push_back({author.agent, what}); });
+    Id program;
+    b.world.system("test.agent", [&](World&) { program = b.run("tells.py"); }, once(), Author{kLocalDevice, 7});
+    REQUIRE(b.until([&] { return bool(program); }));
+    b.finish(program, "tells.py");
+    CHECK(heard == std::vector<std::pair<uint16_t, std::string>>{{7, "the loss went up"}});
 }
 
 TEST_CASE("python: a program that has no connection is told what it lacks") {
