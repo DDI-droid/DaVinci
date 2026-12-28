@@ -122,8 +122,8 @@ private:
     World& w_;
     net::Links& links_;
     std::shared_ptr<Flows> flows_;
-    // Set by the observers of what the wiring is made of.
-    std::shared_ptr<bool> changed_;
+    // Set by the system dv.streams.changed: the wiring is looked at in the next step.
+    bool changed_ = true;
     // The links it was wired with.
     std::vector<net::LinkId> open_;
     std::chrono::steady_clock::time_point states_at_;

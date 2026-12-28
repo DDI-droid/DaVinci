@@ -1,6 +1,7 @@
 #include "davinci/net/streams.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cstring>
 #include <map>
 #include <set>
@@ -24,10 +25,11 @@ Id home(World& w, Id id) {
     return w.has<MachineKey>(root) ? root : kMainMachine;
 }
 
-template <class T> void watch(World& w, const std::shared_ptr<bool>& changed) {
-    w.on_add<T>([changed](World&, Id) { *changed = true; });
-    w.on_remove<T>([changed](World&, Id, const T&) { *changed = true; });
-    w.on_set<T>([changed](World&, Id, const T&) { *changed = true; });
+// Whether the step changed who makes a stream, who shows one, or whose tree they are in: an entity that moves changes no component.
+bool wiring_changed(World& w) {
+    const auto wires = [types = std::array{w.type<StreamSource>(), w.type<StreamSink>(), w.type<StreamEnd>()}](TypeId t) { return std::ranges::find(types, t) != types.end(); };
+    const auto structure = [&](const LoggedOp& done) { return done.op.op == Op::Parent || ((done.op.op == Op::Add || done.op.op == Op::Remove) && wires(done.op.type)); };
+    return std::ranges::any_of(w.step_ops(), structure) || std::ranges::any_of(w.step_changes(), wires, &Change::type);
 }
 
 } // namespace
@@ -50,21 +52,15 @@ void register_types(World& w) {
 }
 
 Streams::Streams(World& w, net::Links& links)
-    : w_(w), links_(links), flows_(std::make_shared<Flows>(links)), changed_(std::make_shared<bool>(true)), states_at_(std::chrono::steady_clock::now()) {
+    : w_(w), links_(links), flows_(std::make_shared<Flows>(links)), states_at_(std::chrono::steady_clock::now()) {
     register_types(w_);
-    watch<StreamSource>(w_, changed_);
-    watch<StreamSink>(w_, changed_);
-    watch<StreamEnd>(w_, changed_);
     links_.carry_streams(flows_.get());
     w_.system_after("dv.connection_ends", "dv.streams", [this](World&) { step(); });
-    // An entity that moves, perhaps to another machine's tree, changes no component.
-    w_.system(World::Phase::Publish, "dv.streams.moved", [changed = changed_](World& w) {
-        if (std::ranges::any_of(w.step_ops(), [](const LoggedOp& done) { return done.op.op == Op::Parent; })) *changed = true;
-    });
+    w_.system(World::Phase::Publish, "dv.streams.changed", [this](World& w) { changed_ |= wiring_changed(w); });
 }
 
 Streams::~Streams() {
-    for (const char* name : {"dv.streams", "dv.streams.moved"}) w_.remove_system(name);
+    for (const char* name : {"dv.streams", "dv.streams.changed"}) w_.remove_system(name);
     links_.carry_streams(nullptr);
     flows_->close();
 }
@@ -79,7 +75,7 @@ void Streams::step() {
         std::vector<net::LinkId> open;
         for (Handle kid : w_.kids(here))
             if (const net::LinkId link = w_.has<Connection>(kid) ? links_.link_of(kid.id) : 0) open.push_back(link);
-        if (std::exchange(*changed_, false) || open != open_) {
+        if (std::exchange(changed_, false) || open != open_) {
             open_ = std::move(open);
             if (here == kMainMachine) match();
             wire(here);
