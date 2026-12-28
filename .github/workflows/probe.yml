@@ -1,0 +1,35 @@
+name: probe
+on:
+  push: {}
+concurrency:
+  group: probe-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  probe:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with: { submodules: recursive }
+      - name: tools
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
+          sudo apt-get update -qq -o Acquire::Retries=3
+          sudo apt-get install -y -qq ninja-build
+      - name: build
+        run: |
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DDV_WERROR=ON -DDV_BUILD_BENCH=OFF -DDV_BUILD_NODE=OFF
+          cmake --build build -j 4 --target dv_tests
+      - name: comments
+        run: |
+          python3 .github/one_line_comments.py
+      - name: twenty times
+        run: |
+          for i in $(seq 20); do timeout 300 ./build/tests/dv_tests "-tc=async:*" > run.txt 2>&1 || { echo "round $i"; cat run.txt; exit 1; }; tail -3 run.txt; done
+      - name: a push hashed inside the step is noticed
+        run: |
+          perl -0pi -e 's/kHashedInStep = size_t\(256\) << 10;/kHashedInStep = size_t(1) << 40;/' core/src/async_systems.cpp
+          git diff --stat; git diff --quiet && exit 1
+          cmake --build build -j 4 --target dv_tests > build.txt 2>&1 || { tail -40 build.txt; exit 1; }
+          if ./build/tests/dv_tests "-tc=async: a payload of 30 megabytes*" > run.txt 2>&1; then cat run.txt; echo "NOT NOTICED"; exit 1; fi
+          grep -E "ERROR|values:|took" run.txt
