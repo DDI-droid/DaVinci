@@ -218,6 +218,7 @@ std::vector<std::byte> encode(const OpenRequest& m) {
     Writer w;
     put_strings(w, m.exports);
     w.u32(m.deadline_ms);
+    w.u32(m.first_number);
     return std::move(w.buf());
 }
 
@@ -225,6 +226,7 @@ bool decode(std::span<const std::byte> b, OpenRequest& m) {
     Reader r = reader_of(b);
     m.exports = get_strings(r);
     m.deadline_ms = r.u32();
+    m.first_number = r.u32();
     return finished(r);
 }
 
@@ -244,6 +246,7 @@ std::vector<std::byte> encode(const CompiledCode& m) {
         w.u32(u.id);
         w.str(u.diagnostics);
     }
+    w.u32(m.next_number);
     return std::move(w.buf());
 }
 
@@ -264,6 +267,7 @@ bool decode(std::span<const std::byte> b, CompiledCode& m) {
         u.id = r.u32();
         u.diagnostics = r.str();
     }
+    m.next_number = r.u32();
     return finished(r);
 }
 

@@ -78,7 +78,7 @@ void AgentProcess::recompile(const std::vector<std::string>& exports) {
 // To a new process, or for a new compiler: what it goes on from, then what it had been asked for.
 void AgentProcess::send_session() {
     if (!process_ || exports_.empty()) return;
-    process_->send(Msg::Open, encode(OpenRequest{exports_, uint32_t(deadline_.count())}));
+    process_->send(Msg::Open, encode(OpenRequest{exports_, uint32_t(deadline_.count()), next_number_}));
     AgainRequest again;
     for (const KeptSnippet& s : session_.snippets) {
         process_->send(Msg::Know, recompiling_ || s.code.empty() ? without_library(s) : s.code);
@@ -120,6 +120,7 @@ void AgentProcess::take(CompiledCode answer) {
     // What nobody waits for counts for nothing, such as an answer from the compiler before this one.
     if (!answer.id || answer.id != awaited()) return;
     went_on_ = Clock::now();
+    next_number_ = std::max(next_number_, answer.next_number);
     if (std::exchange(recompiling_, false)) return on_recompiled(std::move(answer));
     asked_.reset();
     starting_ = answer.ok;

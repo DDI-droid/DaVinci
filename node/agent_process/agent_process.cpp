@@ -39,6 +39,7 @@ compiler::Settings settings_for(const OpenRequest& request) {
     s.include_dirs = access(davinci.c_str(), R_OK) == 0 ? std::vector{davinci} : std::vector<std::string>{DV_CORE_INCLUDE_DIR, DV_NODE_INCLUDE_DIR};
     s.exports = request.exports;
     s.deadline = std::chrono::milliseconds(request.deadline_ms);
+    s.first_number = request.first_number;
     return s;
 }
 
@@ -73,6 +74,7 @@ public:
         if (!compiler_)
             return {request.id, false, "DaVinci compiles the board's code again first, so this was not compiled; send it again: " + problem_ + "\n", {}, true};
         CompiledCode answer{request.id, c.ok, std::move(c.diagnostics)};
+        answer.next_number = compiler_->next_number();
         answer.unfit = std::move(c.unfit);
         if (!c.ok) return answer;
         answer.code = compiler::encode(c.code);
@@ -102,6 +104,7 @@ private:
         answer.users = encoded(made.codes);
         answer.changed.insert(answer.changed.end(), made.changed.begin(), made.changed.end());
         answer.unfit = std::move(made.unfit);
+        answer.next_number = compiler_->next_number();
     }
 
     // A compiler that couldn't take something in is of no more use.
