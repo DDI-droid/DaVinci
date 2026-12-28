@@ -28,7 +28,10 @@ uint16_t author_of(World& w, Hash128 description, const SessionState& session) {
 void DrawingFailures::tell_new(World& w, Host& host) {
     w.query<const RenderFailure>().each([&](Id id, const RenderFailure& failure) {
         const RenderDescription* drawn_by = w.get<RenderDescription>(id);
-        if (!drawn_by || failure.description != drawn_by->description.lo || !told_.insert(failure.description).second) return;
+        if (!drawn_by || failure.description != drawn_by->description.lo || told_.count(failure.description)) return;
+        // Its author shows once the description has been read from the board's files.
+        if (!w.payloads().fetch(drawn_by->description, w.step_number()) && w.payloads().being_read(drawn_by->description)) return;
+        told_.insert(failure.description);
         host.tell(author_of(w, drawn_by->description, host.session()),
                   "entity " + std::to_string(id.v) + " can't be drawn by its description on a machine, so it shows its plain look there: " + failure.why);
     });
