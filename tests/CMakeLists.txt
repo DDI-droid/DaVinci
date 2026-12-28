@@ -85,6 +85,10 @@ if(TARGET dv_process AND TARGET davinci-launch)
   add_subdirectory(process)
 endif()
 
+if(TARGET dv_code_process)
+  add_subdirectory(python)
+endif()
+
 if(TARGET dv_devices)
   add_subdirectory(devices)
 endif()
