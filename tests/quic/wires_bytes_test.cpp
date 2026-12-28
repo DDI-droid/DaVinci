@@ -1,6 +1,7 @@
 // Events that name large bytes by hash, such as the words of a message, between machines on real stacks.
 #include <chrono>
 #include <cstdint>
+#include <thread>
 #include <vector>
 
 #include "sync_rig.hpp"
@@ -135,6 +136,68 @@ TEST_CASE("wire: an event on an entity that the main node takes only once its by
     CHECK(r.forest.until([&] { return r.w().alive(made) && !heard.empty(); }));
     r.forest.run(kSettle);
     CHECK(heard == std::vector<Id>{made, known});
+}
+
+TEST_CASE("wire: an event on an entity that the iPad takes only once its bytes are there is heard then, and those raised after it follow") {
+    Rig r;
+    r.w().type<Shape>();
+    const Id known = r.wired<Ping>(r.pad_machine);
+    std::vector<Id> heard;
+    r.pw().on<Ping>([&](World& w, Id id, const Ping&) { heard.push_back(w.alive(id) ? id : Id{}); });
+    const Bytes outline = bytes(kLong, 1);
+    const Id made = r.w().create(dv::machines::board_of(r.w(), r.pad_machine));
+    r.w().set(made, Shape{r.w().payloads().put(outline.data(), outline.size())});
+    r.w().set(made, SendTo<Ping>{r.pad_machine});
+    r.w().emit(made, Ping{1});
+    r.w().emit(known, Ping{2});
+    CHECK(r.forest.until([&] { return r.pw().alive(made) && heard.size() >= 2; }));
+    r.forest.run(kSettle);
+    CHECK(heard == std::vector<Id>{made, known});
+}
+
+TEST_CASE("wire: an event on an entity that the main node deletes while the iPad waits for its bytes does nothing, and those raised after it follow") {
+    Rig r;
+    r.w().type<Shape>();
+    const Id known = r.wired<Ping>(r.pad_machine);
+    const Id made = r.w().create(dv::machines::board_of(r.w(), r.pad_machine));
+    r.w().set(made, Shape{Hash128{1, 2}});
+    r.w().set(made, SendTo<Ping>{r.pad_machine});
+    r.w().emit(made, Ping{1});
+    r.w().emit(known, Ping{2});
+    r.forest.run(kSettle);
+    CHECK(r.pad.pings.empty());
+    r.w().destroy(made);
+    CHECK(r.forest.until([&] { return !r.pad.pings.empty(); }));
+    r.forest.run(kSettle);
+    CHECK(r.pad.pings == std::vector<uint32_t>{2});
+}
+
+TEST_CASE("wire: an event that waits for state stays when words are nowhere that an event dropped before it named") {
+    Rig r(false, unchecked());
+    r.w().type<SendTo<Ping>>();
+    const Id deleted = r.wired<Said>(kMainMachine);
+    const auto main_steps = [&] {
+        for (int i = 0; i < kSettle; ++i) {
+            r.w().step();
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+    };
+    hold_state(r.pw(), r.pad_machine);
+    const Id made = r.pw().create(dv::machines::board_of(r.pw(), r.pad_machine));
+    r.pw().set(made, SendTo<Ping>{kMainMachine});
+    r.pw().emit(deleted, Said{1, Hash128{1, 2}});
+    r.pw().emit(made, Ping{2});
+    r.pw().step();
+    // The iPad answers only once it steps again.
+    main_steps();
+    r.w().destroy(deleted);
+    main_steps();
+    r.forest.run(kSettle);
+    CHECK(r.main.pings.empty());
+    send_state(r.pw(), r.pad_machine);
+    CHECK(r.forest.until([&] { return !r.main.pings.empty(); }));
+    CHECK(r.main.pings == std::vector<uint32_t>{2});
+    CHECK(r.main.said.empty());
 }
 
 TEST_CASE("wire: an event from the main node brings the words that a component outside the iPad's tree names, without being asked for them") {

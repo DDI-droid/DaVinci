@@ -436,6 +436,24 @@ TEST_CASE("wire: an event on an entity that was made and deleted before its stat
     CHECK(r.main.pings == std::vector<uint32_t>{2});
 }
 
+TEST_CASE("wire: an event on an entity that the main node made and deleted before its state went does nothing on the iPad, and those raised after it follow") {
+    Rig r(false, unchecked());
+    const Id known = r.wired<Ping>(r.pad_machine);
+    hold_state(r.w(), r.pad_machine);
+    const Id made = r.w().create(dv::machines::board_of(r.w(), r.pad_machine));
+    r.w().set(made, SendTo<Ping>{r.pad_machine});
+    r.w().emit(made, Ping{1});
+    r.w().emit(known, Ping{2});
+    r.forest.run(kSettle);
+    CHECK(r.pad.pings.empty());
+    r.w().destroy(made);
+    r.forest.run(kSettle);
+    send_state(r.w(), r.pad_machine);
+    CHECK(r.forest.until([&] { return !r.pad.pings.empty(); }));
+    r.forest.run(kSettle);
+    CHECK(r.pad.pings == std::vector<uint32_t>{2});
+}
+
 TEST_CASE("wire: other events overtake state as ever, also one on an entity the iPad doesn't hold, and one on an entity the main node deleted holds up none") {
     Rig r(false, unchecked());
     const Id shown = r.wired<Ping>(r.pad_machine);
