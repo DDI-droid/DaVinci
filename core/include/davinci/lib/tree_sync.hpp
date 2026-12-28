@@ -155,6 +155,9 @@ private:
         IdSet held;
         std::unordered_set<uint64_t> structure;
         SendQueue values, live;
+        // Records of live values sent so far, and the last of them while it has not all left for the network.
+        uint64_t live_records = 0;
+        std::weak_ptr<const void> live_leaving;
         // Live elements: the step of their last change and the live components that changed.
         std::unordered_map<uint64_t, std::pair<uint64_t, std::vector<TypeId>>> settling;
         std::deque<std::shared_ptr<const std::vector<std::byte>>> unsent;
