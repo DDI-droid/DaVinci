@@ -176,7 +176,7 @@ private:
     void taken_over(const compiler::Code& code);
     void tell_unused(const std::vector<compiler::Unfit>& unfit);
     // Why what has started can't take over; empty when it can.
-    std::string why_not() const;
+    std::string why_not();
     std::string misfits(const std::vector<compiler::Unfit>& unfit) const;
     // The snippet under way comes to nothing, and its author learns why.
     void failed(const std::string& why, const std::string& output = {});
