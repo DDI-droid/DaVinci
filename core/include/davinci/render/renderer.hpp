@@ -35,6 +35,8 @@ struct RenderOptions {
 struct Refusal {
     Id element;
     std::string reason;
+    // Only because a payload is still being read or decoded, so it is drawn soon.
+    bool loading = false;
 };
 
 // What the renderer keeps between renderings, on the device and in memory.
@@ -149,6 +151,7 @@ private:
     bool bind_resources(Prepared& p, uint32_t width, uint32_t height, std::string& error);
     bool bind_world(Prepared& p, uint32_t index, const Resource& r, uint32_t usage, std::string& error);
     std::string check_component_binds(const Prepared& p, uint32_t index, const TypeInfo& t) const;
+    void note_missing(Hash128 h);
     bool payload_of(Id entity, const Resource& r, Hash128& h, std::string& error) const;
     Made* made(Id entity, Hash128 h, const std::string& view);
     bool image_here(Id entity);
@@ -189,8 +192,8 @@ private:
     // What the views have made that is not on the device yet, or could not make.
     std::map<PayloadKey, std::shared_ptr<Made>> made_;
     std::unordered_map<uint64_t, Shown> shown_;
-    // Whether what is being prepared lacks something that is still to come.
-    bool to_come_ = false;
+    // Whether what is being prepared lacks something that is still to come, and whether that is being read or decoded here.
+    bool to_come_ = false, loading_ = false;
     PayloadViews views_;
     std::vector<Pooled> pool_;
     std::vector<std::byte> staged_;

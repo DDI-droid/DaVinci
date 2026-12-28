@@ -287,7 +287,7 @@ void Pictures::draw(Id id, Drawn& d, const WorldPlacement& at, const Sending& ho
     if (!r.refused.empty() && !plain) {
         // Nothing half drawn goes out; a payload that arrives or a change brings it back here.
         device_.submit(nullptr);
-        if (!std::exchange(d.refused, true)) tell(id, r.refused.front().reason);
+        if (!r.refused.front().loading && !std::exchange(d.refused, true)) tell(id, r.refused.front().reason);
         return;
     }
     d.refused = false;
