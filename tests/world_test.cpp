@@ -982,7 +982,7 @@ TEST_CASE("changes: a process that dies as it marks a block hides nothing writte
         for (TypeId t : {w.type<t::Pos>(), w.type<t::Selected>()}) {
             CAPTURE(t);
             take_marks(w);
-            bool* const types = s->changed_types.data;
+            uint64_t* const types = s->changed_types.data;
             // Whoever marks a type next dies there.
             s->changed_types.data = nullptr;
             const pid_t pid = fork();
