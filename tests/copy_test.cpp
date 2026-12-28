@@ -1006,7 +1006,7 @@ TEST_CASE("async: a pull of a big board ends, also when every step runs late") {
     struct Each {
         size_t changed, made;
     };
-    // With the last one more is listed than there is room for while the copy reads everything.
+    // Reading what a step of the last one listed takes about as long as a pause.
     for (const Each each : {Each{0, 0}, Each{kSanitized ? 1000 : 10000, 0}, Each{0, kSanitized ? 1000 : 30000}, Each{kSanitized ? 30000 : 100000, 0}}) {
         const size_t changed = each.changed, made = each.made;
         CAPTURE(changed);
@@ -1044,6 +1044,35 @@ TEST_CASE("async: a pull of a big board ends, also when every step runs late") {
             CHECK(difference(*board.world, w) == "");
         });
     }
+}
+
+TEST_CASE("async: a pull has everything, also when the list of changes goes round while it copies everything") {
+    Board board;
+    std::vector<Id> things(200000);
+    board.in_step([&](World& w) {
+        for (Id& id : things) {
+            id = w.create();
+            w.set(id, t::Pos{});
+        }
+    });
+    size_t listed = 0;
+    board->system(World::Phase::Publish, "test.counts", [&](World& w) { listed = w.step_changes().size() + w.step_ops().size(); });
+    OnCopy copy(board, "reader");
+    board->system("test.late", [](World&) { spin(0.02); });
+    copy.begin([](World& w) { REQUIRE(pull(w)); });
+    for (int i = 0; i < 3; ++i) board->step();
+    board.in_step([&](World& w) {
+        for (const Id id : things) {
+            w.write<t::Pos>(id)->x += 1;
+            w.set(id, t::Vel{});
+            w.remove<t::Vel>(id);
+        }
+    });
+    REQUIRE(listed > kMoreThanListed);
+    REQUIRE(copy.busy());
+    for (int steps = 0; copy.busy() && steps < 1000; ++steps) board->step();
+    REQUIRE_FALSE(copy.busy());
+    copy([&](World& w) { CHECK(difference(*board.world, w) == ""); });
 }
 
 TEST_CASE("async: one that moves among the tables while everything is read again has its new values") {
