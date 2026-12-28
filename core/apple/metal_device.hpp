@@ -29,7 +29,7 @@ public:
     void hold(bool on);
     // Hands the GPU what was recorded and goes on; false, saying why, when the GPU failed something since the last report.
     bool send(std::string* error);
-    // Whether the GPU is still at something it was sent, after waiting for it this long.
+    // Whether the GPU needs longer than this for what it was sent. It goes by how long the last one took, and waits when that doesn't tell.
     bool busy(std::chrono::microseconds patience = {});
 
     uint32_t features() const override;

@@ -5,8 +5,10 @@
 #include <TargetConditionals.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cstring>
 #include <deque>
+#include <memory>
 #include <utility>
 #include <vector>
 
@@ -149,6 +151,8 @@ struct Object {
     MTLSize threads = MTLSizeMake(1, 1, 1);
 };
 
+using Clock = std::chrono::steady_clock;
+
 } // namespace
 
 struct MetalDevice::Impl {
@@ -162,9 +166,18 @@ struct MetalDevice::Impl {
 #if TARGET_OS_OSX
     id<MTLComputePipelineState> copier = nil;
 #endif
+    struct Sending {
+        id<MTLCommandBuffer> work;
+        Clock::time_point at;
+        // When the GPU was done with it. Metal's own times mean nothing in the simulator.
+        std::shared_ptr<std::atomic<Clock::time_point>> ended;
+    };
     // Sendings, oldest first, that the GPU wasn't seen to be done with, and how many there were in all.
-    std::deque<id<MTLCommandBuffer>> under_way;
+    std::deque<Sending> under_way;
     uint64_t sent = 0;
+    // When the GPU was done with the last one, and how long it was at it.
+    Clock::time_point ended;
+    Clock::duration took{};
     // Entered by each sending until the GPU is done with it.
     dispatch_group_t working = dispatch_group_create();
     bool held = false;
@@ -195,6 +208,7 @@ struct MetalDevice::Impl {
     bool done(uint64_t sending) const { return sending + under_way.size() <= sent; }
     void commit();
     void collect(bool wait);
+    Clock::duration left() const;
     bool report(std::string* error);
     bool finish(std::string* error);
 };
@@ -446,11 +460,13 @@ void MetalDevice::Impl::commit() {
     end_copies();
     dispatch_group_t group = working;
     dispatch_group_enter(group);
+    const auto done_at = std::make_shared<std::atomic<Clock::time_point>>();
     [cmd addCompletedHandler:^(id<MTLCommandBuffer>) {
+        *done_at = Clock::now();
         dispatch_group_leave(group);
     }];
     [cmd commit];
-    under_way.push_back(cmd);
+    under_way.push_back({cmd, Clock::now(), done_at});
     ++sent;
     cmd = nil;
 }
@@ -458,14 +474,25 @@ void MetalDevice::Impl::commit() {
 // Takes note of what the GPU is done with, after waiting for all of it if asked to.
 void MetalDevice::Impl::collect(bool wait) {
     for (; !under_way.empty(); under_way.pop_front()) {
-        id<MTLCommandBuffer> oldest = under_way.front();
-        if (wait) [oldest waitUntilCompleted];
-        if (oldest.status < MTLCommandBufferStatusCompleted) return;
-        if (oldest.status != MTLCommandBufferStatusError) continue;
-        const std::string why = described(oldest.error, "a command buffer failed");
+        const Sending& oldest = under_way.front();
+        if (wait) [oldest.work waitUntilCompleted];
+        if (oldest.work.status < MTLCommandBufferStatusCompleted) return;
+        if (oldest.work.status != MTLCommandBufferStatusError) {
+            const Clock::time_point heard = *oldest.ended, end = heard == Clock::time_point{} ? Clock::now() : heard;
+            took = end - std::max(ended, oldest.at);
+            ended = end;
+            continue;
+        }
+        const std::string why = described(oldest.work.error, "a command buffer failed");
         if (errors++ == 0) first_error = why;
         if (failure.empty()) failure = why;
     }
+}
+
+// How long the GPU needs for what is under way if each takes as long as the last one did; less than nothing when that was wrong.
+Clock::duration MetalDevice::Impl::left() const {
+    if (under_way.empty()) return {};
+    return took * int64_t(under_way.size()) - (Clock::now() - std::max(ended, under_way.front().at));
 }
 
 // False, saying why, when the GPU failed something since the last report.
@@ -690,15 +717,20 @@ bool MetalDevice::send(std::string* error) {
         m.commit();
         m.collect(false);
         // UIKit's transaction takes a drawable, and iPadOS lets the app leave the screen, once the work is scheduled.
-        if (!m.under_way.empty()) [m.under_way.back() waitUntilScheduled];
+        if (!m.under_way.empty()) [m.under_way.back().work waitUntilScheduled];
         return m.report(error);
     }
 }
 
 bool MetalDevice::busy(std::chrono::microseconds patience) {
-    dispatch_group_wait(impl_->working, dispatch_time(DISPATCH_TIME_NOW, std::chrono::nanoseconds(patience).count()));
-    impl_->collect(false);
-    return !impl_->under_way.empty();
+    Impl& m = *impl_;
+    m.collect(false);
+    const Clock::duration left = m.left();
+    if (left > patience) return true;
+    if (left > Clock::duration::zero() && m.under_way.size() == 1) return false;
+    dispatch_group_wait(m.working, dispatch_time(DISPATCH_TIME_NOW, std::chrono::nanoseconds(patience).count()));
+    m.collect(false);
+    return !m.under_way.empty();
 }
 
 bool MetalDevice::submit(std::string* error) {
