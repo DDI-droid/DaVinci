@@ -1058,8 +1058,9 @@ public:
         });
         // Only what the main node made or moved somewhere keeps an iPad's delete from being taken.
         shared_->main.sync->on_judged = [this](const dv::sync::Judged& j) {
-            if (j.kind != dv::sync::Msg::Destroy || j.why != dv::sync::Judged::Why::Tie) return;
-            if (!put_.count({original(shared_->w(), j.overlap).v, j.overlap_step})) ++refused_wrongly_;
+            if (j.kind != dv::sync::Msg::Destroy) return;
+            if (j.why == dv::sync::Judged::Why::Tie && !put_.count({original(shared_->w(), j.overlap).v, j.overlap_step})) ++refused_wrongly_;
+            if (j.why == dv::sync::Judged::Why::Taken && shared_->w().alive(j.id) && !erased_.count(j.id.v)) ++never_erased_;
         };
     }
     void run(int rounds) {
@@ -1091,6 +1092,7 @@ public:
     int made() const { return made_; }
     int balls() const { return balls_; }
     int refused_wrongly() const { return refused_wrongly_; }
+    int never_erased() const { return never_erased_; }
 
 private:
     // Without the hash check, which would put right what the steps left different.
@@ -1116,6 +1118,14 @@ private:
     void put(World& w, Id id) {
         if (&w == &shared_->w()) put_.emplace(original(w, id).v, w.step_number());
     }
+    void erase(World& w, Id id) {
+        std::vector<Id> below{id};
+        for (size_t i = 0; i < below.size(); ++i) {
+            erased_.insert(below[i].v);
+            for (dv::Handle kid : w.kids(below[i])) below.push_back(kid.id);
+        }
+        w.destroy(id);
+    }
     // One change in a world to something under this board.
     void change(World& w, Id board) {
         std::vector<Id> ids{board};
@@ -1137,7 +1147,7 @@ private:
             if (w.set_parent(id, ids[below(ids.size())])) put(w, id);
         } else if (what < 16) {
             const Id ball = share::in_tree(shared_->w(), ball_, w.parent(board));
-            w.destroy(one_in(2) && w.alive(ball) ? ball : id);
+            erase(w, one_in(2) && w.alive(ball) ? ball : id);
         } else if (what < 17) {
             w.remove<Paint>(id);
         } else if (what < 18) {
@@ -1151,11 +1161,13 @@ private:
     std::mt19937_64 rng_;
     std::unique_ptr<Shared> shared_;
     std::vector<std::unique_ptr<UdpRelay>> relays_;
-    int due_ = 0, made_ = 0, balls_ = 0, refused_wrongly_ = 0;
+    int due_ = 0, made_ = 0, balls_ = 0, refused_wrongly_ = 0, never_erased_ = 0;
     bool blocked_ = false, playing_ = true;
     Id ball_;
     // By original, and the step it was in.
     std::set<std::pair<uint64_t, uint64_t>> put_;
+    // What stood in an iPad's tree, or on the main node, where and when it was erased there.
+    std::set<uint64_t> erased_;
     QuicStack* away_ = nullptr;
 };
 
@@ -1175,6 +1187,7 @@ TEST_CASE("sync: sharing: random changes on three iPads and the main node, each 
         CHECK(play.made() > 50);
         CHECK(play.balls() > 3);
         CHECK(play.refused_wrongly() == 0);
+        CHECK(play.never_erased() == 0);
     }
 }
 
