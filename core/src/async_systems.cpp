@@ -438,7 +438,8 @@ TypeId AsyncSystems::type_of(Running& r, TypeId theirs) {
     const TypeInfo& type = w_.store().type(r.types[theirs]);
     if (type.next_version == kNoType) return r.types[theirs];
     r.types[theirs] = kNoType;
-    say(*r.system, r.author, "its " + std::string(type.name.view()) + " has an older layout than the board's, so none of its values or events are taken");
+    // One that was replaced starts again with the board's layout.
+    if (!r.replaced()) say(*r.system, r.author, "its " + std::string(type.name.view()) + " has an older layout than the board's, so none of its values or events are taken");
     return kNoType;
 }
 
@@ -507,7 +508,7 @@ bool AsyncSystems::ended(Running& r) {
     if (!listed(r) || r.replaced() || (r.stopped && r.broken.empty())) return true;
     if (!r.broken.empty()) crash(*r.system, r.broken);
     else if (b.returned.load()) w_.drop_system(*r.system);
-    else crash(*r.system, why);
+    else if (!r.run->again()) crash(*r.system, why);
     return true;
 }
 

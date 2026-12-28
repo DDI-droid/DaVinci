@@ -8,6 +8,7 @@
 #include <vector>
 #include <sys/types.h>
 
+#include "agent/async_process.hpp"
 #include "agent/child_process.hpp"
 #include "agent/protocol.hpp"
 
@@ -16,11 +17,11 @@ namespace dv::code_process {
 // A snippet's compiled code without its library: what later code can use of it, or what it's compiled again from.
 std::vector<std::byte> without_library(const KeptSnippet& s);
 
-// The board process's side of the agent process, where agents' C++ is compiled: one session per board, one snippet after another.
+// The board process's side of the agent process, where agents' C++ is compiled and their own systems run: one session per board, one snippet after another.
 class AgentProcess {
 public:
     // `command` starts it. Every new one takes in `session`, which stays the host's.
-    AgentProcess(std::vector<std::string> command, RestartSettings restart, std::chrono::milliseconds compile_deadline, const SessionState& session);
+    AgentProcess(const SharedWorld& world, std::vector<std::string> command, RestartSettings restart, std::chrono::milliseconds compile_deadline, const SessionState& session);
 
     void start();
     void stop();
@@ -41,6 +42,9 @@ public:
     bool at_work() const { return starting_ || (asked_ && asked_->what.id); }
     // Whether the code compiled last has started: only then can later code use its names.
     void started(bool ok);
+
+    // Runs one of the agents' own systems in there, by the name it has there; it starts again with every new agent process.
+    AsyncStart run(const std::string& system);
 
     pid_t pid() const { return process_ ? process_->pid() : 0; }
     // How many compiles it was ever asked for.
@@ -67,6 +71,7 @@ private:
     bool hangs();
     void ended(const std::string& how);
 
+    AgentCopies copies_;
     std::vector<std::string> command_;
     std::chrono::milliseconds deadline_;
     const SessionState& session_;

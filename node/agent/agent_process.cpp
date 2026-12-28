@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <utility>
 
+#include "davinci/copy.hpp"
+
 namespace dv::code_process {
 
 namespace {
@@ -26,8 +28,9 @@ std::vector<std::byte> without_library(const KeptSnippet& s) {
     return compiler::encode(code);
 }
 
-AgentProcess::AgentProcess(std::vector<std::string> command, RestartSettings restart, std::chrono::milliseconds compile_deadline, const SessionState& session)
-    : command_(std::move(command)), deadline_(compile_deadline), session_(session), restarts_(restart) {}
+AgentProcess::AgentProcess(const SharedWorld& world, std::vector<std::string> command, RestartSettings restart, std::chrono::milliseconds compile_deadline,
+                           const SessionState& session)
+    : copies_(world), command_(std::move(command)), deadline_(compile_deadline), session_(session), restarts_(restart) {}
 
 void AgentProcess::start() {
     running_ = true;
@@ -38,6 +41,7 @@ void AgentProcess::start() {
 void AgentProcess::stop() {
     running_ = false;
     process_.reset();
+    copies_.ended();
 }
 
 void AgentProcess::poll() {
@@ -53,10 +57,17 @@ void AgentProcess::poll() {
     // It first has to be known whether the last code started, so that a new one takes in all that did.
     if (process_ || !running_ || starting_ || !restarts_.due()) return;
     std::string error;
-    process_ = ChildProcess::start(command_, {}, &error);
+    process_ = ChildProcess::start(command_, copies_.files(), &error);
     if (process_) return send_session();
     restarts_.ended(Clock::now());
     on_crash(error);
+}
+
+AsyncStart AgentProcess::run(const std::string& system) {
+    return [this, system](const CopyStart& copy) -> std::unique_ptr<AsyncRun> {
+        if (!process_) return nullptr;
+        return copies_.run(copy, [&](uint32_t place) { process_->send(Msg::Run, encode(RunRequest{place, system})); });
+    };
 }
 
 void AgentProcess::open(const std::vector<std::string>& exports) {
@@ -136,6 +147,7 @@ bool AgentProcess::hangs() {
 void AgentProcess::ended(const std::string& how) {
     restarts_.ended(process_->started());
     process_.reset();
+    copies_.ended();
     on_crash(how);
     if (!asked_ || !asked_->what.id || !std::exchange(asked_->again, true)) return;
     asked_.reset();

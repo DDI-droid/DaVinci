@@ -50,6 +50,8 @@ public:
     virtual CopyBlock& block() = 0;
     // Whether it is gone; `why` says how, for one that didn't return.
     virtual bool gone(std::string& why) = 0;
+    // Whether one that is gone runs again from the top, as the process it was in ended without its doing.
+    virtual bool again() const { return false; }
     // Ends it now, without its help; false where that can't be done.
     virtual bool end() = 0;
     // The board's type for one the system made; none if the board can't have it.
