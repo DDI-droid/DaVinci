@@ -1064,6 +1064,27 @@ TEST_CASE("scene: an entity whose shader has a new version keeps its old look un
     check_clean();
 }
 
+TEST_CASE("scene: a pipeline the device can't make is asked for once, and its entity is refused for the same reason in every frame") {
+    Device* d = scene_device();
+    if (!d) return;
+    gputest::FaultyDevice faulty(*d);
+    faulty.refuse_pipelines = "its code doesn't compile here";
+    Scene s;
+    const Id id = s.square({16, 16, 0}, 8, kBlue);
+    Renderer r(*s.w, faulty, s.lib.order());
+    const DeviceHandle target = d->create_texture({kSize, kSize, kWorkingFormat, kUseAttachment | kUseSampled});
+    for (int frame = 0; frame < 3; ++frame) {
+        s.w->step();
+        const RenderResult result = r.render(unit_view(), target, kSize, kSize);
+        REQUIRE(result.refused.size() == 1);
+        CHECK(result.refused[0].element == id);
+        CHECK(result.refused[0].reason == "pipeline: its code doesn't compile here");
+    }
+    CHECK(faulty.pipelines_asked == 1);
+    d->destroy(target);
+    check_clean();
+}
+
 TEST_CASE("scene: an entity this device can't draw by its description shows its plain look, and says why") {
     Device* d = scene_device();
     if (!d) return;

@@ -13,6 +13,14 @@
 using namespace dv;
 using namespace dv::render;
 
+namespace drawing_payloads {
+// What an agent's code may keep for later: a look that no entity is drawn by yet.
+struct Look {
+    Hash128 drawing;
+};
+} // namespace drawing_payloads
+DV_FIELDS(drawing_payloads::Look, drawing)
+
 namespace {
 
 constexpr size_t kReserve = size_t(1) << 30;
@@ -44,6 +52,21 @@ Hash128 description(World& w, Hash128 record, Topology topology = Topology::Tria
 
 size_t held(World& w, const std::vector<Hash128>& payloads) {
     return size_t(std::count_if(payloads.begin(), payloads.end(), [&](Hash128 h) { return w.payloads().has(h); }));
+}
+
+size_t on_disk(const ScratchDir& dir, const std::vector<Hash128>& payloads) {
+    const auto read = save::payload_reader(dir.path);
+    return size_t(std::count_if(payloads.begin(), payloads.end(), [&](Hash128 h) {
+        std::vector<std::byte> bytes;
+        return read(h, bytes);
+    }));
+}
+
+// A snapshot every few steps, each of which collects what the ones kept don't name.
+save::Config often() {
+    save::Config cfg{5, 1, 1};
+    cfg.packs.pack_bytes = 1;
+    return cfg;
 }
 
 void run(World& w, uint64_t steps) {
@@ -89,20 +112,11 @@ TEST_CASE("drawing payloads: a drawing with a new shader lets go of the old one"
 
 TEST_CASE("drawing payloads: a shader is saved with the board and kept over restarts in which nobody reads it; one no drawing uses goes from the disk") {
     ScratchDir dir;
-    save::Config cfg{5, 1, 1};
-    cfg.packs.pack_bytes = 1;
     std::vector<Hash128> used, dropped;
     Id keeps, drops;
-    const auto on_disk = [&](const std::vector<Hash128>& payloads) {
-        const auto read = save::payload_reader(dir.path);
-        return size_t(std::count_if(payloads.begin(), payloads.end(), [&](Hash128 h) {
-            std::vector<std::byte> bytes;
-            return read(h, bytes);
-        }));
-    };
     {
         auto w = test_world(0, kReserve);
-        save::Saver saver(*w, dir.path, 6, cfg);
+        save::Saver saver(*w, dir.path, 6, often());
         used = shader(*w, "glow");
         dropped = shader(*w, "dull");
         keeps = w->create();
@@ -111,8 +125,8 @@ TEST_CASE("drawing payloads: a shader is saved with the board and kept over rest
         w->set(drops, RenderDescription{description(*w, dropped[0])});
         run(*w, 2);
         saver.flush();
-        CHECK(on_disk(used) == used.size());
-        CHECK(on_disk(dropped) == dropped.size());
+        CHECK(on_disk(dir, used) == used.size());
+        CHECK(on_disk(dir, dropped) == dropped.size());
     }
     bool crashed = false;
     SUBCASE("a clean stop") {}
@@ -122,13 +136,33 @@ TEST_CASE("drawing payloads: a shader is saved with the board and kept over rest
         save::Loaded loaded = save::load(dir.path);
         REQUIRE_MESSAGE(loaded.world, loaded.error);
         World& w = *loaded.world;
-        save::Saver saver(w, dir.path, 6, cfg);
+        save::Saver saver(w, dir.path, 6, often());
         w.destroy(drops);
-        // Many snapshots, each of which collects what the ones kept don't name.
         run(w, 30);
         saver.flush();
         CHECK_FALSE(w.payloads().has(w.get<RenderDescription>(keeps)->description));
     }
-    CHECK(on_disk(used) == used.size());
-    CHECK(on_disk(dropped) == 0);
+    CHECK(on_disk(dir, used) == used.size());
+    CHECK(on_disk(dir, dropped) == 0);
+}
+
+TEST_CASE("drawing payloads: a look that only an agent's own component names is saved with its shader and code, and kept over restarts") {
+    ScratchDir dir;
+    std::vector<Hash128> look;
+    {
+        auto w = test_world(0, kReserve);
+        save::Saver saver(*w, dir.path, 6, often());
+        look = shader(*w, "glow");
+        look.push_back(description(*w, look[0]));
+        w->set(w->create(), drawing_payloads::Look{look.back()});
+        run(*w, 2);
+    }
+    CHECK(on_disk(dir, look) == look.size());
+    {
+        save::Loaded loaded = save::load(dir.path);
+        REQUIRE_MESSAGE(loaded.world, loaded.error);
+        save::Saver saver(*loaded.world, dir.path, 6, often());
+        run(*loaded.world, 30);
+    }
+    CHECK(on_disk(dir, look) == look.size());
 }
