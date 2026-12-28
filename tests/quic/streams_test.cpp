@@ -3,6 +3,7 @@
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
+#include <future>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -14,6 +15,7 @@
 
 #include "davinci/bytes.hpp"
 #include "davinci/lib/board.hpp"
+#include "davinci/lib/share.hpp"
 #include "davinci/lib/wires.hpp"
 #include "davinci/net/limits.hpp"
 #include "davinci/net/sources.hpp"
@@ -159,11 +161,25 @@ struct Rig {
         REQUIRE(forest.until([&] { return pw.has<dv::SendTo<Mark>>(id) && pw.store().find_type(dv::Reflect<Mark>::name) != dv::kNoType; }));
         return id;
     }
-    // An entity on an iPad's board that shows the stream.
+    // An entity on an iPad's board, and on no other's, that shows the stream.
     Id shown(int pad, Id stream) {
+        const Id id = shown_to_all(pad, stream);
+        dv::share::keep_own(w(), id);
+        return id;
+    }
+    // The same on the board that all iPads share.
+    Id shown_to_all(int pad, Id stream) {
         const Id id = w().create(dv::machines::board_of(w(), machines[size_t(pad)]));
         w().set(id, StreamSink{stream});
         return id;
+    }
+    // Two iPads' own connection.
+    void connect_pads() {
+        World& first = pads[0]->world();
+        World& second = pads[1]->world();
+        REQUIRE(dv::machines::connect(w(), machines[0], machines[1]));
+        REQUIRE(forest.until([&] { return up(first, machines[0], machines[1]) && up(second, machines[1], machines[0]); }));
+        forest.run(int(10 * kSlowdown));
     }
     // The child of a stream's entity for the machine its records go to.
     Id end_of(World& world, Id stream, Id machine) {
@@ -189,6 +205,21 @@ struct Rig {
     std::vector<Id> machines;
 };
 
+// A record as a stream's producer sends it, one to begin with, which a test sends past the producer.
+Record forged(Id stream, DeliveryRule rule) {
+    dv::Writer out;
+    out.u8(1);
+    out.u32(1);
+    out.u64(1000);
+    out.u64(666);
+    auto bytes = std::make_shared<std::vector<std::byte>>(std::move(out.buf()));
+    const std::span<const std::byte> view(bytes->data(), bytes->size());
+    Record record = data_record(stream.v, 1, 0);
+    record.delivery = rule;
+    record.source = std::make_shared<ResidentSource>(std::make_shared<const Buffer>(std::move(bytes), view));
+    return record;
+}
+
 // A device that is only a stack, so it sends just what a test makes it send.
 struct Stranger {
     explicit Stranger(const Party& main) : stack(config()), side(stack, kLink) {
@@ -199,20 +230,6 @@ struct Stranger {
         QuicConfig config = make_config(make_identity("streams-stranger"));
         shipped_limits(config);
         return config;
-    }
-    // A record as a stream's producer sends it, one to begin with.
-    void send(Id stream, DeliveryRule rule) {
-        dv::Writer out;
-        out.u8(1);
-        out.u32(1);
-        out.u64(1000);
-        out.u64(666);
-        auto bytes = std::make_shared<std::vector<std::byte>>(std::move(out.buf()));
-        const std::span<const std::byte> view(bytes->data(), bytes->size());
-        Record record = data_record(stream.v, 1, 0);
-        record.delivery = rule;
-        record.source = std::make_shared<ResidentSource>(std::make_shared<const Buffer>(std::move(bytes), view));
-        REQUIRE(stack.send(kLink, std::span<const Record>(&record, 1)).accepted_records == 1);
     }
 
     static constexpr LinkId kLink = 1;
@@ -242,6 +259,34 @@ std::vector<uint64_t> counting(uint64_t first, uint64_t last) {
     std::vector<uint64_t> values;
     for (uint64_t i = first; i <= last; ++i) values.push_back(i);
     return values;
+}
+
+// The times of what a consumer takes until the last one has come, when each takes it a while to use.
+std::vector<uint64_t> take_through(Consumer& consumer, uint64_t last, std::chrono::microseconds use) {
+    std::vector<uint64_t> times;
+    while (times.empty() || times.back() != last) {
+        const std::optional<StreamRecord> one = consumer.next(kPatience);
+        if (!one) break;
+        times.push_back(one->time);
+        std::this_thread::sleep_for(use);
+    }
+    return times;
+}
+
+// Puts that many records that stand alone, each again until it is taken; how often one was refused.
+uint64_t put_all(Producer& producer, uint64_t count, size_t size) {
+    uint64_t refused = 0;
+    for (uint64_t i = 1; i <= count; ++i) {
+        const StreamRecord one = record(i, size);
+        REQUIRE(wait_until(
+            [&] {
+                const bool taken = producer.put(one);
+                refused += !taken;
+                return taken;
+            },
+            int(kPatience.count())));
+    }
+    return refused;
 }
 
 double median(std::vector<double> values) {
@@ -514,6 +559,142 @@ TEST_CASE("stream: a relay whose iPad is slow loses records, and a consumer besi
         const StreamState* state = r.w().get<StreamState>(r.end_of(r.w(), relay, r.machines[0]));
         return state && state->newest == late.back().number && state->dropped + late.size() == made;
     }));
+}
+
+TEST_CASE("stream: beside an iPad on a slow link one that keeps up gets every record of a producer that puts as many as are taken") {
+    Rig r(2, true, kSlowBytesPerSecond);
+    const Id stream = r.stream(kOrdered);
+    const Id sinks[] = {r.shown(0, stream), r.shown(1, stream)};
+    Consumer consumers[] = {r.pads[0]->streams.consumer(sinks[0]), r.pads[1]->streams.consumer(sinks[1])};
+    Producer producer = r.main.streams.producer(stream);
+    for (int pad : {0, 1}) r.wire(stream, pad, sinks[pad]);
+    constexpr uint64_t kRecords = 2000;
+    std::future<std::vector<uint64_t>> taken[2];
+    for (int pad : {0, 1}) taken[pad] = std::async(std::launch::async, [&, pad] { return take_through(consumers[pad], kRecords, {}); });
+    CHECK(put_all(producer, kRecords, 20000) > 0);
+    CHECK(taken[1].get() == counting(1, kRecords));
+    CHECK(taken[0].get().size() < kRecords);
+}
+
+TEST_CASE("stream: beside a consumer that never takes, on the same iPad, one that keeps up gets every record") {
+    Rig r(1);
+    const Id stream = r.stream(kOrdered);
+    const Id sinks[] = {r.shown(0, stream), r.shown(0, stream)};
+    Consumer stopped = r.pads[0]->streams.consumer(sinks[0]);
+    Consumer keeps_up = r.pads[0]->streams.consumer(sinks[1]);
+    Producer producer = r.main.streams.producer(stream);
+    for (Id sink : sinks) r.wire(stream, 0, sink);
+    constexpr uint64_t kRecords = 2000;
+    std::future<std::vector<uint64_t>> taken = std::async(std::launch::async, [&] { return take_through(keeps_up, kRecords, std::chrono::microseconds(100)); });
+    CHECK(put_all(producer, kRecords, 20000) > 0);
+    CHECK(taken.get() == counting(1, kRecords));
+}
+
+TEST_CASE("stream: an iPad in the background whose queue is full doesn't keep one that comes later from beginning") {
+    Rig r(2);
+    const Id stream = r.stream(kOrdered);
+    const Id away = r.shown(0, stream);
+    Consumer first = r.pads[0]->streams.consumer(away);
+    Producer producer = r.main.streams.producer(stream);
+    r.wire(stream, 0, away);
+    uint64_t made = 1;
+    REQUIRE(put(producer, record(made, 1000)));
+    REQUIRE(first.next(kPatience));
+    r.pads[0]->machine.stack->pause();
+    REQUIRE(r.forest.until([&] { return !up(r.w(), kMainMachine, r.machines[0]); }));
+    while (producer.put(record(++made, 1000))) REQUIRE(made < 1000);
+
+    const Id sink = r.shown(1, stream);
+    Consumer later = r.pads[1]->streams.consumer(sink);
+    r.wire(stream, 1, sink);
+    REQUIRE(wait_until([&] { return producer.beginning_wanted(); }, int(kPatience.count())));
+    REQUIRE(put(producer, record(made, 1000)));
+    CHECK(times_of(take(later, 1)) == counting(made, made));
+}
+
+TEST_CASE("stream: a consumer that has stopped keeps none that comes later, on another iPad or on its own, from beginning") {
+    Rig r(2);
+    const Id stream = r.stream(kOrdered);
+    const Id full = r.shown(0, stream);
+    Consumer stopped = r.pads[0]->streams.consumer(full);
+    Producer producer = r.main.streams.producer(stream);
+    r.wire(stream, 0, full);
+    uint64_t made = 0;
+    while (made < 2000 && wait_until([&] { return producer.put(record(made + 1, 100000)); }, int(kQuiet.count()))) ++made;
+    CHECK(made < 2000);
+    for (int pad : {1, 0}) {
+        CAPTURE(pad);
+        const Id sink = r.shown(pad, stream);
+        Consumer later = r.pads[size_t(pad)]->streams.consumer(sink);
+        r.wire(stream, pad, sink);
+        CHECK(wait_until(
+            [&] {
+                made += producer.put(record(made + 1, 100000));
+                return later.next().has_value();
+            },
+            int(kPatience.count())));
+    }
+}
+
+TEST_CASE("stream: on a board that two iPads share, what shows a stream shows it on both, and how it is doing is each one's own") {
+    Rig r(2);
+    const Id stream = r.stream(kOrdered);
+    const Id sink = r.shown_to_all(0, stream);
+    r.wire(stream, 0, sink);
+    const Id copy = dv::share::in_tree(r.w(), sink, r.machines[1]);
+    REQUIRE(copy);
+    r.wire(stream, 1, copy);
+    const Id ends[] = {r.end_of(r.w(), stream, r.machines[0]), r.end_of(r.w(), stream, r.machines[1])};
+    Consumer takes = r.pads[0]->streams.consumer(sink), waits = r.pads[1]->streams.consumer(copy);
+    Producer producer = r.main.streams.producer(stream);
+    std::vector<uint64_t> got;
+    for (uint64_t i = 1; i <= 200; ++i) {
+        REQUIRE(put(producer, record(i, 1000)));
+        const std::optional<StreamRecord> one = takes.next(kPatience);
+        REQUIRE(one);
+        got.push_back(one->time);
+    }
+    CHECK(got == counting(1, 200));
+    const auto newest = [&](Id id) {
+        const StreamState* state = r.w().get<StreamState>(id);
+        return state ? state->newest : 0;
+    };
+    CHECK(r.forest.until([&] { return newest(sink) == 200 && newest(copy) != 0; }));
+    r.forest.run(int(1000 * kSlowdown));
+    CHECK(newest(sink) == 200);
+    CHECK(newest(copy) < 200);
+    for (int pad : {0, 1}) CHECK(r.end_of(r.w(), stream, r.machines[size_t(pad)]) == ends[pad]);
+    const std::optional<StreamRecord> one = waits.next(kPatience);
+    REQUIRE(one);
+    CHECK(one->time == 1);
+}
+
+TEST_CASE("stream: on a board that two iPads share, a stream that one of them makes is made there only, and what shows it shows it on the other too") {
+    Rig r(2);
+    const Id stream = r.stream(kOrdered, 0);
+    const Id sink = r.shown_to_all(0, stream);
+    r.connect_pads();
+    const Id copy = dv::share::in_tree(r.w(), sink, r.machines[1]);
+    const Id stream_copy = dv::share::in_tree(r.w(), stream, r.machines[1]);
+    REQUIRE(copy);
+    REQUIRE(stream_copy);
+    CHECK(!r.w().has<StreamSource>(stream_copy));
+    CHECK(r.w().get<StreamSink>(copy)->stream == stream);
+    r.wire(r.pads[0]->world(), stream, r.pads[1]->world(), r.machines[1], copy);
+    const Id end = r.end_of(r.w(), stream, r.machines[1]);
+    Consumer consumers[] = {r.pads[0]->streams.consumer(sink), r.pads[1]->streams.consumer(copy)};
+    Producer producer = r.pads[0]->streams.producer(stream);
+    for (uint64_t i = 1; i <= 50; ++i) {
+        REQUIRE(put(producer, record(i, 20000)));
+        for (Consumer& consumer : consumers) {
+            const std::optional<StreamRecord> one = consumer.next(kPatience);
+            REQUIRE(one);
+            CHECK(one->time == i);
+        }
+    }
+    r.forest.run(int(50 * kSlowdown));
+    CHECK(r.end_of(r.w(), stream, r.machines[1]) == end);
+    CHECK(r.w().kids(stream_copy).size() == 0);
 }
 
 TEST_CASE("stream: an iPad that vanishes without a word doesn't hold up another, and goes on at a beginning when it's back") {
@@ -875,7 +1056,26 @@ TEST_CASE("stream: the main node takes no record from a device it hasn't let in"
     }));
     for (DeliveryRule rule : {DeliveryRule::Ordered, DeliveryRule::LatestOnly}) {
         CAPTURE(int(rule));
-        stranger.send(stream, rule);
+        const Record sent = forged(stream, rule);
+        REQUIRE(stranger.stack.send(Stranger::kLink, std::span<const Record>(&sent, 1)).accepted_records == 1);
+        CHECK(!consumer.next(kQuiet));
+    }
+    REQUIRE(put(producer, record(1, 1000)));
+    CHECK(times_of(take(consumer, 1)) == counting(1, 1));
+}
+
+TEST_CASE("stream: the main node takes no record of one iPad's stream from another") {
+    Rig r(2);
+    const Id stream = r.stream(kOrdered, 0), sink = r.w().create(r.main.library.root());
+    r.w().set(sink, StreamSink{stream});
+    Consumer consumer = r.main.streams.consumer(sink);
+    Producer producer = r.pads[0]->streams.producer(stream);
+    r.wire(r.pads[0]->world(), stream, r.w(), kMainMachine, sink);
+    const Machine& other = r.pads[1]->machine;
+    for (DeliveryRule rule : {DeliveryRule::Ordered, DeliveryRule::LatestOnly}) {
+        CAPTURE(int(rule));
+        const Record sent = forged(stream, rule);
+        REQUIRE(other.stack->send(other.network->main_link(), std::span<const Record>(&sent, 1)).accepted_records == 1);
         CHECK(!consumer.next(kQuiet));
     }
     REQUIRE(put(producer, record(1, 1000)));
@@ -932,9 +1132,7 @@ TEST_CASE("stream: between two iPads records go straight over their own connecti
     REQUIRE(producer.put(record(1, 20000)));
     CHECK(!consumer.next(kQuiet));
 
-    REQUIRE(dv::machines::connect(r.w(), r.machines[0], r.machines[1]));
-    REQUIRE(r.forest.until([&] { return up(from, r.machines[0], r.machines[1]) && up(to, r.machines[1], r.machines[0]); }));
-    r.forest.run(int(10 * kSlowdown));
+    r.connect_pads();
     const LinkId to_second = r.main.machine.network->link_of(dv::machines::end_to(r.w(), kMainMachine, r.machines[1]));
     const std::uint64_t through_main = r.main.machine.stack->link_stats(to_second)->record_stream_bytes;
     for (uint64_t i = 2; i <= 50; ++i) REQUIRE(put(producer, record(i, 20000)));
