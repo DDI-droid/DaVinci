@@ -1,6 +1,7 @@
 #include "davinci/world.hpp"
 
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstdarg>
 #include <cstdio>
@@ -1029,8 +1030,8 @@ void World::run_phase(Phase phase) {
 
 // Changes made since the last step are the world's own author's.
 void World::step() {
-    const auto now = std::chrono::steady_clock::now();
-    s_->step_seconds = stepped_at_ ? std::chrono::duration<double>(now - *stepped_at_).count() : 0;
+    const double now = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+    s_->step_seconds = stepped_at_ ? now - *stepped_at_ : 0;
     stepped_at_ = now;
     const Author own = author_;
     if (beside_) beside_->before_step();

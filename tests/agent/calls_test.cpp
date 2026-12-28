@@ -280,6 +280,8 @@ TEST_CASE("agent calls: a lambda that captures is refused when it is compiled, w
         "dv::code_process::on<dv::StepRate>(\"x\", [n](dv::World&, dv::Id, const dv::StepRate& r) { if (r.hz == n) dv::code_process::print(\"same\"); });",
         "w.on_add<dv::StepRate>(\"x\", [n](dv::World& w, dv::Id id) { w.write<dv::StepRate>(id)->hz += n; });",
     };
+    // Reads the headers once for all the refused ones.
+    compile_as(b, 7, kHeaders + top_level("print(\"read\")"));
     for (const std::string& call : calls) {
         INFO(call);
         const CompileResult r = b.compile(kHeaders + ("void add(dv::World& w) { float n = 2; " + call + " }\n"));
