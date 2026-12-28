@@ -8,8 +8,10 @@
 #include <unordered_set>
 #include <vector>
 
+#include "davinci/lib/surface_stream.hpp"
 #include "davinci/render/atlas.hpp"
 #include "davinci/render/description.hpp"
+#include "davinci/render/device.hpp"
 #include "davinci/render/draw_order.hpp"
 
 // Item-maker elements become ordered quads drawn by one kind-branching instances description.
@@ -39,6 +41,12 @@ struct Segment {
     uint32_t begin = 0, end = 0;
     DrawKey first;
     Id image;
+};
+
+// What a node drew of an entity, in a texture of this device.
+struct NodePicture {
+    DeviceHandle texture = kNoHandle;
+    surface::Surface surface;
 };
 
 // Where an item maker puts one element's items.
@@ -89,6 +97,11 @@ public:
 
     // Draws an entity as its kind is, although it has a description of its own; for one that can't be drawn by it.
     void set_plain(Id id, bool on);
+
+    // From the next update on, draws an entity as this picture, in its own place and order; the texture stays the caller's.
+    void show_picture(Id id, const NodePicture& picture);
+    // The picture an entity is drawn as; null once this device draws it itself again, which it does when RenderOn says so and all it needs is here.
+    const NodePicture* picture(Id id) const;
 
     // Brings items, element records and draw order up to date for the elements drawn by `methods`, one bit per RenderMethod.
     void update(uint32_t methods);

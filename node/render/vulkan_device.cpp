@@ -48,6 +48,7 @@ VkFormat vk_format(Format f) {
     case Format::RG32Float: return VK_FORMAT_R32G32_SFLOAT;
     case Format::R32Uint: return VK_FORMAT_R32_UINT;
     case Format::Depth32Float: return VK_FORMAT_D32_SFLOAT;
+    case Format::RGBA8Srgb: return VK_FORMAT_R8G8B8A8_SRGB;
     }
     return VK_FORMAT_UNDEFINED;
 }

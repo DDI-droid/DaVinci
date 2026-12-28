@@ -116,6 +116,10 @@ const WorldPlacement* GpuScene::drawn_at(Id id) const { return smoothing_ ? smoo
 
 uint64_t GpuScene::shown_step() const { return smoothing_ ? smoothing_->step() : w_.board_step(); }
 
+void GpuScene::show_picture(Id, const NodePicture&) {}
+
+const NodePicture* GpuScene::picture(Id) const { return nullptr; }
+
 void GpuScene::update(uint32_t methods) {
     std::erase_if(plain_, [&](uint64_t v) { return !w_.alive(Id(v)); });
     if (!started_ || methods != methods_) {

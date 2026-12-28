@@ -20,7 +20,7 @@ constexpr uint32_t kSide = 8;
 // Odd and unequal sides catch row pitch and height mix-ups.
 constexpr uint32_t kOddWidth = 7, kOddHeight = 5;
 constexpr Format kAllFormats[] = {Format::RGBA8Unorm, Format::RGBA16Float, Format::RGBA32Float, Format::R8Unorm, Format::R16Float,
-                                  Format::R32Float,   Format::RG16Float,   Format::RG32Float,   Format::R32Uint, Format::Depth32Float};
+                                  Format::R32Float,   Format::RG16Float,   Format::RG32Float,   Format::R32Uint, Format::Depth32Float, Format::RGBA8Srgb};
 
 void check_clean() {
     std::string p = gpu::problems();
@@ -47,6 +47,7 @@ std::vector<std::byte> pixels(Format f, uint32_t count) {
     std::vector<std::byte> out(size_t(count) * bytes_per_pixel(f));
     switch (f) {
     case Format::RGBA8Unorm:
+    case Format::RGBA8Srgb:
     case Format::R8Unorm:
         for (size_t i = 0; i < out.size(); ++i) out[i] = std::byte(uint8_t(i % 251));
         break;

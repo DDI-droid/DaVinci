@@ -26,7 +26,8 @@ constexpr uint32_t kMaxConstantBytes = 64 << 10;
 constexpr uint64_t kMaxBufferBytes = uint64_t(1) << 30;
 constexpr uint32_t kMaxTexturePixels = 16384;
 
-enum class Format : uint8_t { RGBA8Unorm, RGBA16Float, RGBA32Float, R8Unorm, R16Float, R32Float, RG16Float, RG32Float, R32Uint, Depth32Float };
+// The last is of pictures that come from a node, never of a description's own resources.
+enum class Format : uint8_t { RGBA8Unorm, RGBA16Float, RGBA32Float, R8Unorm, R16Float, R32Float, RG16Float, RG32Float, R32Uint, Depth32Float, RGBA8Srgb };
 
 // The working colour space: linear light, Display P3 primaries, premultiplied alpha, in half floats.
 constexpr Format kWorkingFormat = Format::RGBA16Float;

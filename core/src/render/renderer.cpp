@@ -1047,6 +1047,7 @@ uint32_t bytes_per_pixel(Format f) {
     case Format::RG32Float: return 8;
     case Format::R32Uint: return 4;
     case Format::Depth32Float: return 4;
+    case Format::RGBA8Srgb: return 4;
     }
     return 0;
 }
