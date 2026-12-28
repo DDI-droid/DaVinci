@@ -55,6 +55,7 @@ MTLPixelFormat mtl_format(Format f) {
     case Format::RG32Float: return MTLPixelFormatRG32Float;
     case Format::R32Uint: return MTLPixelFormatR32Uint;
     case Format::Depth32Float: return MTLPixelFormatDepth32Float;
+    case Format::RGBA8Srgb: return MTLPixelFormatRGBA8Unorm_sRGB;
     }
     return MTLPixelFormatInvalid;
 }
