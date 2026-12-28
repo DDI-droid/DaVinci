@@ -2,7 +2,9 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cstdlib>
+#include <memory>
 #include <thread>
 #include <utility>
 
@@ -11,6 +13,7 @@
 #include "davinci/render/world_data.hpp"
 #include "slow_files.hpp"
 #include "stage.hpp"
+#include "test_world.hpp"
 
 #define STB_IMAGE_WRITE_IMPLEMENTATION
 #include "stb_image_write.h"
@@ -1049,6 +1052,30 @@ TEST_CASE("node picture: an image is drawn once it is decoded, and one that chan
     s.step(2);
     shows(2, 0);
     CHECK(s.reports.empty());
+}
+
+TEST_CASE("node picture: a description that is still being read from the files is no error, and what it draws comes once it is there") {
+    if (!device()) return;
+    const std::unique_ptr<World> elsewhere = test_world(0);
+    SlowFiles files(
+        [&](Hash128 h, std::vector<std::byte>& out) {
+            const PayloadBytes* bytes = elsewhere->payloads().get(h);
+            if (bytes) out.assign(bytes->begin(), bytes->end());
+            return bytes != nullptr;
+        },
+        std::chrono::milliseconds(20));
+    Stage s;
+    s.w->payloads().backing = files.reader();
+    const Id shown = s.spot({0, 0, 0}, {60, 60});
+    render::Description description = *render::get(*s.w, s.w->get<RenderDescription>(shown)->description);
+    description.passes[0].name = "another";
+    s.w->set(shown, RenderDescription{render::put(*elsewhere, description)});
+    s.step();
+    CHECK(s.pictures->drawings() == 0);
+    CHECK(std::exchange(s.reports, {}).empty());
+    load_all(*s.w);
+    s.step();
+    CHECK(s.pictures->drawings() == 1);
 }
 
 TEST_CASE("node picture: an encoder that fails is left alone for a while, and what moves goes exactly meanwhile") {

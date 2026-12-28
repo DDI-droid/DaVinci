@@ -1,10 +1,13 @@
 #include <doctest/doctest.h>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <map>
 #include <memory>
+#include <new>
+#include <span>
 #include <string>
 #include <unordered_map>
 #include <utility>
@@ -31,7 +34,7 @@ using namespace dv;
 using std::chrono::milliseconds;
 
 namespace loading_test {
-// Pictures no entity shows yet.
+// Payloads that no entity shows yet.
 struct Album {
     Hash128 second, third;
 };
@@ -329,6 +332,130 @@ TEST_CASE("loading: an image that changes twice while its pictures load keeps th
     CHECK(missing == 0);
     CHECK(screen.pictures(6) == 0);
     b.check_no_step_waited();
+}
+
+TEST_CASE("loading: a text keeps its glyphs until the font of its new layout is there") {
+    Id words;
+    text::Text next;
+    size_t glyphs = 0;
+    Reopened b([&](World& w, Id root) {
+        const auto font = [&](const char* file) {
+            const std::vector<std::byte> bytes = read_asset(file);
+            return text::add_font(w, bytes.data(), bytes.size());
+        };
+        words = text::create(w, "Hello", font("fonts/InterVariable.ttf"), text::Style{}, Placement{}, root);
+        const Id other = text::create(w, "Goodbye", font("fonts/InterVariable-Italic.ttf"), text::Style{}, Placement{}, root);
+        next = *w.get<text::Text>(other);
+        glyphs = text::glyph_runs(w, other).glyphs.size();
+        w.set(w.create(root), Album{next.layout, next.font});
+        w.destroy(other);
+    });
+    Payloads& payloads = b.w->payloads();
+    Screened screen(b);
+    REQUIRE(b.until([&] { return screen.draw().scene_items == 5; }));
+    // A layout comes with its text, a font only once it is asked for, and no test before may have left this one's face.
+    payloads.fetch(next.layout, b.w->step_number());
+    REQUIRE(b.until([&] { return payloads.has(next.layout); }));
+    text::set_font_cache_bytes(0);
+    b.w->set(words, next);
+    b.step();
+    CHECK(screen.draw().scene_items == 5);
+    CHECK_FALSE(payloads.has(next.font));
+    size_t others = 0;
+    CHECK(b.until([&] {
+        const uint32_t items = screen.draw().scene_items;
+        others += items != 5 && items != glyphs;
+        return items == glyphs;
+    }));
+    CHECK(others == 0);
+    text::set_font_cache_bytes(text::kFontCacheBytes);
+    b.check_no_step_waited();
+}
+
+TEST_CASE("loading: an image whose payload is cleared doesn't go on showing the old one") {
+    Id shown;
+    Reopened b([&](World& w, Id root) {
+        const auto png = picture_of_width(5);
+        shown = image::create(w, png.data(), png.size(), Placement{}, root);
+    }, milliseconds(1));
+    Screened screen(b);
+    REQUIRE(b.until([&] {
+        const render::RenderResult drawn = screen.draw();
+        return drawn.scene_items == 1 && drawn.refused.empty();
+    }));
+    b.w->set(shown, image::Image{{}, 5, 1, 4, 0});
+    b.step();
+    const render::RenderResult drawn = screen.draw();
+    REQUIRE(drawn.refused.size() == 1);
+    CHECK(drawn.refused[0].element == shown);
+}
+
+TEST_CASE("loading: a picture whose entity goes while it is decoded is dropped, and decoded again once another shows it") {
+    std::atomic<int> decoded{0};
+    std::atomic<bool> go_on{false};
+    Id shown;
+    Reopened b([&](World& w, Id root) {
+        const auto png = picture_of_width(5);
+        shown = image::create(w, png.data(), png.size(), Placement{}, root);
+    }, milliseconds(1));
+    const image::Image picture = *b.w->get<image::Image>(shown);
+    Screened screen(b);
+    const render::PayloadView decode = *screen.renderer.views().find(render::kImageView);
+    screen.renderer.views().add(render::kImageView, [&, decode](std::span<const std::byte> payload, render::GpuData& out, std::string& error) {
+        ++decoded;
+        for (int waited = 0; !go_on && waited < 10'000; ++waited) std::this_thread::sleep_for(milliseconds(1));
+        return decode(payload, out, error);
+    });
+    REQUIRE(b.until([&] {
+        screen.draw();
+        return decoded == 1;
+    }));
+    b.w->destroy(shown);
+    b.step();
+    go_on = true;
+    REQUIRE(b.until([&] { return nothing_loads(*b.w); }));
+    screen.draw();
+    CHECK(screen.pictures(5) == 0);
+
+    const Id again = b.w->create(b.lib->root());
+    b.w->set(again, Placement{});
+    b.w->set(again, picture);
+    CHECK(b.until([&] {
+        screen.draw();
+        return screen.pictures(5) == 1;
+    }));
+    CHECK(decoded == 2);
+}
+
+TEST_CASE("loading: a payload there is no memory for counts as one that can't be loaded, and the board goes on") {
+    Id shown;
+    const auto fill = [&](World& w, Id root) {
+        const auto png = picture_of_width(5);
+        shown = image::create(w, png.data(), png.size(), Placement{}, root);
+    };
+    SUBCASE("to read") {
+        Reopened b(fill, milliseconds(1));
+        const Hash128 h = b.w->get<image::Image>(shown)->encoded;
+        std::vector<std::string> said;
+        b.w->on_error = [&](const std::string& what) { said.push_back(what); };
+        b.files->files = [](Hash128, std::vector<std::byte>&) -> bool { throw std::bad_alloc(); };
+        b.w->payloads().fetch(h, b.w->step_number());
+        CHECK(b.until([&] { return !said.empty(); }));
+        CHECK(nothing_loads(*b.w));
+        CHECK_FALSE(b.w->payloads().has(h));
+    }
+    SUBCASE("to decode") {
+        Reopened b(fill, milliseconds(1));
+        Screened screen(b);
+        screen.renderer.views().add(render::kImageView, [](std::span<const std::byte>, render::GpuData&, std::string&) -> bool { throw std::bad_alloc(); });
+        render::RenderResult drawn;
+        CHECK(b.until([&] {
+            drawn = screen.draw();
+            return !drawn.refused.empty();
+        }));
+        CHECK(drawn.refused[0].element == shown);
+        CHECK(nothing_loads(*b.w));
+    }
 }
 
 TEST_CASE("loading: cuts of a stroke whose samples are not here yet wait for them and are made in order") {
