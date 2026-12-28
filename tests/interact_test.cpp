@@ -647,6 +647,32 @@ TEST_CASE("navigation: rotating a screen rebases an active pan without a jump") 
     CHECK(b.w->get<ViewState>(b.viewer)->camera.x == doctest::Approx(-60));
 }
 
+TEST_CASE("gestures: a touch on a node's picture says the step the picture showed then, and one beside it the step on screen") {
+    Board b;
+    const Id pictured = b.box(0, 0, 100, 100), raw = b.box(200, 0, 100, 100), beside = b.box(400, 0, 100, 100);
+    for (Id id : {pictured, beside}) b.w->set(id, Gestures{gesture_bit(GestureKind::Tap)});
+    b.raw_input(raw);
+    b.settle();
+    uint64_t shown = 1000;
+    b.router->picture_step = [&](Id id) { return id == beside ? 0 : shown; };
+    PointerId finger = 0;
+    for (double x : {10.0, 210.0, 410.0}) {
+        shown = 1000;
+        b.feed(pointer(++finger, Phase::Down, x, 20));
+        shown = 1001;
+        b.feed(pointer(finger, Phase::Up, x, 20));
+    }
+    const auto& taps = b.raised<Tap>();
+    REQUIRE(taps.size() == 2);
+    CHECK(taps[0].first == pictured);
+    CHECK(taps[0].second.step == 1000);
+    CHECK(taps[1].first == beside);
+    CHECK(taps[1].second.step == b.router->screen_step());
+    REQUIRE(b.raw.size() == 2);
+    CHECK(b.raw[0].second.step == 1000);
+    CHECK(b.raw[1].second.step == 1001);
+}
+
 TEST_CASE("gestures: each kind an entity asks for raises its own event with its own fields, and no other") {
     Board b;
     const Id e = b.box(0, 0, 400, 400);

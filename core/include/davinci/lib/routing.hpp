@@ -304,6 +304,8 @@ public:
     std::function<bool(World&, Id)> may_change;
     // Board streaming: is the detail of this region loaded (M5). Default: yes.
     std::function<bool(const Box2&)> loaded;
+    // The board step that a node's picture of an entity shows, for the events on it; 0 where there is none.
+    std::function<uint64_t(Id)> picture_step;
 
 private:
     // What a press set going, undone when it ends: an action to release, or an input to end on an element.
