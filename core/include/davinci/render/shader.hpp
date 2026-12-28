@@ -9,6 +9,7 @@
 // A shader: written once in Slang, compiled on the node to SPIR-V, and by SPIRV-Cross from that to Metal source.
 namespace dv::render {
 
+constexpr uint32_t kShaderMagic = 0x53525644; // "DVRS"
 constexpr uint32_t kShaderVersion = 3;
 constexpr uint32_t kMaxEntries = 64;
 constexpr uint32_t kMaxParams = 128;
@@ -73,6 +74,8 @@ std::string check_access(const Description& d, std::span<const Shader* const> sh
 std::vector<std::byte> encode(const Shader& s);
 std::optional<Shader> decode_shader(std::span<const std::byte> bytes, std::string* error = nullptr);
 
+// Whether a payload that starts with these bytes may name others.
+bool may_name_payloads(std::span<const std::byte> start);
 // The payloads that a payload's bytes name: a description its shaders, a shader its code, any other none.
 std::vector<Hash128> named_payloads(std::span<const std::byte> bytes);
 

@@ -796,6 +796,17 @@ bool Packs::get(Hash128 h, std::vector<std::byte>& out) {
     return content_hash(out.data(), out.size()) == h;
 }
 
+std::vector<std::byte> Packs::start_of(Hash128 h, uint32_t n) {
+    std::shared_ptr<Pack> pack;
+    Loc loc;
+    std::vector<std::byte> out;
+    if (!find(h, pack, loc) || loc.base) return out;
+    loc.offset += kRecordHeader;
+    loc.len = std::min(n, loc.len - uint32_t(kRecordHeader));
+    if (!read_record(*pack, loc, out)) out.clear();
+    return out;
+}
+
 // Its depth as an extension of base in the pack being written; base is dropped when it cannot be one there.
 uint32_t Packs::extension_depth(Hash128& base, size_t& base_len, size_t size) {
     std::lock_guard<std::mutex> g(m_);

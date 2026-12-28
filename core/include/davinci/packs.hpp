@@ -44,6 +44,8 @@ public:
     bool has(Hash128 h);
     // The payload, its bases joined on and its hash checked.
     bool get(Hash128 h, std::vector<std::byte>& out);
+    // The payload's first n bytes, unchecked; none of one that extends another.
+    std::vector<std::byte> start_of(Hash128 h, uint32_t n);
     // Appends h (only its bytes past base_len when base is its prefix in this pack); buffered, durable after sync().
     bool append(Hash128 h, std::span<const std::byte> data, Hash128 base = {}, size_t base_len = 0);
     // Makes every appended record durable, then seals the pack being written once it is full.

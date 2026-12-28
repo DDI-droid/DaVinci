@@ -10,7 +10,6 @@ namespace dv::render {
 
 namespace {
 
-constexpr uint32_t kMagic = 0x44525644; // "DVRD"
 constexpr uint32_t kIndirectAlign = 4;
 constexpr float kMaxRelativeExtent = 4;
 
@@ -422,7 +421,7 @@ std::vector<std::string> payload_views(const Description& d) {
 
 std::vector<std::byte> encode(const Description& d) {
     Writer w;
-    w.u32(kMagic);
+    w.u32(kDescriptionMagic);
     w.u32(kDescriptionVersion);
     w.u8(uint8_t(d.scope));
     put_names(w, d.query);
@@ -442,7 +441,7 @@ std::optional<Description> decode(std::span<const std::byte> bytes, std::string*
         return std::nullopt;
     };
     Decoder dec(bytes);
-    if (dec.raw().u32() != kMagic) return fail("not a render description");
+    if (dec.raw().u32() != kDescriptionMagic) return fail("not a render description");
     if (uint32_t v = dec.raw().u32(); v != kDescriptionVersion) return fail("unknown description version " + std::to_string(v));
     Description d;
     d.scope = dec.enumeration(Scope::Instances);

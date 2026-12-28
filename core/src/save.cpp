@@ -184,7 +184,6 @@ Author get_author(Reader& r) {
     return a;
 }
 
-constexpr std::string_view kDrawing = Reflect<RenderDescription>::name;
 using Marked = std::unordered_set<Hash128, Hash128Hash>;
 
 // Calls f for a payload, then for those its bytes name, such as a drawing's shader and its code, while f returns true.
@@ -199,14 +198,16 @@ template <class F> void for_each_named(const Payloads& p, Hash128 h, const F& f)
     for_each_named(h, [&](Hash128 named) { return p.get(named); }, [&](Hash128 named) { return f(named), true; });
 }
 
-// Drawings' descriptions with all they name, read from the packs, as nobody may have them in memory.
-Marked named_by(Packs& packs, const std::vector<Hash128>& descriptions) {
+// The payloads with all they name, read from the packs, as nobody may have them in memory.
+Marked with_named(Packs& packs, const std::vector<Hash128>& payloads) {
     Marked seen;
     const auto read = [&](Hash128 h) -> std::optional<std::vector<std::byte>> {
         std::vector<std::byte> bytes;
-        return packs.get(h, bytes) ? std::optional(std::move(bytes)) : std::nullopt;
+        // The first bytes tell, so ink and pictures are not read whole.
+        if (!render::may_name_payloads(packs.start_of(h, sizeof(uint32_t))) || !packs.get(h, bytes)) return std::nullopt;
+        return bytes;
     };
-    for (Hash128 d : descriptions) for_each_named(d, read, [&](Hash128 h) { return seen.insert(h).second; });
+    for (Hash128 p : payloads) for_each_named(p, read, [&](Hash128 h) { return seen.insert(h).second; });
     return seen;
 }
 
@@ -225,8 +226,6 @@ std::vector<std::byte> encode_snapshot(const Store& s, uint64_t board, uint64_t 
     size_t count_at = out.size();
     out.u64(0);
     uint64_t n = 0;
-    const TypeId drawing = s.find_type(kDrawing);
-    std::vector<Hash128> descriptions;
     std::vector<Id> stack;
     for (uint32_t ti = 1; ti < s.tables.n; ++ti)
         for (uint32_t r = 0; r < s.tables[ti].rows; ++r)
@@ -238,10 +237,10 @@ std::vector<std::byte> encode_snapshot(const Store& s, uint64_t board, uint64_t 
         if (keep && !keep(id)) continue;
         encode_saved(s, id, out);
         ++n;
-        for (TypeId t : saved_types_of(s, id)) for_each_hash(s, id, t, [&](Hash128 h) { (t == drawing ? descriptions : refs).push_back(h); });
+        for (TypeId t : saved_types_of(s, id)) for_each_hash(s, id, t, [&](Hash128 h) { refs.push_back(h); });
     }
-    const Marked named = named_by(packs, descriptions);
-    refs.insert(refs.end(), named.begin(), named.end());
+    const Marked all = with_named(packs, refs);
+    refs.assign(all.begin(), all.end());
     std::memcpy(out.buf().data() + count_at, &n, sizeof(n));
     return std::move(out.buf());
 }
@@ -695,10 +694,7 @@ std::optional<Marked> referenced_payloads(const std::string& dir, Packs& packs, 
     if (open_listed && listed_payloads(dir, snaps, cut_start, marked)) return marked;
     marked.clear();
     std::vector<std::vector<FieldDesc>> hash_fields;
-    TypeId drawing = kNoType;
-    std::vector<Hash128> descriptions;
     auto add_type = [&](TypeId id, const TypeDesc& d) {
-        if (d.name == kDrawing) drawing = id;
         if (id >= hash_fields.size()) hash_fields.resize(size_t(id) + 1);
         hash_fields[id].clear();
         for (const FieldDesc& f : d.fields)
@@ -712,9 +708,7 @@ std::optional<Marked> referenced_payloads(const std::string& dir, Packs& packs, 
                 if (f.offset + (k + 1) * sizeof(Hash128) > v.size()) break;
                 Hash128 h;
                 std::memcpy(&h, v.data() + f.offset + k * sizeof(Hash128), sizeof(h));
-                if (!h) continue;
-                marked.insert(h);
-                if (t == drawing) descriptions.push_back(h);
+                if (h) marked.insert(h);
             }
     };
     for (uint64_t step : snaps) {
@@ -737,8 +731,7 @@ std::optional<Marked> referenced_payloads(const std::string& dir, Packs& packs, 
             start == cut_start ? cut_len : SIZE_MAX);
         if (!whole) return std::nullopt;
     }
-    marked.merge(named_by(packs, descriptions));
-    return marked;
+    return with_named(packs, {marked.begin(), marked.end()});
 }
 
 } // namespace
@@ -1505,8 +1498,7 @@ void Saver::record(uint64_t label, std::span<const Change> changes, std::span<co
         refs.push_back(h);
         if (awaited_.count(h)) unheld.push_back(h);
     };
-    const TypeId drawing = s.find_type(kDrawing);
-    Marked drawings;
+    Marked seen;
     auto write_set = [&](Id id, TypeId t, Author a) {
         const void* v = s.get(id, t);
         if (!v || !s.meta[t].size) return;
@@ -1515,9 +1507,8 @@ void Saver::record(uint64_t label, std::span<const Change> changes, std::span<co
         put_author(rec, a);
         rec.bytes(v, s.meta[t].size);
         for_each_hash(s, id, t, [&](Hash128 h) {
-            if (t != drawing) write_payload(h);
-            // Read once, however many entities it draws.
-            else if (drawings.insert(h).second) for_each_named(w_.payloads(), h, write_payload);
+            // Looked into once, however many entities name it.
+            if (seen.insert(h).second) for_each_named(w_.payloads(), h, write_payload);
         });
         ++nsets;
     };
