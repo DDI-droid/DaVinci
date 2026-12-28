@@ -1,13 +1,140 @@
 #include <doctest/doctest.h>
+#include <sys/resource.h>
+#include <sys/wait.h>
+#include <unistd.h>
 
 #include <algorithm>
+#include <ctime>
+#include <functional>
+#include <limits>
 #include <random>
 #include <set>
+#include <stdexcept>
 
 #include "davinci/bulk.hpp"
 #include "test_components.hpp"
 
 using namespace dv;
+
+namespace {
+
+constexpr float kInfinity = std::numeric_limits<float>::infinity();
+
+using Pairs = std::vector<std::pair<int32_t, int32_t>>;
+
+// Round bodies, and boxes that start where they are.
+struct Bodies {
+    std::vector<float> x, y, r, right, top;
+    float cell = 4;
+
+    void add(float at_x, float at_y, float radius = 1, float wide = 2) {
+        x.push_back(at_x);
+        y.push_back(at_y);
+        r.push_back(radius);
+        right.push_back(at_x + wide);
+        top.push_back(at_y + wide);
+    }
+    static bulk::F32 column(const std::vector<float>& v) { return {const_cast<float*>(v.data()), v.size()}; }
+
+    template <class... Most> Pairs near_points(Most... most) const {
+        std::vector<int32_t> a, b;
+        const size_t n = bulk::point_pairs(column(x), column(y), column(r), cell, a, b, most...);
+        return together(n, a, b);
+    }
+    template <class... Most> Pairs in_boxes(Most... most) const {
+        std::vector<int32_t> a, b;
+        bulk::Grid grid;
+        grid.build(column(x), column(y), column(right), column(top), cell, most...);
+        const size_t n = grid.pairs(column(x), column(y), column(r), a, b, most...);
+        return together(n, a, b);
+    }
+
+    Pairs near_points_one_by_one() const {
+        Pairs all;
+        for (size_t i = 0; i < x.size(); ++i)
+            for (size_t j = i + 1; j < x.size(); ++j) {
+                const float dx = x[i] - x[j], dy = y[i] - y[j], near = r[i] + r[j];
+                if (dx * dx + dy * dy < near * near) all.emplace_back(int32_t(i), int32_t(j));
+            }
+        return all;
+    }
+    Pairs in_boxes_one_by_one() const {
+        Pairs all;
+        for (size_t i = 0; i < x.size(); ++i)
+            for (size_t j = 0; j < x.size(); ++j)
+                if (x[i] + r[i] >= x[j] && x[i] - r[i] <= right[j] && y[i] + r[i] >= y[j] && y[i] - r[i] <= top[j]) all.emplace_back(int32_t(i), int32_t(j));
+        return all;
+    }
+
+private:
+    // In one order, so that a pair found twice shows.
+    static Pairs together(size_t n, const std::vector<int32_t>& a, const std::vector<int32_t>& b) {
+        REQUIRE(a.size() == n);
+        REQUIRE(b.size() == n);
+        Pairs all;
+        for (size_t k = 0; k < n; ++k) all.emplace_back(a[k], b[k]);
+        std::ranges::sort(all);
+        return all;
+    }
+};
+
+// 10,000 bodies that rest beside and on top of each other, each touching none.
+Bodies resting() {
+    Bodies all;
+    for (int i = 0; i < 10000; ++i) all.add(float(i % 100) * 2.5f, float(i / 100) * 2.5f);
+    return all;
+}
+
+// The least that `search` may test without being stopped.
+size_t tests_of(const std::function<void(bulk::Limits)>& search) {
+    size_t enough = size_t(1) << 32, too_few = 0;
+    while (enough - too_few > 1) {
+        const size_t most = too_few + (enough - too_few) / 2;
+        try {
+            search({.pairs = 1 << 24, .tests = most});
+            enough = most;
+        } catch (const std::length_error&) {
+            too_few = most;
+        }
+    }
+    return enough;
+}
+
+// The least time that `run` kept the processor.
+double seconds_of(const std::function<void()>& run) {
+    double least = kInfinity;
+    for (int i = 0; i < 9; ++i) {
+        const std::clock_t start = std::clock();
+        run();
+        least = std::min(least, double(std::clock() - start) / CLOCKS_PER_SEC);
+    }
+    return least;
+}
+
+// How much memory `run` needs beyond what the program has, in MB, in a process of its own.
+double memory_of(const std::function<void()>& run) {
+    const auto most = [] {
+        rusage used{};
+        getrusage(RUSAGE_SELF, &used);
+#ifdef __APPLE__
+        return used.ru_maxrss / (1 << 20);
+#else
+        return used.ru_maxrss / (1 << 10);
+#endif
+    };
+    const pid_t child = fork();
+    if (!child) {
+        const auto before = most();
+        run();
+        _exit(int(std::min<long>(most() - before, 255)));
+    }
+    int status = 0;
+    REQUIRE(waitpid(child, &status, 0) == child);
+    REQUIRE(WIFEXITED(status));
+    return WEXITSTATUS(status);
+}
+
+} // namespace
 
 TEST_CASE("bulk: arithmetic over strided component fields") {
     std::vector<t::Pos> p(100);
@@ -76,4 +203,62 @@ TEST_CASE("bulk: grid pairs match a brute-force check") {
             if (dx * dx + dy * dy < 9.0f) wp.insert({int32_t(i), int32_t(j)});
         }
     CHECK(gp == wp);
+}
+
+TEST_CASE("bulk: a body that is far away costs a search for near pairs nothing") {
+    const Bodies near = resting();
+    const auto points = [](const Bodies& of) { return [&of](bulk::Limits most) { of.near_points(most); }; };
+    const auto boxes = [](const Bodies& of) { return [&of](bulk::Limits most) { of.in_boxes(most); }; };
+    const size_t point_tests = tests_of(points(near)), box_tests = tests_of(boxes(near));
+    const double point_seconds = seconds_of([&] { near.near_points(); }), box_seconds = seconds_of([&] { near.in_boxes(); });
+    for (const float far : {1e3f, 1e5f, 1e7f, kInfinity}) {
+        CAPTURE(far);
+        Bodies all = near;
+        all.add(far, -far);
+        CHECK(all.near_points() == near.near_points());
+        CHECK(double(tests_of(points(all))) < 1.1 * double(point_tests));
+        CHECK(double(tests_of(boxes(all))) < 1.1 * double(box_tests));
+        CHECK(seconds_of([&] { all.near_points(); }) < 3 * point_seconds);
+        CHECK(seconds_of([&] { all.in_boxes(); }) < 3 * box_seconds);
+        CHECK(memory_of([&] { all.near_points(); }) < 16);
+        CHECK(memory_of([&] { all.in_boxes(); }) < 16);
+    }
+}
+
+TEST_CASE("bulk: bodies that lie a round number of cells apart don't get in each other's way") {
+    const size_t point_tests = tests_of([near = resting()](bulk::Limits most) { near.near_points(most); });
+    const size_t box_tests = tests_of([near = resting()](bulk::Limits most) { near.in_boxes(most); });
+    for (const float apart : {4.0f, 64.0f, 1024.0f, 4096.0f, 65536.0f, 131072.0f, 1000.0f, 10000.0f}) {
+        CAPTURE(apart);
+        Bodies all;
+        for (int i = 0; i < 10000; ++i) all.add(float(i % 100) * apart, float(i / 100) * apart);
+        CHECK(tests_of([&](bulk::Limits most) { all.near_points(most); }) <= point_tests);
+        CHECK(tests_of([&](bulk::Limits most) { all.in_boxes(most); }) <= box_tests);
+    }
+}
+
+TEST_CASE("bulk: searches find what looking at every pair finds, however the bodies lie") {
+    std::mt19937 rng(7);
+    const auto random = [&rng](float low, float high) { return std::uniform_real_distribution<float>(low, high)(rng); };
+    const std::pair<const char*, std::function<void(Bodies&, int)>> boards[] = {
+        {"close together", [&](Bodies& all, int) { all.add(random(0, 60), random(0, 60)); }},
+        {"on both sides of nothing", [&](Bodies& all, int) { all.add(random(-300, 300), random(-300, 300), random(0, 6), random(0, 20)); }},
+        {"in two heaps far apart", [&](Bodies& all, int i) { all.add((i % 2 ? 1e6f : -1e6f) + random(0, 60), random(0, 60)); }},
+        {"in one line", [&](Bodies& all, int i) { all.add(float(i) * 1.9f, 0); }},
+        {"in columns that are 1,024 cells apart", [&](Bodies& all, int i) { all.add(float(i % 20) * 4096, float(i / 20) * 1.9f); }},
+        {"one of them as large as the board", [&](Bodies& all, int i) { all.add(random(0, 900), random(0, 900), i == 5 ? 2000 : 1, i == 9 ? 3000 : 2); }},
+        {"over a floor without an end", [&](Bodies& all, int i) { i ? all.add(random(0, 900), random(0, 60)) : all.add(-1e9f, -1e9f, 1, 4e9f); }},
+        {"some of them nowhere", [&](Bodies& all, int i) { all.add(i % 50 ? random(0, 300) : i % 100 ? kInfinity : -kInfinity, random(0, 60)); }},
+        {"three of them", [&](Bodies& all, int i) { if (i < 3) all.add(float(i), 0); }},
+    };
+    for (const auto& board : boards)
+        for (const float cell : {0.5f, 4.0f, 50.0f}) {
+            CAPTURE(board.first);
+            CAPTURE(cell);
+            Bodies all;
+            all.cell = cell;
+            for (int i = 0; i < 600; ++i) board.second(all, i);
+            CHECK(all.near_points() == all.near_points_one_by_one());
+            CHECK(all.in_boxes() == all.in_boxes_one_by_one());
+        }
 }
