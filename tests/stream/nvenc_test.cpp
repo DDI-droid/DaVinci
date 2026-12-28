@@ -132,11 +132,12 @@ struct Movie {
             if (at++ % 10 == 0) kept[s.stream(id).puts.back().step] = s.pixels(id);
         }
     }
-    // Follows the stream without those records, and compares every picture that was kept.
+    // Follows the stream without those records, compares every picture that was kept, and says which came out worst.
     double worst(const std::vector<size_t>& dropped = {}, Of what = Of::Colour) {
         Stream& stream = s.stream(id);
         Follower f(decoder(stream, dropped));
         double least = 99;
+        uint64_t when = kept.begin()->first;
         size_t next = 0;
         for (const auto& [step, pixels] : kept) {
             for (; next < dropped.size() && stream.puts[dropped[next]].step <= step; ++next) {
@@ -144,8 +145,14 @@ struct Movie {
                 f.lose_next();
             }
             f.follow(stream, step);
-            least = std::min(least, psnr(f.shown().rgba, pixels, what));
+            const double close = psnr(f.shown().rgba, pixels, what);
+            if (close < least) when = step;
+            least = std::min(least, close);
         }
+        size_t bytes = 0;
+        for (const Stream::Put& p : stream.puts) bytes += p.step == when ? p.bytes.size() : 0;
+        MESSAGE("worst " << std::string(what == Of::Alpha ? "transparency" : "colour") << ": picture " << when - changed.begin()->first << " after the first, "
+                         << bytes << " bytes, " << least << " dB");
         f.follow(stream);
         CHECK(f.unusable() == 0);
         CHECK(f.exact());
