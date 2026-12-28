@@ -33,11 +33,7 @@ constexpr auto kSoon = std::chrono::seconds(20);
 // At idle priority 50 pushes took 13 seconds and more beside busy cores, and at the lowest normal one no more than 7.
 constexpr auto kNotStarved = std::chrono::seconds(12);
 // The sanitizers make every read and write several times slower.
-#if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
-constexpr int kMany = 3000;
-#else
-constexpr int kMany = 100000;
-#endif
+constexpr int kMany = kSanitized ? 3000 : 100000;
 
 struct Board {
     std::string error;
