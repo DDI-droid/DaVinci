@@ -3,6 +3,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <thread>
 #include <utility>
 
@@ -49,13 +50,22 @@ double x_of(World& w, Id id) {
 template <class Main, class Pad> void run_both(double main_hz, double pad_hz, double seconds, Main&& main_step, Pad&& pad_step) {
     using Clock = std::chrono::steady_clock;
     Clock::time_point began = Clock::now();
-    int mains = 0, pads = 0;
+    int mains = 0, pads = 0, late = 0, at_once = 0;
+    double most_late = 0;
+    const bool old = std::getenv("OLD_TIMETABLE");
     while (true) {
         const double main_at = mains / main_hz, pad_at = pads / pad_hz, next = std::min(main_at, pad_at);
-        if (next >= seconds) return;
+        if (next >= seconds) {
+            std::printf("PROBE %s: %d late by over 4 ms, the latest %.1f ms, %d steps at once\n", old ? "old" : "new", late, most_late, at_once);
+            return;
+        }
         const Clock::time_point at = began + std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(next));
+        at_once += Clock::now() > at + std::chrono::milliseconds(1);
         std::this_thread::sleep_until(at);
-        began += std::max(Clock::now() - at, Clock::duration::zero());
+        const double by = std::chrono::duration<double, std::milli>(Clock::now() - at).count();
+        late += by > 4;
+        most_late = std::max(most_late, by);
+        if (!old) began += std::max(Clock::now() - at, Clock::duration::zero());
         if (main_at <= pad_at) main_step(++mains);
         else pad_step(++pads);
     }

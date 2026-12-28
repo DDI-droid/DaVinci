@@ -1,0 +1,36 @@
+name: probe
+on:
+  push:
+    branches: ['probe/step-timetable']
+jobs:
+  macos:
+    runs-on: macos-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - run: brew install ninja
+      - uses: actions/cache@v4
+        with:
+          path: ~/openssl-apple
+          key: openssl-3.5.10-apple-${{ runner.arch }}-${{ hashFiles('.github/apple/openssl.sh') }}
+      - run: bash .github/apple/openssl.sh macos "$HOME/openssl-apple/macos" OPENSSL_MACOS
+      - name: Build
+        run: |
+          cmake -S . -B build-mac -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DDV_WERROR=ON -DDV_BUILD_TESTS=ON -DDV_BUILD_BENCH=OFF -DDV_BUILD_QUIC=ON $OPENSSL_MACOS
+          cmake --build build-mac --target dv_quic_tests -j 4 -- -k 0
+      - name: Old and new timetable, idle and under load
+        run: |
+          sysctl -n hw.ncpu
+          T='-tc=sync: what is to go so often a second*'
+          run() { echo "== $1"; for i in 1 2 3; do env $2 ./build-mac/tests/quic/dv_quic_tests "$T" 2>&1 | grep -E "^RATE|^PROBE|Status" | cut -c1-150 || true; done; }
+          run "idle, old" OLD_TIMETABLE=1
+          run "idle, new" NEW=1
+          for load in 1 3; do
+            pids=""
+            for i in $(seq 1 $(( $(sysctl -n hw.ncpu) * load ))); do yes > /dev/null & pids="$pids $!"; done
+            run "load of $load a core, old" OLD_TIMETABLE=1
+            run "load of $load a core, new" NEW=1
+            kill $pids; wait || true
+          done
