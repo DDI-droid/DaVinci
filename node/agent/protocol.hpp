@@ -50,6 +50,8 @@ enum class Msg : uint32_t {
     Started = 23,
     // Board process to the agent process: snippets to compile again for another build. Carries an AgainRequest.
     Again = 24,
+    // Board process to the agent process: one of the agents' own systems, to run on its copy. Carries a RunRequest.
+    Run = 25,
 };
 
 // The Clang CLI's socket, in a directory of the board's that only the node's user may enter.
@@ -263,6 +265,12 @@ struct AgainRequest {
     std::vector<uint32_t> snippets;
 };
 
+// Where among the copies its own is prepared, and which system it is by its name there.
+struct RunRequest {
+    uint32_t place = 0;
+    std::string system;
+};
+
 // The compiler::Code of a snippet, and of the board's snippets that start again before and after it.
 struct StartRequest {
     uint64_t id = 0;
@@ -315,6 +323,7 @@ std::vector<std::byte> encode(const Hello& m);
 std::vector<std::byte> encode(const OpenRequest& m);
 std::vector<std::byte> encode(const CompiledCode& m);
 std::vector<std::byte> encode(const AgainRequest& m);
+std::vector<std::byte> encode(const RunRequest& m);
 std::vector<std::byte> encode(const StartRequest& m);
 std::vector<std::byte> encode(const LoadResult& m);
 std::vector<std::byte> encode(const CompileRequest& m);
@@ -344,13 +353,16 @@ bool decode(std::span<const std::byte> b, Hello& m);
 bool decode(std::span<const std::byte> b, OpenRequest& m);
 bool decode(std::span<const std::byte> b, CompiledCode& m);
 bool decode(std::span<const std::byte> b, AgainRequest& m);
+bool decode(std::span<const std::byte> b, RunRequest& m);
 bool decode(std::span<const std::byte> b, StartRequest& m);
 bool decode(std::span<const std::byte> b, LoadResult& m);
 bool decode(std::span<const std::byte> b, CompileRequest& m);
 bool decode(std::span<const std::byte> b, CompileResult& m);
 bool decode(std::span<const std::byte> b, StatusReport& m);
 
-// The descriptors the code process starts with, in this order from kFirstFd; the agent process has only its socket, the first.
+// The descriptors the code process starts with, in this order from kFirstFd.
 enum : int { kFirstFd = 3, kWorldFd = kFirstFd, kTurnsFd, kCodeFd, kControlFd };
+// Those of the agent process after the board's memory: its systems' copies, and its socket.
+enum : int { kCopiesFd = kWorldFd + 1, kAgentSocketFd };
 
 } // namespace dv::code_process

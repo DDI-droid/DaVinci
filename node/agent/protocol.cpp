@@ -287,6 +287,20 @@ bool decode(std::span<const std::byte> b, AgainRequest& m) {
     return finished(r);
 }
 
+std::vector<std::byte> encode(const RunRequest& m) {
+    Writer w;
+    w.u32(m.place);
+    w.str(m.system);
+    return std::move(w.buf());
+}
+
+bool decode(std::span<const std::byte> b, RunRequest& m) {
+    Reader r = reader_of(b);
+    m.place = r.u32();
+    m.system = r.str();
+    return finished(r);
+}
+
 std::vector<std::byte> encode(const StartRequest& m) {
     Writer w;
     w.u64(m.id);

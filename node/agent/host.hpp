@@ -99,6 +99,8 @@ public:
     void disable(uint64_t behavior);
     // Runs a behavior in a process of its own, beside the steps; it starts once the session's code counts for that program.
     AsyncStart asynchronous(uint64_t behavior);
+    // Runs one of the agents' own systems in the agent process, by the name it has there.
+    AsyncStart in_agent_process(const std::string& system) { return agent_.run(system); }
     // What the board runs of the session now; saved when it differs from what was kept.
     void keep(std::vector<KeptSystem> systems, std::vector<KeptObserver> observers, std::vector<std::string> gone, std::vector<std::string> gone_observers,
               std::vector<uint16_t> authors_off);
@@ -124,6 +126,8 @@ public:
     std::function<void(const Registered&, uint16_t agent)> on_registered;
     // What a turn of `agent` asked for, at its place among what else the turn changed.
     std::function<void(const Registered&, uint16_t agent)> on_asked;
+    // Code on the board was replaced by new code for these behaviors, such as for a component's new fields.
+    std::function<void(const std::set<uint64_t>& behaviors)> on_new_code;
     // Every code process that becomes the running one, with what its load did.
     std::function<void(const LoadResult&)> on_loaded;
     std::function<void(const Crash&)> on_crash;
@@ -196,7 +200,8 @@ private:
     // The behaviors the board runs, without those that `asked` replaces for this agent.
     std::set<uint64_t> in_use(const Registered& asked = {}, uint16_t agent = 0) const;
     void set_code(KeptSnippet& s, const compiler::Code& code, std::vector<std::byte> bytes);
-    void set_codes(std::vector<std::vector<std::byte>> codes);
+    // Returns the behaviors that this is code of.
+    std::set<uint64_t> set_codes(std::vector<std::vector<std::byte>> codes);
     // False when that is what it had.
     bool set_behaviors(const Registered& registered);
     void rest(KeptSnippet& s);

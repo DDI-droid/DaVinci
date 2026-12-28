@@ -17,10 +17,10 @@ int main() {
     compiler::Code code;
     code.start = "dv_start_agent_code";
     code.library.assign(bytes, bytes + library.size());
-    for (Frame f; recv_frame(kFirstFd, f);) {
+    for (Frame f; recv_frame(kAgentSocketFd, f);) {
         CompileRequest request;
         if (f.kind != uint32_t(Msg::Compile) || !decode(f.body, request)) continue;
         code.source = request.source;
-        send_frame(kFirstFd, uint32_t(Msg::Code), encode(CompiledCode{request.id, true, {}, compiler::encode(code)}));
+        send_frame(kAgentSocketFd, uint32_t(Msg::Code), encode(CompiledCode{request.id, true, {}, compiler::encode(code)}));
     }
 }

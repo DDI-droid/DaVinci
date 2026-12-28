@@ -25,6 +25,7 @@ CodeProcessController::CodeProcessController(SharedWorld& shared, World& w, Id b
         keep_session();
     };
     host_.on_asked = [this](const Registered& r, uint16_t agent) { carry_out(r, agent); };
+    host_.on_new_code = [this](const std::set<uint64_t>& behaviors) { systems_.start_again(behaviors); };
     host_.on_loaded = [this](const LoadResult& r) {
         systems_.loaded(r.registered);
         observers_.loaded(r.registered);

@@ -1,6 +1,7 @@
 #pragma once
 #include <cstdint>
 #include <map>
+#include <set>
 #include <span>
 #include <string>
 #include <vector>
@@ -26,6 +27,10 @@ public:
     void add(const std::vector<SystemEntry>& asked, uint16_t agent);
     // A code process loaded the session: a system it has no code for, or whose code crashed one, stays off until it's replaced.
     void loaded(const Registered& loaded);
+    // Adds one of the agents' own systems, which runs in the agent process.
+    void run_in_agent_process(const std::string& name, const std::string& what, uint16_t agent);
+    // An asynchronous system runs the code it started with, so one of these behaviors, which have new code, starts again.
+    void start_again(const std::set<uint64_t>& behaviors);
     // Before the session keeps them: those that ran once or were removed have left the board.
     void forget_ended();
     // The systems as the session keeps them.
@@ -53,6 +58,7 @@ private:
     };
     void open(const KeptSystem& k);
     void run_beside(const std::string& name);
+    void run_beside(const std::string& name, AsyncStart start, uint16_t agent);
     void heard(const std::string& name, uint16_t agent, const std::string& what, bool ended);
     void asked(uint16_t agent, std::span<const std::byte> ask);
     void change(const SystemEntry& s, uint16_t agent);
@@ -79,6 +85,8 @@ private:
     Host& host_;
     Telling& telling_;
     std::map<std::string, Entry> systems_;
+    // The agents' own, in the agent process.
+    std::set<std::string> agents_own_;
     // DaVinci's own that agents' code changed and left DaVinci's.
     std::map<std::string, KeptSystem> settings_;
 };

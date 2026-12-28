@@ -8,8 +8,10 @@
 #include <memory>
 #include <span>
 #include <string>
+#include <thread>
 #include <vector>
 
+#include "agent/async_process.hpp"
 #include "agent/program.hpp"
 #include "agent/protocol.hpp"
 #include "agent/wire.hpp"
@@ -53,7 +55,7 @@ public:
         std::string error;
         compiler_ = compiler::Compiler::open(settings_for(request), &error);
         if (!compiler_) quit("no compiler: %s", error.c_str());
-        compiler_->on_compile = [] { send_frame(kFirstFd, uint32_t(Msg::Compiling), {}); };
+        compiler_->on_compile = [] { send_frame(kAgentSocketFd, uint32_t(Msg::Compiling), {}); };
     }
 
     void know(std::span<const std::byte> bytes) {
@@ -121,25 +123,40 @@ private:
     std::string problem_;
 };
 
-void answer(Session& session, const Frame& f) {
+// Each on a thread and a copy of its own, beside the compiler; how it ended is said beside the copy.
+void run(const RunRequest& what, const Systems& systems) {
+    std::thread([what, &systems] { run_agent_copy(what.place, [&] { return systems.at(what.system); }); }).detach();
+}
+
+void answer(Session& session, const Systems& systems, const Frame& f) {
     const std::span<const std::byte> body = f.body;
     OpenRequest open;
     CompileRequest compile;
     AgainRequest again;
+    RunRequest what;
     if (f.kind == uint32_t(Msg::Open) && decode(body, open)) session.open(open);
     else if (f.kind == uint32_t(Msg::Know)) session.know(body);
     else if (f.kind == uint32_t(Msg::Started) && body.size() == 1) session.started(body[0] != std::byte(0));
-    else if (f.kind == uint32_t(Msg::Compile) && decode(body, compile)) send_frame(kFirstFd, uint32_t(Msg::Code), encode(session.compile(compile)));
-    else if (f.kind == uint32_t(Msg::Again) && decode(body, again)) send_frame(kFirstFd, uint32_t(Msg::Code), encode(session.again(again)));
+    else if (f.kind == uint32_t(Msg::Compile) && decode(body, compile)) send_frame(kAgentSocketFd, uint32_t(Msg::Code), encode(session.compile(compile)));
+    else if (f.kind == uint32_t(Msg::Again) && decode(body, again)) send_frame(kAgentSocketFd, uint32_t(Msg::Code), encode(session.again(again)));
+    else if (f.kind == uint32_t(Msg::Run) && decode(body, what)) run(what, systems);
     else quit("unexpected frame %u", f.kind);
 }
 
 } // namespace
 
-void run_agent_process(int argc, char** argv) {
-    begin_program(parse_program_args(argc, argv));
+void run_agent_process(int argc, char** argv, const Systems& systems) {
+    const ProgramArgs args = parse_program_args(argc, argv);
+    if (!systems.empty()) {
+        map_board(args.place);
+    } else {
+        // What only compiles has nothing of the board.
+        close(kWorldFd);
+        close(kCopiesFd);
+    }
+    begin_program(args);
     Session session;
-    for (Frame f; recv_frame(kFirstFd, f);) answer(session, f);
+    for (Frame f; recv_frame(kAgentSocketFd, f);) answer(session, systems, f);
     std::_Exit(0);
 }
 
