@@ -184,21 +184,27 @@ void Wires::receive() {
     }
 }
 
-// Events go ahead of state, so an event's type or entity may still be on its way: to a machine with the main node's next steps, to the main node with an id it hasn't read or holds back until its bytes are there.
+// Events go ahead of state, so an event's type or entity may still be on its way: to a machine with the main node's next steps, to the main node with an id it hasn't read, to either one held back until its bytes are there.
 bool Wires::ahead_of_state(const RaisedEvent& e, bool shared) const {
     const Store& s = w_.store();
     const bool no_entity = shared && !s.alive(e.id);
-    if (links_.machine() != kMainMachine) return (no_entity || e.type == kNoType) && e.step >= w_.board_step();
-    const SyncCursor* read = w_.get<SyncCursor>(Id(e.id.device(), 1));
-    return no_entity && (e.id.counter() >= s.next_counter(e.id.device()) || (read && sync::is_held(*read, e.id.counter())));
+    const Id here = links_.machine();
+    if (here != kMainMachine && (no_entity || e.type == kNoType) && e.step >= w_.board_step()) return true;
+    if (!no_entity) return false;
+    if (here == kMainMachine && e.id.counter() >= s.next_counter(e.id.device())) return true;
+    const SyncCursor* read = w_.get<SyncCursor>(here == kMainMachine ? Id(e.id.device(), 1) : here);
+    return read && sync::is_held(*read, e.id.counter());
 }
 
 // False while the event waits for the state it was raised in or for bytes it names; where it goes on from the main node is up to the wire on the main node's own copy of the entity.
 bool Wires::raise(Link& link, const net::Arrival& a) {
     const Store& s = w_.store();
     const auto [e, shared] = event_in(s, a.bytes);
-    if (ahead_of_state(e, shared)) return false;
-    if (e.type == kNoType) return true;
+    if (ahead_of_state(e, shared)) {
+        link.asked = {}; // An event dropped before this one had asked.
+        return false;
+    }
+    if (e.type == kNoType || (shared && !s.alive(e.id))) return true;
     const Id here = links_.machine();
     const Id to = here == kMainMachine ? named_by(s, e.id, wire_type(s, e.type)) : here;
     if (to != here && !to) return true;

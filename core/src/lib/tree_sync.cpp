@@ -1008,7 +1008,13 @@ void TreeSync::apply_step(Peer& p, StepIn& s) {
         each_batch_frame(s.frames, [&](size_t, size_t, Msg kind, Reader& fr) {
             if (kind == Msg::Create) snapshot_->set(fr.id(), true);
         });
-    if (s_.alive(p.machine)) w_.set(p.machine, SyncCursor{run_, s.step});
+    if (!s_.alive(p.machine)) return;
+    std::vector<uint64_t> held;
+    for (const auto& [v, wt] : waiting_)
+        if (!s_.alive(Id(v))) held.push_back(Id(v).counter());
+    SyncCursor cursor{run_, s.step};
+    set_held(cursor, std::move(held));
+    w_.set(p.machine, cursor);
 }
 
 // The main node said how far it read this machine's changes: every one through there is decided and no longer pending, an earlier one still held or not, and what was kept beside those applies.

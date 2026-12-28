@@ -172,7 +172,7 @@ struct LiveSync {
 // Marks the board's root, which holds the board's settings.
 struct Root {};
 
-// On a machine's entity, saved, never synced: how far this world holds the other side's steps, and the ranges of ids the main node holds back.
+// On a machine's entity, saved, never synced: how far this world holds the other side's steps, and the ranges of ids it holds back until their bytes are here.
 struct SyncCursor {
     uint64_t run = 0;
     uint64_t step = 0;
