@@ -85,6 +85,8 @@ private:
     struct Kept {
         DeviceHandle handle = kNoHandle;
         uint64_t used = 0;
+        // Why the device can't make it.
+        std::string failed;
     };
     // A payload made into GPU data through a view.
     struct PayloadGpu {

@@ -710,14 +710,16 @@ bool Renderer::make_pipelines(Prepared& p, std::string& error) {
                               std::to_string(int(pl.blend)) + std::to_string(int(pl.cull)) + std::to_string(int(pl.depth)) + "/" +
                               std::to_string(depth);
             for (Format f : colors) key += "/" + std::to_string(int(f));
-            std::string failed;
-            DeviceHandle h = kept(pipelines_, key, [&] { return d_.create_pipeline({&s->shader, stages(*s, pl), &pl, colors, depth}, &failed); });
-            if (!h) {
-                pipelines_.erase(key);
-                error = "pipeline: " + failed;
+            const auto [it, fresh] = pipelines_.try_emplace(std::move(key));
+            Kept& made = it->second;
+            // One that failed is kept too, as compiling it again in every frame would hold up the whole screen.
+            if (fresh) made.handle = d_.create_pipeline({&s->shader, stages(*s, pl), &pl, colors, depth}, &made.failed);
+            made.used = rendering_;
+            if (!made.handle) {
+                error = "pipeline: " + made.failed;
                 return false;
             }
-            p.pipelines[c.pipeline] = h;
+            p.pipelines[c.pipeline] = made.handle;
         }
     }
     return true;
