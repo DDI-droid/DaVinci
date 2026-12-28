@@ -5,10 +5,12 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstdio>
+#include <cstdlib>
 #include <deque>
 #include <filesystem>
 #include <future>
 #include <mutex>
+#include <new>
 #include <random>
 #include <stdexcept>
 #include <thread>
@@ -59,6 +61,7 @@ constexpr auto kPatience = std::chrono::seconds(10);
 constexpr size_t kReserve = size_t(4) << 30;
 // More changes than the board's list of them holds.
 constexpr size_t kMoreThanListed = size_t(300) << 10;
+constexpr size_t kLarge = size_t(1) << 20;
 // The sanitizers make every read and write several times slower.
 #if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
 constexpr bool kSanitized = true;
@@ -67,6 +70,53 @@ constexpr bool kSanitized = false;
 #endif
 
 double seconds_since(Clock::time_point t) { return duration<double>(Clock::now() - t).count(); }
+
+// Stops a thread where it next takes at least so much memory at once, as a copy does when it reads much from the board: a known point, however fast the machine is.
+class StopPoint {
+public:
+    static constexpr size_t kNone = SIZE_MAX;
+    void set(size_t bytes) { bytes_ = bytes; }
+    // On the thread itself.
+    void takes(size_t bytes) {
+        if (bytes < bytes_) return;
+        std::unique_lock<std::mutex> g(m_);
+        bytes_ = kNone;
+        stopped_ = true;
+        cv_.notify_all();
+        cv_.wait(g, [&] { return !stopped_; });
+    }
+    bool reached() {
+        std::unique_lock<std::mutex> g(m_);
+        return cv_.wait_for(g, kPatience, [&] { return stopped_; });
+    }
+    void go_on(size_t bytes) {
+        std::lock_guard<std::mutex> g(m_);
+        if (!stopped_) return;
+        bytes_ = bytes;
+        stopped_ = false;
+        cv_.notify_all();
+    }
+
+private:
+    std::mutex m_;
+    std::condition_variable cv_;
+    size_t bytes_ = kNone;
+    bool stopped_ = false;
+};
+thread_local StopPoint* t_stop_point = nullptr;
+
+} // namespace
+
+__attribute__((noinline)) void* operator new(size_t n) {
+    if (t_stop_point) t_stop_point->takes(n);
+    if (void* p = std::malloc(n ? n : 1)) return p;
+    throw std::bad_alloc();
+}
+__attribute__((noinline)) void* operator new(size_t n, const std::nothrow_t&) noexcept { return std::malloc(n ? n : 1); }
+__attribute__((noinline)) void operator delete(void* p) noexcept { std::free(p); }
+__attribute__((noinline)) void operator delete(void* p, size_t) noexcept { std::free(p); }
+
+namespace {
 
 // A board as a node runs it: whatever writes it does so inside a step.
 struct Board {
@@ -100,6 +150,7 @@ public:
         REQUIRE(board.step_until([&] { return shared_->started.load(); }));
     }
     ~OnCopy() {
+        shared_->stop_point.go_on(StopPoint::kNone);
         std::lock_guard<std::mutex> g(shared_->m);
         shared_->quit = true;
         shared_->cv.notify_all();
@@ -110,10 +161,21 @@ public:
         std::unique_lock<std::mutex> g(shared_->m);
         REQUIRE(shared_->cv.wait_for(g, kPatience, [&] { return !shared_->next; }));
     }
-    void begin(World::SystemFn f) {
+    void begin(World::SystemFn f, size_t stop_at = StopPoint::kNone) {
         std::lock_guard<std::mutex> g(shared_->m);
+        shared_->stop_point.set(stop_at);
         shared_->next = std::move(f);
         shared_->cv.notify_all();
+    }
+    // Returns once f takes so much memory at once, where it stays until go_on().
+    void begin_and_stop(World::SystemFn f, size_t stop_at) {
+        begin(std::move(f), stop_at);
+        REQUIRE(shared_->stop_point.reached());
+    }
+    void go_on() { shared_->stop_point.go_on(StopPoint::kNone); }
+    void go_on_and_stop(size_t stop_at) {
+        shared_->stop_point.go_on(stop_at);
+        REQUIRE(shared_->stop_point.reached());
     }
     bool busy() {
         std::lock_guard<std::mutex> g(shared_->m);
@@ -132,8 +194,10 @@ private:
         World::SystemFn next;
         bool quit = false;
         std::atomic<bool> started{false};
+        StopPoint stop_point;
 
         void work(World& w) {
+            t_stop_point = &stop_point;
             started = true;
             std::unique_lock<std::mutex> g(m);
             for (;;) {
@@ -242,6 +306,48 @@ void spin(double seconds) {
     for (const auto from = Clock::now(); seconds_since(from) < seconds;) {}
 }
 
+// A type so large that a copy takes memory for one value or event of it alone.
+TypeDesc large(size_t size = kLarge) {
+    TypeDesc d;
+    d.name = "copied::Large" + std::to_string(size);
+    d.size = uint32_t(size);
+    d.storage = Storage::Sparse;
+    return d;
+}
+
+void set_large(World& w, Id id, size_t size) {
+    const std::vector<std::byte> value(size, std::byte(1));
+    w.set_raw(id, w.component(large(size)), value.data());
+}
+
+// Begins a wait and returns once only the board can end it: the copy has read which changes are listed, and stopped at a large event for someone else.
+void fall_asleep(Board& board, OnCopy& copy, World::SystemFn sleep) {
+    board.in_step([](World& w) {
+        const std::vector<std::byte> event(kLarge);
+        w.send_raw(w.create(), w.component(large()), event.data(), event.size());
+    });
+    copy.begin_and_stop(std::move(sleep), kLarge);
+    copy.go_on();
+}
+
+// An asynchronous system that runs until the test says that it ended, whatever the board asks of it.
+class UntilTold final : public AsyncRun {
+public:
+    UntilTold(const CopyStart& start, const bool& ended) : ended_(ended), block_(make_copy_block(memory_.get(), start)) {}
+    CopyBlock& block() override { return block_; }
+    bool gone(std::string&) override { return ended_; }
+    bool end() override { return false; }
+
+private:
+    static constexpr std::align_val_t kAlign{64};
+    struct Free {
+        void operator()(void* p) const { ::operator delete(p, kAlign); }
+    };
+    const bool& ended_;
+    std::unique_ptr<void, Free> memory_{::operator new(copy_block_bytes(), kAlign)};
+    CopyBlock& block_;
+};
+
 } // namespace
 
 TEST_CASE("async: a system on a copy changes the board while steps run late") {
@@ -298,9 +404,12 @@ TEST_CASE("async: a big copy is made in parts while the board goes on changing")
     });
     OnCopy copy(board, "reader");
     std::atomic<int> pulls{0};
-    copy.begin([&](World& w) {
+    copy.begin_and_stop([&](World& w) {
         while (pulls < 50 && pull(w)) ++pulls;
-    });
+    }, kLarge);
+    // It has read less than half of them.
+    for (int i = 0; i < 20; ++i) board.in_step(std::ref(churn));
+    copy.go_on();
     CHECK(board.step_until([&] {
         board.in_step(std::ref(churn));
         return !copy.busy();
@@ -581,8 +690,7 @@ TEST_CASE("async: a system that waits wakes for a step that changed more than is
     board.in_step([&](World& w) { target = w.create(); });
     OnCopy copy(board, "waiter");
     copy([](World& w) { REQUIRE(pull(w)); });
-    copy.begin([target](World& w) { wait(w, target); });
-    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    fall_asleep(board, copy, [target](World& w) { wait(w, target); });
     board->step();
     CHECK(copy.busy());
     board.in_step([&](World& w) {
@@ -610,7 +718,7 @@ TEST_CASE("async: a system that waits for its entity hears a message for it, how
         w.on<Message>([&](World&, Id, const Message& m) { heard = m.number; });
         REQUIRE(pull(w));
     });
-    copy.begin([&](World& w) { CHECK(wait(w, agent)); });
+    fall_asleep(board, copy, [&](World& w) { CHECK(wait(w, agent)); });
     // More than the list of changes holds.
     for (int i = 0; i < 100; ++i) {
         board.in_step([&](World& w) {
@@ -665,6 +773,56 @@ TEST_CASE("async: no event is heard before what it is about is on the copy") {
     CHECK(early == 0);
     CHECK(heard.size() == sent);
     CHECK(std::is_sorted(heard.begin(), heard.end()));
+}
+
+TEST_CASE("async: a pull ends with what was listed as it began, and an event whose entity came later waits for the next pull") {
+    // The first grows to twice its size for the values after it.
+    constexpr size_t kLarger = 4 * kLarge;
+    Board board;
+    Id first, second, made;
+    board.in_step([&](World& w) {
+        // Its type comes first, so its changes are listed before those of the large ones.
+        w.set(w.create(), Count{});
+        first = w.create();
+        second = w.create();
+    });
+    OnCopy copy(board, "listener");
+    std::vector<uint32_t> heard;
+    int early = 0;
+    copy([&](World& w) {
+        w.on<Message>([&](World& on, Id id, const Message& m) {
+            early += !on.has<Count>(id);
+            heard.push_back(m.number);
+        });
+        REQUIRE(pull(w));
+    });
+    const auto make = [&](World& w, uint32_t number) {
+        made = w.create();
+        w.set(made, Count{number, 0});
+        w.send(made, Message{number});
+    };
+    board.in_step([&](World& w) {
+        make(w, 1);
+        set_large(w, first, kLarge);
+    });
+    copy.begin_and_stop([](World& w) { REQUIRE(pull(w)); }, kLarge);
+    // What comes now is read last, and the last of it first: a step begins before the pull has come to the new entity.
+    board.in_step([&](World& w) {
+        make(w, 2);
+        set_large(w, second, kLarger);
+    });
+    copy.go_on_and_stop(kLarger);
+    board->step();
+    copy.go_on();
+    REQUIRE(board.step_until([&] { return !copy.busy(); }));
+    CHECK(heard == std::vector<uint32_t>{1});
+    copy([&](World& w) {
+        CHECK_FALSE(w.alive(made));
+        REQUIRE(pull(w));
+        CHECK(difference(*board.world, w) == "");
+    });
+    CHECK(heard == std::vector<uint32_t>{1, 2});
+    CHECK(early == 0);
 }
 
 TEST_CASE("async: an event of two megabytes reaches the copy whole") {
@@ -751,15 +909,15 @@ TEST_CASE("async: a system that missed events, as more came than are kept, has i
 
 TEST_CASE("async: a board can go while one of its systems is in the middle of a large push") {
     auto board = std::make_unique<Board>();
-    auto pushes = std::make_shared<std::atomic<bool>>(false);
-    (*board)->system("painter", [pushes](World& w) {
+    (*board)->system("painter", [](World& w) {
         pull(w);
+        w.payloads().put("first", 5);
         const std::vector<std::byte> much(size_t(40) << 20);
         w.payloads().put(much.data(), much.size());
-        *pushes = true;
         push(w);
     }, asynchronous);
-    REQUIRE(board->step_until([&] { return pushes->load(); }));
+    // The rest of the push is more than there is room for, so it waits for steps.
+    REQUIRE(board->step_until([&] { return (*board)->payloads().has(content_hash("first", 5)); }));
     board->world->step();
     auto gone = std::make_shared<std::promise<void>>();
     std::thread([board = std::move(board), gone]() mutable {
@@ -1009,7 +1167,7 @@ TEST_CASE("async: a pull of a big board ends, also when every step runs late") {
 
 TEST_CASE("async: a pull has everything, also when the list of changes goes round while it copies everything") {
     Board board;
-    std::vector<Id> things(200000);
+    std::vector<Id> things(20000);
     board.in_step([&](World& w) {
         for (Id& id : things) {
             id = w.create();
@@ -1017,44 +1175,48 @@ TEST_CASE("async: a pull has everything, also when the list of changes goes roun
         }
     });
     size_t listed = 0;
-    board->system(World::Phase::Publish, "test.counts", [&](World& w) { listed = w.step_changes().size() + w.step_ops().size(); });
+    board->system(World::Phase::Publish, "test.counts", [&](World& w) { listed += w.step_changes().size() + w.step_ops().size(); });
     OnCopy copy(board, "reader");
-    board->system("test.late", [](World&) { spin(0.02); });
-    copy.begin([](World& w) { REQUIRE(pull(w)); });
-    for (int i = 0; i < 3; ++i) board->step();
-    board.in_step([&](World& w) {
-        for (const Id id : things) {
-            w.write<t::Pos>(id)->x += 1;
-            w.set(id, t::Vel{});
-            w.remove<t::Vel>(id);
-        }
-    });
-    REQUIRE(listed > kMoreThanListed);
-    REQUIRE(copy.busy());
-    for (int steps = 0; copy.busy() && steps < 1000; ++steps) board->step();
-    REQUIRE_FALSE(copy.busy());
+    // It has read less than half of them, whose values are old soon.
+    copy.begin_and_stop([](World& w) { REQUIRE(pull(w)); }, kLarge);
+    for (listed = 0; listed < kMoreThanListed;)
+        board.in_step([&](World& w) {
+            for (const Id id : things) {
+                w.write<t::Pos>(id)->x += 1;
+                w.set(id, t::Vel{});
+                w.remove<t::Vel>(id);
+            }
+        });
+    copy.go_on();
+    REQUIRE(board.step_until([&] { return !copy.busy(); }));
     copy([&](World& w) { CHECK(difference(*board.world, w) == ""); });
 }
 
 TEST_CASE("async: one that moves among the tables while everything is read again has its new values") {
     Board board;
-    std::vector<Id> movers(1000);
-    board.in_step([&](World& w) {
-        // They are at the front of the last table, which is read last.
-        for (size_t i = 0; i < (kSanitized ? 300000 : 3000000); ++i) {
-            const Id id = w.create();
-            w.set(id, t::Pos{});
-            w.set(id, t::Vel{});
-            if (i < movers.size()) movers[i] = id;
-        }
-    });
+    // They are at the front of the last table, which is read last.
+    std::vector<Id> movers(1000), others(20000);
+    const auto make = [&](std::vector<Id>& ids) {
+        board.in_step([&](World& w) {
+            for (Id& id : ids) {
+                id = w.create();
+                w.set(id, t::Pos{});
+                w.set(id, t::Vel{});
+            }
+        });
+    };
+    make(movers);
     OnCopy copy(board, "reader");
     copy([](World& w) { REQUIRE(pull(w)); });
-    board.in_step([](World& w) { w.query<t::Pos>().each([](Id, t::Pos& p) { p.x += 1; }); });
-    board->system("test.moves", [&, at = size_t(0)](World& w) mutable {
-        for (int i = 0; i < 10 && at < movers.size(); ++i) w.remove<t::Vel>(movers[at++]);
+    make(others);
+    for (size_t listed = 0; listed < kMoreThanListed; listed += others.size())
+        board.in_step([](World& w) { w.query<t::Pos>().each([](Id, t::Pos& p) { p.x += 1; }); });
+    // It has seen who is in less than half of the table, and none of the movers.
+    copy.begin_and_stop([](World& w) { pull(w); }, others.size() * sizeof(Id) / 2);
+    board.in_step([&](World& w) {
+        for (const Id id : movers) w.remove<t::Vel>(id);
     });
-    copy.begin([](World& w) { pull(w); });
+    copy.go_on();
     REQUIRE(board.step_until([&] { return !copy.busy(); }));
     copy([&](World& w) {
         REQUIRE(pull(w));
@@ -1064,20 +1226,20 @@ TEST_CASE("async: one that moves among the tables while everything is read again
 
 TEST_CASE("async: one that is removed and added again under its name never runs twice at once") {
     Board board;
-    std::atomic<int> runs{0}, most{0}, began{0};
-    const auto fn = [&](World& w) {
-        most = std::max(most.load(), ++runs);
-        ++began;
-        while (wait(w)) {}
-        std::this_thread::sleep_for(std::chrono::milliseconds(50));
-        --runs;
-    };
-    board->system("sleeper", fn, asynchronous);
-    REQUIRE(board.step_until([&] { return began == 1; }));
+    bool ended[2] = {};
+    int began = 0;
+    const auto start = [&](const CopyStart& copy) { return std::make_unique<UntilTold>(copy, ended[began++]); };
+    async_system(*board.world, "sleeper", start);
+    board->step();
+    REQUIRE(began == 1);
     board->remove_system("sleeper");
-    board->system("sleeper", fn, asynchronous);
-    CHECK(board.step_until([&] { return began == 2; }));
-    CHECK(most == 1);
+    async_system(*board.world, "sleeper", start);
+    for (int i = 0; i < 100; ++i) board->step();
+    CHECK(began == 1);
+    ended[0] = true;
+    board->step();
+    board->step();
+    CHECK(began == 2);
 }
 
 TEST_CASE("async: what the old code handed in keeps the old author when another one replaces it") {
@@ -1178,6 +1340,7 @@ TEST_CASE("async: removed or switched off while it waits, it ends; on again, it 
     Board board;
     std::atomic<int> began{0}, ended{0};
     board->system("sleeper", [&](World& w) {
+        pull(w);
         ++began;
         while (wait(w, Id(0, 12345))) {}
         ++ended;
@@ -1456,7 +1619,7 @@ TEST_CASE("async: a system on a copy reads the board's payloads, while steps run
         CHECK(*seen == picture);
         CHECK_FALSE(w.payloads().fetch(nowhere));
         const PayloadBytes* asked = nullptr;
-        for (int i = 0; i < 100 && !(asked = w.payloads().fetch(on_disk)); ++i) wait(w, 0.01);
+        while (!(asked = w.payloads().fetch(on_disk)) && wait(w, 0.01)) {}
         REQUIRE(asked);
         CHECK(*asked == kept);
         CHECK_FALSE(w.payloads().fetch(nowhere));
@@ -1475,17 +1638,29 @@ TEST_CASE("async: a payload read while the board lets go of it is there as a who
     });
     OnCopy copy(board, "viewer");
     int seen = 0, wrong = 0;
+    const auto look = [&](World& w) {
+        REQUIRE(pull(w));
+        const Shot* s = w.get<Shot>(frame);
+        const PayloadBytes* b = s ? w.payloads().fetch(s->picture) : nullptr;
+        seen += b != nullptr;
+        wrong += b && content_hash(b->data(), b->size()) != s->picture;
+    };
+    board->step();
+    copy(look);
+    CHECK(seen == 1);
+    // It stops between finding the next one and reading it, until other bytes stand in its place.
+    board->step();
+    const Hash128 next = board->get<Shot>(frame)->picture;
+    const std::byte* const place = board->payloads().get(next)->data();
+    copy.begin_and_stop(look, kLarge);
+    REQUIRE(board.step_until([&] { return content_hash(place, kLarge) != next; }));
+    copy.go_on();
+    REQUIRE(board.step_until([&] { return !copy.busy(); }));
+    CHECK(seen == 1);
     copy.begin([&](World& w) {
-        for (int i = 0; i < 200; ++i) {
-            REQUIRE(pull(w));
-            const Shot* s = w.get<Shot>(frame);
-            const PayloadBytes* b = s ? w.payloads().fetch(s->picture) : nullptr;
-            seen += b != nullptr;
-            wrong += b && content_hash(b->data(), b->size()) != s->picture;
-        }
+        for (int i = 0; i < 200; ++i) look(w);
     });
     REQUIRE(board.step_until([&] { return !copy.busy(); }));
-    CHECK(seen > 0);
     CHECK(wrong == 0);
 }
 
