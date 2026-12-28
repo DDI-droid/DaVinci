@@ -4,6 +4,7 @@
 #include <unordered_map>
 #include <utility>
 
+#include "agent/agent_components.hpp"
 #include "agent/behaviors.hpp"
 #include "agent/commands.hpp"
 #include "davinci/bytes.hpp"
@@ -192,7 +193,7 @@ private:
         return id.device() == me && id.counter() && id.counter() < w_.store().next_counter(me);
     }
     TypeId register_type(const TypeDesc& d) {
-        TypeId t = register_agent_type(w_, d);
+        TypeId t = bring_type(w_, d);
         done(t != kNoType);
         return t;
     }

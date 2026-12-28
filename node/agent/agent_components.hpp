@@ -8,6 +8,9 @@
 
 namespace dv::code_process {
 
+// The board's type of this name, which it gets if it has none; kNoType, and a report, where it has other fields: only AgentComponents::change() gives it those.
+TypeId bring_type(World& w, const TypeDesc& d);
+
 // The components and events that agents' code gave the board, and what becomes of them when it gives them other fields.
 class AgentComponents {
 public:
