@@ -12,6 +12,7 @@
 #include <cstring>
 #include <stdexcept>
 
+#include "agent/agent_components.hpp"
 #include "agent/child_process.hpp"
 #include "agent/program.hpp"
 #include "agent/turn_commands.hpp"
@@ -74,7 +75,7 @@ public:
     }
     // It is waited for once it is gone: that takes long for one with much memory.
     bool end() override { return process_ && kill(process_->pid(), SIGKILL) == 0; }
-    TypeId type_for(World& board, const TypeDesc& d) override { return register_agent_type(board, d); }
+    TypeId type_for(World& board, const TypeDesc& d) override { return bring_type(board, d); }
 
 private:
     std::byte* memory_ = nullptr;

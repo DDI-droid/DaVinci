@@ -3,7 +3,7 @@
 #include <algorithm>
 #include <optional>
 
-#include "agent/turn_commands.hpp"
+#include "davinci/agent_types.hpp"
 
 namespace dv::code_process {
 
@@ -62,6 +62,16 @@ std::string against(const Store& s, const TypeDesc& now) {
 }
 
 } // namespace
+
+TypeId bring_type(World& w, const TypeDesc& d) {
+    const TypeId had = w.store().find_type(d.name);
+    const bool agents = had != kNoType && !w.store().type(had).source.view().empty();
+    if (!agents || w.store().type(had).layout_hash == layout_hash(d)) return register_agent_type(w, d);
+    w.report("%s has other fields on the board than in this code, so what this does with it is left out; "
+             "send this again without its own struct of that name, to use the board's",
+             d.name.c_str());
+    return kNoType;
+}
 
 std::vector<compiler::Component> AgentComponents::all() const {
     std::vector<compiler::Component> all;
