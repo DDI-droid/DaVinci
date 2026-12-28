@@ -1,6 +1,8 @@
 #include "davinci/render/gpu_scene.hpp"
 
 #include <algorithm>
+#include <cstring>
+#include <limits>
 #include <utility>
 
 #include "davinci/lib/tree_systems.hpp"
@@ -10,6 +12,9 @@
 #include "smoothing.hpp"
 
 namespace dv::render {
+
+// After the key of any entity.
+constexpr DrawKey kOverAll{std::numeric_limits<int32_t>::max(), std::numeric_limits<uint32_t>::max(), Id(~uint64_t(0))};
 
 struct GpuScene::Pools {
     Ranges items, slots;
@@ -225,9 +230,43 @@ void GpuScene::rebuild_order() {
         const Member& m = members_.at(p.id);
         for (uint32_t k = 0; k < m.count; ++k) order_.push_back(m.first + k);
     }
+    board_items_ = uint32_t(order_.size());
+    order_over();
     indexed_ = order_index_.version();
     order_dirty_ = false;
+}
+
+void GpuScene::order_over() {
+    order_.resize(board_items_);
+    for (uint32_t i = 0; i < over_.count; ++i) order_.push_back(over_.first + i);
     order_changed_ = true;
+}
+
+void GpuScene::draw_over(const ItemBuilder& made, std::span<const ElementData> records) {
+    const uint32_t n = uint32_t(records.size());
+    const auto same = [](const ElementData& a, const ElementData& b) { return std::memcmp(&a, &b, sizeof(a)) == 0; };
+    if (n == over_.count && std::equal(records.begin(), records.end(), elements_.begin() + over_.slot, same)) return;
+    for (const AtlasKey& k : made.held) atlas_.hold(k);
+    for (const AtlasKey& k : over_.held) atlas_.release(k);
+    pools_->items.give(over_.first, over_.count);
+    pools_->slots.give(over_.slot, over_.count);
+    over_ = {};
+    over_.held = made.held;
+    over_.count = n;
+    if (n) {
+        over_.first = pools_->items.take(n);
+        over_.slot = pools_->slots.take(n);
+        items_.resize(std::max<size_t>(items_.size(), pools_->items.end()));
+        elements_.resize(std::max<size_t>(elements_.size(), pools_->slots.end()));
+    }
+    for (uint32_t i = 0; i < n; ++i) {
+        elements_[over_.slot + i] = records[i];
+        items_[over_.first + i] = made.items[i];
+        items_[over_.first + i].element = over_.slot + i;
+    }
+    pools_->items_written.mark(over_.first, n);
+    pools_->elements_written.mark(over_.slot, n);
+    order_over();
 }
 
 std::vector<Segment> GpuScene::segments(std::span<const DrawKey> others) const {
@@ -256,7 +295,8 @@ std::vector<Segment> GpuScene::segments(std::span<const DrawKey> others) const {
             open = true;
         }
     }
-    close(uint32_t(order_.size()));
+    close(board_items_);
+    if (over_.count) out.push_back({board_items_, uint32_t(order_.size()), kOverAll, {}});
     return out;
 }
 

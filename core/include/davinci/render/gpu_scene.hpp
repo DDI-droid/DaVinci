@@ -96,6 +96,8 @@ public:
     std::vector<Segment> segments(std::span<const DrawKey> others) const;
     // One entity's own run, or none when the scene has no items of it.
     std::vector<Segment> segments_of(Id only) const;
+    // Items over the whole board until the next call, each with a record of its own: this device's own lines.
+    void draw_over(const ItemBuilder& made, std::span<const ElementData> records);
 
     const std::vector<Item>& items() const { return items_; }
     const std::vector<ElementData>& elements() const { return elements_; }
@@ -139,6 +141,7 @@ private:
     void write(Id id, Member& m, const WorldPlacement& at);
     void remove(Id id);
     void rebuild_order();
+    void order_over();
 
     World& w_;
     const order::Index& order_index_;
@@ -153,6 +156,9 @@ private:
     std::vector<ElementData> elements_;
     std::vector<uint32_t> order_;
     std::vector<Placed> placed_;
+    // What is drawn over the board, its items after the board's in the order, and the slots of its records.
+    Member over_;
+    uint32_t board_items_ = 0;
     std::unique_ptr<Pools> pools_;
     std::unique_ptr<Smoothing> smoothing_;
     Atlas atlas_;

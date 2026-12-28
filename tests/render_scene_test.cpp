@@ -6,8 +6,10 @@
 #include <unordered_map>
 #include <vector>
 
+#include "../core/src/render/lasso_lines.hpp"
 #include "davinci/lib/board.hpp"
 #include "davinci/lib/ink.hpp"
+#include "davinci/lib/lasso.hpp"
 #include "davinci/lib/media.hpp"
 #include "davinci/lib/text.hpp"
 #include "davinci/render/gpu_scene.hpp"
@@ -259,6 +261,47 @@ TEST_CASE("render scene: moving an element rewrites only its record, in the step
     CHECK(s.size() == 1);
     CHECK(s.order().size() == 1);
     CHECK(element_at(s, 0) == moved);
+}
+
+TEST_CASE("render scene: the lasso's lines come after everything, are written only when they change, and go with the selection") {
+    Fixture f;
+    const Id view = f.w->create(Id{});
+    f.w->set(view, ViewState{});
+    f.stroke(0);
+    const Id selected = f.stroke(50);
+    GpuScene& s = f.start();
+    const auto draw = [&] {
+        f.w->step();
+        s.update(~0u);
+        draw_lasso(*f.w, s, 1);
+    };
+    draw();
+    REQUIRE(s.order().size() == 2);
+    CHECK(s.segments({}).size() == 1);
+    f.w->set(selected, input::Selected{view});
+    draw();
+    REQUIRE(s.order().size() == 6);
+    std::vector<Segment> runs = s.segments({});
+    REQUIRE(runs.size() == 2);
+    CHECK(runs[0].end == 2);
+    CHECK(runs[1].begin == 2);
+    CHECK(runs[1].end == 6);
+    s.take_order_changed();
+    s.take_items_written();
+    s.take_elements_written();
+    draw();
+    CHECK_FALSE(s.take_order_changed());
+    CHECK(s.take_items_written().empty());
+    CHECK(s.take_elements_written().empty());
+    const Id later = f.stroke(100);
+    draw();
+    REQUIRE(s.order().size() == 7);
+    CHECK(element_at(s, 2) == later);
+    CHECK(element_at(s, 6) == Id{});
+    f.w->remove<input::Selected>(selected);
+    draw();
+    CHECK(s.order().size() == 3);
+    CHECK(s.segments({}).size() == 1);
 }
 
 TEST_CASE("renderer keeps changed order after an earlier scene buffer allocation fails") {
