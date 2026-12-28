@@ -8,6 +8,7 @@ import argparse
 import json
 import os
 import pathlib
+import shutil
 import sys
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
@@ -19,6 +20,13 @@ EXTRAS = ("resume", "unreachable", "migrate", "handshakes_rtt10_loss1", "handsha
 
 def rotated(names: list, repeat: int) -> list:
     return names[repeat % len(names):] + names[:repeat % len(names)]
+
+
+def own_copy(program: str, out: pathlib.Path, label: str) -> str:
+    """The program for one round: the memory a file lands in shifts its CPU cost by about 2% for as long as it stays, so each round gets a new file."""
+    copy = out / "programs" / label
+    copy.parent.mkdir(exist_ok=True)
+    return str(shutil.copy2(program, copy))
 
 
 def median_of(rounds: list[dict], key: str) -> float | None:
@@ -65,7 +73,8 @@ def shaped(args, certs: dict, out: pathlib.Path) -> tuple[list[dict], dict]:
                 rounds[name].append(bench.reference_metrics(entry))
             else:
                 binary, label = (args.binary, "events") if name == "ours" else (args.recorded, "recorded")
-                entry = bench.events_row(binary, certs, out, results, path, False, "bbr", args.bulk_mib, args.second_mib, label=f"{label}_{path}_bbr_r{repeat}")
+                label = f"{label}_{path}_bbr_r{repeat}"
+                entry = bench.events_row(own_copy(binary, out, label), certs, out, results, path, False, "bbr", args.bulk_mib, args.second_mib, label=label)
                 rounds[name].append(bench.event_metrics(entry))
     ours, raw = rounds["ours"], rounds["raw"]
     verdicts = []
@@ -87,18 +96,20 @@ def shaped(args, certs: dict, out: pathlib.Path) -> tuple[list[dict], dict]:
 
 
 def gate(args, certs: dict, out: pathlib.Path) -> tuple[list[dict], dict]:
-    """The perf gate: our product layout, the recorded commit's and plain picoquic's on one normal-use link, in turn, the order moved on each round."""
+    """The perf gate: our product layout, the recorded commit's and plain picoquic's on one normal-use link, in turn, the order moved on each round; the CPU
+    comparison goes on alone for its extra rounds."""
     case = budgets.GATE_CASES[args.case]
     rounds: dict[str, list[dict]] = {"ours": [], "recorded": [], "raw": []} if args.recorded else {"ours": [], "raw": []}
-    for repeat in range(args.repeats):
-        for name in rotated(list(rounds), repeat):
+    extra = budgets.EXTRA_CPU_ROUNDS.get(args.case, 0) if args.recorded else 0
+    for repeat in range(args.repeats + extra):
+        for name in rotated(list(rounds) if repeat < args.repeats else ["ours", "recorded"], repeat):
             bench.setup(bench.PROFILES[case["path"]], False, out)
             label = f"gate_{args.case}_{name}_r{repeat}"
             figures = (bench.gate_raw(args.reference, certs, out, case, label) if name == "raw" else
-                       bench.gate_ours(args.binary if name == "ours" else args.recorded, certs, out, case, label))
+                       bench.gate_ours(own_copy(args.binary if name == "ours" else args.recorded, out, label), certs, out, case, label))
             print(name.upper() + " " + json.dumps(figures), flush=True)
             rounds[name].append(figures)
-    ours, raw = rounds["ours"], rounds["raw"]
+    ours, raw = rounds["ours"][:args.repeats], rounds["raw"]
     verdicts = []
     for row in budgets.rows_for("gate"):
         if row.scope != args.case:
@@ -108,7 +119,7 @@ def gate(args, certs: dict, out: pathlib.Path) -> tuple[list[dict], dict]:
         elif row.aggregate == "baseline":
             key = row.metric.replace("_ratio", "_us_per_kib")
             if args.recorded:
-                verdicts.append(cpu_verdict(row, ours, rounds["recorded"], raw, (key, key), args.cpu_model))
+                verdicts.append(cpu_verdict(row, rounds["ours"], rounds["recorded"], raw, (key, key), args.cpu_model))
         else:
             verdicts.append(budgets.judge(row, [entry.get(row.metric) for entry in ours], args.arch))
     return verdicts, {"case": args.case, "setup": case, **{f"{name}_rounds": figures for name, figures in rounds.items()}}

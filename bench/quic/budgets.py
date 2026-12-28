@@ -38,6 +38,8 @@ GATE_TOLERANCE_REASON = ("our layer does real work per record that the plain tes
 CPU_MARGIN = 0.10
 CPU_BASELINES = ROOT / "bench" / "quic" / "cpu_baselines.json"
 CPU_BOUND = "the recorded commit on the same machine + 10%"
+# Rounds the CPU comparison takes after GATE_ROUNDS, where one round varies by 6 to 8%: 7 rounds called equal builds 10% apart about 1 time in 65.
+EXTRA_CPU_ROUNDS = {"wifi": 8, "lan1g": 16, "lan1g_8peers": 16}
 D4_RULE = ("D4 (user, 2026-12-18): no regression per CPU model. The commit bench/quic/cpu_baselines.json names is built in the same job and takes turns with "
            "this one on the same machine; our cost may be at most 10% over that commit's. So every CPU model is judged, a slow drift over many changes counts, and "
            "no figure from another machine is needed: ten runs of one head differed by 14.5% between machines of one model. The named commit moves only in a "
@@ -336,7 +338,7 @@ for case, setup in GATE_CASES.items():
     for side in ("rx", "tx"):
         add(f"perf.gate.{case}.{side}_cpu_ratio", "performance", "gate", case, f"{side}_cpu_ratio", "<=", CPU_BOUND,
             f"Both ends (user, 2026-12-17): our {'receiving stack' if side == 'rx' else 'senders'}' network thread CPU per KiB over the recorded commit's, "
-            f"as the ratio of the two medians of {GATE_ROUNDS} rounds. " + D4_RULE, aggregate="baseline")
+            f"as the ratio of the two medians of {GATE_ROUNDS + EXTRA_CPU_ROUNDS.get(case, 0)} rounds. " + D4_RULE, aggregate="baseline")
 
 
 # The N1 rebuild's budget changes, old to new, each with its reason.
@@ -363,7 +365,7 @@ REBUILD: list[tuple[str, str, str, str]] = [
      f"performance, fails when ours's {GATE_ROUNDS}-round range lies more than 1% under plain picoquic's", f"{GATE_TOLERANCE_REASON}. {GATE_ROUNDS} rounds as above."),
     ("perf.gate.<case>.links_done, connect_errors", "performance, each of 5 rounds", f"performance, each of {GATE_ROUNDS} rounds", f"The gate runs {GATE_ROUNDS} rounds a side (user, 2026-12-17)."),
     ("perf.gate.<case>.rx_cpu_ratio, tx_cpu_ratio", "tracked, <= 1.0",
-     f"performance, the median of {GATE_ROUNDS} rounds at most 10% over the recorded commit's on the same machine",
+     f"performance, the median of {GATE_ROUNDS} to {GATE_ROUNDS + max(EXTRA_CPU_ROUNDS.values())} rounds at most 10% over the recorded commit's on the same machine",
      "D4 covers both ends (user, 2026-12-17): the receiving and the sending network thread, LAN line rate included. "
      + D4_RULE),
     ("perf.<shaped row>.cpu_ratio", "performance, <= 1.0 over raw picoquic with BBR and picoquic's other defaults",
