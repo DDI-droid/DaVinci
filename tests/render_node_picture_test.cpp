@@ -178,6 +178,10 @@ TEST_CASE("render node picture: an entity that nothing draws, or that is deleted
     f.step();
     CHECK(f.items(hidden).empty());
     REQUIRE(f.as_picture(gone));
+    f.scene.show_picture(hidden, picture());
+    f.step();
+    CHECK(f.items(hidden).empty());
+    CHECK_FALSE(f.scene.picture(hidden));
     f.w->destroy(gone);
     f.step();
     CHECK(f.scene.size() == 0);
