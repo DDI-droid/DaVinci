@@ -11,6 +11,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <set>
 #include <span>
 #include <string>
 #include <unordered_map>
@@ -384,6 +385,8 @@ public:
     bool deferred() const { return deferred_; }
     // The queued changes, leaving none.
     std::vector<StructChange> take_structure();
+    // Whether this turn removed the component, which is there to read until the turn has ended.
+    bool removed_in_turn(Id id, TypeId t) const { return !removed_.empty() && removed_.contains({id.v, t}); }
     // An entity's place among its siblings, for the owner to change (order::to_front, order::place_above).
     bool reorder(StructChange::Kind kind, Id id, Id above = {}) {
         queue(kind, id).source = above;
@@ -450,9 +453,9 @@ public:
     // Last in the phase.
     void system(Phase phase, std::string name, SystemFn fn, HowOften how_often, Author author = {});
     void system(Phase phase, std::string name, SystemFn fn, Author author = {}) { system(phase, std::move(name), std::move(fn), HowOften{}, author); }
-    // Beside the steps, on a thread of its own.
+    // Beside the steps, on a thread of its own; it starts from the top each time it is switched on or started from the library.
     void system(std::string name, SystemFn fn, Asynchronous, Author author = {});
-    // Writes what asynchronous systems handed in, after every other system of the step.
+    // Writes what asynchronous systems handed in, after every other system of the step; one placed after it comes right before it.
     static constexpr const char* kRunning = "dv.running";
     // Starts one of DaVinci's own from its library, also an observer, at its place there and as DaVinci adds it; false if none by this name is stopped.
     bool system(const std::string& name);
@@ -746,6 +749,10 @@ private:
     void add_beside(const Place& place, System s);
     static System own_system(std::string name, HowOften how_often, Author author, Phase phase = Phase::Systems);
     static System with_code(System s, SystemFn fn);
+    // New code for one that is there; an asynchronous one stays that.
+    void set_code(System& s, SystemFn fn);
+    // An agent's from now on; of one of DaVinci's own the library keeps a copy, stopped.
+    System& hand_over(SystemList::const_iterator at, Author author);
     template <class W, class F> static void each_observer(W& w, F&& f) {
         for (auto& by_type : w.observers_)
             for (auto& [t, list] : by_type)
@@ -839,6 +846,8 @@ private:
     bool deferred_ = false;
     Kept kept_{s_};
     std::vector<StructChange> structure_;
+    // The components that structure_ removes.
+    std::set<std::pair<uint64_t, TypeId>> removed_;
     // Each queued type's placeholder and its Register in structure_.
     std::vector<std::pair<TypeId, size_t>> queued_types_;
     std::vector<std::vector<std::byte>> reshape_defaults_;

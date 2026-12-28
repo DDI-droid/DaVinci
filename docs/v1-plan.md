@@ -668,8 +668,9 @@ adopted into the doc (rev 151); the sync rebuild builds them.
     starts again finds functions by name, but not what a lambda had captured. One that captures doesn't compile, and the
     message says what to do instead: keep the value in a component, or find the entity in the function.
   - What a turn makes (entities, new components, copies, a new order among siblings) is there to read from the next turn
-    on. A value written to a component that is there already can be read at once. So an `on_set` that a turn hands in hears
-    what the same turn makes after it, but not what it writes to a component that was there before: it hears the next write.
+    on. A value written to a component that is there already can be read at once, unless the turn removed the component
+    first. So an `on_set` that a turn hands in hears what the same turn makes after it, but not what it writes to a
+    component that was there before: it hears the next write.
   - `w.try_write<T>(id)` gives nothing to write when the entity or the component is gone, where `w.write<T>(id)` ends the
     process; `w.single<T>()` is the one entity with a `T`, none if there are none or several; `w.step_seconds()` is the
     measured time since the machine's last step; `dv::describe(w, id)` is an entity's components and values as text.
@@ -699,9 +700,13 @@ adopted into the doc (rev 151); the sync rebuild builds them.
     back by itself. `w.system("dv.ink.shape")`, a name without code, starts it again at its place, as DaVinci adds it.
     What agent code stopped stays stopped when the board opens again, and what it set on one of DaVinci's own, such as how
     often it runs, stays set.
-  - Agent code can't change six of DaVinci's own in any way, and its author is told why: `dv.save`, `dv.payloads`,
-    `dv.derive` and `dv.text.changed` have to see every step, and `dv.code_process` and `dv.code_process.observers` run
-    agent code. DaVinci's own C++ can change them.
+  - Agent code can't change seven of DaVinci's own in any way, and its author is told why: `dv.save`, `dv.payloads`,
+    `dv.derive` and `dv.text.changed` have to see every step, and `dv.code_process`, `dv.code_process.observers` and
+    `dv.running` run agent code. DaVinci's own C++ can change them.
+  - DaVinci's asynchronous systems are in the library too. One that is stopped ends, and started again it begins from the
+    top. `dv.running`, which writes what they handed in, comes after every other system in Systems, also after one placed
+    after it. Agent code can stop such a system, start it and switch it on and off, but not yet give it new code or say how
+    often it runs, and a turn can't add one yet; its author is told so.
   - A crash, or a turn past its deadline, switches off that code and not the system: new code for it runs at once.
   - `enable_author(agent, on)` switches everything with one author, systems and observers. Agent 0 is DaVinci itself and
     can't be switched off. `World::systems()` lists the systems of all four phases with how often they run, whether they

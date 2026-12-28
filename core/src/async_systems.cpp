@@ -131,7 +131,7 @@ private:
 
     void run();
     bool listed(const Running& r) const;
-    bool on(const World::System& s) const { return s.enabled && !s.crashed && w_.author_enabled(s.author.agent); }
+    bool on(const World::System& s) const { return s.enabled && !s.stopped && !s.crashed && w_.author_enabled(s.author.agent); }
     void start_new();
     void stop_the_rest();
     uint64_t block_of_ids();
@@ -167,9 +167,9 @@ AsyncSystems::AsyncSystems(World& w) : w_(w) {
     Store& s = w.store();
     steps_ = new (s.arena->alloc(sizeof(StepList))) StepList;
     w.keep_step_events();
-    World::System own{World::kRunning, {}};
+    World::System own = World::with_code(World::own_system(World::kRunning, {}, {}), [this](World&) { run(); });
     own.agents = true;
-    w.add_system(w.systems_->end(), World::with_code(std::move(own), [this](World&) { run(); }));
+    w.add_system(w.systems_->end(), std::move(own));
 }
 
 AsyncSystems::~AsyncSystems() {
@@ -186,17 +186,15 @@ AsyncSystems& AsyncSystems::of(World& w) {
 void AsyncSystems::add(const std::string& name, AsyncStart start, Author author) {
     auto code = std::make_shared<const AsyncStart>(std::move(start));
     if (const auto at = w_.find_system(name); at != w_.systems_->end() && (*at)->start) {
-        World::System& s = **at;
+        World::System& s = w_.hand_over(at, author);
         s.start = std::move(code);
-        s.author = author;
         s.crashed = false;
         ++w_.systems_version_;
         return;
     }
     World::System s{name, author};
-    s.agents = true;
     s.start = std::move(code);
-    w_.add_system(w_.find_system(World::kRunning), std::move(s));
+    w_.add_last(std::move(s));
 }
 
 void AsyncSystems::before_step() {
@@ -578,9 +576,10 @@ AsyncStart AsyncSystems::on_thread(World::SystemFn fn) const {
 }
 
 void World::system(std::string name, SystemFn fn, Asynchronous, Author author) {
-    DV_CHECK(!has_system(name), "system %s already exists", name.c_str());
-    AsyncSystems& all = AsyncSystems::of(*this);
-    all.add(name, all.on_thread(std::move(fn)), author);
+    if (deferred_) return report("system %s is not added: a turn can't add an asynchronous one yet", name.c_str());
+    System s = own_system(std::move(name), {}, author);
+    s.start = std::make_shared<const AsyncStart>(AsyncSystems::of(*this).on_thread(std::move(fn)));
+    add_last(std::move(s));
 }
 
 void async_system(World& w, const std::string& name, AsyncStart start, Author author) { AsyncSystems::of(w).add(name, std::move(start), author); }

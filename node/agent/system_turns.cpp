@@ -154,7 +154,7 @@ void SystemTurns::start_own(const std::string& name, uint16_t agent) {
 }
 
 void SystemTurns::replace(const SystemEntry& s, uint16_t agent) {
-    if (!changeable(s.name)) return;
+    if (!replaceable(s.name)) return;
     if (!s.behavior) return refuse("system " + s.name + " is not replaced: its code is no function that a snippet defines");
     host_.allow(s.behavior);
     Entry& e = systems_[s.name];
@@ -165,7 +165,7 @@ void SystemTurns::replace(const SystemEntry& s, uint16_t agent) {
 }
 
 void SystemTurns::set_how_often(const SystemEntry& s, uint16_t agent) {
-    if (!changeable(s.name)) return;
+    if (!replaceable(s.name)) return;
     if (s.how_often.once && !systems_.contains(s.name))
         return refuse("system " + s.name + " is DaVinci's own and goes on running; only an agent's code for it, handed in with replace_system, can run once");
     note_setting(s.name, agent);
@@ -176,16 +176,22 @@ void SystemTurns::note_setting(const std::string& name, uint16_t agent) {
     if (!systems_.contains(name)) settings_[name] = {.name = name, .agent = agent};
 }
 
-// Whether agents' code can change this system; why not is refused.
+// Whether agents' code can stop this system or switch it on and off; why not is refused.
 bool SystemTurns::changeable(const std::string& name) {
     const auto* fixed = std::find_if(std::begin(kFixedSystems), std::end(kFixedSystems), [&](const auto& s) { return s.first == name; });
-    const std::vector<World::SystemInfo> all = w_.systems();
-    const bool asynchronous = std::any_of(all.begin(), all.end(), [&](const World::SystemInfo& s) { return s.name == name && s.asynchronous; });
     if (!w_.has_system(name)) refuse("there is no system named " + name + " on the board to change");
     else if (fixed != std::end(kFixedSystems)) refuse("agents' code can't change system " + name + ": " + fixed->second);
-    else if (asynchronous) refuse("agents' code can't change system " + name + ": it is asynchronous");
     else return true;
     return false;
+}
+
+// Whether agents' code can also give it new code, or say how often it runs.
+bool SystemTurns::replaceable(const std::string& name) {
+    if (!changeable(name)) return false;
+    const std::vector<World::SystemInfo> all = w_.systems();
+    const bool asynchronous = std::any_of(all.begin(), all.end(), [&](const World::SystemInfo& s) { return s.name == name && s.asynchronous; });
+    if (asynchronous) refuse("agents' code can't change system " + name + ": it is asynchronous");
+    return !asynchronous;
 }
 
 std::string SystemTurns::taken(const std::string& name, uint16_t agent) const {

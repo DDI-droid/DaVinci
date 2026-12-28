@@ -50,7 +50,7 @@ public:
     virtual TypeId type_for(World& board, const TypeDesc& d) { return board.component(d); }
 };
 
-// Adds one that `start` makes run, such as in a process. For one that is there already this is its new code: the old one ends first.
+// Adds an agent's, which `start` makes run, such as in a process. For one that is there already this is its new code: the old one ends first, and one of DaVinci's own stays in the library, stopped.
 void async_system(World& w, const std::string& name, AsyncStart start, Author author = {});
 
 size_t copy_block_bytes();
