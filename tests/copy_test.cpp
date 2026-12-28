@@ -624,45 +624,6 @@ TEST_CASE("async: a system that waits for its entity hears a message for it, how
     CHECK(heard == 5);
 }
 
-TEST_CASE("async: a system that waited while more changed than is listed is up to date at once") {
-    Board board;
-    Id agent;
-    std::vector<Id> things(kSanitized ? 100000 : 300000);
-    board.in_step([&](World& w) {
-        agent = w.create();
-        for (Id& id : things) {
-            id = w.create();
-            w.set(id, t::Pos{});
-        }
-    });
-    OnCopy copy(board, "agent");
-    uint32_t heard = 0;
-    copy([&](World& w) {
-        w.on<Message>([&](World&, Id, const Message& m) { heard = m.number; });
-        REQUIRE(pull(w));
-    });
-    copy.begin([&](World& w) { CHECK(wait(w, agent)); });
-    for (size_t listed = 0; listed < 2 * kMoreThanListed; listed += 1000) {
-        board.in_step([&](World& w) {
-            for (int i = 0; i < 1000; ++i) w.write<t::Pos>(things[size_t(i)])->x += 1;
-        });
-        std::this_thread::sleep_for(std::chrono::microseconds(100));
-    }
-    REQUIRE(copy.busy());
-    board->system("test.late", [](World&) { spin(0.02); });
-    board.in_step([&](World& w) { w.send(agent, Message{5}); });
-    int steps = 0;
-    for (; copy.busy() && steps < 1000; ++steps) board->step();
-    MESSAGE("it heard the message ", steps, " steps of 20 ms later");
-    CHECK(steps < 5);
-    CHECK(heard == 5);
-    board->remove_system("test.late");
-    copy([&](World& w) {
-        REQUIRE(pull(w));
-        CHECK(difference(*board.world, w) == "");
-    });
-}
-
 TEST_CASE("async: no event is heard before what it is about is on the copy") {
     Board board;
     std::vector<Id> things(kSanitized ? 3000 : 30000);

@@ -738,11 +738,8 @@ bool Copy::wait(Id entity, double seconds) {
         const double left = seconds - std::chrono::duration<double>(Clock::now() - from).count();
         news = b_.news.load() || stopped() || left <= 0;
         if (!news) sleep_on(b_, bell, left);
-        // It also wakes everyone before a list has gone round, or events would be lost and everything copied again.
-        if (!behind_) read_changes(entity);
+        // It also wakes everyone before the list of events has gone round, or some would be lost.
         news |= read_events(entity);
-        news_.thin_out();
-        rest_.thin_out();
     }
     return pull();
 }

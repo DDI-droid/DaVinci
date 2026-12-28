@@ -541,11 +541,9 @@ void AsyncSystems::wake(uint64_t changes, uint64_t events) {
     const uint64_t changes_end = steps_->changes.end.load(), events_end = steps_->events.end.load();
     // Everyone reads the events on before their list has gone round, or some would be lost.
     constexpr uint64_t kEvents = decltype(StepList::events)::kEntries, kHalf = kEvents / 2;
-    // Of the changes too, so one that slept doesn't need to copy everything before it answers.
-    constexpr uint64_t kChanges = decltype(StepList::changes)::kEntries, kHalfOfChanges = kChanges / 2;
-    const bool everyone = events / kHalf != events_end / kHalf || changes / kHalfOfChanges != changes_end / kHalfOfChanges;
+    const bool everyone = events / kHalf != events_end / kHalf;
     // A step that did more than there is room for is news for everyone.
-    const bool not_listed = changes_end - changes > kChanges || events_end - events > kEvents;
+    const bool not_listed = changes_end - changes > decltype(StepList::changes)::kEntries || events_end - events > kEvents;
     std::vector<std::pair<CopyBlock*, uint64_t>> waiting;
     // Most entities are on nobody's mind, which a bit for each of 64 groups of them says at once.
     uint64_t groups = 0;
