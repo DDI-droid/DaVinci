@@ -195,6 +195,14 @@ DV_CALL int dv_wait(uint64_t entity, double seconds) {
     });
 }
 
+// With the next push, to whoever asked for the program.
+DV_CALL int dv_tell_author(const char* text) {
+    return checked([&] {
+        tell_author(world(), text);
+        return 0;
+    });
+}
+
 // Every component of the board by name, one to a line.
 DV_CALL const char* dv_type_names() {
     Store& s = world().store();
