@@ -95,13 +95,11 @@ void Pictures::fail(Id id, Drawn& d, const std::string& why) {
     stopped_ = device_.lost();
 }
 
-// Any change to an entity but its place may change what it looks like; drawing it shows whether it did.
+// Any change to an entity but its place may change what it looks like, and so may a payload it waited for; drawing it shows whether it did.
 void Pictures::note_changes() {
-    const uint64_t arrivals = w_.payloads().arrivals();
-    const bool arrived = std::exchange(arrivals_, arrivals) != arrivals;
     if (drawn_.empty()) return;
-    if (arrived)
-        for (auto& [id, d] : drawn_) d.changed = d.changed || d.lacks;
+    for (const Id id : w_.payloads().reached())
+        if (const auto it = drawn_.find(id.v); it != drawn_.end()) it->second.changed = true;
     const TypeId place = w_.type<Placement>(), placed = w_.type<WorldPlacement>();
     const auto changed = [&](Id id, TypeId type) {
         if (type == place || type == placed) return;
@@ -283,7 +281,6 @@ void Pictures::draw(Id id, Drawn& d, const WorldPlacement& at, const Sending& ho
     device_.hold(false);
     d.changed = false;
     const bool waits = renderer_.scene().waits(id);
-    d.lacks = !r.refused.empty() || r.to_come || waits;
     std::string why = r.failed;
     // One that can't be drawn by its description goes out with its plain look, once that is whole.
     const bool plain = w_.has<RenderDescription>(id) && r.refused.size() == 1 && r.scene_items && !waits;
