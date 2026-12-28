@@ -173,6 +173,11 @@ struct Rig {
         w().set(id, StreamSink{stream});
         return id;
     }
+    // From here on the iPad is in the background, and the main node knows.
+    void pause(int pad) {
+        pads[size_t(pad)]->machine.stack->pause();
+        REQUIRE(forest.until([&] { return !up(w(), kMainMachine, machines[size_t(pad)]); }));
+    }
     // Two iPads' own connection.
     void connect_pads() {
         World& first = pads[0]->world();
@@ -273,11 +278,11 @@ std::vector<uint64_t> take_through(Consumer& consumer, uint64_t last, std::chron
     return times;
 }
 
-// Puts that many records that stand alone, each again until it is taken; how often one was refused.
-uint64_t put_all(Producer& producer, uint64_t count, size_t size) {
+// Puts that many records, which stand alone or each need the one before, each again until it is taken; how often one was refused.
+uint64_t put_all(Producer& producer, uint64_t count, size_t size, bool alone = true) {
     uint64_t refused = 0;
     for (uint64_t i = 1; i <= count; ++i) {
-        const StreamRecord one = record(i, size);
+        const StreamRecord one = record(i, size, alone || i == 1, !alone);
         REQUIRE(wait_until(
             [&] {
                 const bool taken = producer.put(one);
@@ -600,8 +605,7 @@ TEST_CASE("stream: an iPad in the background whose queue is full doesn't keep on
     uint64_t made = 1;
     REQUIRE(put(producer, record(made, 1000)));
     REQUIRE(first.next(kPatience));
-    r.pads[0]->machine.stack->pause();
-    REQUIRE(r.forest.until([&] { return !up(r.w(), kMainMachine, r.machines[0]); }));
+    r.pause(0);
     while (producer.put(record(++made, 1000))) REQUIRE(made < 1000);
 
     const Id sink = r.shown(1, stream);
@@ -612,27 +616,51 @@ TEST_CASE("stream: an iPad in the background whose queue is full doesn't keep on
     CHECK(times_of(take(later, 1)) == counting(made, made));
 }
 
-TEST_CASE("stream: a consumer that has stopped keeps none that comes later, on another iPad or on its own, from beginning") {
+TEST_CASE("stream: an iPad in the background doesn't make one lose records that takes none for a while") {
     Rig r(2);
     const Id stream = r.stream(kOrdered);
-    const Id full = r.shown(0, stream);
-    Consumer stopped = r.pads[0]->streams.consumer(full);
+    const Id sinks[] = {r.shown(0, stream), r.shown(1, stream)};
+    Consumer consumers[] = {r.pads[0]->streams.consumer(sinks[0]), r.pads[1]->streams.consumer(sinks[1])};
     Producer producer = r.main.streams.producer(stream);
-    r.wire(stream, 0, full);
-    uint64_t made = 0;
-    while (made < 2000 && wait_until([&] { return producer.put(record(made + 1, 100000)); }, int(kQuiet.count()))) ++made;
-    CHECK(made < 2000);
-    for (int pad : {1, 0}) {
-        CAPTURE(pad);
-        const Id sink = r.shown(pad, stream);
-        Consumer later = r.pads[size_t(pad)]->streams.consumer(sink);
-        r.wire(stream, pad, sink);
-        CHECK(wait_until(
-            [&] {
-                made += producer.put(record(made + 1, 100000));
-                return later.next().has_value();
-            },
-            int(kPatience.count())));
+    for (int pad : {0, 1}) r.wire(stream, pad, sinks[pad]);
+    r.pause(0);
+    constexpr uint64_t kRecords = 300;
+    std::future<std::vector<uint64_t>> taken = std::async(std::launch::async, [&] {
+        std::this_thread::sleep_for(milliseconds(2500));
+        return take_through(consumers[1], kRecords, {});
+    });
+    CHECK(put_all(producer, kRecords, 200000, false) > 0);
+    CHECK(taken.get() == counting(1, kRecords));
+}
+
+TEST_CASE("stream: a consumer that has stopped keeps none that comes later, on another iPad or on its own, from beginning") {
+    for (const bool one_away : {false, true}) {
+        CAPTURE(one_away);
+        Rig r(3);
+        const Id stream = r.stream(kOrdered);
+        const Id full = r.shown(0, stream);
+        Consumer stopped = r.pads[0]->streams.consumer(full);
+        Producer producer = r.main.streams.producer(stream);
+        r.wire(stream, 0, full);
+        if (one_away) {
+            r.wire(stream, 2, r.shown(2, stream));
+            r.pause(2);
+        }
+        uint64_t made = 0;
+        while (made < 2000 && wait_until([&] { return producer.put(record(made + 1, 100000)); }, int(kQuiet.count()))) ++made;
+        CHECK(made < 2000);
+        for (int pad : {1, 0}) {
+            CAPTURE(pad);
+            const Id sink = r.shown(pad, stream);
+            Consumer later = r.pads[size_t(pad)]->streams.consumer(sink);
+            r.wire(stream, pad, sink);
+            CHECK(wait_until(
+                [&] {
+                    made += producer.put(record(made + 1, 100000));
+                    return later.next().has_value();
+                },
+                int(kPatience.count())));
+        }
     }
 }
 
