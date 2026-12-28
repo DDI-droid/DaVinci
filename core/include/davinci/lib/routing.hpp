@@ -385,6 +385,7 @@ private:
     Id raw_consumer(const std::vector<Id>& path);
     std::vector<Id> path_of(const std::vector<Hit>& hits);
     std::vector<Id> ancestry(Id from);
+    Input as_shown(Id element, Input in) const;
     bool loaded_at(const Input& in);
     void retire_recognizers();
     double board_units(float points) const { return points / (zoom_ > 0 ? zoom_ : 1); }

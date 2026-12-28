@@ -47,6 +47,8 @@ struct Segment {
 struct NodePicture {
     DeviceHandle texture = kNoHandle;
     surface::Surface surface;
+    // The board step it shows.
+    uint64_t step = 0;
 };
 
 // Where an item maker puts one element's items.

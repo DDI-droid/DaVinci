@@ -352,10 +352,17 @@ Id Router::focused() const {
 
 bool Router::deliver_to(Id element, Input in) {
     if (!w_.alive(element) || (may_change && !may_change(w_, element))) return false;
+    in = as_shown(element, in);
     in.target = element;
     if (machines::in_own_tree(w_, element)) w_.emit(element, in);
     else out_.push(in);
     return true;
+}
+
+// A node's picture of an entity may show an earlier step than the rest of the screen.
+Input Router::as_shown(Id element, Input in) const {
+    if (const uint64_t step = picture_step ? picture_step(element) : 0) in.step = step;
+    return in;
 }
 
 // The element and its parents, up to this world's own board.
@@ -593,7 +600,7 @@ void Router::join_arena(Pointer& p, const Input& down) {
             TypeId t = entry.component(w_);
             if (t >= s.meta.n || !s.has(h, t)) continue;
             Recognizer* r = recognizer_for(entry, h);
-            if (!r || (kept_out & gesture_bit(r->kind())) || !r->admit(down)) continue;
+            if (!r || (kept_out & gesture_bit(r->kind())) || !r->admit(as_shown(h.id, down))) continue;
             if (r->alongside()) p.alongside.push_back(r);
             else arena_.add(down.pointer, r);
         }
@@ -605,8 +612,8 @@ void Router::join_arena(Pointer& p, const Input& down) {
 }
 
 void Router::pointer_record(Pointer& p, const Input& in) {
-    for (Recognizer* r : p.alongside) r->event(in);
-    for (Recognizer* r : arena_.members(in.pointer)) r->event(in);
+    for (Recognizer* r : p.alongside) r->event(as_shown(r->element.id, in));
+    for (Recognizer* r : arena_.members(in.pointer)) r->event(as_shown(r->element.id, in));
     if (!p.escaped) deliver_raw(p, in);
     cancel_raw_for_winners();
 }
