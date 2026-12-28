@@ -1420,6 +1420,172 @@ TEST_CASE("async: new code for one that runs starts once the old one ended, and 
     CHECK(std::count_if(systems.begin(), systems.end(), [](const World::SystemInfo& s) { return s.name == "train" && s.asynchronous; }) == 1);
 }
 
+namespace {
+
+using Names = std::vector<std::string>;
+constexpr Author kAgent{kLocalDevice, 7};
+
+Names library_of(const World& w, bool running) {
+    Names out;
+    for (const World::LibraryInfo& s : w.library())
+        if (s.runs == running) out.push_back(s.name);
+    return out;
+}
+
+World::SystemInfo info_of(const World& w, const std::string& name) {
+    for (const World::SystemInfo& s : w.systems())
+        if (s.name == name) return s;
+    return {};
+}
+
+// The code of an asynchronous system that only waits, and how often it began and ended.
+struct Sleeper {
+    std::atomic<int> began{0}, ended{0};
+    World::SystemFn code() {
+        return [this](World& w) {
+            ++began;
+            while (wait(w)) {}
+            ++ended;
+        };
+    }
+};
+
+} // namespace
+
+TEST_CASE("async: an agent's system comes before dv.running wherever its place says, also one added later or while dv.running is stopped") {
+    Sleeper sleeper;
+    Board board;
+    World& w = *board.world;
+    const auto add = [&](const std::string& name, const World::Place& place) { w.agent_system(name, [](World&) {}, HowOften{}, kAgent, place); };
+    add("before any", {});
+    w.system("sleeper", sleeper.code(), asynchronous);
+    add("no place", {});
+    add("after it", {World::Phase::Systems, World::kRunning, false});
+    add("before it", {World::Phase::Systems, World::kRunning, true});
+    w.stop_system(World::kRunning);
+    add("while it is stopped", {});
+    add("after the stopped one", {World::Phase::Systems, World::kRunning, false});
+    w.system("DaVinci's later one", [](World&) {});
+    CHECK(w.system(World::kRunning));
+    add("last", {});
+    Names order;
+    for (const World::SystemInfo& s : w.systems()) order.push_back(s.name);
+    CHECK(order == Names{"sleeper", "DaVinci's later one", "before any", "no place", "after it", "before it", "while it is stopped", "after the stopped one", "last", "dv.running"});
+}
+
+TEST_CASE("async: dv.running stays in DaVinci's library while it is stopped, and started again it writes what was handed in meanwhile") {
+    Board board;
+    World& w = *board.world;
+    Id ball;
+    board.in_step([&](World& in_step) { ball = in_step.create(); });
+    OnCopy copy(board, "mover");
+    CHECK(library_of(w, true) == Names{"mover", "dv.running"});
+    w.stop_system(World::kRunning);
+    CHECK_FALSE(w.has_system(World::kRunning));
+    CHECK(library_of(w, false) == Names{"dv.running"});
+    copy([&](World& c) {
+        REQUIRE(pull(c));
+        c.set(ball, t::Mass{3});
+        push(c);
+    });
+    for (int i = 0; i < 3; ++i) w.step();
+    CHECK_FALSE(w.has<t::Mass>(ball));
+    CHECK(w.system(World::kRunning));
+    w.step();
+    CHECK(w.has<t::Mass>(ball));
+}
+
+TEST_CASE("async: one of DaVinci's that is stopped ends and stays in the library; started, it begins from the top") {
+    Sleeper sleeper;
+    Board board;
+    World& w = *board.world;
+    w.system("train", sleeper.code(), asynchronous);
+    REQUIRE(board.step_until([&] { return sleeper.began == 1; }));
+    w.stop_system("train");
+    CHECK(board.step_until([&] { return sleeper.ended == 1; }));
+    for (int i = 0; i < 3; ++i) w.step();
+    CHECK(sleeper.began == 1);
+    CHECK_FALSE(w.has_system("train"));
+    CHECK(info_of(w, "train").name.empty());
+    CHECK(library_of(w, false) == Names{"train"});
+
+    REQUIRE(w.system("train"));
+    CHECK(info_of(w, "train").asynchronous);
+    CHECK(library_of(w, false).empty());
+    CHECK(board.step_until([&] { return sleeper.began == 2; }));
+    // Stopped and started between two steps.
+    w.stop_system("train");
+    CHECK(w.system("train"));
+    CHECK(board.step_until([&] { return sleeper.began == 3; }));
+    CHECK(sleeper.ended == 2);
+
+    w.remove_system("train");
+    CHECK(board.step_until([&] { return sleeper.ended == 3; }));
+    CHECK_FALSE(w.system("train"));
+    CHECK(library_of(w, true) == Names{"dv.running"});
+}
+
+TEST_CASE("async: one of DaVinci's that an agent replaced is in the library stopped, the agent's is asynchronous too, and DaVinci's starts again") {
+    Sleeper ours, agents;
+    Board board;
+    World& w = *board.world;
+    w.system("train", ours.code(), asynchronous);
+    REQUIRE(board.step_until([&] { return ours.began == 1; }));
+    SUBCASE("while it runs") {}
+    SUBCASE("while it is stopped") { w.stop_system("train"); }
+    REQUIRE(w.replace_system("train", agents.code(), kAgent));
+    CHECK(info_of(w, "train").asynchronous);
+    CHECK(info_of(w, "train").author == kAgent);
+    CHECK(library_of(w, false) == Names{"train"});
+    CHECK(board.step_until([&] { return agents.began == 1; }));
+    CHECK(ours.ended == 1);
+
+    w.stop_system("train");
+    CHECK(board.step_until([&] { return agents.ended == 1; }));
+    CHECK_FALSE(w.has_system("train"));
+    REQUIRE(w.system("train"));
+    CHECK(info_of(w, "train").author == Author{});
+    CHECK(board.step_until([&] { return ours.began == 2; }));
+    CHECK(agents.began == 1);
+}
+
+TEST_CASE("async: one that an agent starts its own way is not in the library, and one of DaVinci's whose place it takes stays there stopped") {
+    Sleeper sleeper;
+    Board board;
+    World& w = *board.world;
+    const auto not_yet = [](const CopyStart&) { return std::unique_ptr<AsyncRun>(); };
+    async_system(w, "indexer", not_yet, kAgent);
+    CHECK(library_of(w, true) == Names{"dv.running"});
+    w.system("train", sleeper.code(), asynchronous);
+    REQUIRE(board.step_until([&] { return sleeper.began == 1; }));
+    async_system(w, "train", not_yet, kAgent);
+    CHECK(board.step_until([&] { return sleeper.ended == 1; }));
+    CHECK(info_of(w, "train").author == kAgent);
+    CHECK(library_of(w, false) == Names{"train"});
+}
+
+TEST_CASE("async: one of DaVinci's whose name was stopped, or is an agent's, goes into the library stopped, and one that returned is out of it") {
+    Sleeper sleeper;
+    Board board;
+    World& w = *board.world;
+    w.stop_system("train");
+    w.system("train", sleeper.code(), asynchronous);
+    REQUIRE(library_of(w, false) == Names{"train"});
+    w.agent_system("mine", [](World&) {}, kAgent);
+    w.system("mine", sleeper.code(), asynchronous);
+    CHECK(library_of(w, false) == Names{"train", "mine"});
+    CHECK(info_of(w, "mine").author == kAgent);
+    for (int i = 0; i < 3; ++i) w.step();
+    CHECK(sleeper.began == 0);
+    CHECK(w.system("train"));
+    CHECK(board.step_until([&] { return sleeper.began == 1; }));
+
+    w.system("returns", [](World&) {}, asynchronous);
+    CHECK(w.in_library("returns"));
+    CHECK(board.step_until([&] { return !w.has_system("returns"); }));
+    CHECK_FALSE(w.in_library("returns"));
+}
+
 TEST_CASE("async: one that can't start yet is asked again in every step") {
     Board board;
     int asked = 0;

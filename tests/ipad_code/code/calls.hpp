@@ -104,6 +104,17 @@ inline void beginnings(dv::World& w) {
     w.copy(added);
 }
 
+// A component taken off and given again, when the code has read its value before.
+inline void again(dv::World& w) {
+    std::vector<dv::Id> ids;
+    w.query<fight::Health>().each([&](dv::Id id, fight::Health&) { ids.push_back(id); });
+    for (size_t i = 0; i < ids.size(); ++i) {
+        w.remove<fight::Health>(ids[i]);
+        if (i % 2) w.set(ids[i], fight::Health{5, 5});
+        else w.add<fight::Health>(ids[i]);
+    }
+}
+
 // The bulk operations that bodies.hpp doesn't use.
 inline void columns(fight::Seen& seen) {
     using namespace dv::bulk;

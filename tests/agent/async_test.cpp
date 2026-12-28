@@ -15,7 +15,7 @@
 
 #include "agent/async_process.hpp"
 #include "agent/protocol.hpp"
-#include "agent_board.hpp"
+#include "agent_code.hpp"
 #include "node_support.hpp"
 #include "test_code_process.hpp"
 #include "test_support.hpp"
@@ -240,6 +240,35 @@ TEST_CASE("agent system: agents' code can't replace or slow down an asynchronous
         if (s.name == "train") CHECK((s.asynchronous && s.author == Author{} && s.how_often == HowOften{}));
 }
 
+TEST_CASE("agent system: agents' code stops one of DaVinci's asynchronous systems and starts it again, and is told that a turn can't add one yet") {
+    std::atomic<int> began{0}, ended{0};
+    agent_board::AgentBoard b;
+    World& w = *b.world;
+    REQUIRE(b.attach());
+    const auto run = [&](const std::string& body) {
+        return agent_board::compile_as(b, 7, agent_board::kHeaders + ("dv::code_process::once([](dv::World& w) { " + body + " });\n")).output;
+    };
+    w.system("train", [&](World& copy) {
+        ++began;
+        while (wait(copy)) {}
+        ++ended;
+    }, asynchronous);
+    REQUIRE(b.step_until([&] { return began == 1; }));
+    CHECK(run("w.remove_system(\"train\");") == "");
+    CHECK(b.step_until([&] { return ended == 1; }));
+    CHECK_FALSE(w.has_system("train"));
+    CHECK(w.in_library("train"));
+    CHECK(run("w.system(\"train\");") == "");
+    CHECK(b.step_until([&] { return began == 2; }));
+    CHECK(run("w.enable_system(\"train\", false);") == "");
+    CHECK(b.step_until([&] { return ended == 2; }));
+    CHECK(run("w.enable_system(\"train\", true);") == "");
+    CHECK(b.step_until([&] { return began == 3; }));
+
+    CHECK(run("w.system(\"mine\", [](dv::World&) {}, dv::asynchronous);") == "system mine is not added: a turn can't add an asynchronous one yet\n");
+    CHECK_FALSE(w.has_system("mine"));
+}
+
 TEST_CASE("agent system: asynchronous ones end with the board") {
     pid_t left = 0;
     {
@@ -253,12 +282,14 @@ TEST_CASE("agent system: asynchronous ones end with the board") {
 }
 
 TEST_CASE("agent system: the list agents' code sees says which systems are asynchronous and when they last pulled and pushed") {
-    std::vector<World::SystemInfo> list(2), read;
+    World::Mirrored board, read;
+    std::vector<World::SystemInfo>& list = board.systems;
+    list.resize(2);
     list[0].name = "dv.derive";
     list[1].name = "train";
     list[1].asynchronous = true;
     list[1].last_pull = 1200;
     list[1].last_push = 1207;
-    REQUIRE(decode(encode(list), read));
-    CHECK(read == list);
+    REQUIRE(decode(encode(board), read));
+    CHECK(read.systems == list);
 }

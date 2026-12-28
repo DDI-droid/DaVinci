@@ -3,6 +3,7 @@
 
 #include <string>
 #include <unordered_map>
+#include <vector>
 
 #include "davinci/framework.hpp"
 #include "davinci/lib/order.hpp"
@@ -183,6 +184,45 @@ TEST_CASE("deferred: events, even to elements this world made, queue with the st
     p.agent.dispatch();
     CHECK(heard == 1);
     CHECK(p.agent.take_structure().empty());
+}
+
+TEST_CASE("deferred: a component that a turn removes and then sets or adds is there after the turn, with its new value") {
+    Pair p;
+    World& home = *p.home;
+    const Id set = home.create(), added = home.create(), removed = home.create(), other = home.create();
+    for (const Id id : {set, added, removed, other}) home.set(id, t::Pos{1, 2});
+    p.agent.set_deferred(true);
+    p.agent.remove<t::Pos>(set);
+    p.agent.set(set, t::Pos{3, 4});
+    p.agent.set(set, t::Pos{5, 6});
+    p.agent.remove<t::Pos>(added);
+    p.agent.add<t::Pos>(added);
+    p.agent.remove<t::Pos>(removed);
+    p.agent.set(removed, t::Pos{3, 4});
+    p.agent.remove<t::Pos>(removed);
+    // One that stays is still written at once.
+    p.agent.set(other, t::Pos{7, 8});
+    CHECK(home.get<t::Pos>(other)->x == 7);
+    apply_turn(home, p.agent.take_structure());
+    REQUIRE(home.has<t::Pos>(set));
+    CHECK(home.get<t::Pos>(set)->x == 5);
+    REQUIRE(home.has<t::Pos>(added));
+    CHECK(home.get<t::Pos>(added)->x == 0);
+    CHECK_FALSE(home.has<t::Pos>(removed));
+
+    p.agent.set(set, t::Pos{9, 9});
+    CHECK(home.get<t::Pos>(set)->x == 9);
+    CHECK(p.agent.take_structure().empty());
+}
+
+TEST_CASE("deferred: a turn can't add an asynchronous system yet, and is told so") {
+    Pair p;
+    std::vector<std::string> told;
+    p.agent.on_error = [&](const std::string& why) { told.push_back(why); };
+    p.agent.set_deferred(true);
+    p.agent.system("train", [](World&) {}, asynchronous);
+    CHECK(told == std::vector<std::string>{"system train is not added: a turn can't add an asynchronous one yet"});
+    CHECK(p.agent.take_asks().empty());
 }
 
 TEST_CASE("create_with_id, copy and copy_as refuse a taken id; a copy takes the source's children") {

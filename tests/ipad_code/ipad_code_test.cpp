@@ -181,6 +181,21 @@ TEST_CASE("add starts from the code's own defaults and leaves a value that is th
     CHECK(points == std::vector<double>{3, 10, 10});
 }
 
+TEST_CASE("a component that a turn removes and then sets or adds is there after it with its new value") {
+    auto native = worlds::with_root(), ipad = worlds::with_root();
+    for (World* w : {native.get(), ipad.get()})
+        for (int i = 0; i < 4; ++i) w->set(w->create(root(*w)), fight::Health{3, 1});
+    native->agent_system("again", [](World& w) { turn_as_on_the_main_node(w, again); });
+    REQUIRE(add(*ipad, "again", "calls") == "");
+    native->step();
+    ipad->step();
+    CHECK(difference(*native, *ipad) == "");
+    std::vector<double> points;
+    ipad->query<const fight::Health>().each([&](Id, const fight::Health& h) { points.push_back(h.points); });
+    std::ranges::sort(points);
+    CHECK(points == std::vector<double>{5, 5, 10, 10});
+}
+
 TEST_CASE("step_seconds is what the world measured") {
     auto w = worlds::with_fighters(1);
     REQUIRE(add(*w, "clock", "calls") == "");
