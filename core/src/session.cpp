@@ -1,6 +1,7 @@
 #include "davinci/session.hpp"
 
 #include <algorithm>
+#include <cmath>
 
 namespace dv::sync {
 
@@ -291,7 +292,7 @@ size_t answer_group(Reader& r, const BucketSums& s, FrameWriter& f) {
 
 uint64_t live_gap(const LiveSync& ls, float steps_per_second) {
     float hz = ls.rate_hz > 0 ? ls.rate_hz : steps_per_second;
-    return std::max<uint64_t>(1, uint64_t(steps_per_second / hz));
+    return std::max<uint64_t>(1, uint64_t(std::lround(steps_per_second / hz)));
 }
 
 LiveHeader read_live(Reader& r) {

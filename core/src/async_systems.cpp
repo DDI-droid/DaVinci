@@ -536,7 +536,7 @@ void AsyncSystems::describe(const World::System& s, World::SystemInfo& info) con
 
 // Whoever keeps the list looks again when its version goes up, for these times once a second at most.
 void AsyncSystems::show_times() {
-    if (double(w_.step_number() - times_at_) < double(steps_per_second(w_))) return;
+    if (double(w_.step_number() - times_at_) < double(own_steps_per_second(w_))) return;
     times_at_ = w_.step_number();
     uint64_t times = 0;
     for (const Running& r : running_) times += r.run->block().last_pull.load() + r.run->block().last_push.load();

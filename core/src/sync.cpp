@@ -58,6 +58,12 @@ float steps_per_second(World& w, float fallback) {
     return r && r->hz > 0 ? r->hz : fallback;
 }
 
+float own_steps_per_second(World& w, float fallback) {
+    if (!w.follows_registry()) return steps_per_second(w, fallback);
+    const double usual = w.usual_step_seconds();
+    return usual > 0 ? float(1 / usual) : fallback;
+}
+
 Hash128 sorted_list(World& w, std::vector<uint64_t> values) {
     if (values.empty()) return {};
     std::sort(values.begin(), values.end());
