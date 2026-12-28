@@ -53,9 +53,9 @@ using Phase = World::Phase;
 // Everything of DaVinci's that runs on a main node. A new system or observer goes in here, and so is started again below.
 Names on_a_main_node() {
     Names all = all_run("system", Phase::Receive, {"dv.code_process", "dv.pairing", "dv.order.made", "dv.network", "dv.sync", "dv.receive_events", "dv.processes", "dv.devices"});
-    all = both(all, all_run("system", Phase::Systems, {"dv.connection_ends", "dv.lifetime", "dv.text.layout", "dv.ink.shape", "dv.video.clock"}));
+    all = both(all, all_run("system", Phase::Systems, {"dv.connection_ends", "dv.streams", "dv.lifetime", "dv.text.layout", "dv.ink.shape", "dv.video.clock"}));
     all = both(all, all_run("system", Phase::Observers, {"dv.sync.stamp", "dv.code_process.observers", "dv.share"}));
-    all = both(all, all_run("system", Phase::Publish, {"dv.payloads", "dv.text.changed", "dv.derive", "dv.save", "dv.sync.send", "dv.send_events"}));
+    all = both(all, all_run("system", Phase::Publish, {"dv.payloads", "dv.text.changed", "dv.derive", "dv.save", "dv.sync.send", "dv.send_events", "dv.streams.changed"}));
     all = both(all, all_run("observer", Phase::Observers, {"dv.parent_gone", "dv.order", "dv.pairing", "dv.let_go", "dv.ask_anew", "dv.unask", "dv.processes.input"}));
 #if DV_NODE_SCENE
     all = both(all, all_run("observer", Phase::Observers, {"dv.scene"}));
