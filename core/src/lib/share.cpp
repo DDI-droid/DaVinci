@@ -452,7 +452,7 @@ void Share::remember(Id id, TypeId t, const void* had) {
     if (w_.author().agent != sync::kSyncAgent) return;
     uint64_t step = w_.step_number();
     const LiveSync* live = t == kNoType ? nullptr : w_.get<LiveSync>(id);
-    if (live && sync::live_type(s_, lists_.get(w_, live->types), t)) step += sync::live_gap(*live, steps_per_second(w_));
+    if (live && sync::live_type(s_, lists_.get(w_, live->types), t)) step += sync::live_gap(*live, own_steps_per_second(w_));
     const auto [found, fresh] = past_.try_emplace(Part{id.v, t});
     std::vector<Past>& past = found->second;
     if (fresh) {

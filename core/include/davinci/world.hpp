@@ -384,6 +384,8 @@ public:
     double step_seconds() const { return s_->step_seconds; }
     // The time a frame is drawn for, in seconds of a steady clock: an iPad steps with its display, so its frames say how often.
     void shown_at(double seconds);
+    // How long a step took of late by those times; 0 until two frames gave theirs.
+    double usual_step_seconds() const { return usual_step_; }
     // The board's step: the node's own count; on an iPad, the latest node step it applied.
     uint64_t board_step() const { return follows_registry_ ? board_step_ : s_->step; }
     void set_board_step(uint64_t step) { board_step_ = step; }
@@ -948,6 +950,9 @@ private:
     bool runs_once_ = false;
     // When the last step began, in seconds.
     std::optional<double> stepped_at_;
+    // The last frame that gave its time, and the step it was drawn in.
+    std::optional<std::pair<uint64_t, double>> shown_;
+    double usual_step_ = 0;
     // By what they hear.
     std::array<ObserversByType, 4> observers_;
     // Those yet to be told what is already there.

@@ -14,7 +14,7 @@ namespace dv::sync {
 
 // Settings of sync, times in steps.
 struct Timing {
-    // The board's step rate until the root's StepRate is known, for LiveSync and SyncRate.
+    // How often this machine steps until that is known, for LiveSync and SyncRate.
     float steps_per_second = 60;
     // Steps between the main node's hash checks of a machine's tree, the backstop that repairs anything the rest missed.
     uint32_t summary_every = 60;

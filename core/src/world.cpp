@@ -1068,7 +1068,7 @@ void World::run_one(System& s) {
 
 inline bool World::due(const System& s, double& rate) {
     if (s.how_often.seconds <= 0) return true;
-    if (!rate) rate = steps_per_second(*this);
+    if (!rate) rate = own_steps_per_second(*this);
     return double(step_number() - s.since) >= std::round(s.how_often.seconds * rate);
 }
 
@@ -1097,7 +1097,18 @@ void World::run_phase(Phase phase) {
     write_as(own);
 }
 
-void World::shown_at(double) {}
+// A step that took longer, in seconds, was a pause, which says nothing of how often the machine steps.
+constexpr double kPause = 0.1;
+// The part each frame has in how long a step usually takes.
+constexpr double kUsualPull = 1.0 / 16;
+
+void World::shown_at(double seconds) {
+    const std::pair now{step_number(), seconds};
+    const auto before = std::exchange(shown_, now);
+    if (!before || before->first == now.first) return;
+    const double took = (seconds - before->second) / double(now.first - before->first);
+    if (took < kPause) usual_step_ += (took - usual_step_) * (usual_step_ > 0 ? kUsualPull : 1);
+}
 
 // Changes made since the last step are the world's own author's.
 void World::step() {

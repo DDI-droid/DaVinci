@@ -397,7 +397,7 @@ bool TreeSync::sends(Id id, TypeId t) { return t < s_.type_count() && (synced(s_
 uint64_t TreeSync::gap(const Peer& p) {
     const SyncRate* rate = p.machine && s_.alive(p.machine) ? w_.get<SyncRate>(p.machine) : nullptr;
     if (!rate || !(rate->hz > 0)) return 1;
-    const float sps = steps_per_second(w_, config_.timing.steps_per_second);
+    const float sps = own_steps_per_second(w_, config_.timing.steps_per_second);
     return std::max<uint64_t>(1, uint64_t(std::lround(sps / rate->hz)));
 }
 
@@ -2484,7 +2484,7 @@ void TreeSync::send(Peer& p) {
         // A machine's join waits in its queue until the stack takes it.
         if (!config_.main) drain(p);
     }
-    const float sps = steps_per_second(w_, config_.timing.steps_per_second);
+    const float sps = own_steps_per_second(w_, config_.timing.steps_per_second);
     for (auto it = p.settling.begin(); it != p.settling.end();) {
         const LiveSync* ls = live_policy(Id(it->first));
         if (ls && now - it->second.first < live_gap(*ls, sps)) {
@@ -2638,7 +2638,7 @@ void TreeSync::push(Peer& p, Hash128 h, Hash128 base) {
 // What is due goes together, once what went before has left. What has no room stays due, and goes with its newest value.
 void TreeSync::send_live(Peer& p) {
     if (!p.live_leaving.expired()) return;
-    const float sps = steps_per_second(w_, config_.timing.steps_per_second);
+    const float sps = own_steps_per_second(w_, config_.timing.steps_per_second);
     const uint64_t now = w_.step_number(), step = config_.main ? now : seq();
     const uint64_t applied = config_.main ? 0 : step_seen_;
     const std::vector<Id> due = p.live.due(now, [&](Id id) {
