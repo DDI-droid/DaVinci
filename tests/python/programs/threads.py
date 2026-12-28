@@ -1,4 +1,4 @@
-"""Connects in a thread and changes a value without a push; the thread has ended by the end of the program, or goes on."""
+"""Connects in a thread and changes a value without a push; at the end of the program the thread has ended, or goes on."""
 import sys
 import threading
 import time
