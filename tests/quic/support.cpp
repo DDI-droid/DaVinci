@@ -453,19 +453,15 @@ std::vector<std::uint8_t> dialer_id(const std::uint8_t* packet, std::size_t byte
 
 } // namespace
 
-// A slow link is busy with one datagram for as long as it takes at its rate. It doesn't sleep, since a short sleep ends late on macOS.
+// A slow link is busy with one datagram for as long as it takes at its rate, and one that waited goes when the link was free, also if this thread comes late.
 void UdpRelay::forward(int socket, const std::uint8_t* data, std::size_t bytes, const sockaddr_in& to) {
     const std::size_t rate = rate_.load();
     if (!rate) {
         ::sendto(socket, data, bytes, 0, reinterpret_cast<const sockaddr*>(&to), sizeof(to));
         return;
     }
-    const auto sent = std::chrono::steady_clock::now() + std::chrono::microseconds(1000000 * bytes / rate);
-    while (std::chrono::steady_clock::now() < sent) {
-        deliver();
-        std::this_thread::yield();
-    }
-    under_way_.push_back({sent + std::chrono::microseconds(delay_us_.load()), socket, {data, data + bytes}, to});
+    free_ += std::chrono::microseconds(1000000 * bytes / rate);
+    under_way_.push_back({free_ + std::chrono::microseconds(delay_us_.load()), socket, {data, data + bytes}, to});
 }
 
 void UdpRelay::deliver() {
@@ -483,10 +479,14 @@ void UdpRelay::run() {
     pollfd fds[2] = {{front_, POLLIN, 0}, {back_, POLLIN, 0}};
     while (!stop_.load()) {
         deliver();
-        if (::poll(fds, 2, under_way_.empty() ? 20 : 0) <= 0) {
-            if (!under_way_.empty()) std::this_thread::yield();
-            continue;
+        // While a slow link has something to do this neither sleeps nor yields: on macOS a thread comes back late from both.
+        if (std::chrono::steady_clock::now() < free_) continue;
+        int waiting = ::poll(fds, 2, 0);
+        if (!waiting) {
+            if (under_way_.empty()) waiting = ::poll(fds, 2, 20);
+            free_ = std::chrono::steady_clock::now();
         }
+        if (waiting <= 0) continue;
         if (fds[0].revents & POLLIN) {
             sockaddr_in from{};
             socklen_t length = sizeof(from);
