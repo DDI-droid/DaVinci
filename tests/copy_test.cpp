@@ -1263,21 +1263,27 @@ TEST_CASE("async: what the old code handed in keeps the old author when another 
     CHECK(authors == std::vector<uint16_t>{4});
 }
 
-TEST_CASE("async: a system or an observer of components added to a copy never runs there, and its author is told, as only agents' ones hand in systems") {
+TEST_CASE("async: only an agent's one hands in systems and observers of components and removes the board's, any other's author is told, and an event's observer is the copy's own") {
     Board board;
     News news(board);
     OnCopy copy(board, "builder", Author{kLocalDevice, 6});
     copy([](World& w) {
         REQUIRE(pull(w));
+        w.on<Message>("its own", [](World&, Id, const Message&) {});
+        w.remove_observer("its own");
+    });
+    copy.push_to(board);
+    CHECK(news.lines.empty());
+    copy([](World& w) { w.remove_observer("the board's"); });
+    copy.push_to(board);
+    CHECK(news.count("builder: only agents' asynchronous systems can hand in systems and observers") == 1);
+    copy([](World& w) {
         w.system("on the copy", [](World&) {});
         w.on_set<t::Pos>([](World&, Id, const t::Pos&) {});
         w.on_add<t::Pos>([](World&, Id) {});
     });
     copy.push_to(board);
-    copy.push_to(board);
-    REQUIRE(news.lines.size() == 2);
-    CHECK(news.count("builder: only agents' asynchronous systems can hand in systems") == 1);
-    CHECK(news.count("builder: observers of components don't run on a copy") == 1);
+    CHECK(news.lines.size() == 1);
 }
 
 TEST_CASE("async: ids that many systems got just before a power cut are never handed out again") {
@@ -1356,6 +1362,33 @@ TEST_CASE("async: removed or switched off while it waits, it ends; on again, it 
     board->remove_system("sleeper");
     CHECK(board.step_until([&] { return ended == 2; }));
     CHECK_FALSE(board->has_system("sleeper"));
+}
+
+TEST_CASE("async: of a push during which its system is switched off and on again the board writes nothing") {
+    constexpr size_t kLarger = 4 * kLarge;
+    Board board;
+    Id first, second;
+    board.in_step([&](World& w) {
+        first = w.create();
+        second = w.create();
+    });
+    const auto has = [&](Id id, size_t size) { return board->store().get(id, board->component(large(size))) != nullptr; };
+    OnCopy copy(board, "fills");
+    copy([&](World& w) {
+        REQUIRE(pull(w));
+        set_large(w, first, kLarge);
+        set_large(w, second, kLarger);
+    });
+    // It has handed in the first and stops at the second.
+    copy.begin_and_stop([](World& w) { push(w); }, kLarger);
+    board->enable_system("fills", false);
+    board->step();
+    board->enable_system("fills", true);
+    copy.go_on();
+    REQUIRE(board.step_until([&] { return !copy.busy(); }));
+    board->step();
+    CHECK_FALSE(has(first, kLarge));
+    CHECK_FALSE(has(second, kLarger));
 }
 
 TEST_CASE("async: when its function returns the rest is pushed, and the system is gone") {
