@@ -71,6 +71,7 @@ Compiled Compiler::compile(std::string_view source, const std::vector<Component>
     looked_at_.clear();
     made_.clear();
     unfit_.clear();
+    changed_.clear();
     Code code;
     code.id = next_number_;
     code.source = source;
@@ -85,7 +86,10 @@ Compiled Compiler::compile(std::string_view source, const std::vector<Component>
         if (home != used.end()) homes[*home].push_back(r);
     }
     const bool fits = std::all_of(homes.begin(), homes.end(), [&](const auto& home) { return move_definitions(home.first, home.second, c.code); });
-    if (fits && !homes.empty()) c = make(Code(c.code));
+    if (fits && !homes.empty()) {
+        c = make(Code(c.code));
+        take_changes(c.code);
+    }
 
     c.ok = c.ok && fits;
     if (!c.ok) {
@@ -93,7 +97,7 @@ Compiled Compiler::compile(std::string_view source, const std::vector<Component>
         c.unfit = std::exchange(unfit_, {});
         return c;
     }
-    for (const Record& r : changed) c.changed.push_back(r.desc);
+    c.changed = std::exchange(changed_, {});
     keep(c.code, true);
     c.first = std::exchange(made_, {});
     return c;
@@ -102,12 +106,13 @@ Compiled Compiler::compile(std::string_view source, const std::vector<Component>
 Again Compiler::again(std::span<const uint32_t> ids) {
     looked_at_.clear();
     unfit_.clear();
+    changed_.clear();
     for (uint32_t id : ids) {
         if (const auto why = absent_.find(id); why != absent_.end()) unfit_.push_back({id, why->second});
         else freshen(id, true);
     }
     rest_outdated();
-    return {std::exchange(made_, {}), std::exchange(unfit_, {})};
+    return {std::exchange(made_, {}), std::exchange(changed_, {}), std::exchange(unfit_, {})};
 }
 
 // Loaded code that uses what changed and wasn't compiled again would load no more, so until something uses it, it's out.
@@ -239,7 +244,7 @@ bool Compiler::remake(Code code, bool load) {
     const uint32_t id = code.id;
     const bool loads = load || next_.at(id)->loads;
     Compiled c = make(code);
-    const auto old = std::find_if(c.code.records.begin(), c.code.records.end(), [&](const Record& r) { return moved(r, id); });
+    const auto old = std::find_if(c.code.records.begin(), c.code.records.end(), [&](const Record& r) { return !r.size && moved(r, id); });
     if (c.ok && old != c.code.records.end()) {
         c.ok = false;
         c.diagnostics = "error: a macro defines '" + old->desc.name + "' here, so it can't take the component's new fields\n";
@@ -248,6 +253,7 @@ bool Compiler::remake(Code code, bool load) {
         unfit_.push_back({id, c.diagnostics});
         return false;
     }
+    take_changes(c.code);
     if (!loads) put_to_rest(c.code);
     keep(c.code, loads);
     std::erase_if(made_, [&](const Code& had) { return had.id == id; });
@@ -255,13 +261,15 @@ bool Compiler::remake(Code code, bool load) {
     return true;
 }
 
-// The definitions of the board's components that lay them out anew; from now on that is their layout.
+// The definitions of the board's components that lay them out anew, also by a component in them; from now on that is their layout.
 std::vector<Record> Compiler::take_changes(const Code& code) {
     std::vector<Record> changed;
     for (const Record& r : code.records) {
         const auto had = components_.find(r.desc.name);
         if (had == components_.end() || std::exchange(had->second, layout_hash(r.desc)) == layout_hash(r.desc)) continue;
         changed.push_back(r);
+        std::erase_if(changed_, [&](const TypeDesc& before) { return before.name == r.desc.name; });
+        changed_.push_back(r.desc);
     }
     return changed;
 }

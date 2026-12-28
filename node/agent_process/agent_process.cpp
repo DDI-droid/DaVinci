@@ -77,8 +77,8 @@ public:
         if (!c.ok) return answer;
         answer.code = compiler::encode(c.code);
         answer.first = encoded(c.first);
-        if (!c.changed.empty()) add_again(answer, request.running);
         answer.changed = std::move(c.changed);
+        if (!answer.changed.empty()) add_again(answer, request.running);
         return answer;
     }
 
@@ -100,6 +100,7 @@ private:
     void add_again(CompiledCode& answer, const std::vector<uint32_t>& snippets) {
         compiler::Again made = compiler_->again(snippets);
         answer.users = encoded(made.codes);
+        answer.changed.insert(answer.changed.end(), made.changed.begin(), made.changed.end());
         answer.unfit = std::move(made.unfit);
     }
 
