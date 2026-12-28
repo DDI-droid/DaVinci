@@ -1622,7 +1622,7 @@ void TreeSync::take_value(Peer& p, uint64_t step, uint64_t applied, Id id, TypeI
     judged(p, step, applied, kind, id, Judged::Why::Taken, {}, t);
 }
 
-// A step's deletes of an element and of elements under it are one delete of that element, refused if a main-node change made after the step's main-node step is anywhere under it; taken, its whole subtree goes, deepest first.
+// A step's deletes of an entity and of entities under it are one delete of that entity, refused if the main node made something under it, or moved it there, after the step's main-node step and the machine did not delete that itself; taken, its whole subtree goes, deepest first.
 void TreeSync::take_deletes(Peer& p, uint64_t step, std::vector<std::pair<Id, uint64_t>>& deletes) {
     std::unordered_map<uint64_t, uint64_t> asked;
     for (const auto& [id, applied] : deletes) {
@@ -1658,7 +1658,7 @@ void TreeSync::take_deletes(Peer& p, uint64_t step, std::vector<std::pair<Id, ui
         Id overlap;
         uint64_t at = 0;
         for (size_t i = 0; i < subtree.size(); ++i) {
-            if (const uint64_t s = any_step(subtree[i]); s > applied && s > at) {
+            if (const uint64_t s = place_step(subtree[i]); !asked.count(subtree[i].v) && s > applied && s > at) {
                 at = s;
                 overlap = subtree[i];
             }
