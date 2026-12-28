@@ -80,6 +80,8 @@ struct Wiring {
     };
     std::vector<Source> sources;
     std::vector<Sink> sinks;
+    // Of all this machine's connections; the main node has one to another machine only while that is let in and connected.
+    std::vector<net::LinkId> links;
 };
 
 // What the network holds of a stream's records for one machine.
@@ -134,7 +136,7 @@ private:
     };
     // The way to one other machine that shows the stream.
     struct Path {
-        bool open() const { return link && !down; }
+        bool open() const { return link && !away && !down; }
         bool room() const { return waiting.room(); }
         // Whether a record put now goes out next.
         bool free() const { return open() && waiting.empty() && !held->unsent; }
@@ -143,6 +145,8 @@ private:
 
         Id end;
         net::LinkId link = 0;
+        // The machine has no link now; what waits for it stays.
+        bool away = false;
         bool down = false;
         // A consumer there needs a record that begins, and none has been put since it said so.
         bool asked = false;
@@ -171,12 +175,18 @@ private:
     // A record that has arrived in part, on one of the sender's channel slots.
     struct Assembly {
         net::RecordId id = 0;
-        std::shared_ptr<std::byte[]> bytes;
-        size_t size = 0;
-        size_t filled = 0;
+        uint64_t size = 0;
+        std::shared_ptr<std::vector<std::byte>> bytes;
+    };
+    // A small record that came whole on a link the wiring doesn't have yet, or not again.
+    struct Early {
+        net::LinkId link = 0;
+        Id stream;
+        net::BufferHandle bytes;
     };
 
-    // All below are called with the lock held, but whole().
+    // All below are called with the lock held.
+    bool has(net::LinkId link) const;
     template <class F> void each_inbox(Id stream, F&& f);
     template <class F> void each_taker(Id stream, F&& f);
     bool room(Id stream);
@@ -196,9 +206,11 @@ private:
     std::unordered_map<Id, Id, IdHash> sinks_;
     std::vector<std::weak_ptr<Inbox>> inboxes_;
     std::map<Id, Tally> reported_;
+    std::vector<net::LinkId> open_;
+    std::vector<Early> early_;
     // Something waits for the network thread: a record, or a wish for one that begins.
     std::atomic<bool> pending_{false};
-    // A record stayed with its sender because a consumer had no room.
+    // A record stayed with its sender because a consumer had no room, or its link isn't in the wiring.
     bool held_ = false;
     std::shared_ptr<std::atomic<uint64_t>> copied_ = std::make_shared<std::atomic<uint64_t>>(0);
     // Used under the network's own lock only.

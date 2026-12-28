@@ -54,9 +54,6 @@ Streams::Streams(World& w, net::Links& links)
     watch<StreamSource>(w_, changed_);
     watch<StreamSink>(w_, changed_);
     watch<StreamEnd>(w_, changed_);
-    watch<Connection>(w_, changed_);
-    // The network knows a connection's link once it says how it is doing.
-    w_.on_add<ConnectionState>([changed = changed_](World&, Id) { *changed = true; });
     links_.carry_streams(flows_.get());
     w_.system_after("dv.connection_ends", "dv.streams", [this](World&) { step(); });
     // An entity that moves, perhaps to another machine's tree, changes no component.
@@ -75,12 +72,17 @@ Producer Streams::producer(Id stream) { return {flows_, stream}; }
 Consumer Streams::consumer(Id sink) { return {flows_, flows_->open(sink)}; }
 uint64_t Streams::copied_bytes() const { return flows_->copied_bytes(); }
 
-// The wiring is looked at only after it changed; no record passes here.
+// The wiring is looked at only after it changed, or a link of this machine came or went; no record passes here.
 void Streams::step() {
-    const Id here = links_.machine();
-    if (here && std::exchange(*changed_, false)) {
-        if (here == kMainMachine) match();
-        wire(here);
+    if (const Id here = links_.machine()) {
+        std::vector<net::LinkId> open;
+        for (Handle kid : w_.kids(here))
+            if (const net::LinkId link = w_.has<Connection>(kid) ? links_.link_of(kid.id) : 0) open.push_back(link);
+        if (std::exchange(*changed_, false) || open != open_) {
+            open_ = std::move(open);
+            if (here == kMainMachine) match();
+            wire(here);
+        }
     }
     write_states();
 }
@@ -117,6 +119,7 @@ void Streams::match() {
 void Streams::wire(Id here) {
     const auto link_to = [&](Id machine) { return machine == kMainMachine ? links_.main_link() : links_.link_of(machines::end_to(w_, here, machine)); };
     Wiring wiring;
+    wiring.links = open_;
     w_.query<const StreamSource>().each([&](Id id, const StreamSource& stream) {
         if (!machines::in_own_tree(w_, id)) return;
         Wiring::Source source{id, stream.delivery == net::DeliveryRule::LatestOnly, {}, {}};

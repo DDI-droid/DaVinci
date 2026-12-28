@@ -17,6 +17,8 @@ constexpr size_t kMostRecords = 32;
 constexpr size_t kMostBytes = size_t(4) << 20;
 // How many of a stream's records may wait in the network itself, so that it never runs out between two looks at the stream.
 constexpr size_t kMostUnsent = 4;
+// How many small records wait for the step that finds their link.
+constexpr size_t kMostEarly = 64;
 // A step's changes have four times this share of a link.
 constexpr net::ChannelWeight kShare = 1;
 
@@ -174,7 +176,9 @@ template <class F> void Flows::each_taker(Id stream, F&& f) {
     for (Id relay : found->second.relays) each_taker(relay, f);
 }
 
-// A stream keeps its records and numbers as long as it is wired here; an end keeps what waits for it unless its link is another one.
+bool Flows::has(net::LinkId link) const { return std::ranges::find(open_, link) != open_.end(); }
+
+// A stream keeps its records and numbers as long as it is wired here; an end keeps what waits for it, also while its machine is away, unless its link is another one.
 void Flows::wire(const Wiring& wiring) {
     const std::lock_guard lock(mutex_);
     std::erase_if(flows_, [&](const auto& flow) {
@@ -193,9 +197,10 @@ void Flows::wire(const Wiring& wiring) {
         for (const Wiring::End& end : source.ends) {
             const auto old = std::ranges::find(flow.paths, end.id, &Path::end);
             Path path;
-            if (old != flow.paths.end() && (!old->link || old->link == end.link)) path = std::move(*old);
+            if (old != flow.paths.end() && (!old->link || !end.link || old->link == end.link)) path = std::move(*old);
             path.end = end.id;
-            path.link = end.link;
+            path.away = !end.link;
+            if (end.link) path.link = end.link;
             paths.push_back(std::move(path));
         }
         flow.paths = std::move(paths);
@@ -224,6 +229,11 @@ void Flows::wire(const Wiring& wiring) {
         const Id stream = found == sinks_.end() ? Id{} : found->second;
         if (stream != inbox->stream) inbox->waiting.start_over();
         inbox->stream = stream;
+    }
+    open_ = wiring.links;
+    for (const Early& early : std::exchange(early_, {})) {
+        if (has(early.link)) whole(early.link, early.stream, early.bytes);
+        else early_.push_back(early);
     }
     wake();
 }
@@ -385,7 +395,7 @@ bool Flows::fits(const Path& path) const {
 
 // Gives the network what it has room for; false while records wait, or a beginning would have to. Of the large records of a stream that wants the newest only one waits there, whose place a newer one can take; one on its way always arrives.
 bool Flows::send(Id id, Flow& flow, Path& path) {
-    if (!path.link) return true;
+    if (!path.link || path.away) return true;
     if (path.down) path.down = links_->stack().send(path.link, {}).code != net::SendCode::Accepted;
     if (path.down) return false;
     while (!path.waiting.empty()) {
@@ -455,46 +465,56 @@ void Flows::asked_for(Flow& flow, net::LinkId link, bool same_run, uint64_t seen
     }
 }
 
-bool Flows::ready(net::LinkId, net::ChannelId channel) {
+bool Flows::ready(net::LinkId link, net::ChannelId channel) {
     const std::lock_guard lock(mutex_);
     const auto found = flows_.find(Id(channel));
-    if (found == flows_.end() || found->second.newest_only || room(found->first)) return true;
+    if (has(link) && (found == flows_.end() || found->second.newest_only || room(found->first))) return true;
     held_ = true;
     return false;
 }
 
 void Flows::gone(net::LinkId link) {
     std::erase_if(assembling_, [&](const auto& part) { return part.first.first == link; });
+    const std::lock_guard lock(mutex_);
+    std::erase_if(early_, [&](const Early& early) { return early.link == link; });
 }
 
+// What arrives on a link that no step has found yet waits, a large record with its sender and a small one here; from a device the main node doesn't let in none is ever taken.
 void Flows::arrived(net::LinkId link, const net::RecordFragment& fragment) {
     const Id stream(fragment.channel);
-    if (fragment.standalone) return whole(link, stream, fragment.payload);
+    if (fragment.standalone) {
+        const std::lock_guard lock(mutex_);
+        if (has(link)) whole(link, stream, fragment.payload);
+        else if (early_.size() < kMostEarly) early_.push_back({link, stream, fragment.payload});
+        return;
+    }
     Assembly& a = assembling_[{link, fragment.channel_slot}];
     if (fragment.reset) {
         a = {};
         return;
     }
     if (fragment.record_offset == 0) {
-        const size_t size = size_t(fragment.record_size);
-        a = {fragment.id, std::make_shared_for_overwrite<std::byte[]>(size), size, 0};
+        a = {fragment.id, fragment.record_size, std::make_shared<std::vector<std::byte>>()};
+        // A header can claim any size; past this, room comes with the bytes.
+        a.bytes->reserve(size_t(std::min<uint64_t>(a.size, kMostBytes)));
     }
-    const size_t bytes = fragment.payload ? fragment.payload->size() : 0;
-    if (a.id != fragment.id || a.filled != fragment.record_offset || bytes > a.size - a.filled) return;
-    if (bytes) std::memcpy(a.bytes.get() + a.filled, fragment.payload->bytes().data(), bytes);
-    a.filled += bytes;
-    *copied_ += bytes;
-    if (!fragment.last || a.filled != a.size) return;
-    const std::span<const std::byte> view(a.bytes.get(), a.size);
+    if (!a.bytes || a.id != fragment.id || a.bytes->size() != fragment.record_offset) return;
+    if (fragment.payload) {
+        const std::span<const std::byte> more = fragment.payload->bytes();
+        a.bytes->insert(a.bytes->end(), more.begin(), more.end());
+        *copied_ += more.size();
+    }
+    if (!fragment.last || a.bytes->size() != a.size) return;
+    const std::span<const std::byte> view(a.bytes->data(), a.bytes->size());
     const auto record = std::make_shared<const net::Buffer>(std::move(a.bytes), view);
     a = {};
+    const std::lock_guard lock(mutex_);
     whole(link, stream, record);
 }
 
 void Flows::whole(net::LinkId link, Id stream, const net::BufferHandle& bytes) {
     const std::optional<Head> head = bytes ? head_of(bytes->bytes()) : std::nullopt;
     if (!head) return;
-    const std::lock_guard lock(mutex_);
     // Kept also for a stream that no sink here names yet, so that asking for a beginning says what has gone by.
     Flow& flow = flows_[stream];
     pending_ = true;
