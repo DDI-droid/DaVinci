@@ -1,0 +1,40 @@
+name: probe store-create-2
+on:
+  push:
+    branches: [probe/pi/store-create-2-rest]
+concurrency:
+  group: probe-store-create-2-rest
+  cancel-in-progress: true
+jobs:
+  probe:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      BASE: 42fee287
+      BEFORE_58: db163dd4
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          fetch-depth: 400
+      - name: Toolchain
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
+          sudo apt-get update -qq -o Acquire::Retries=3
+          sudo apt-get install -y -qq ninja-build ccache libssl-dev llvm-18-dev libclang-18-dev libclang-cpp18-dev libclang-common-18-dev liblld-18-dev zlib1g-dev libzstd-dev
+          lscpu | grep -E 'Model name|L2|L3'
+      - name: Build
+        run: |
+          mkdir -p /tmp/v
+          for v in "before58 $BEFORE_58" "main $BASE" "now HEAD"; do
+            set -- $v; git worktree add -q --detach /tmp/v/$1 $2; rm -rf /tmp/v/$1/third_party; ln -s $GITHUB_WORKSPACE/third_party /tmp/v/$1/third_party
+            (cd /tmp/v/$1 && python3 $GITHUB_WORKSPACE/probe/maker.patch.py && cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER_LAUNCHER=ccache -DDV_BUILD_BENCH=OFF > /dev/null && cmake --build build --target dv_compiler_tests 2>&1 | tail -3)
+          done
+      - name: Compile time of agents' code
+        run: |
+          run() { (cd /tmp/v/$1 && ./build/tests/compiler/dv_compiler_tests --no-skip --test-case="speed*" | grep RESULT | grep -v restart); }
+          for i in 1 2 3 4 5; do for v in before58 main now; do echo "== $v"; run $v; done; done
+          for i in 1 2 3 4 5; do
+            for v in before58 main now; do echo "== $v, a snippet that also makes an entity with sets"; DV_MAKER=set run $v; done
+            for v in main now; do echo "== $v, in one call"; DV_MAKER=call run $v; done
+          done
