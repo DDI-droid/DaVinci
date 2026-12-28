@@ -101,14 +101,24 @@ TEST_CASE("quic reach: a peer far away that answers at two addresses is dialed a
 }
 
 TEST_CASE("quic reach: a dialer whose peer turns it away waits longer after each attempt, though the peer goes on answering its probes") {
-    for (const bool paired : {true, false}) {
+    // The last one's peer takes longer to check the dialer's key than an attempt waits, so every other attempt ends before it is turned away.
+    for (const std::pair<bool, bool>& how : {std::pair{true, false}, std::pair{false, false}, std::pair{false, true}}) {
+        const bool paired = how.first, slow_key = how.second;
         CAPTURE(paired);
+        CAPTURE(slow_key);
         QuicConfig newer = make_config(make_identity("reach-dialer"));
         newer.network_version = kNetworkVersion + 1;
-        Reaching r(make_config(make_identity("reach-listener"), {"127.0.0.1:0"}), std::move(newer), paired);
+        QuicConfig listening = make_config(make_identity("reach-listener"), {"127.0.0.1:0"});
+        if (slow_key) {
+            listening.accept_peer = [](std::span<const std::byte>) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(20));
+                return true;
+            };
+        }
+        Reaching r(std::move(listening), std::move(newer), paired);
         r.dial({address_of(r.listener)});
         std::string last_close, ends;
-        int attempts = 0;
+        int attempts = 0, turned_away = 0;
         const auto start = Clock::now();
         for (const auto until = start + std::chrono::seconds(3); Clock::now() < until; std::this_thread::sleep_for(std::chrono::milliseconds(1))) {
             r.dialer_side.pump();
@@ -119,14 +129,15 @@ TEST_CASE("quic reach: a dialer whose peer turns it away waits longer after each
             if (stats->last_close == last_close) continue;
             last_close = stats->last_close;
             ++attempts;
+            turned_away += stats->last_failure.find("key hook") == std::string::npos;
             const auto at = std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - start);
             ends += "\n" + std::to_string(at.count()) + " ms: " + last_close;
         }
-        MESSAGE("attempts in three seconds: " << attempts);
+        MESSAGE("attempts in three seconds: " << attempts << ", turned away: " << turned_away);
         INFO("how each attempt ended:" << ends);
         CHECK(r.dialer_side.last_error == LinkError::VersionMismatch);
-        CHECK(attempts >= 3);
-        CHECK(attempts <= 12);
+        CHECK(turned_away >= 3);
+        CHECK(turned_away <= 12);
     }
 }
 
