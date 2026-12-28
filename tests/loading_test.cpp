@@ -499,6 +499,21 @@ TEST_CASE("loading: dv.load is in the list of systems as an asynchronous one, wi
     CHECK(listed().last_push > asked);
 }
 
+TEST_CASE("loading: what is asked for while dv.load is stopped comes once it is started again") {
+    Id shown;
+    Reopened b([&](World& w, Id root) { shown = image::create(w, kRedPng, sizeof(kRedPng), Placement{}, root); }, milliseconds(1));
+    b.step();
+    b.w->stop_system("dv.load");
+    b.step();
+    b.step();
+    const Hash128 picture = b.w->get<image::Image>(shown)->encoded;
+    b.w->payloads().fetch(picture, b.w->step_number());
+    b.step();
+    CHECK_FALSE(b.w->payloads().has(picture));
+    REQUIRE(b.w->system("dv.load"));
+    CHECK(b.until([&] { return b.w->payloads().has(picture); }));
+}
+
 TEST_CASE("loading: the tests' own check hears a step that reads a file, and only a step") {
     static int heard;
     heard = 0;
