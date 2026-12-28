@@ -186,6 +186,42 @@ jobs:
           export ASAN_OPTIONS=abort_on_error=1:verify_asan_link_order=0 UBSAN_OPTIONS=print_stacktrace=1 DV_REQUIRE_UHID=1 DV_REQUIRE_VKHOOK=1
           XDG_RUNTIME_DIR="/run/user/$(id -u)" systemd-run --user --scope --quiet -p Delegate=yes ./build-san/tests/process/dv_process_tests
 
+  # Python programs that DaVinci started, on a real board: with the oldest Python, which has no NumPy here, and with the newest.
+  python:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: Toolchain
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
+          sudo apt-get update -qq -o Acquire::Retries=3
+          sudo apt-get install -y -qq ninja-build pkg-config llvm-18-dev libclang-18-dev libclang-cpp18-dev libclang-common-18-dev liblld-18-dev zlib1g-dev libzstd-dev
+      - uses: actions/setup-python@v5
+        with:
+          python-version: |
+            3.9
+            3.x
+      - name: Configure
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DDV_WERROR=ON -DDV_BUILD_BENCH=OFF -DDV_BUILD_CODE_PROCESS=ON
+      - name: Build
+        run: cmake --build build --target dv_python_tests
+      - name: Prepare the runner
+        run: |
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          sudo loginctl enable-linger "$USER"
+          timeout 30 bash -c 'until test -S "/run/user/$(id -u)/systemd/private"; do sleep 0.2; done'
+          python3 -m pip install -q numpy
+      - name: Test in a delegated cgroup
+        run: |
+          for python in python3.9 python3; do
+            $python --version
+            DV_PYTHON=$(command -v $python) XDG_RUNTIME_DIR="/run/user/$(id -u)" \
+              systemd-run --user --scope --quiet -p Delegate=yes timeout 600 stdbuf -oL ./build/tests/python/dv_python_tests --duration=true
+          done
+
   # Devices plugged into the node, made through uhid: on its own, over a wire to an iPad, playing a program, and used by agents' code.
   devices:
     runs-on: ubuntu-24.04
@@ -603,7 +639,7 @@ jobs:
           -DCMAKE_BUILD_TYPE=RelWithDebInfo -DDV_WERROR=ON -DDV_BUILD_BENCH=OFF -DDV_BUILD_CODE_PROCESS=ON -DDV_BUILD_QUIC=ON "-DDV_SLANG_DIR=$RUNNER_TEMP/slang"
       - name: Build
         run: |
-          cmake --build build -j 4 --target davinci-node davinci-launch davinci-clang davinci-code-process davinci-agent-process dv_code_process_tests dv_agent_shader_tests
+          cmake --build build -j 4 --target davinci-node davinci-launch davinci-clang davinci-code-process davinci-agent-process dv_python_package dv_code_process_tests dv_agent_shader_tests
           cp -P "$RUNNER_TEMP"/slang/lib/libslang*.so* build/node
           cp -P "$RUNNER_TEMP"/slang/lib/libslang*.so* build/node/agent_process
           mkdir build/node/agent/lib
@@ -624,12 +660,13 @@ jobs:
         run: timeout 600 stdbuf -oL ./build/tests/agent_shaders/dv_agent_shader_tests --duration=true
       - name: Gather the programs with what they read
         run: |
-          mkdir -p "$PROGRAMS/include/agent" "$PROGRAMS/fonts" "$PROGRAMS/licenses" "$PROGRAMS/lib"
+          mkdir -p "$PROGRAMS/include/agent" "$PROGRAMS/python" "$PROGRAMS/fonts" "$PROGRAMS/licenses" "$PROGRAMS/lib"
           cp build/node/davinci-node build/node/davinci-launch build/node/agent/davinci-clang build/node/agent/davinci-code-process build/node/agent_process/davinci-agent-process "$PROGRAMS"
           cp -P "$RUNNER_TEMP"/slang/lib/libslang-compiler.so* "$RUNNER_TEMP"/slang/lib/libslang-rt.so* "$RUNNER_TEMP"/slang/lib/libslang-glslang-*.so "$PROGRAMS"
           cp build/node/agent/lib/* "$PROGRAMS/lib"
           cp -r "$RUNNER_TEMP/base/headers" "$PROGRAMS"
           cp -r build/node/shaders "$PROGRAMS"
+          cp -r build/node/python/davinci "$PROGRAMS/python"
           cp -r core/include/davinci "$PROGRAMS/include"
           cp node/agent/*.hpp "$PROGRAMS/include/agent"
           cp assets/fonts/InterVariable*.ttf "$PROGRAMS/fonts"
@@ -640,12 +677,12 @@ jobs:
             if [ -f "$f" ]; then cp "$f" "$PROGRAMS/licenses/$(basename "$(dirname "$f")")-$(basename "$f")"; fi
           done
           find "$PROGRAMS" "$PROGRAMS/lib" -maxdepth 1 -type f -exec strip --strip-debug {} +
-          strip --strip-unneeded "$PROGRAMS/davinci-agent-process"
+          strip --strip-unneeded "$PROGRAMS/davinci-agent-process" "$PROGRAMS/python/davinci/libdavinci.so"
           tar czf "$PROGRAMS.tar.gz" "$PROGRAMS"
           ls -l "$PROGRAMS" "$PROGRAMS.tar.gz"
       - name: Every file asks only for what a glibc 2.28 system has
         run: python3 .github/any-linux/check_archive.py "$PROGRAMS"
-      - name: The archive's node runs a program for agents' code, which reads its exit code
+      - name: The archive's node runs a Python program for agents' code, which reads its exit code
         run: XDG_RUNTIME_DIR="/run/user/$(id -u)" bash .github/any-linux/run_program.sh "$PROGRAMS"
       - name: A system with a much newer g++
         run: |
