@@ -204,6 +204,8 @@ private:
     std::atomic<std::size_t> rate_{0};
     std::atomic<std::int64_t> delay_us_{0};
     std::deque<UnderWay> under_way_;
+    // When a slow link has sent what it was given.
+    std::chrono::steady_clock::time_point free_{};
     std::array<Drop, 2> drops_;
     std::atomic<int> dropped_{0};
     std::atomic<int> dials_{0};
