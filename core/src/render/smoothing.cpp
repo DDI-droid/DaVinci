@@ -146,7 +146,8 @@ void Smoothing::keep_time() {
 }
 
 void Smoothing::show_at(double seconds) {
-    const double before = std::exchange(now_, seconds * steps_per_second(w_));
+    const double before = now_;
+    now_ += (seconds - std::exchange(seconds_, seconds)) * double(steps_per_second(w_));
     const double start = std::max(before, now_ - 1);
     keep_time();
     const bool listed = std::exchange(list_again_, false);
