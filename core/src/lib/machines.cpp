@@ -63,9 +63,24 @@ void set_kind(World& w, Id machine, MachineKind kind) {
     }
 }
 
+// An iPad's board says how often the main node steps it, as the root does here.
+void say_rate(World& w, Id board) {
+    const float hz = steps_per_second(w);
+    const StepRate* said = w.get<StepRate>(board);
+    if (!said || said->hz != hz) w.set(board, StepRate{hz});
+}
+
+void say_new_rate(World& w, Id id, const StepRate&) {
+    if (!w.has<Root>(id)) return;
+    std::vector<Id> boards;
+    w.query<const Board>().each([&](Id board, const Board&) { boards.push_back(board); });
+    for (Id board : boards) say_rate(w, board);
+}
+
 // An iPad draws on its board element, which is found again by its tag whatever code does to its other components.
 void keep_board(World& w, Id machine) {
-    if (!board_of(w, machine)) w.create(machine, Board{}, input::Inkable{}, Placement{});
+    if (const Id board = board_of(w, machine)) say_rate(w, board);
+    else w.create(machine, Board{}, input::Inkable{}, Placement{}, StepRate{steps_per_second(w)});
 }
 
 // Every end keeps its partner and what the main node knows of its peer; an end whose partner or machine is gone goes too.
@@ -113,6 +128,7 @@ void ask_anew(World& w, Id pencil, const LiveSync& live) {
 void install(World& w) {
     if (!w.has_observer("dv.pairing")) w.on<MachineArrived>("dv.pairing", [](World& w, Id, const MachineArrived& arrival) { pair(w, arrival); });
     if (!w.in_library("dv.connection_ends")) w.system("dv.connection_ends", keep_ends);
+    if (!w.has_observer("dv.step_rate")) w.on_set<StepRate>("dv.step_rate", say_new_rate);
     if (!w.has_observer("dv.let_go")) w.on_set<ConnectionState>("dv.let_go", let_go);
     if (!w.has_observer("dv.ask_anew")) w.on_set<LiveSync>("dv.ask_anew", ask_anew);
     if (!w.has_observer("dv.unask")) w.on_remove<LiveSync>("dv.unask", unask);
