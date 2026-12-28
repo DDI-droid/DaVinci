@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cfloat>
 #include <chrono>
 #include <cmath>
@@ -14,6 +15,7 @@
 #include <map>
 #include <optional>
 #include <sstream>
+#include <thread>
 
 #include "davinci/lib/board.hpp"
 #include "davinci/lib/ink.hpp"
@@ -1330,6 +1332,41 @@ TEST_CASE("scene: an image that changes shows its old picture until the new one 
     check_pixel(drawn("scene-image-changing"), 8, 8, working_colour({1, 0, 0, 1}));
     load_all(*s.w);
     check_pixel(drawn("scene-image-changed"), 8, 8, working_colour({0, 0, 1, 1}));
+    d->destroy(target);
+    check_clean();
+}
+
+TEST_CASE("scene: what a description shows and is still being decoded is no failure, and one that can't be decoded is") {
+    Device* d = scene_device();
+    if (!d) return;
+    std::atomic<bool> go_on{false};
+    Scene s;
+    Resource colour = world_resource("color", Kind::Buffer, Source::Payload, "gputest::Palette");
+    colour.world.field = "colors";
+    colour.world.view = "test.slow";
+    const Id id = s.square({16, 16, 0}, 8, kBlue);
+    s.w->set(id, RenderDescription{put(*s.w, fill(s.shader, colour))});
+    s.w->set(id, gputest::Palette{s.w->payloads().put(&kBlue, sizeof(kBlue), s.w->step_number())});
+    s.w->step();
+    const DeviceHandle target = d->create_texture({kSize, kSize, kWorkingFormat, kUseAttachment | kUseSampled});
+    Renderer r(*s.w, *d, s.lib.order());
+    r.views().add("test.slow", [&](std::span<const std::byte>, GpuData&, std::string& error) {
+        for (int waited = 0; !go_on && waited < 10'000; ++waited) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        error = "nothing can be made of it";
+        return false;
+    });
+    const RenderResult waits = r.render(unit_view(), target, kSize, kSize);
+    REQUIRE(waits.refused.size() == 1);
+    CHECK(waits.refused[0].loading);
+    CHECK(waits.to_come);
+    CHECK_FALSE(s.w->has<RenderFailure>(id));
+
+    go_on = true;
+    load_all(*s.w);
+    CHECK_FALSE(r.render(unit_view(), target, kSize, kSize).to_come);
+    const RenderFailure* told = s.w->get<RenderFailure>(id);
+    REQUIRE(told);
+    CHECK(std::string(told->why) == "nothing can be made of it");
     d->destroy(target);
     check_clean();
 }

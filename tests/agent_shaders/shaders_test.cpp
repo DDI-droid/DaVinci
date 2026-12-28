@@ -13,6 +13,7 @@
 #include "davinci/save.hpp"
 #include "drawing.hpp"
 #include "render/slang_compiler.hpp"
+#include "slow_files.hpp"
 
 #if DV_RENDER_NODE
 #include "gpu/gpu_device.hpp"
@@ -52,6 +53,14 @@ size_t held(World& w, const std::vector<Hash128>& payloads) {
     return size_t(std::count_if(payloads.begin(), payloads.end(), [&](Hash128 h) { return w.payloads().has(h); }));
 }
 
+// Whether a payload and all it names are here; what isn't is asked for.
+bool all_here(World& w, Hash128 h) {
+    const PayloadBytes* bytes = w.payloads().fetch(h, w.step_number());
+    if (!bytes) return false;
+    const std::vector<Hash128> named = named_payloads(*bytes);
+    return std::all_of(named.begin(), named.end(), [&](Hash128 n) { return all_here(w, n); });
+}
+
 struct Board : AgentBoard {
     std::string saves = dir.path + "/board";
     std::unique_ptr<save::Saver> saver = std::make_unique<save::Saver>(*world, saves, 1);
@@ -87,6 +96,8 @@ struct Board : AgentBoard {
     void restart() {
         restart_from_disk(*this, saver, saves);
         world->step();
+        // The look is read beside the steps, and what follows looks at it at once.
+        if (const RenderDescription* look = world->get<RenderDescription>(square)) REQUIRE(step_until([&] { return all_here(*world, look->description); }));
     }
 };
 
@@ -283,6 +294,33 @@ TEST_CASE("agents' shaders: whoever wrote a drawing that a machine can't draw is
     REQUIRE(told.size() == 1);
     CHECK_MESSAGE(told[0].find("for agent 7: ") == 0, told[0]);
     CHECK_MESSAGE(told[0].find(std::to_string(b.square.v)) != std::string::npos, told[0]);
+}
+
+TEST_CASE("agents' shaders: an author hears why a drawing failed also when the board has yet to read that drawing from its files") {
+    SlowFiles files({}, std::chrono::milliseconds(100));
+    Board b;
+    REQUIRE(b.hand_in(drawing(b.square, kGreenStripes)).ok);
+    b.step();
+    const Hash128 look = b.world->get<RenderDescription>(b.square)->description;
+    const PayloadBytes* bytes = b.world->payloads().get(look);
+    REQUIRE(bytes);
+    files.files = [look, kept = std::vector<std::byte>(bytes->begin(), bytes->end())](Hash128 h, std::vector<std::byte>& out) {
+        if (h == look) out = kept;
+        return h == look;
+    };
+    b.world->remove<RenderDescription>(b.square);
+    b.run(3 * kGrace + 3);
+    REQUIRE_FALSE(b.world->payloads().has(look));
+
+    b.world->payloads().backing = files.reader();
+    b.world->set(b.square, RenderDescription{look});
+    RenderFailure failure{look.lo, {}};
+    std::strcpy(failure.why, "no reason but this test");
+    b.world->set(b.square, failure);
+    std::vector<std::string> told;
+    CHECK(b.step_until([&] { return !(told = b.heard(failure.why)).empty(); }));
+    REQUIRE(told.size() == 1);
+    CHECK_MESSAGE(told[0].find("for agent 7: ") == 0, told[0]);
 }
 
 TEST_CASE("agents' shaders: after a restart nobody is told again of a drawing that works by now") {
