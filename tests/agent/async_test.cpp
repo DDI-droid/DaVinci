@@ -2,6 +2,8 @@
 #include <sched.h>
 #include <signal.h>
 #include <sys/resource.h>
+#include <sys/syscall.h>
+#include <unistd.h>
 
 #include <atomic>
 #include <chrono>
@@ -14,6 +16,7 @@
 #include "agent/async_process.hpp"
 #include "agent/protocol.hpp"
 #include "agent_board.hpp"
+#include "node_support.hpp"
 #include "test_code_process.hpp"
 #include "test_support.hpp"
 
@@ -68,6 +71,18 @@ struct Board {
 
 // A process that ended and that its parent took note of is gone altogether.
 bool runs(pid_t pid) { return kill(pid, 0) == 0; }
+
+// How long the kernel lets a process's first thread run at a time, in ns; 0 from a kernel that doesn't say.
+uint64_t slice_of(pid_t pid) {
+    struct {
+        uint32_t size, policy;
+        uint64_t flags;
+        int32_t nice;
+        uint32_t priority;
+        uint64_t runtime, deadline, period;
+    } now{};
+    return syscall(SYS_sched_getattr, pid, &now, sizeof(now), 0) ? 0 : now.runtime;
+}
 
 } // namespace
 
@@ -175,6 +190,23 @@ TEST_CASE("agent system: an asynchronous one gets on while something else keeps 
     }
     done = true;
     for (std::thread& t : busy) t.join();
+}
+
+TEST_CASE("agent system: the board's steps and agents' turns have short slices, so they begin on time, and what they start has ordinary ones") {
+    const uint64_t ordinary = slice_of(getpid());
+    if (!ordinary) {
+        MESSAGE("this kernel is older than Linux 6.12, where all threads have the same slices");
+        return;
+    }
+    ScratchDir dir;
+    const std::string board = dir.path + "/board", log = dir.path + "/node.log";
+    node_run::Node node(board, log);
+    REQUIRE_MESSAGE(node_run::attached(board), node_run::text_of(log));
+    const pid_t steps = node_run::board_process(node.pid);
+    CHECK(slice_of(steps) == 100'000);
+    CHECK(slice_of(node_run::code_process_pid(board)) == 100'000);
+    CHECK(slice_of(node_run::agent_process(steps)) == ordinary);
+    CHECK(slice_of(node.pid) == ordinary);
 }
 
 TEST_CASE("agent system: an asynchronous one that there is no memory for ends alone, and its author is told") {
