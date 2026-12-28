@@ -83,13 +83,18 @@ TEST_CASE("compiled code: run-once code that has finished and code that was repl
     b.world->set(knocked, StepRate{0});
     for (const char* by : {"100", "1"}) ok(b.compile(hears_rates("hears", knocked, {}, by)));
     ok(b.compile(hears_rates("hears one", knocked, brief, "100")));
+    ok(b.compile(std::string(kHeaders) + "dv::code_process::system(" + id_of(brief) + ", \"runs for one\", [](dv::World&, dv::Id) {});\n"));
+    ok(b.compile(system_snippet("removed", b.counted, "r->hz += 0;")));
     b.step();
     CHECK(b.count(b.other) == 6);
 
-    // The second piece is there for the system that uses its function; the first and the two that were replaced have nothing left to do.
+    // The second piece is there for the system that uses its function; the first, the two that were replaced and the three whose systems and observer are gone have nothing left to do.
     b.world->destroy(brief);
+    b.world->remove_system("removed");
+    b.step();
+    REQUIRE_FALSE(b.world->has_system("runs for one"));
     start_again(b);
-    CHECK(loads.back() == 5);
+    CHECK(loads.back() == 4);
     const float was = b.count();
     b.step();
     CHECK(b.count() == was + 5);
@@ -106,7 +111,6 @@ TEST_CASE("compiled code: run-once code that has finished and code that was repl
     for (int i = 0; i < 2; ++i) b.step();
     CHECK(b.count(noted) == 7);
     start_again(b);
-    // The observer of one entity went with it.
     CHECK(loads.back() == 5);
 
     // It can use all of the first piece again, which then stays.
