@@ -62,7 +62,7 @@ enum class Asleep : uint32_t { No, ForPause, ForChange, ForRoom };
 enum class Stop : uint32_t { No, Asked, NobodyTakes };
 
 // What one system hands in, as frames of commands: a frame's size, its commands, and room up to the next eight bytes.
-enum class Handed : uint8_t { Type = 1, Payload, Create, Parent, Set, Remove, Destroy, Event, Line, Fetch };
+enum class Handed : uint8_t { Type = 1, Payload, Create, Parent, Set, Remove, Destroy, Ask, Event, Line, Fetch };
 // In a frame's place: the next frame is at the start of the room again.
 constexpr uint32_t kFromTheStart = 0;
 
@@ -72,8 +72,8 @@ struct CopyBlock {
     // Written by the board. The system sleeps on `bell`.
     alignas(64) std::atomic<uint32_t> bell{0};
     std::atomic<Stop> stop{Stop::No};
-    // How much of the pushes the board is done with.
-    std::atomic<uint64_t> taken{0};
+    // How much of the pushes the board took out of the room, and how much of them it is done with.
+    std::atomic<uint64_t> taken{0}, written{0};
     // The first of the next block of ids, 0 when the system took it.
     std::atomic<uint64_t> next_ids{0};
     // Whether what a system waits for came.
@@ -83,7 +83,8 @@ struct CopyBlock {
     alignas(64) std::atomic<Asleep> asleep{Asleep::No};
     std::atomic<uint32_t> returned{0};
     std::atomic<uint64_t> waits_on{0};
-    std::atomic<uint64_t> handed{0};
+    // How much it handed in, and up to where all of its pushes are complete.
+    std::atomic<uint64_t> handed{0}, complete{0};
     std::atomic<uint64_t> last_pull{0}, last_push{0};
 
     alignas(64) std::byte pushes[kPushBytes];

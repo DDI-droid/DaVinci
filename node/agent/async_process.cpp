@@ -101,7 +101,7 @@ void run_async_process(const ProgramArgs& args, const std::function<World::Syste
     setpriority(PRIO_PROCESS, 0, kLastPriority);
 
     try {
-        run_on_copy(*reinterpret_cast<CopyBlock*>(memory), find(args.system));
+        run_on_copy(*reinterpret_cast<CopyBlock*>(memory), find(args.system), put_ask);
         std::_Exit(0);
     } catch (const std::exception& e) {
         std::snprintf(reinterpret_cast<char*>(memory + words_at()), kWordsBytes, "it threw: %s", e.what());

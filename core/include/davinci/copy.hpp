@@ -1,8 +1,11 @@
 #pragma once
+#include <cstddef>
 #include <functional>
 #include <limits>
 #include <memory>
+#include <span>
 #include <string>
+#include <vector>
 
 #include "davinci/world.hpp"
 
@@ -15,7 +18,7 @@ constexpr double kForever = std::numeric_limits<double>::infinity();
 
 // Brings the copy up to date; false once the system should stop. Observers of events on the copy hear what came meanwhile.
 bool pull(World& w);
-// Hands in what the system changed since its last push; the board writes it at the end of a step.
+// Hands in what the system changed since its last push, all of it or none; the board writes it at the end of a step. Agents' ones also hand in systems, with w.system() and the like.
 void push(World& w);
 // Sleeps until something changes on the entity or an event comes for it, at most so many seconds, then pulls.
 bool wait(World& w, Id entity, double seconds = kForever);
@@ -60,11 +63,16 @@ void library_async_system(World& w, const std::string& name, AsyncStart start);
 
 size_t copy_block_bytes();
 CopyBlock& make_copy_block(void* memory, const CopyStart& start);
+// Writes what a system asks of the board's systems, for the board's AskedFn: to another process a function's address means nothing.
+using PutAskFn = std::function<std::vector<std::byte>(World::SystemAsk&)>;
+
 // Runs fn on a copy that meets its board through the block, and hands in the rest when it returns.
-void run_on_copy(CopyBlock& block, const World::SystemFn& fn);
+void run_on_copy(CopyBlock& block, const World::SystemFn& fn, const PutAskFn& put_ask = {});
 
 // Who hears what the author of an asynchronous system should know, such as why it crashed; without this the board reports it.
 using AsyncTellFn = std::function<void(const std::string& system, Author author, const std::string& what, bool crashed)>;
-void on_async_news(World& w, AsyncTellFn tell);
+// Does what one of the author's asynchronous systems asked of the board's systems.
+using AskedFn = std::function<void(Author author, std::span<const std::byte> ask)>;
+void on_async_news(World& w, AsyncTellFn tell, AskedFn asked = {});
 
 } // namespace dv
