@@ -161,6 +161,69 @@ dv::code_process::once([](dv::World& w) {
 });
 )cpp";
 
+// What agent code keeps of a button's taps in the case with two iPads.
+struct Tapped {
+    Id by;
+    int64_t times = 0;
+};
+
+// Agent code that puts a button wired to the main node on an iPad's board, and an image that is only that iPad's.
+std::string make_shared_button(const std::string& picture, Id board) {
+    return R"cpp(
+#include <fstream>
+#include <iterator>
+#include <vector>
+#include "agent/api.hpp"
+#include "davinci/lib/machines.hpp"
+#include "davinci/lib/media.hpp"
+#include "davinci/lib/routing.hpp"
+#include "davinci/lib/share.hpp"
+#include "davinci/lib/wires.hpp"
+dv::code_process::once([](dv::World& w) {
+    const dv::Id board()cpp" + std::to_string(board.v) + R"cpp();
+    std::ifstream in(")cpp" + picture + R"cpp(", std::ios::binary);
+    const std::vector<char> picture((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    const dv::Id button = dv::image::create(w, picture.data(), picture.size(), dv::Placement{}, board);
+    w.set(button, dv::input::Gestures{dv::input::gesture_bit(dv::input::GestureKind::Tap)});
+    w.set(button, dv::SendTo<dv::input::Tap>{dv::kMainMachine});
+    dv::Placement beside;
+    beside.pos.x = 100;
+    dv::share::keep_own(w, dv::image::create(w, picture.data(), picture.size(), beside, board));
+});
+)cpp";
+}
+
+// Agent code that keeps who tapped the button it made, and how often.
+std::string hear_taps(Id button) {
+    return R"cpp(
+#include "agent/api.hpp"
+#include "davinci/lib/machines.hpp"
+#include "davinci/lib/routing.hpp"
+struct Tapped {
+    dv::Id by;
+    int64_t times = 0;
+};
+dv::code_process::on<dv::input::Tap>(dv::Id()cpp" + std::to_string(button.v) + R"cpp(), "tapped", [](dv::World& w, dv::Id button, const dv::input::Tap& tap) {
+    const Tapped* had = w.get<Tapped>(button);
+    w.set(button, Tapped{dv::machines::machine_of(w, tap.viewer), had ? had->times + 1 : 1});
+});
+)cpp";
+}
+
+// Agent code that prints how many images there are with every iPad's copies, and without.
+constexpr const char* kCountImages = R"cpp(
+#include <string>
+#include "agent/api.hpp"
+#include "davinci/lib/media.hpp"
+#include "davinci/lib/share.hpp"
+dv::code_process::once([](dv::World& w) {
+    int all = 0, once = 0;
+    w.query<const dv::image::Image>().each([&](dv::Id, const dv::image::Image&) { ++all; });
+    w.query<const dv::image::Image>().without<dv::share::Copy>().each([&](dv::Id, const dv::image::Image&) { ++once; });
+    dv::code_process::print(std::to_string(all) + " images, " + std::to_string(once) + " without copies\n");
+});
+)cpp";
+
 // What agent code raises and keeps in the case below, as the iPad reads both by name.
 struct Cheer {
     int32_t loud = 0;
@@ -468,6 +531,54 @@ TEST_CASE("app: a new iPad gets in with the code davinci-node pair gives, once; 
         CHECK(text.find(code) == std::string::npos);
         CHECK(text.find(bytes) == std::string::npos);
     }
+}
+
+TEST_CASE("app: on a board that two iPads share, a finger's tap on either reaches the code of the agent that made the button, once, with the iPad it came from; what is one iPad's own is not on the other") {
+    ScratchDir dir;
+    const std::string board = dir.path + "/board", picture = dir.path + "/red.png", log = dir.path + "/node.log";
+    std::ofstream(picture, std::ios::binary).write(reinterpret_cast<const char*>(kRedPng), sizeof(kRedPng));
+    Node node(board, log, kCompileMs, kForIPads);
+    REQUIRE_MESSAGE(attached(board), text_of(log));
+    Pad first(pairing_in(log));
+    REQUIRE_MESSAGE(first.until([&] { return first.board() != Id{}; }), text_of(log));
+    Pad second(pairing_in(log), {}, 0, "n7-app-pad-2");
+    REQUIRE_MESSAGE(second.until([&] { return second.board() != Id{}; }), text_of(log));
+    const dv::wires::Wires first_wires(first.w(), *first.machine.network), second_wires(second.w(), *second.machine.network);
+
+    const Run made = clang(board, "", make_shared_button(picture, first.board()));
+    REQUIRE_MESSAGE(made.code == 0, made.output);
+    const auto button_on = [&](Pad& pad) {
+        Id button;
+        REQUIRE_MESSAGE(pad.until([&] {
+            for (const Id id : pad.on_board<dv::SendTo<input::Tap>>())
+                if (pad.w().has<input::Gestures>(id) && pad.w().has<dv::Bounds>(id)) button = id;
+            return button != Id{};
+        }), text_of(log));
+        pad.run(20);
+        return button;
+    };
+    const Id button = button_on(first), copy = button_on(second);
+    CHECK(first.on_board<dv::image::Image>().size() == 2);
+    CHECK(second.on_board<dv::image::Image>() == std::vector<Id>{copy});
+
+    const Run heard = clang(board, "", hear_taps(button));
+    REQUIRE_MESSAGE(heard.code == 0, heard.output);
+    const auto tap = [&](Pad& pad, Id there, int64_t times) {
+        Finger finger(pad);
+        pad.run(1);
+        REQUIRE_MESSAGE(pad.until([&] { return pad.machine.sync->outbox() == 0; }), text_of(log));
+        finger.tap({2, 1.5});
+        const auto told = [&] { return value_of<Tapped>(pad.w(), there, "Tapped").value_or(Tapped{}); };
+        CHECK_MESSAGE(pad.until([&] { return told().times == times; }), text_of(log));
+        pad.run(50);
+        CHECK(told().times == times);
+        CHECK(told().by == pad.machine.network->machine());
+    };
+    tap(first, button, 1);
+    tap(second, copy, 2);
+
+    const Run counted = clang(board, "", kCountImages);
+    CHECK_MESSAGE(counted.output.find("3 images, 2 without copies\n") != std::string::npos, counted.output);
 }
 
 TEST_CASE("app: a finger taps a button agent code made on the iPad's board and wired to the main node, and agent code on the main node starts its game, once a tap") {
