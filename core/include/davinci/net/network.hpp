@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <deque>
 #include <memory>
+#include <optional>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -87,9 +88,10 @@ private:
         std::uint64_t connection = 0;
         std::chrono::steady_clock::time_point since = std::chrono::steady_clock::now();
     };
-    // A device the main node hasn't let in: its link carries nothing but its first message, and what came ahead of that waits.
+    // A device the main node hasn't let in: its link carries nothing but its first message, and what came with that waits.
     struct Stranger {
         std::string key;
+        std::optional<Arrival> first;
         std::vector<Arrival> early;
         bool refused = false;
     };
@@ -127,6 +129,7 @@ private:
     void receive();
     void read(LinkId link);
     void check_devices(World& w, std::chrono::steady_clock::time_point now);
+    void let_in(LinkId link);
     void turn_away(LinkId link);
     void not_let_in(LinkId link);
     void arrived(Arrival&& arrival);

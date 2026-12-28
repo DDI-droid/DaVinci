@@ -62,7 +62,7 @@ std::string today() {
     return std::string(date, std::strftime(date, sizeof(date), "%Y-%m-%d", &day));
 }
 
-// The folder of the list, held while a program changes the list, so two never do at once.
+// The folder of the list, held while the list is changed or read, so what counts here is always what the file had last.
 class Folder {
 public:
     explicit Folder(const std::string& file) {
@@ -81,6 +81,8 @@ public:
 private:
     int fd_ = -1;
 };
+
+bool runs(const std::future<void>& work) { return work.valid() && work.wait_for(std::chrono::seconds(0)) != std::future_status::ready; }
 
 // A socket for programs on this machine, and its address; no socket when the path is too long for one.
 int local_socket(const std::string& path, sockaddr_un& address, int flags) {
@@ -115,10 +117,11 @@ void Paired::refresh() {
         std::puts("the code to pair a device with has ended; for another: davinci-node pair");
         std::fflush(stdout);
     }
-    read_now();
+    if (!runs(read_)) read_ = std::async(std::launch::async, [this] { read_now(); });
 }
 
 bool Paired::read_now() {
+    const Folder folder(file_);
     std::optional<std::vector<Device>> devices = read();
     if (devices) know(std::move(*devices));
     return devices.has_value();
@@ -165,8 +168,21 @@ std::string Paired::code() const {
     return hex;
 }
 
+// One device is saved at a time, and the others wait their turn.
 net::PairResult Paired::pair(const std::string& key, MachineKind kind, const net::PairingCode& code) {
+    if (runs(saved_)) return net::PairResult::Saving;
+    if (saved_.valid() && key == saving_) {
+        saved_ = {};
+        return has(key) ? net::PairResult::Paired : net::PairResult::Refused;
+    }
     if (!expects_one() || CRYPTO_memcmp(code.data(), code_.data(), code.size()) != 0) return net::PairResult::Refused;
+    saving_ = key;
+    saved_ = std::async(std::launch::async, [this, key, kind, until = until_.load()] { save(key, kind, until); });
+    return net::PairResult::Saving;
+}
+
+// The device's code is spent once its key is on disk; one that was asked for since goes on waiting.
+void Paired::save(const std::string& key, MachineKind kind, Clock::time_point until) {
     const Device device{key, kind == MachineKind::IPad ? "iPad" : "node", today()};
     const auto put = [&](std::vector<Device>& devices) {
         // Another board may have paired it a moment ago.
@@ -175,14 +191,12 @@ net::PairResult Paired::pair(const std::string& key, MachineKind kind, const net
     };
     if (!change(put)) {
         std::fprintf(stderr, "cannot pair a device: its key cannot be saved in %s: %s\n", file_.c_str(), std::strerror(errno));
-        return net::PairResult::Refused;
+        return;
     }
-    until_ = Clock::time_point::min();
-    code_ = {};
+    until_.compare_exchange_strong(until, Clock::time_point::min());
     const std::string name = key.substr(0, kNameKeyChars);
     std::printf("a new device is paired: %s %s; if it isn't yours, take it off with: davinci-node unpair %s\n", device.kind.c_str(), name.c_str(), name.c_str());
     std::fflush(stdout);
-    return net::PairResult::Paired;
 }
 
 bool Paired::remove(const std::string& key) {

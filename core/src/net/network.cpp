@@ -259,24 +259,43 @@ void Network::read(LinkId link) {
     }
 }
 
-// A stranger is let in by its first message or turned away; once a second, so is every device that was taken off the list.
+// A stranger is let in by its first message or turned away, and so is every device that was taken off the list.
 void Network::check_devices(World& w, Clock::time_point now) {
     std::vector<LinkId> strangers;
     for (const auto& entry : strangers_) strangers.push_back(entry.first);
     for (const LinkId link : strangers) {
-        read(link);
+        if (strangers_.at(link).first) let_in(link);
+        else read(link);
         const auto found = strangers_.find(link);
-        if (found != strangers_.end() && (found->second.refused || !config_.paired->expects_one())) turn_away(link);
+        if (found == strangers_.end()) continue;
+        if (found->second.refused || !(found->second.first || config_.paired->expects_one())) turn_away(link);
     }
-    if (now - devices_at_ < kEverySecond) return;
-    devices_at_ = now;
-    config_.paired->refresh();
+    if (now - devices_at_ >= kEverySecond) {
+        devices_at_ = now;
+        config_.paired->refresh();
+    }
     // One that is away too: its link still holds what was meant for it.
     for (const auto& [link, view] : links_) {
         if (config_.paired->has(view.key)) continue;
         if (view.reason != kNotPaired) turn_away(link);
         if (const Id machine = machine_with(w, view.key)) machines::disconnect(w, machine);
     }
+}
+
+// Lets a stranger in once the code in its first message has proved right and its key is saved.
+void Network::let_in(LinkId link) {
+    Stranger& device = strangers_.at(link);
+    const std::vector<std::byte>& said = device.first->bytes;
+    PairingCode code;
+    std::memcpy(code.data(), said.data() + kCodeAt, sizeof(code));
+    const PairResult result = config_.paired->pair(device.key, MachineKind(uint8_t(said[1])), code);
+    device.refused = result == PairResult::Refused;
+    if (result != PairResult::Paired) return;
+    Stranger in = std::move(device);
+    strangers_.erase(link);
+    came_up(link, in.key);
+    arrived(std::move(*in.first));
+    for (Arrival& waited : in.early) arrived(std::move(waited));
 }
 
 void Network::turn_away(LinkId link) {
@@ -298,31 +317,25 @@ void Network::not_let_in(LinkId link) {
 void Network::arrived(Arrival&& arrival) {
     const auto& bytes = arrival.bytes;
     const bool first = config_.main && arrival.traffic == TrafficKind::Event && bytes.size() == kFirstMessageBytes && bytes[0] == std::byte(kFirstMessage);
-    const MachineKind kind_said = first ? MachineKind(uint8_t(bytes[1])) : MachineKind::None;
-    std::vector<Arrival> early;
     if (const auto stranger = strangers_.find(arrival.link); stranger != strangers_.end()) {
         Stranger& device = stranger->second;
-        if (!first) {
-            if (!device.refused && device.early.size() < kMostEarly) device.early.push_back(std::move(arrival));
-            return;
-        }
-        PairingCode code;
-        std::memcpy(code.data(), bytes.data() + kCodeAt, sizeof(code));
-        device.refused = device.refused || config_.paired->pair(device.key, kind_said, code) != PairResult::Paired;
         if (device.refused) return;
-        early = std::move(device.early);
-        came_up(arrival.link, device.key);
-        strangers_.erase(stranger);
+        if (first && !device.first) {
+            device.first = std::move(arrival);
+            let_in(stranger->first);
+        } else if (device.first || device.early.size() < kMostEarly) {
+            device.early.push_back(std::move(arrival));
+        }
+        return;
     }
     if (first) {
         const auto view = links_.find(arrival.link);
         MachineArrived machine;
         if (view != links_.end() && bytes_of(view->second.key, machine.key, sizeof(machine.key))) {
-            machine.kind = kind_said;
+            machine.kind = MachineKind(uint8_t(bytes[1]));
             std::memcpy(machine.commit, bytes.data() + kCommitAt, sizeof(machine.commit));
             w_.emit(kMainMachine, machine);
         }
-        for (Arrival& waited : early) arrived(std::move(waited));
         return;
     }
     // The main node sends nothing to a device before it has let it in, so what comes after the code was shown ends its use.
@@ -345,7 +358,7 @@ Network::Inbound::Open& Network::Inbound::open(const RecordFragment& fragment) {
 }
 
 void Network::Inbound::chunk(const RecordFragment& fragment) {
-    if (const auto stranger = net.strangers_.find(link); stranger != net.strangers_.end() && fragment.record_size > kMostEarlyBytes) {
+    if (const auto stranger = net.strangers_.find(link); stranger != net.strangers_.end() && !stranger->second.first && fragment.record_size > kMostEarlyBytes) {
         stranger->second.refused = true;
         return;
     }

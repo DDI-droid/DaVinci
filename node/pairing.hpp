@@ -2,6 +2,7 @@
 #include <atomic>
 #include <chrono>
 #include <functional>
+#include <future>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -44,6 +45,7 @@ public:
 private:
     std::optional<std::vector<Device>> read() const;
     void know(std::vector<Device> devices);
+    void save(const std::string& key, MachineKind kind, Clock::time_point until);
     bool change(const std::function<void(std::vector<Device>&)>& edit);
 
     std::string file_;
@@ -52,6 +54,9 @@ private:
     std::vector<Device> devices_;
     net::PairingCode code_{};
     std::atomic<Clock::time_point> until_{Clock::time_point::min()};
+    // The work with the file that runs beside the steps, and the key whose device is being saved; destroyed first, which waits for it.
+    std::string saving_;
+    std::future<void> saved_, read_;
 };
 
 // Where an iPad on this network reaches a node listening at `listening` ("ip:port"); for every interface, the address this machine's own traffic leaves from, or empty while it has none.
