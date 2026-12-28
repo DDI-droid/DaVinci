@@ -253,6 +253,21 @@ TEST_CASE("change: what doesn't fit the new fields is said, with its line, and e
     CHECK(both.add("std::regex left_over;\n").find("regex") != std::string::npos);
 }
 
+TEST_CASE("change: a component that contains another one changes with it, once, also where the code that brings the new fields uses it") {
+    TwoProcesses both;
+    REQUIRE(both.add("struct Vec { float x = 0; float y = 0; };\n") == "");
+    REQUIRE(both.add("struct Ball { Vec at; };\n") == "");
+    REQUIRE(both.add("struct Pair { Ball one; Ball other; };\n") == "");
+    std::vector<Component> board;
+    for (const char* name : {"Vec", "Ball", "Pair"}) board.push_back(on_board(both, name).front());
+    const Compiled c = both.compiler->compile("struct Vec { float x = 0; float y = 0; float z = 0; };\nstruct Pair { Ball one; Ball other; Vec last; };\n", board);
+    REQUIRE_MESSAGE(c.ok, c.diagnostics);
+    std::vector<std::pair<std::string, uint32_t>> changed;
+    for (const dv::TypeDesc& d : c.changed) changed.emplace_back(d.name, d.size);
+    std::sort(changed.begin(), changed.end());
+    CHECK(changed == std::vector<std::pair<std::string, uint32_t>>{{"Ball", 12}, {"Pair", 36}, {"Vec", 12}});
+}
+
 TEST_CASE("change: a struct that is no component of the board only hides the earlier one") {
     TwoProcesses both;
     REQUIRE(both.add("struct Speed { float x = 1; };\n" + returns("dv_user", "long(sizeof(Speed))")) == "");

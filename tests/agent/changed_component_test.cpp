@@ -5,14 +5,17 @@
 #include <string>
 #include <vector>
 
-#include "agent_board.hpp"
+#include "agent/async_process.hpp"
+#include "agent_code.hpp"
+#include "node_support.hpp"
+#include "test_code_process.hpp"
 
 using namespace agent_board;
 
 namespace {
 
 constexpr int kStepsBefore = 50, kStepsAfter = 50;
-constexpr uint16_t kAuthor = 7, kOther = 8;
+constexpr uint16_t kAuthor = 7, kOther = 8, kThird = 9;
 // What a float is in bytes, and a Speed before and after it gets another one.
 constexpr float kOneField = 4, kTwoFields = 8;
 constexpr float kAsWritten = 3;
@@ -45,19 +48,21 @@ struct Board : AgentBoard {
                std::to_string(int(kAsWritten)) + "}); });\n";
     }
 
-    // Three systems and an observer that use it, each a snippet of its own.
-    void fill(const std::string& speed = "struct Speed { float x = 1; };\n") {
+    void open_empty() {
         REQUIRE(attach());
         shown = world->create(root);
         world->set(shown, StepRate{0});
+    }
+    void take(const std::string& source, uint16_t agent = kAuthor);
+
+    // Three systems and an observer that use it, each a snippet of its own.
+    void fill(const std::string& speed = "struct Speed { float x = 1; };\n") {
+        open_empty();
         const std::string first = "w.write<Speed>(" + id_of(counted) + ")->x += 1; w.write<dv::StepRate>(" + id_of(other) + ")->hz = float(s->x); w.send(" +
                                   id_of(counted) + ", Knock{1});";
         const std::string hears = std::string(kHeaders) + "dv::code_process::on<Knock>(\"hears\", [](dv::World& w, dv::Id id, const Knock&) { if (w.get<Speed>(id)) "
                                                           "w.write<dv::StepRate>(id)->hz += sizeof(Speed); });\n";
-        for (const std::string& s : {defines(speed), adds_size("moves", first), adds_size("second"), adds_size("third"), hears}) {
-            const CompileResult r = sent(*this, s);
-            REQUIRE_MESSAGE(r.ok, r.diagnostics);
-        }
+        for (const std::string& s : {defines(speed), adds_size("moves", first), adds_size("second"), adds_size("third"), hears}) take(s);
         run(kStepsBefore);
     }
 
@@ -79,8 +84,8 @@ struct Board : AgentBoard {
         seen_ = count();
     }
 
-    // How many of the steps had all four users at this size.
-    size_t steps_at(float size) const { return size_t(std::count(added.begin(), added.end(), 4 * size)); }
+    // How many of the steps had all users at this size.
+    size_t steps_at(float size, int users = 4) const { return size_t(std::count(added.begin(), added.end(), float(users) * size)); }
     // Whether the x moved by one in each step.
     bool moved_on() const {
         for (size_t i = 1; i < moved.size(); ++i)
@@ -91,6 +96,11 @@ struct Board : AgentBoard {
 private:
     float seen_ = 0;
 };
+
+void Board::take(const std::string& source, uint16_t agent) {
+    const CompileResult r = sent(*this, source, agent);
+    REQUIRE_MESSAGE(r.ok, r.diagnostics);
+}
 
 // A snippet that brings a definition of its own, after its includes.
 std::string with(const std::string& defined, const std::string& snippet) { return kHeaders + defined + snippet.substr(std::string(kHeaders).size()); }
@@ -104,6 +114,8 @@ std::string shows(Board& b, const std::string& name, const std::string& field) {
 
 TEST_CASE("compiled code: a component gets a field while three systems and an observer use it: all go on with their values, and no step sees old and new code") {
     Board b;
+    ScratchDir disk;
+    auto saver = std::make_unique<save::Saver>(*b.world, disk.path, 1);
     b.fill();
     b.watch_from_here();
     const CompileResult r = sent(b, with("struct Speed { float x = 1; float y = 5; };\n", shows(b, "shows y", "y")), kOther, [&] { b.look(); });
@@ -121,7 +133,7 @@ TEST_CASE("compiled code: a component gets a field while three systems and an ob
     CHECK(b.count(b.shown) == 5);
     CHECK(host(b).starts() == 1);
 
-    // All of it is kept: for another code process, and for a board that opens again.
+    // All of it is kept: for another code process, for a board that opens again, and for a main node that starts from the disk.
     const float x = b.count(b.other);
     SUBCASE("the code process starts again") {
         kill(host(b).pid(), SIGKILL);
@@ -131,13 +143,16 @@ TEST_CASE("compiled code: a component gets a field while three systems and an ob
         b.code_process_controller.reset();
         b.open();
     }
+    SUBCASE("the main node starts again from the disk") { restart_from_disk(b, saver, disk.path); }
     REQUIRE(b.attach());
+    b.world->set(b.shown, StepRate{0});
     b.step();
     b.watch_from_here();
     b.run(kStepsAfter);
     CHECK(b.steps_at(kTwoFields) == size_t(kStepsAfter));
     CHECK(b.moved_on());
     CHECK(b.count(b.other) > x);
+    CHECK(b.count(b.shown) == 5);
     CHECK(b.notices("no longer") == 0);
 }
 
@@ -214,9 +229,7 @@ TEST_CASE("compiled code: a field takes another type where it holds all it held;
 
 TEST_CASE("compiled code: a component that comes to the board only while a snippet with other fields for it is compiled still changes as one") {
     Board b;
-    REQUIRE(b.attach());
-    b.shown = b.world->create(b.root);
-    b.world->set(b.shown, StepRate{0});
+    b.open_empty();
     host(b).compile(with(b.defines("struct Speed { float x = 1; };\n").substr(std::string(kHeaders).size()), b.adds_size("sizes")), kAuthor);
     host(b).compile(with("struct Speed { float x = 1; float y = 5; };\n", shows(b, "shows x", "x")), kOther);
     REQUIRE(b.step_until([&] { return b.compiled.size() == 2; }));
@@ -267,7 +280,176 @@ TEST_CASE("compiled code: observers of a component that gets other fields don't 
     const CompileResult after = sent(b, kHeaders + ("dv::code_process::once([](dv::World& w) { " + all + " });\n"));
     REQUIRE_MESSAGE(after.ok, after.diagnostics);
     CHECK(counts() == std::vector<float>{1, 2 * kTwoFields, 3, kTwoFields});
-    // Nothing asks for the old fields any more.
+    // Nothing asks for the old fields any more, also when the main node starts again.
     CHECK(said == "");
     CHECK(host(b).starts() == 1);
+    reopen(b);
+    const CompileResult again = sent(b, kHeaders + ("dv::code_process::once([](dv::World& w) { w.write<Speed>(" + id_of(stays) + ")->y = 7; });\n"));
+    REQUIRE_MESSAGE(again.ok, again.diagnostics);
+    CHECK(counts() == std::vector<float>{1, 3 * kTwoFields, 3, kTwoFields});
+    CHECK(said == "");
+    CHECK(b.notices("cannot be on this board") == 0);
+}
+
+TEST_CASE("compiled code: a system that has only just come in changes with its component too, when that is next in the queue") {
+    Board b;
+    b.fill();
+    host(b).compile(b.adds_size("fourth"), kOther);
+    b.take("struct Speed { float x = 1; float y = 5; };\n");
+    b.watch_from_here();
+    b.run(kStepsAfter);
+    CHECK(b.steps_at(kTwoFields, 5) == size_t(kStepsAfter));
+    CHECK(b.moved_on());
+    CHECK(host(b).starts() == 1);
+}
+
+TEST_CASE("compiled code: of two changes in the queue the second is refused where it takes away what the first one's system uses, and names its agent") {
+    Board b;
+    b.open_empty();
+    b.take(b.defines("struct Speed { float x = 1; };\n"));
+    host(b).compile(with("struct Speed { float x = 1; float y = 5; };\n", shows(b, "shows y", "y")), kOther);
+    const CompileResult second = sent(b, "struct Speed { float x = 1; float z = 6; };\n", kThird);
+    CHECK_FALSE(second.ok);
+    CHECK_MESSAGE(second.diagnostics.find("agent " + std::to_string(kOther)) != std::string::npos, second.diagnostics);
+    CHECK_MESSAGE(second.diagnostics.find("no member named 'y'") != std::string::npos, second.diagnostics);
+    REQUIRE(b.world->has_system("shows y"));
+    b.world->set(b.shown, StepRate{0});
+    b.run(1);
+    CHECK(b.count(b.shown) == 5);
+    CHECK(host(b).starts() == 1);
+}
+
+TEST_CASE("compiled code: a function that doesn't fit new fields stops the change also where the running system only calls it") {
+    Board b;
+    b.open_empty();
+    const std::string at = id_of(b.counted);
+    b.take(b.defines("struct Speed { float x = 1; };\n"));
+    b.take(std::string(kHeaders) + "void push_all(dv::World& w) { auto s = w.write<Speed>(" + at + "); s->x += 1; w.write<dv::StepRate>(" + id_of(b.other) + ")->hz = s->x; }\n", kOther);
+    b.take(system_snippet("pushes", b.shown, "push_all(w);"));
+    const CompileResult r = sent(b, "struct Speed { float y = 5; };\n", kThird);
+    CHECK_FALSE(r.ok);
+    CHECK_MESSAGE(r.diagnostics.find("agent " + std::to_string(kOther)) != std::string::npos, r.diagnostics);
+    CHECK_MESSAGE(r.diagnostics.find("no member named 'x'") != std::string::npos, r.diagnostics);
+    CHECK(b.notices("nothing uses") == 0);
+    const float x = b.count(b.other);
+    b.watch_from_here();
+    b.run(kStepsAfter);
+    CHECK(b.moved_on());
+    CHECK(b.count(b.other) == x + float(kStepsAfter));
+}
+
+TEST_CASE("compiled code: a system that a turn handed in gets a component's new fields too, is loaded again, and stands in the way of fields it doesn't fit") {
+    Board b;
+    b.open_empty();
+    const std::string at = id_of(b.counted);
+    b.take(b.defines("struct Speed { float x = 1; };\n"));
+    b.take(std::string(kHeaders) + "void adds(dv::World& w) { if (const Speed* s = w.get<Speed>(" + at + ")) w.write<dv::StepRate>(" + at + ")->hz += s->x ? sizeof(Speed) : 0; }\n" +
+           "dv::code_process::once([](dv::World& w) { w.system(\"handed in\", adds); });\n");
+    const auto adds_each_step = [&](float size) {
+        b.watch_from_here();
+        b.run(kStepsAfter);
+        return b.steps_at(size, 1) == size_t(kStepsAfter);
+    };
+    CHECK(adds_each_step(kOneField));
+    b.take("struct Speed { float x = 1; float y = 5; };\n", kOther);
+    CHECK(adds_each_step(kTwoFields));
+    CHECK(host(b).starts() == 1);
+    reload(b);
+    CHECK(adds_each_step(kTwoFields));
+    const CompileResult r = sent(b, "struct Speed { float y = 5; };\n", kOther);
+    CHECK_FALSE(r.ok);
+    CHECK_MESSAGE(r.diagnostics.find("no member named 'x'") != std::string::npos, r.diagnostics);
+    CHECK(adds_each_step(kTwoFields));
+}
+
+TEST_CASE("compiled code: a component that contains another one gets that one's new field with it, wherever it is defined, and no step misses it") {
+    const std::string ball = "struct Vec { float x = 0; float y = 0; };\nstruct Ball { Vec at; };\n";
+    Board b;
+    b.open_empty();
+    const std::string at = id_of(b.counted);
+    b.take(kHeaders + ball + "dv::code_process::once([](dv::World& w) { w.set(" + at + ", Vec{1, 1}); w.set(" + at + ", Ball{{0, 2}}); });\n");
+    b.take(system_snippet("rolls", b.counted, "if (!w.get<Ball>(" + at + ")) return; auto ball = w.write<Ball>(" + at + "); ball->at.x += 1; r->hz += 1; w.write<dv::StepRate>(" +
+                                                  id_of(b.other) + ")->hz = ball->at.x;"));
+    b.take(with(ball, system_snippet("counts", b.counted, "if (w.get<Ball>(" + at + ")) r->hz += 1;")));
+    b.run(kStepsBefore);
+    b.watch_from_here();
+    const std::string shows = system_snippet("shows", b.shown, "if (const Ball* ball = w.get<Ball>(" + at + ")) r->hz = ball->at.y * 10 + ball->at.z;");
+    const CompileResult r = sent(b, with("struct Vec { float x = 0; float y = 0; float z = 7; };\n", shows), kOther, [&] { b.look(); });
+    REQUIRE_MESSAGE(r.ok, r.diagnostics);
+    b.run(kStepsAfter);
+
+    // The first look was before any step.
+    b.added.erase(b.added.begin());
+    b.moved.erase(b.moved.begin());
+    CHECK(b.steps_at(1, 2) == b.added.size());
+    CHECK(b.moved_on());
+    CHECK(b.count(b.shown) == 27);
+    CHECK(host(b).starts() == 1);
+}
+
+TEST_CASE("compiled code: a turn can't give a component other fields by itself: what the board has stays, and the code's author is told once") {
+    Board b;
+    b.open_empty();
+    const std::string at = id_of(b.counted);
+    // Nothing has used this Speed when the other one comes to the board.
+    b.take(std::string(kHeaders) + "struct Speed { float x = 1; };\nstruct Knock { int n = 0; };\n"
+                                   "dv::code_process::on<Knock>(\"sets x\", [](dv::World& w, dv::Id id, const Knock&) { w.set(id, Speed{9}); });\n");
+    b.take(with("struct Speed { float x = 1; float y = 5; };\n", shows(b, "shows y", "y")) + "dv::code_process::once([](dv::World& w) { w.set(" + at + ", Speed{2, 6}); });\n", kOther);
+    // Code that uses the observer's snippet would bring it up to date, so the event comes from elsewhere.
+    const TypeId knock = b.world->store().find_type("Knock");
+    REQUIRE(knock != kNoType);
+    for (int n = 1; n <= 3; ++n) {
+        REQUIRE(b.world->send_raw(b.counted, knock, &n, sizeof(n)));
+        b.run(2);
+    }
+    b.world->set(b.shown, StepRate{0});
+    b.run(2);
+    CHECK(b.count(b.shown) == 6);
+    CHECK(b.notices("for agent " + std::to_string(kAuthor) + ": its observers: Speed has other fields on the board") == 1);
+}
+
+TEST_CASE("compiled code: an asynchronous system can't give a component other fields by itself either") {
+    using agent_test::Counter;
+    AgentBoard b;
+    World& w = *b.world;
+    TypeDesc brought_by_agents = describe<Counter>();
+    brought_by_agents.source = "struct Counter { unsigned long value; };";
+    const TypeId counter = w.component(brought_by_agents);
+    const Id id = w.create();
+    w.set(id, Counter{7});
+    std::vector<std::string> told;
+    on_async_news(w, [&](const std::string&, Author, const std::string& what, bool) { told.push_back(what); });
+    async_system(w, "other", in_own_process(*b.shared, DV_TEST_ASYNC_SYSTEM, "brings another counter"), Author{kLocalDevice, kAuthor});
+    REQUIRE(b.step_until([&] { return !told.empty() || w.store().find_type(brought_by_agents.name) != counter; }));
+    CHECK(w.store().find_type(brought_by_agents.name) == counter);
+    REQUIRE(w.get<Counter>(id));
+    CHECK(w.get<Counter>(id)->value == 7);
+    REQUIRE(told.size() == 1);
+    CHECK_MESSAGE(told[0].find("the board can't have its " + brought_by_agents.name) != std::string::npos, told[0]);
+    w.remove_system("other");
+}
+
+TEST_CASE("compiled code: a system that is off since it crashed doesn't stand in a component's way") {
+    Board b;
+    b.open_empty();
+    b.take(b.defines("struct Speed { float x = 1; };\n"));
+    host(b).compile("#include <cstdlib>\n" + b.adds_size("crashes", "if (s && s->x) std::abort();"), kOther);
+    REQUIRE(b.step_until([&] { return !host(b).session().disabled.empty(); }));
+    b.take("struct Speed { float y = 5; };\n");
+    b.take(shows(b, "shows y", "y"));
+    b.run(1);
+    CHECK(b.count(b.shown) == 5);
+}
+
+TEST_CASE("compiled code: later code never gets what a refused snippet defined, also when another agent process compiles it") {
+    Board b;
+    b.open_empty();
+    b.take(b.defines("struct Speed { float x = 1; };\n"));
+    const CompileResult refused = sent(b, "struct Speed { int x = 1; };\nint value() { return 1; }\n");
+    REQUIRE_FALSE(refused.ok);
+    kill(node_run::agent_process(getpid()), SIGKILL);
+    b.take("int value() { return 2; }\n");
+    b.take(system_snippet("shows value", b.shown, "r->hz = float(value());"));
+    b.run(1);
+    CHECK(b.count(b.shown) == 2);
 }

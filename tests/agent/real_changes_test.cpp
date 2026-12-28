@@ -305,3 +305,35 @@ TEST_CASE("real changes: what agents' code wrote before the code process crashed
     REQUIRE_MESSAGE(loaded.world, loaded.error);
     CHECK(same(*loaded.world));
 }
+
+namespace {
+
+// Speed's numbers on this machine, as many as it has there; none where the entity has no Speed.
+std::vector<float> speed_of(World& w, Id e) {
+    const TypeId t = w.store().find_type("Speed");
+    if (t == kNoType || !w.alive(e) || !w.store().has(e, t)) return {};
+    std::vector<float> all(w.store().type(t).size / sizeof(float));
+    std::memcpy(all.data(), w.store().get(e, t), all.size() * sizeof(float));
+    return all;
+}
+
+} // namespace
+
+TEST_CASE("new fields: an iPad's entity gets a component's new field with the main node's value, and has all of them too when it was away in between") {
+    Boxes b(1);
+    const Id mine = b.pw().create(machines::board_of(b.pw(), b.machine));
+    REQUIRE(b.until([&] { return b.w().alive(mine); }));
+    const auto comes = [&](const std::string& source, const std::vector<float>& values, bool on_ipad) {
+        b.code->host().compile(source, 0);
+        return b.until([&] { return speed_of(b.w(), mine) == values && (!on_ipad || speed_of(b.pw(), mine) == values); });
+    };
+    CHECK(comes(std::string(kHeaders) + "struct Speed { float x = 1; };\ndv::code_process::once([](dv::World& w) { w.set(" + id_of(mine) + ", Speed{3}); });\n", {3}, true));
+    CHECK(comes("struct Speed { float x = 1; float y = 5; };\n", {3, 5}, true));
+
+    b.forest.machines.clear();
+    quic_test::Start again = Boxes::with_core_limits(b.pad.leave());
+    CHECK(comes("struct Speed { float x = 1; float y = 5; float z = 7; };\n", {3, 5, 7}, false));
+    b.pad = quic_test::joining("boxes-pad", MachineKind::IPad, b.main, std::move(again));
+    b.forest.machines.push_back(&b.pad);
+    CHECK(b.until([&] { return speed_of(b.pw(), mine) == std::vector<float>{3, 5, 7}; }));
+}
