@@ -123,7 +123,7 @@ private:
     size_t ops_read_ = 0, changes_read_ = 0;
     uint64_t read_step_ = 0, turn_ = 0;
     // What stays with the machine that made it, and a sink, whose stream is the same one in every tree.
-    std::array<TypeId, 4> never_{};
+    std::array<TypeId, 5> never_{};
     TypeId sink_ = kNoType;
     sync::ListCache lists_;
     std::vector<std::byte> value_;

@@ -167,10 +167,17 @@ TEST_CASE("lasso: the main node knows what an iPad has selected, and a second iP
     t.hands.touch(Phase::Up, {170, 135}, t.hands.finger);
     CHECK(t.forest.until([&] { return t.held(t.w(), t.lines) == 0 && t.held(t.two.w(), there) == 0; }));
 
-    // A tap beside it.
+    // The second iPad selects the first line too, and the first one taps beside its own selection.
+    const Id other_view = t.two.w().create(t.two.machine);
+    t.two.w().set(there[0], Selected{other_view});
+    REQUIRE(t.forest.until([&] { return t.w().has<Selected>(there[0]); }));
+    CHECK(t.one.w().get<Selected>(t.lines[0])->viewer == t.hands.view);
     t.hands.touch(Phase::Down, {600, 600}, t.hands.finger);
     t.hands.touch(Phase::Up, {600, 600}, t.hands.finger);
-    CHECK(t.forest.until([&] { return t.w().query<const Selected>().count() == 0; }));
+    CHECK(t.forest.until([&] { return t.w().query<const Selected>().count() == 1; }));
+    t.forest.run(30);
+    REQUIRE(t.two.w().has<Selected>(there[0]));
+    CHECK(t.two.w().get<Selected>(there[0])->viewer == other_view);
 }
 
 TEST_CASE("lasso: lines that main-node code moves stay under the finger that drags them together, and move on once it lifts") {

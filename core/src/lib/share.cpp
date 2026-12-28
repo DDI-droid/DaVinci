@@ -7,6 +7,7 @@
 #include <utility>
 
 #include "davinci/lib/ink.hpp"
+#include "davinci/lib/lasso.hpp"
 #include "davinci/lib/machines.hpp"
 #include "davinci/lib/tree_sync.hpp"
 #include "davinci/net/streams.hpp"
@@ -97,7 +98,8 @@ void Share::copy_changes(bool again) {
     // Its own writes add to those lists while it reads them.
     const std::vector<LoggedOp> ops(all_ops.begin(), all_ops.end());
     const std::vector<Change> changes(all_changes.begin(), all_changes.end());
-    never_ = {s_.find_type(Reflect<ink::Unfinished>::name), s_.find_type(Reflect<StreamSource>::name), s_.find_type(Reflect<StreamEnd>::name), s_.find_type(Reflect<StreamState>::name)};
+    never_ = {s_.find_type(Reflect<ink::Unfinished>::name), s_.find_type(Reflect<StreamSource>::name), s_.find_type(Reflect<StreamEnd>::name), s_.find_type(Reflect<StreamState>::name),
+              s_.find_type(Reflect<input::Selected>::name)};
     sink_ = s_.find_type(Reflect<StreamSink>::name);
     drop_trees();
     follow(ops, changes);

@@ -19,6 +19,7 @@
 
 #include "davinci/lib/board.hpp"
 #include "davinci/lib/ink.hpp"
+#include "davinci/lib/lasso.hpp"
 #include "davinci/lib/media.hpp"
 #include "davinci/lib/text.hpp"
 #include "davinci/lib/tree_sync.hpp"

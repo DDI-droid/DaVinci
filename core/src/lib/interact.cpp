@@ -66,6 +66,7 @@ public:
         World& w = router->world();
         std::optional<Source> category = source_category(w, down.source);
         if (tracking_ || !is_pointer(down) || !category || !(kManipulateSources & bit(*category))) return false;
+        if (kind_ == GestureKind::Drag && moves_selection(*router, down)) return false;
         target_ = kind_ == GestureKind::Drag ? element.id : w.parent(element);
         const Placement* p = target_ ? w.get<Placement>(target_) : nullptr;
         if (!p || !read_affordance()) return false;
@@ -151,19 +152,9 @@ private:
     }
 
     Placement propose(const Input& in) {
-        if (kind_ == GestureKind::Drag) return propose_drag(in);
+        if (kind_ == GestureKind::Drag) return dragged(drag_, start_, frame_, down_.at, in.at);
         if (kind_ == GestureKind::Resize) return propose_resize(in);
         return propose_rotate(in);
-    }
-
-    Placement propose_drag(const Input& in) const {
-        Placement p = start_;
-        Vec2 from = to_local(frame_, down_.at), to = to_local(frame_, in.at);
-        Vec2d moved{start_.pos.x + (drag_.axes & kAxisX ? to.x - from.x : 0), start_.pos.y + (drag_.axes & kAxisY ? to.y - from.y : 0)};
-        Vec2d at = constrain(drag_, {start_.pos.x, start_.pos.y}, moved);
-        p.pos.x = at.x;
-        p.pos.y = at.y;
-        return p;
     }
 
     // Scales about the anchor, in the target's own space at touch-down, and moves the target so the anchor stays put.
@@ -515,6 +506,7 @@ public:
     bool admit(const Input& down) override {
         size_t need = kind_ == GestureKind::Drag ? kOneFinger : kTwoFingers;
         if (!is_pointer(down) || !wants(router->world(), element, kind_) || points_.size() >= need) return false;
+        if (kind_ == GestureKind::Drag && moves_selection(*router, down)) return false;
         points_[down.pointer] = {down, down};
         return true;
     }
@@ -713,6 +705,16 @@ Vec2 constrain(const Resizable& r, Vec2 start, Vec2 proposed) {
 }
 
 float constrain(const Rotatable& r, float proposed) { return std::clamp(float(snap_to(proposed, r.snap)), r.min_angle, r.max_angle); }
+
+Placement dragged(const Draggable& d, const Placement& start, const WorldPlacement& parent, Vec2d from, Vec2d to) {
+    const Vec2 a = to_local(parent, from), b = to_local(parent, to);
+    const Vec2d moved{start.pos.x + (d.axes & kAxisX ? b.x - a.x : 0), start.pos.y + (d.axes & kAxisY ? b.y - a.y : 0)};
+    const Vec2d at = constrain(d, {start.pos.x, start.pos.y}, moved);
+    Placement p = start;
+    p.pos.x = at.x;
+    p.pos.y = at.y;
+    return p;
+}
 
 float angle_of(const Quat& q) { return wrapped(2 * std::atan2(q.z, q.w)); }
 
