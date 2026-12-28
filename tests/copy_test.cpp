@@ -930,7 +930,8 @@ TEST_CASE("async: a board can go while one of its systems is in the middle of a 
 TEST_CASE("async: a payload of 30 megabytes makes no step longer than an ordinary one and a millisecond") {
     using Ms = duration<double, std::milli>;
     double least = 1e9;
-    for (int round = 0; round < 5; ++round) {
+    // A shared machine is taken away for milliseconds at a time; a step that does the work itself is long in every round.
+    for (int round = 0; least >= 1 && round < (kSanitized ? 5 : 50); ++round) {
         Board board;
         board->payloads();
         OnCopy copy(board, "painter");
