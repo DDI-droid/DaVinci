@@ -331,7 +331,7 @@ size_t Payloads::free_due() {
             list(h, e);
             continue;
         }
-        const std::vector<Hash128> named = e.bytes ? render::named_payloads(*e.bytes) : std::vector<Hash128>();
+        const std::vector<Hash128> named = e.bytes && !agents_ ? render::named_payloads(*e.bytes) : std::vector<Hash128>();
         table_->erase(h, e);
         for (Hash128 n : named) ref(n, -1, due_);
         left = table_->release(left);
