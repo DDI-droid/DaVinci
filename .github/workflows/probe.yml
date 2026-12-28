@@ -1,0 +1,30 @@
+name: probe
+on:
+  push: {}
+concurrency:
+  group: probe-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  probe:
+    runs-on: macos-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with: { submodules: recursive }
+      - name: build
+        run: |
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=RelWithDebInfo -DDV_BUILD_TESTS=ON -DDV_BUILD_BENCH=OFF
+          cmake --build build -j 4 --target dv_tests
+      - name: twenty times
+        run: |
+          failed=0
+          for i in $(seq 20); do ./build/tests/dv_tests "-tc=async:*" > run.txt 2>&1 || { failed=$((failed+1)); echo "round $i failed"; grep -E "ERROR|values:" run.txt; }; grep -E "the longest step took" run.txt; done
+          echo "rounds that failed: $failed of 20"
+          [ $failed = 0 ]
+      - name: a push hashed inside the step is noticed
+        run: |
+          perl -0pi -e 's/kHashedInStep = size_t\(256\) << 10;/kHashedInStep = size_t(1) << 40;/' core/src/async_systems.cpp
+          git diff --stat; git diff --quiet && exit 1
+          cmake --build build -j 4 --target dv_tests > build.txt 2>&1 || { tail -40 build.txt; exit 1; }
+          if ./build/tests/dv_tests "-tc=async: a payload of 30 megabytes*" > run.txt 2>&1; then cat run.txt; echo "NOT NOTICED"; exit 1; fi
+          grep -E "ERROR|values:|took" run.txt
