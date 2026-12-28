@@ -188,7 +188,7 @@ TEST_CASE("agent system: an asynchronous one gets on while something else keeps 
     for (std::thread& t : busy) t.join();
 }
 
-TEST_CASE("agent system: the board's steps and agents' turns have short slices, so they begin on time, and what they start has ordinary ones") {
+TEST_CASE("node: the board's steps and agents' turns have short slices, so they begin on time, and what they start has ordinary ones") {
     const uint64_t ordinary = slice_of(getpid());
     if (!ordinary) {
         MESSAGE("this kernel is older than Linux 6.12, where all threads have the same slices");
