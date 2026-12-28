@@ -4,16 +4,21 @@
 #include <cstdint>
 #include <cstdio>
 #include <memory>
+#include <mutex>
 #include <optional>
+#include <set>
 #include <string>
 #include <thread>
 #include <utility>
 #include <vector>
 
+#include "davinci/bytes.hpp"
 #include "davinci/lib/board.hpp"
 #include "davinci/lib/wires.hpp"
 #include "davinci/net/limits.hpp"
+#include "davinci/net/sources.hpp"
 #include "davinci/net/streams.hpp"
+#include "davinci/net/wire.hpp"
 #include "forest.hpp"
 
 namespace streams_test {
@@ -74,9 +79,30 @@ struct Party {
 // The queues DaVinci's own machines have, in which a record of a megabyte fits.
 void shipped_limits(QuicConfig& config) { config.limits = default_limits(); }
 
+// The devices a main node lets in, beside a code that waits for one more, which none here shows.
+class Listed final : public PairedDevices {
+public:
+    bool has(const std::string& key) const override {
+        const std::lock_guard<std::mutex> guard(lock_);
+        return keys_.count(key) != 0;
+    }
+    bool expects_one() const override { return true; }
+    bool refresh() override { return true; }
+    bool pair(const std::string&, dv::MachineKind, const PairingCode&) override { return false; }
+    void put(const std::string& key) {
+        const std::lock_guard<std::mutex> guard(lock_);
+        keys_.insert(key);
+    }
+
+private:
+    mutable std::mutex lock_;
+    std::set<std::string> keys_;
+};
+
 // The main node and a few iPads, the first behind the relay when the test cuts its link or has it slow, which it then is from the start, with a round trip of 10 ms.
 struct Rig {
-    explicit Rig(int count, bool relayed = false, std::size_t bytes_per_second = 0) : relay(relayed ? std::make_unique<UdpRelay>(address_of(*main.machine.stack)) : nullptr) {
+    explicit Rig(int count, bool relayed = false, std::size_t bytes_per_second = 0, Listed* paired = nullptr)
+        : list(paired), main(started(paired)), relay(relayed ? std::make_unique<UdpRelay>(address_of(*main.machine.stack)) : nullptr) {
         if (relay) relay->limit(bytes_per_second, milliseconds(5));
         for (int i = 0; i < count; ++i) {
             pads.push_back(dialing(i));
@@ -85,17 +111,27 @@ struct Rig {
         }
     }
 
-    static Party started() {
-        Start start;
-        start.tune = shipped_limits;
-        return Party(main_node("streams-main", std::move(start)));
+    // With a list the main node lets in only the devices on it, as the node does.
+    static Party started(Listed* list) {
+        NetworkConfig network;
+        network.main = true;
+        network.commit = "main-commit";
+        network.paired = list;
+        Start options;
+        options.tune = [list](QuicConfig& config) {
+            shipped_limits(config);
+            if (list) config.accept_peer = Network::peer_hook(*list);
+        };
+        return Party(start("streams-main", network, std::move(options)));
     }
 
     std::unique_ptr<Party> dialing(int pad) {
         Start start;
         start.tune = shipped_limits;
         if (relay && pad == 0) start.main_address = relay->address();
-        return std::make_unique<Party>(joining("streams-pad" + std::to_string(pad), dv::MachineKind::IPad, main.machine, std::move(start)));
+        auto party = std::make_unique<Party>(joining("streams-pad" + std::to_string(pad), dv::MachineKind::IPad, main.machine, std::move(start)));
+        if (list) list->put(party->machine.stack->key());
+        return party;
     }
     // The iPad's app stops and starts again, with nothing it held before.
     void restart(int pad) {
@@ -145,11 +181,43 @@ struct Rig {
     }
     void wire(Id stream, int pad, Id sink) { wire(w(), stream, pads[size_t(pad)]->world(), machines[size_t(pad)], sink); }
 
-    Party main = started();
+    Listed* list;
+    Party main;
     std::unique_ptr<UdpRelay> relay;
     std::vector<std::unique_ptr<Party>> pads;
     Forest forest{main.machine, {}};
     std::vector<Id> machines;
+};
+
+// A device that is only a stack, so it sends just what a test makes it send.
+struct Stranger {
+    explicit Stranger(const Party& main) : stack(config()), side(stack, kLink) {
+        const std::vector<std::byte> endpoint = bytes_of(address_of(*main.machine.stack) + "#" + main.machine.stack->key());
+        REQUIRE(stack.apply(LinkIntent{LinkIntentKind::Open, kLink, std::span<const std::byte>(endpoint)}) == IntentResult::Accepted);
+    }
+    static QuicConfig config() {
+        QuicConfig config = make_config(make_identity("streams-stranger"));
+        shipped_limits(config);
+        return config;
+    }
+    // A record as a stream's producer sends it, one to begin with.
+    void send(Id stream, DeliveryRule rule) {
+        dv::Writer out;
+        out.u8(1);
+        out.u32(1);
+        out.u64(1000);
+        out.u64(666);
+        auto bytes = std::make_shared<std::vector<std::byte>>(std::move(out.buf()));
+        const std::span<const std::byte> view(bytes->data(), bytes->size());
+        Record record = data_record(stream.v, 1, 0);
+        record.delivery = rule;
+        record.source = std::make_shared<ResidentSource>(std::make_shared<const Buffer>(std::move(bytes), view));
+        REQUIRE(stack.send(kLink, std::span<const Record>(&record, 1)).accepted_records == 1);
+    }
+
+    static constexpr LinkId kLink = 1;
+    QuicStack stack;
+    Side side;
 };
 
 // Puts it as soon as there's room.
@@ -757,6 +825,76 @@ TEST_CASE("stream: after the link dropped and came back an Ordered stream goes o
         r.w().destroy(stream);
         r.w().destroy(sink);
     }
+}
+
+TEST_CASE("stream: on a main node with a list of its devices, an iPad that was away while the wiring changed goes on where it was, and gets the beginning it asks for as it comes back") {
+    Listed list;
+    Rig r(1, false, 0, &list);
+    const Id stream = r.stream(kOrdered), sink = r.shown(0, stream);
+    Consumer consumer = r.pads[0]->streams.consumer(sink);
+    Producer producer = r.main.streams.producer(stream);
+    r.wire(stream, 0, sink);
+    REQUIRE(put(producer, record(1, 1000)));
+    CHECK(times_of(take(consumer, 1)) == counting(1, 1));
+    const auto connected = [&] { return up(r.w(), kMainMachine, r.machines[0]); };
+    const auto leave = [&] {
+        r.pads[0]->machine.stack->pause();
+        REQUIRE(r.forest.until([&] { return !connected(); }));
+    };
+    leave();
+    r.stream(kOrdered);
+    r.forest.run(int(5 * kSlowdown));
+    for (uint64_t i : {2, 3}) REQUIRE(put(producer, record(i, 1000, false)));
+    r.pads[0]->machine.stack->unpause();
+    REQUIRE(r.forest.until(connected));
+    CHECK(times_of(take(consumer, 2)) == counting(2, 3));
+
+    // It asks before the main node's next step has seen it.
+    leave();
+    consumer.begin_again();
+    r.pads[0]->machine.stack->unpause();
+    std::this_thread::sleep_for(kQuiet);
+    REQUIRE(r.forest.until(connected));
+    REQUIRE(wait_until([&] { return producer.beginning_wanted(); }, int(kPatience.count())));
+    REQUIRE(put(producer, record(4, 1000)));
+    CHECK(times_of(take(consumer, 1)) == counting(4, 4));
+}
+
+TEST_CASE("stream: the main node takes no record from a device it hasn't let in") {
+    Listed list;
+    Rig r(1, false, 0, &list);
+    const Id stream = r.stream(kOrdered, 0), sink = r.w().create(r.main.library.root());
+    r.w().set(sink, StreamSink{stream});
+    Consumer consumer = r.main.streams.consumer(sink);
+    Producer producer = r.pads[0]->streams.producer(stream);
+    r.wire(r.pads[0]->world(), stream, r.w(), kMainMachine, sink);
+    Stranger stranger(r.main);
+    REQUIRE(r.forest.until([&] {
+        stranger.side.pump();
+        return stranger.side.ups == 1;
+    }));
+    for (DeliveryRule rule : {DeliveryRule::Ordered, DeliveryRule::LatestOnly}) {
+        CAPTURE(int(rule));
+        stranger.send(stream, rule);
+        CHECK(!consumer.next(kQuiet));
+    }
+    REQUIRE(put(producer, record(1, 1000)));
+    CHECK(times_of(take(consumer, 1)) == counting(1, 1));
+}
+
+TEST_CASE("stream: a record whose header claims more than any memory costs the main node nothing") {
+    Rig r(1);
+    const Id stream = r.stream(kOrdered, 0), sink = r.w().create(r.main.library.root());
+    r.w().set(sink, StreamSink{stream});
+    Consumer consumer = r.main.streams.consumer(sink);
+    Producer producer = r.pads[0]->streams.producer(stream);
+    r.wire(r.pads[0]->world(), stream, r.w(), kMainMachine, sink);
+    // It ends early, as its source fails.
+    const Record claims = data_record(1, 1, wire::kMaxVarint, 100000);
+    const Machine& pad = r.pads[0]->machine;
+    REQUIRE(pad.stack->send(pad.network->main_link(), std::span<const Record>(&claims, 1)).accepted_records == 1);
+    REQUIRE(put(producer, record(1, 1000)));
+    CHECK(times_of(take(consumer, 1)) == counting(1, 1));
 }
 
 TEST_CASE("stream: an iPad that starts again is given a record to begin with, though the stream is still") {
