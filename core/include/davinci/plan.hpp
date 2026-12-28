@@ -58,6 +58,7 @@ private:
         std::vector<Command> commands;
         std::vector<std::byte> values;
         void append(const Queue& other);
+        void clear() { commands.clear(), values.clear(); }
     };
     // Those of a split loop, which are put together in the order of its rows.
     struct Parts {

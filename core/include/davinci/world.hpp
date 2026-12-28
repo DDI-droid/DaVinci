@@ -196,7 +196,7 @@ using SystemFn = Function<World&>;
 using EntityFn = Function<World&, Id>;
 using ObserverFn = Function<World&, Id, const void*>;
 
-// The code of a system: a function of the World, which runs alone, or of queries and Commands&, which runs beside others it doesn't clash with.
+// The code of a system: a function of the World, or of its queries, as [](Query<Pos, const Vel> moving, Commands& c). Others run beside that one, so it must not capture the World or state it shares with another system.
 struct SystemCode {
     template <class F>
         requires(!std::is_same_v<std::remove_cvref_t<F>, SystemCode>)
@@ -489,7 +489,6 @@ public:
 
     template <class... Ts> Query<Ts...> query();
 
-    // Of the World alone.
     using SystemFn = dv::SystemFn;
     // A step's four parts, in this order; a system in Observers runs once a round, before the round's changes are collected.
     enum class Phase : uint8_t { Receive, Systems, Observers, Publish };
@@ -729,9 +728,10 @@ private:
         // Shared, so code that replaces itself runs to its end.
         std::shared_ptr<const SystemFn> code;
         Id entity;
-        // Its code, if it takes queries, and the seconds that took when it was last timed by itself.
+        // Its code, if it takes queries; the seconds that took when it was last timed, and the step from which it is timed again.
         std::shared_ptr<QuerySystem> queries;
         double took = 0;
+        uint64_t timed_next = 0;
         // An asynchronous system has this instead of code that a step runs.
         std::shared_ptr<const AsyncStart> start;
     };
@@ -744,15 +744,10 @@ private:
         virtual AsyncStart on_thread(SystemFn fn) const = 0;
     };
     using SystemList = std::vector<std::shared_ptr<System>>;
-    // Systems that may run at the same time, and the seconds of work that was the last time.
-    struct Group {
-        std::vector<System*> systems;
-        double took = 0;
-    };
-    // The systems that take queries, from one place in the list to the next system that takes the World, in the groups they run in.
+    // The systems that take queries, from one place in the list to the next system that takes the World, in the groups that may run at the same time.
     struct Stretch {
         size_t first = 0, end = 0;
-        std::vector<Group> groups;
+        std::vector<std::vector<System*>> groups;
     };
     // Those met so far; for another list or other code they are made anew.
     struct Plan {
@@ -860,9 +855,9 @@ private:
     // Runs the systems from there to the next one that takes the World, and gives that one's place.
     size_t run_stretch(const std::shared_ptr<const SystemList>& systems, size_t first, double& rate);
     Stretch& planned(const std::shared_ptr<const SystemList>& systems, size_t first);
-    // These of a group, whose seconds are updated.
-    void run_group(const std::vector<System*>& systems, double& took);
-    void run_beside(const std::vector<System*>& systems, double& took);
+    // These of a group.
+    void run_group(const std::vector<System*>& systems);
+    void run_beside(const std::vector<System*>& systems);
     // How many other threads are worth waking for that many seconds of work in so many pieces.
     uint32_t helpers(double seconds, size_t pieces) const;
     Threads& threads();
@@ -934,6 +929,9 @@ private:
     std::unique_ptr<Threads> threads_;
     // While the systems of a group run, nothing of the world itself changes.
     bool together_ = false;
+    // The types they looked up meanwhile, by name, so that new ones get the same numbers on every run.
+    std::mutex asked_m_;
+    std::map<std::string, std::pair<uint32_t, TypeDesc (*)()>> asked_;
     std::vector<uint16_t> authors_off_;
     Mirrored mirrored_;
     std::vector<SystemAsk> asks_;
