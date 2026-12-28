@@ -67,6 +67,7 @@ void put_systems(Writer& w, const SessionState& s) {
         w.u64(k.counts_from);
         w.id(k.entity);
         put_place(w, k.place);
+        w.u8(k.asynchronous);
     }
     for (const auto* names : {&s.gone, &s.gone_observers}) {
         w.var(names->size());
@@ -93,6 +94,7 @@ bool get_systems(Reader r, SessionState& s) {
         k.counts_from = r.u64();
         k.entity = r.id();
         k.place = get_place(r);
+        k.asynchronous = r.u8() != 0;
     }
     for (auto* names : {&s.gone, &s.gone_observers}) {
         names->resize(count_of(r));

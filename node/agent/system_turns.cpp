@@ -9,6 +9,7 @@
 #include <utility>
 
 #include "davinci/bytes.hpp"
+#include "davinci/copy.hpp"
 #include "davinci/framework.hpp"
 
 namespace dv::code_process {
@@ -54,6 +55,7 @@ SystemTurns::SystemTurns(World& w, Host& host, Telling& telling) : w_(w), host_(
 SystemTurns::~SystemTurns() {
     forget_ended();
     for (const auto& [name, e] : systems_) w_.stop_system(name);
+    if (w_.has_system(World::kRunning)) on_async_news(w_, {});
 }
 
 World::SystemFn SystemTurns::turn_of(const std::string& name) {
@@ -76,10 +78,26 @@ void SystemTurns::open(const KeptSystem& k) {
         host_.tell(k.agent, "system " + k.name + " is not back: " + (k.replaced ? "the board has none of that name now" : "the board has another of that name now"));
         return;
     }
-    systems_[k.name] = Entry{.behavior = k.behavior, .agent = k.agent, .entity = k.entity, .placed = k.place != World::Place{}};
-    if (k.replaced) w_.replace_system(k.name, turn_of(k.name), agent_author(k.agent));
+    systems_[k.name] = Entry{.behavior = k.behavior, .agent = k.agent, .entity = k.entity, .placed = k.place != World::Place{}, .asynchronous = k.asynchronous};
+    if (k.asynchronous) run_beside(k.name);
+    else if (k.replaced) w_.replace_system(k.name, turn_of(k.name), agent_author(k.agent));
     else w_.agent_system(k.name, turn_of(k.name), k.how_often, agent_author(k.agent), k.place, k.entity);
     apply_setting(k);
+}
+
+// Adds it, or gives it its code of now.
+void SystemTurns::run_beside(const std::string& name) {
+    const Entry& e = systems_.at(name);
+    async_system(w_, name, host_.asynchronous(e.behavior), agent_author(e.agent));
+    on_async_news(w_, [this](const std::string& system, Author author, const std::string& what, bool ended) { heard(system, author.agent, what, ended); });
+}
+
+// What an asynchronous system's author should know, such as why it crashed.
+void SystemTurns::heard(const std::string& name, uint16_t agent, const std::string& what, bool ended) {
+    const uint64_t code = behavior(name);
+    if (!ended || !code) return telling_.say(agent, "system " + name + (ended ? " crashed" : ""), what);
+    host_.disable(code);
+    crashed(code, "crashed: " + what);
 }
 
 void SystemTurns::apply_setting(const KeptSystem& k) {
@@ -131,7 +149,8 @@ void SystemTurns::start(const SystemEntry& s, uint16_t agent) {
     if (!beside.empty() && !w_.has_system(beside) && !w_.in_library(beside))
         refuse("there is no system named " + beside + ", so " + name + " runs " + (s.place.before ? "last" : "first") + " in Systems");
     host_.allow(s.behavior);
-    systems_[name] = Entry{.behavior = s.behavior, .agent = agent, .entity = s.entity, .placed = s.place != World::Place{}, .awaited = s.awaited()};
+    systems_[name] = Entry{.behavior = s.behavior, .agent = agent, .entity = s.entity, .placed = s.place != World::Place{}, .awaited = s.awaited(), .asynchronous = s.asynchronous};
+    if (s.asynchronous) return run_beside(name);
     w_.agent_system(name, turn_of(name), s.how_often, agent_author(agent), s.place, s.entity);
     answer_awaited();
 }
@@ -159,7 +178,8 @@ void SystemTurns::replace(const SystemEntry& s, uint16_t agent) {
     host_.allow(s.behavior);
     Entry& e = systems_[s.name];
     if (e.awaited) host_.once_ran(e.behavior, "system " + s.name + " was replaced before it ran\n");
-    e = Entry{.behavior = s.behavior, .agent = agent, .entity = e.entity, .placed = e.placed};
+    e = Entry{.behavior = s.behavior, .agent = agent, .entity = e.entity, .placed = e.placed, .asynchronous = e.asynchronous};
+    if (e.asynchronous) return run_beside(s.name);
     settings_.erase(s.name);
     w_.replace_system(s.name, turn_of(s.name), agent_author(agent));
 }
@@ -168,6 +188,8 @@ void SystemTurns::set_how_often(const SystemEntry& s, uint16_t agent) {
     if (!replaceable(s.name)) return;
     if (s.how_often.once && !systems_.contains(s.name))
         return refuse("system " + s.name + " is DaVinci's own and goes on running; only an agent's code for it, handed in with replace_system, can run once");
+    if (const auto e = systems_.find(s.name); e != systems_.end() && e->second.asynchronous)
+        return refuse("system " + s.name + " is asynchronous and runs until it returns, so it has no how often to set");
     note_setting(s.name, agent);
     w_.set_how_often(s.name, s.how_often);
 }
@@ -189,8 +211,8 @@ bool SystemTurns::changeable(const std::string& name) {
 bool SystemTurns::replaceable(const std::string& name) {
     if (!changeable(name)) return false;
     const std::vector<World::SystemInfo> all = w_.systems();
-    const bool asynchronous = std::any_of(all.begin(), all.end(), [&](const World::SystemInfo& s) { return s.name == name && s.asynchronous; });
-    if (asynchronous) refuse("agents' code can't change system " + name + ": it is asynchronous");
+    const bool asynchronous = !systems_.contains(name) && std::any_of(all.begin(), all.end(), [&](const World::SystemInfo& s) { return s.name == name && s.asynchronous; });
+    if (asynchronous) refuse("agents' code can't change system " + name + ": it is one of DaVinci's own asynchronous ones");
     return !asynchronous;
 }
 
@@ -241,6 +263,7 @@ std::vector<KeptSystem> SystemTurns::kept() const {
         if (e != systems_.end()) {
             k.behavior = e->second.behavior;
             k.replaced = w_.in_library(s.name);
+            k.asynchronous = e->second.asynchronous;
             if (e->second.placed) k.place = place_of(all, i);
         }
         out.push_back(std::move(k));
@@ -280,15 +303,15 @@ void SystemTurns::run(const std::string& name) {
         return;
     }
     w_.still_due();
-    if (host_.disabled(e.behavior)) crashed(e.behavior);
+    if (host_.disabled(e.behavior)) crashed(e.behavior, "crashed or ran past its deadline");
 }
 
 // Every system that runs this code is off, and its agent hears so.
-void SystemTurns::crashed(uint64_t behavior) {
+void SystemTurns::crashed(uint64_t behavior, const std::string& how) {
     for (const auto& [name, e] : systems_) {
         if (e.behavior != behavior) continue;
         w_.set_crashed(name, true);
-        host_.tell(e.agent, "system " + name + ": its code crashed or ran past its deadline, so it is off until replace_system hands in corrected code");
+        host_.tell(e.agent, "system " + name + ": its code " + how + ", so it is off until replace_system hands in corrected code");
     }
 }
 

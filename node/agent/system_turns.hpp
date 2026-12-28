@@ -12,7 +12,7 @@
 
 namespace dv::code_process {
 
-// The board process's side of agent systems: each is a board system whose run is one code-process turn.
+// The board process's side of agent systems: each is a board system whose run is one code-process turn, or an asynchronous one in a process of its own.
 class SystemTurns {
 public:
     SystemTurns(World& w, Host& host, Telling& telling);
@@ -48,8 +48,12 @@ private:
         std::string printed, wrong;
         // Whether it took longer than a step, which is told once.
         bool slow = false;
+        // It runs beside the steps, in a process of its own.
+        bool asynchronous = false;
     };
     void open(const KeptSystem& k);
+    void run_beside(const std::string& name);
+    void heard(const std::string& name, uint16_t agent, const std::string& what, bool ended);
     void change(const SystemEntry& s, uint16_t agent);
     void start(const SystemEntry& s, uint16_t agent);
     void start_own(const std::string& name, uint16_t agent);
@@ -67,7 +71,7 @@ private:
     World::SystemFn turn_of(const std::string& name);
     void run(const std::string& name);
     void finish(const std::string& name, bool once, std::span<const std::byte> answer);
-    void crashed(uint64_t behavior);
+    void crashed(uint64_t behavior, const std::string& how);
     void answer_awaited();
 
     World& w_;

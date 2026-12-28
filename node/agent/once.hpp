@@ -3,6 +3,8 @@
 #include <string>
 #include <string_view>
 
+#include "davinci/world.hpp"
+
 namespace dv::code_process {
 
 // Which request a thread runs code for: the run-once systems it adds are counted, as its answer waits for them, and print() goes to that answer.
@@ -24,6 +26,8 @@ public:
 
     void add();
     void print(std::string_view text);
+    // From here on what this thread prints goes to the author of the asynchronous system that this copy is of.
+    void print_on(World& copy);
     // How many run-once systems `request`, the last to start, added.
     size_t queued(uint64_t request) const { return request == request_ ? calls_ : 0; }
 

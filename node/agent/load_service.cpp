@@ -4,6 +4,8 @@
 #include <unistd.h>
 
 #include <cstdlib>
+#include <functional>
+#include <stdexcept>
 
 #include "agent/behaviors.hpp"
 #include "agent/compiled_types.hpp"
@@ -72,7 +74,8 @@ Loader::Started start(Loader& loader, std::span<const std::byte> bytes, Register
     return started;
 }
 
-LoadResult load_session(CodeProcessRuntime& rt, Loader& loader) {
+// Calls next(i) before snippet i runs.
+LoadResult load_session(Loader& loader, const std::function<void(uint64_t)>& next) {
     const std::vector<std::byte> all = take_code_file();
     OnceQueue::Scope replay(OnceQueue::kReplay, nullptr);
     LoadResult result;
@@ -84,12 +87,11 @@ LoadResult load_session(CodeProcessRuntime& rt, Loader& loader) {
             ++result.failed;
             continue;
         }
-        rt.turns().set_loading(kLoadingSnippet | i);
+        next(i);
         const Loader::Started started = start(loader, {code, size}, result.registered);
         if (!started.ok) result.diagnostics += "snippet " + std::to_string(i + 1) + ": " + started.what + "\n";
         ++(started.ok ? result.loaded : result.failed);
     }
-    rt.turns().set_loading(0);
     Behaviors::get().take_over();
     return result;
 }
@@ -125,6 +127,16 @@ CompileResult start_one(CodeProcessRuntime& rt, Loader& loader, const StartReque
 
 } // namespace
 
+World::SystemFn load_system(const std::string& behavior) {
+    // What it loads is used until the process ends.
+    static Loader loader;
+    const LoadResult loaded = load_session(loader, [](uint64_t) {});
+    return [behavior = std::strtoull(behavior.c_str(), nullptr, 10), why = "its code doesn't load\n" + loaded.diagnostics](World& copy) {
+        OnceQueue::get().print_on(copy);
+        if (!Behaviors::get().run(behavior, copy)) throw std::runtime_error(why);
+    };
+}
+
 void serve_loads(CodeProcessRuntime& rt) {
     CodeProcessRuntime::as_thread(Faulted::Load);
     // First of all, so that none of agents' own libraries are on the list.
@@ -132,7 +144,8 @@ void serve_loads(CodeProcessRuntime& rt) {
     Loader loader;
     Frame f;
     if (!recv_frame(rt.control(), f) || f.kind != uint32_t(Msg::Load)) quit("the board process sent no Load first");
-    const LoadResult loaded = load_session(rt, loader);
+    const LoadResult loaded = load_session(loader, [&](uint64_t i) { rt.turns().set_loading(kLoadingSnippet | i); });
+    rt.turns().set_loading(0);
     rt.turns().set_resident(resident_bytes());
     rt.send(uint32_t(Msg::Ready), encode(loaded));
     while (recv_frame(rt.control(), f)) {

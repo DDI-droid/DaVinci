@@ -16,6 +16,8 @@ struct ProgramArgs {
     uint64_t memory_limit = 0;
     // Where the code process maps the world.
     WorldPlace place;
+    // The one asynchronous system that this process runs, if that is what it's for.
+    std::string system;
 };
 std::string world_arg(const WorldPlace& p);
 

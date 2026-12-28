@@ -117,6 +117,7 @@ void put_registered(Writer& w, const Registered& m) {
         w.u8(s.on);
         w.id(s.entity);
         put_place(w, s.place);
+        w.u8(s.asynchronous);
     }
     w.var(m.observers.size());
     for (const ObserverEntry& o : m.observers) put_observer(w, o);
@@ -141,6 +142,7 @@ Registered get_registered(Reader& r) {
         s.on = r.u8() != 0;
         s.entity = r.id();
         s.place = get_place(r);
+        s.asynchronous = r.u8() != 0;
     }
     m.observers.resize(count_of(r));
     for (ObserverEntry& o : m.observers) o = get_observer(r);

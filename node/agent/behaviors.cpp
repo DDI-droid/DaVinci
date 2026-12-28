@@ -74,6 +74,12 @@ void Behaviors::add_system(std::string name, PlainCode code, HowOften how_often,
     stage({.name = named(std::move(name)), .behavior = behavior, .how_often = how_often, .entity = entity}, function(code));
 }
 
+void Behaviors::add_system(std::string name, PlainCode code, Asynchronous) {
+    require_scope("dv::code_process::system");
+    const uint64_t behavior = behavior_of(t_snippet, name);
+    stage({.name = named(std::move(name)), .behavior = behavior, .asynchronous = true}, function(code));
+}
+
 void Behaviors::add_once(PlainCode code) {
     require_scope("dv::code_process::once");
     const uint64_t behavior = behavior_of(t_snippet, std::string(kOnceMark) + std::to_string(staged_systems_.size()));
@@ -167,7 +173,7 @@ void system(Id entity, std::string name, EntityFn fn, HowOften how_often) {
     Behaviors::get().add_system(std::move(name), fn.plain(), how_often, entity);
 }
 
-void system(std::string, SystemFn, Asynchronous) {}
+void system(std::string name, SystemFn fn, Asynchronous) { Behaviors::get().add_system(std::move(name), fn.plain(), asynchronous); }
 
 void replace_system(std::string name, SystemFn fn) { Behaviors::get().replace_system(std::move(name), fn.plain()); }
 
