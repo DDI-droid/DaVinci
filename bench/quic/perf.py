@@ -12,7 +12,6 @@ import sys
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import budgets  # noqa: E402
-import cpu_baselines  # noqa: E402
 import run as bench  # noqa: E402
 
 EXTRAS = ("resume", "unreachable", "migrate", "handshakes_rtt10_loss1", "handshakes_rtt50_loss1")
@@ -27,57 +26,48 @@ def median_of(rounds: list[dict], key: str) -> float | None:
     return round(budgets.median(values), 4) if values else None
 
 
-def cpu_verdict(row, mine: list, theirs: list, model: str) -> dict:
-    """D4: our network thread's CPU per KiB over plain picoquic's as the ratio of the two medians, at most CPU_MARGIN over the same CPU model's recorded ratio;
-    a pair with no agreeing record is printed only, with the reason."""
-    side = "tx" if row.metric == "cpu_ratio" else row.metric.split("_", 1)[0]
-    verdict = {"id": row.id, "tier": row.tier, "op": row.op, "bound": row.bound, "aggregate": row.aggregate, "scope": row.scope, "side": side, "model": model,
-               "values": [round(m / t, 4) if m is not None and t else None for m, t in zip(mine, theirs)]}
-    if None in mine or None in theirs or not mine or not theirs:
+def cpu_verdict(row, ours: list[dict], recorded: list[dict], raw: list[dict], keys: tuple[str, str], model: str) -> dict:
+    """D4: our network thread's CPU per KiB over the recorded commit's on this machine, as the ratio of the two medians, at most CPU_MARGIN over 1."""
+    mine, earlier = [entry.get(keys[0]) for entry in ours], [entry.get(keys[0]) for entry in recorded]
+    verdict = {"id": row.id, "tier": row.tier, "op": row.op, "bound": row.bound, "aggregate": row.aggregate, "scope": row.scope, "model": model,
+               "values": [round(m / e, 4) if m is not None and e else None for m, e in zip(mine, earlier)], "ours_us_per_kib": median_of(ours, keys[0]),
+               "recorded_us_per_kib": median_of(recorded, keys[0]), "raw_us_per_kib": median_of(raw, keys[1])}
+    if None in mine or None in earlier or not mine or not earlier:
         verdict.update({"holds": False, "why": "missing value"})
         return verdict
-    ratio = round(budgets.median(mine) / budgets.median(theirs), 4)
-    recorded, reason = cpu_baselines.recorded(model, row.scope, side)
-    change = None if recorded is None else round(ratio / recorded - 1, 4)
-    verdict.update({"median": ratio, "figure": ratio, "recorded": recorded, "reason": reason, "change": change,
-                    "holds": change is None or change <= budgets.CPU_MARGIN,
-                    "ours_median_us_per_kib": round(budgets.median(mine), 3), "raw_median_us_per_kib": round(budgets.median(theirs), 3)})
+    ratio = round(budgets.median(mine) / budgets.median(earlier), 4)
+    verdict.update({"median": ratio, "figure": ratio, "holds": ratio <= 1 + budgets.CPU_MARGIN})
     return verdict
 
 
 def cpu_table(verdicts: list[dict]) -> str:
-    """Every D4 ratio beside the same CPU model's recorded one and the change, on every run."""
-    lines = ["| D4 check | CPU model | Ours, us/KiB | Plain picoquic, us/KiB | Ratio | Recorded | Change | Result |", "|---|---|---|---|---|---|---|---|"]
+    """Every D4 check: this commit beside the recorded one, and plain picoquic for comparison."""
+    lines = ["| D4 check | CPU model | Ours, us/KiB | The recorded commit, us/KiB | Change | Plain picoquic, us/KiB | Result |", "|---|---|---|---|---|---|---|"]
     for verdict in verdicts:
         if verdict.get("aggregate") != "baseline":
             continue
-        if "why" in verdict:
-            result = "FAIL (missing value)"
-        elif verdict["recorded"] is None:
-            result = f"printed only: {verdict['reason']}"
-        else:
-            result = "pass" if verdict["holds"] else f"FAIL (over +{100 * budgets.CPU_MARGIN:g}%)"
-        change = verdict.get("change")
-        lines.append(f"| `{verdict['id']}` | {verdict['model']} | {show(verdict.get('ours_median_us_per_kib'))} | {show(verdict.get('raw_median_us_per_kib'))} | "
-                     f"{show(verdict.get('figure'))} | {show(verdict.get('recorded')) if verdict.get('recorded') is not None else 'none'} | "
-                     f"{'—' if change is None else f'{100 * change:+.1f}%'} | {result} |")
+        result = f"FAIL ({verdict['why']})" if "why" in verdict else "pass" if verdict["holds"] else f"FAIL (over +{100 * budgets.CPU_MARGIN:g}%)"
+        change = "missing" if "why" in verdict else f"{100 * (verdict['figure'] - 1):+.1f}%"
+        lines.append(f"| `{verdict['id']}` | {verdict['model']} | {show(verdict['ours_us_per_kib'])} | {show(verdict['recorded_us_per_kib'])} | {change} | "
+                     f"{show(verdict['raw_us_per_kib'])} | {result} |")
     return "\n".join(lines)
 
 
 def shaped(args, certs: dict, out: pathlib.Path) -> tuple[list[dict], dict]:
-    """Our stack and raw picoquic in turn on one path, the order flipped each round so drift on the runner falls on both alike."""
+    """Our stack, the recorded commit's and raw picoquic in turn on one path, the order moved on each round so drift on the runner falls on all alike."""
     path = args.path
     results: list = []
-    ours: list[dict] = []
-    raw: list[dict] = []
+    rounds: dict[str, list[dict]] = {"ours": [], "recorded": [], "raw": []}
     for repeat in range(args.repeats):
-        for name in rotated(["ours", "raw"], repeat):
-            if name == "ours":
-                entry = bench.events_row(args.binary, certs, out, results, path, False, "bbr", args.bulk_mib, args.second_mib, label=f"events_{path}_bbr_r{repeat}")
-                ours.append(bench.event_metrics(entry))
-            else:
+        for name in rotated(list(rounds), repeat):
+            if name == "raw":
                 entry = bench.reference_row(args.reference, certs, out, results, path, args.bulk_mib, label=f"reference_{path}_r{repeat}")
-                raw.append(bench.reference_metrics(entry))
+                rounds[name].append(bench.reference_metrics(entry))
+            else:
+                binary, label = (args.binary, "events") if name == "ours" else (args.recorded, "recorded")
+                entry = bench.events_row(binary, certs, out, results, path, False, "bbr", args.bulk_mib, args.second_mib, label=f"{label}_{path}_bbr_r{repeat}")
+                rounds[name].append(bench.event_metrics(entry))
+    ours, raw = rounds["ours"], rounds["raw"]
     verdicts = []
     for row in budgets.rows_for("perf"):
         if row.scope != path:
@@ -85,7 +75,7 @@ def shaped(args, certs: dict, out: pathlib.Path) -> tuple[list[dict], dict]:
         if row.aggregate != "baseline":
             verdicts.append(budgets.judge(row, [entry.get(row.metric) for entry in ours], args.arch))
             continue
-        verdicts.append(cpu_verdict(row, [entry.get("stack_cpu_us_per_kib") for entry in ours], [entry.get("cpu_us_per_kib") for entry in raw], args.cpu_model))
+        verdicts.append(cpu_verdict(row, ours, rounds["recorded"], raw, ("stack_cpu_us_per_kib", "cpu_us_per_kib"), args.cpu_model))
     recorded = {"ours": {key: median_of(ours, key) for key in ("stack_cpu_us_per_kib", "client_cpu_us_per_kib", "steady_p50_added_ms", "steady_p99_added_ms",
                                                                 "first_p99_added_ms", "second_p99_added_ms", "bulk_mbit", "tbf_queue_ms_p50", "tbf_queue_ms_p99")},
                 "raw": {key: median_of(raw, key) for key in ("cpu_us_per_kib", "bulk_mbit", "rtt_added_p50_ms", "rtt_added_p99_ms", "tbf_queue_ms_p50", "tbf_queue_ms_p99")}}
@@ -93,25 +83,22 @@ def shaped(args, certs: dict, out: pathlib.Path) -> tuple[list[dict], dict]:
     for key in ("steady_p99_added_ms", "first_p99_added_ms"):
         mine = recorded["ours"].get(key)
         recorded[f"{key}_over_raw_rtt_added_p99"] = round(mine / raw_p99, 3) if mine is not None and raw_p99 and raw_p99 > 0 else None
-    return verdicts, {"recorded": recorded, "ours_rounds": ours, "raw_rounds": raw, "results": results}
+    return verdicts, {"recorded": recorded, "ours_rounds": ours, "recorded_rounds": rounds["recorded"], "raw_rounds": raw, "results": results}
 
 
 def gate(args, certs: dict, out: pathlib.Path) -> tuple[list[dict], dict]:
-    """The perf gate: our product layout and plain picoquic's on one normal-use link, in turn, the order flipped each round."""
+    """The perf gate: our product layout, the recorded commit's and plain picoquic's on one normal-use link, in turn, the order moved on each round."""
     case = budgets.GATE_CASES[args.case]
-    ours: list[dict] = []
-    raw: list[dict] = []
+    rounds: dict[str, list[dict]] = {"ours": [], "recorded": [], "raw": []} if args.recorded else {"ours": [], "raw": []}
     for repeat in range(args.repeats):
-        for name in rotated(["ours", "raw"], repeat):
+        for name in rotated(list(rounds), repeat):
             bench.setup(bench.PROFILES[case["path"]], False, out)
             label = f"gate_{args.case}_{name}_r{repeat}"
-            figures = bench.gate_ours(args.binary, certs, out, case, label) if name == "ours" else bench.gate_raw(args.reference, certs, out, case, label)
+            figures = (bench.gate_raw(args.reference, certs, out, case, label) if name == "raw" else
+                       bench.gate_ours(args.binary if name == "ours" else args.recorded, certs, out, case, label))
             print(name.upper() + " " + json.dumps(figures), flush=True)
-            (ours if name == "ours" else raw).append(figures)
-    for side in ("rx", "tx"):
-        for mine, theirs in zip(ours, raw):
-            key = f"{side}_cpu_us_per_kib"
-            mine[f"{side}_cpu_ratio"] = round(mine[key] / theirs[key], 4) if mine.get(key) and theirs.get(key) else None
+            rounds[name].append(figures)
+    ours, raw = rounds["ours"], rounds["raw"]
     verdicts = []
     for row in budgets.rows_for("gate"):
         if row.scope != args.case:
@@ -120,10 +107,11 @@ def gate(args, certs: dict, out: pathlib.Path) -> tuple[list[dict], dict]:
             verdicts.append(budgets.judge_against(row, [entry.get(row.metric) for entry in ours], [entry.get(row.metric) for entry in raw]))
         elif row.aggregate == "baseline":
             key = row.metric.replace("_ratio", "_us_per_kib")
-            verdicts.append(cpu_verdict(row, [entry.get(key) for entry in ours], [entry.get(key) for entry in raw], args.cpu_model))
+            if args.recorded:
+                verdicts.append(cpu_verdict(row, ours, rounds["recorded"], raw, (key, key), args.cpu_model))
         else:
             verdicts.append(budgets.judge(row, [entry.get(row.metric) for entry in ours], args.arch))
-    return verdicts, {"case": args.case, "setup": case, "ours_rounds": ours, "raw_rounds": raw}
+    return verdicts, {"case": args.case, "setup": case, **{f"{name}_rounds": figures for name, figures in rounds.items()}}
 
 
 def interrupt_share(perf: str, data: pathlib.Path, cpus: str, comm: str) -> dict:
@@ -236,19 +224,22 @@ def table(verdicts: list[dict]) -> str:
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--binary", required=True)
-    parser.add_argument("--reference", default="", help="raw picoquic (rt_picoquic_select), the denominator of D4")
+    parser.add_argument("--reference", default="", help="raw picoquic (rt_picoquic_select), what every delay and speed is judged against")
+    parser.add_argument("--recorded", default="", help="quic_bench of the commit cpu_baselines.json names, what our CPU cost is judged against (D4)")
     parser.add_argument("--output", required=True)
     parser.add_argument("--arch", default="x64")
     parser.add_argument("--set", required=True, choices=("shaped", "extras", "gate", "gate-profile"))
     parser.add_argument("--perf", default="perf")
     parser.add_argument("--case", default="net50", choices=tuple(budgets.GATE_CASES))
     parser.add_argument("--path", default="shaped50_rtt50", choices=tuple(budgets.SHAPED))
-    parser.add_argument("--repeats", type=int, default=None, help="rounds a side; the gate's own count (budgets.GATE_ROUNDS) for the gate, else 5")
+    parser.add_argument("--repeats", type=int, default=None, help="rounds a side; budgets.GATE_ROUNDS for the shaped and gate sets, else 5")
     parser.add_argument("--bulk-mib", type=int, default=256)
     parser.add_argument("--second-mib", type=int, default=32)
     args = parser.parse_args()
     if args.repeats is None:
-        args.repeats = budgets.GATE_ROUNDS if args.set == "gate" else 5
+        args.repeats = budgets.GATE_ROUNDS if args.set in ("shaped", "gate") else 5
+    if args.set in ("shaped", "gate") and not args.recorded and not bench.MAC:
+        parser.error("the shaped and gate sets need --recorded: our CPU cost is judged against that commit on the same machine")
     args.cpu_model = bench.cpu_model()
     print(f"CPU model: {args.cpu_model}", flush=True)
     out = pathlib.Path(args.output)
@@ -268,7 +259,7 @@ def main() -> int:
     title = f"## Performance gates, {args.arch}, {scope if args.set != 'shaped' else args.path} ({args.cpu_model})"
     report = title + "\n\n" + (gate_table(verdicts) + "\n\n" if args.set == "gate" else "") + table(verdicts) + "\n"
     if any(verdict.get("aggregate") == "baseline" for verdict in verdicts):
-        report += f"\n### D4 against the same CPU model's recorded ratio (at most +{100 * budgets.CPU_MARGIN:g}%)\n\n" + cpu_table(verdicts) + "\n"
+        report += f"\n### D4: our CPU cost against commit {budgets.recorded_commit()[:8]} on this machine (at most +{100 * budgets.CPU_MARGIN:g}%)\n\n" + cpu_table(verdicts) + "\n"
     if args.set == "shaped":
         report += "\nRecorded beside the gates (never failing): " + json.dumps(detail["recorded"]) + "\n"
     print(report, flush=True)

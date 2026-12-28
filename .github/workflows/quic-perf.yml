@@ -49,12 +49,14 @@ jobs:
         run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DDV_BUILD_BENCH=ON -DDV_BUILD_TESTS=OFF -DDV_BUILD_NODE=OFF -DDV_BUILD_CODE_PROCESS=OFF -DDV_BUILD_QUIC=ON
       - name: Build
         run: cmake --build build --target quic_bench rt_picoquic_select -- -k 0
-      - name: Our stack and raw picoquic in turn behind the 50 Mbit/s token bucket, five rounds
+      - name: Build the recorded commit, which our CPU cost is judged against on this machine (D4)
+        run: bash bench/quic/recorded_build.sh
+      - name: Our stack, the recorded commit's and raw picoquic in turn behind the 50 Mbit/s token bucket, seven rounds
         shell: bash
         run: |
           set -o pipefail
-          python3 bench/quic/perf.py --set shaped --path ${{ matrix.path }} --repeats 5 --binary "$PWD/build/bench/quic_bench" \
-            --reference "$PWD/build/bench/rt_picoquic_select" --output perf-out --arch ${{ matrix.arch }} | tee perf-out.txt
+          python3 bench/quic/perf.py --set shaped --path ${{ matrix.path }} --binary "$PWD/build/bench/quic_bench" \
+            --reference "$PWD/build/bench/rt_picoquic_select" --recorded "$PWD/recorded/build/bench/quic_bench" --output perf-out --arch ${{ matrix.arch }} | tee perf-out.txt
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -96,13 +98,15 @@ jobs:
         run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DDV_BUILD_BENCH=ON -DDV_BUILD_TESTS=OFF -DDV_BUILD_NODE=OFF -DDV_BUILD_CODE_PROCESS=OFF -DDV_BUILD_QUIC=ON
       - name: Build
         run: cmake --build build --target quic_bench rt_picoquic_select -- -k 0
-      - name: The perf gate, our product layout against plain picoquic with our picoquic settings on one normal-use link, seven rounds a side
+      - name: Build the recorded commit, which our CPU cost is judged against on this machine (D4)
+        run: bash bench/quic/recorded_build.sh
+      - name: The perf gate, our product layout against plain picoquic and the recorded commit on one normal-use link, seven rounds a side
         shell: bash
         run: |
           set -o pipefail
           sudo sysctl -w net.core.rmem_max=33554432 net.core.wmem_max=33554432
           python3 bench/quic/perf.py --set gate --case ${{ matrix.case }} --binary "$PWD/build/bench/quic_bench" \
-            --reference "$PWD/build/bench/rt_picoquic_select" --output perf-out --arch ${{ matrix.arch }} | tee perf-out.txt
+            --reference "$PWD/build/bench/rt_picoquic_select" --recorded "$PWD/recorded/build/bench/quic_bench" --output perf-out --arch ${{ matrix.arch }} | tee perf-out.txt
       - uses: actions/upload-artifact@v4
         if: always()
         with:
