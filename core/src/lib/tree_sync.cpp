@@ -632,6 +632,8 @@ void TreeSync::arrive(Peer& p, const net::Arrival& a) {
         off += kLengthBytes + len;
     }
     if (off != b.size()) refuse(p, "a damaged record");
+    // Together, as a record each would fill the channel, and no step goes until all of them have.
+    if (p.check.w.size()) queue(p, p.check);
 }
 
 // What the other side should never send is reported, and not taken.
@@ -2109,29 +2111,23 @@ void TreeSync::release_waiting() {
 void TreeSync::on_summary(Peer& p, Reader& r) {
     p.summary_at = w_.step_number();
     p.sums.refresh([&](uint32_t b) { return bucket_hash(index_, w_, b, scratch_, [&](Id id) { return in_tree(p, id); }); });
-    FrameWriter f;
-    answer_summary(r, p.sums, f);
-    if (f.w.size()) queue(p, f);
+    answer_summary(r, p.sums, p.check);
 }
 
 void TreeSync::on_want_group(Peer& p, Reader& r) {
     const uint32_t g = r.u32();
     if (r.failed() || g >= kGroups) return;
-    FrameWriter f;
-    write_group(f, p.sums, g);
-    queue(p, f);
+    write_group(p.check, p.sums, g);
 }
 
 void TreeSync::on_group_hashes(Peer& p, Reader& r) {
-    FrameWriter f;
-    answer_group(r, p.sums, f);
-    if (f.w.size()) queue(p, f);
+    answer_group(r, p.sums, p.check);
 }
 
 // Each bucket asked for, whole: the main node's copy of every element of the machine's tree in it, after how far it read the machine's steps.
 void TreeSync::on_want_buckets(Peer& p, Reader& r) {
     const uint32_t n = r.u32();
-    FrameWriter f;
+    FrameWriter& f = p.check;
     write_state(p, f);
     for (uint32_t i = 0; i < n && !r.failed(); ++i) {
         const uint32_t b = r.u32();
@@ -2150,7 +2146,6 @@ void TreeSync::on_want_buckets(Peer& p, Reader& r) {
         }
         f.end();
     }
-    queue(p, f);
 }
 
 // The machine makes a bucket match the main node's copy, except its own changes the main node had not read and elements held for payloads.

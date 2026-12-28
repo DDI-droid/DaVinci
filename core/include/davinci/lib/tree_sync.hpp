@@ -171,6 +171,8 @@ private:
         size_t types_sent = 0;
         uint64_t registry_seen = 0;
         BucketSums sums;
+        // The hash check's answers to the record being read.
+        FrameWriter check;
         StepIn in;
         // On the main node, entities whose state answers a refused change.
         std::unordered_set<uint64_t> answers;
