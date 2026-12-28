@@ -2,6 +2,7 @@
 #include <cstdint>
 #include <map>
 #include <memory>
+#include <string>
 #include <vector>
 
 #include "davinci/input.hpp"
@@ -37,6 +38,9 @@ private:
     std::map<Id, DeviceWish> devices_under(Id program);
     void read_devices();
     void move_control(Id device, const input::Input& in);
+    void connect_programs();
+    // Who wrote what the program's entity asks for in this step.
+    Author asker(Id program);
 
     World& w_;
     Keeper keeper_;
@@ -45,6 +49,12 @@ private:
     uint64_t askings_ = 0;
     // Every device plugged in now, by its entity; the keeper has the devices themselves.
     std::map<Id, std::weak_ptr<UhidDevice>> plugged_;
+    // The board's memory, for the programs that connect; how many did.
+    const code_process::SharedWorld* shared_;
+    uint64_t connected_ = 0;
+    std::map<Id, Fd> channels_;
+    // In whose name each program works on the board.
+    std::map<Id, Author> askers_;
 };
 
 } // namespace dv::process

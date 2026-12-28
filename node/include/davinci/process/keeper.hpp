@@ -47,13 +47,16 @@ struct RunNews {
 struct News {
     std::vector<RunNews> runs;
     std::vector<std::pair<Id, std::weak_ptr<UhidDevice>>> plugged;
+    // On which the processes of a program that was started ask to connect to the board.
+    std::vector<std::pair<Id, Fd>> channels;
     // Input devices that could not be plugged into a running program, or taken from it.
     std::vector<std::string> problems;
 };
 
 class Keeper {
 public:
-    explicit Keeper(SupervisorSettings settings);
+    // Whether the programs can connect to the board.
+    Keeper(SupervisorSettings settings, bool connects);
     // Stops every program.
     ~Keeper();
     Keeper(const Keeper&) = delete;
@@ -88,9 +91,11 @@ private:
     std::shared_ptr<UhidDevice> plug(Handle handle, Id device, const DeviceWish& wish);
     void tell(Id program, const Run& run, const ProcessState& state);
     void tell_plugged(Id device, const std::shared_ptr<UhidDevice>& plugged);
+    void tell_channel(Id program, Handle handle);
     void tell_problem(const std::optional<std::string>& why);
 
     SupervisorSettings settings_;
+    bool connects_;
     Fd wake_;
     std::mutex mutex_; // For the three below, which both threads touch.
     std::vector<std::pair<Id, Wish>> wishes_;

@@ -379,7 +379,11 @@ int run_board(const Args& args, const dv::node_process::Tell& tell) {
     sync_config.board = board_id;
     sync_config.timing.steps_per_second = rate();
     // Outlives the saver, so programs get their grace once the save is closed.
+#if DV_CODE_PROCESS
+    process::Processes processes(*world, {}, shared.get());
+#else
     process::Processes processes(*world);
+#endif
     device::Devices devices(*world, library.picking());
     save::Saver saver(*world, args.board, board_id);
     sync::TreeSync tree_sync(*world, network, sync_config);

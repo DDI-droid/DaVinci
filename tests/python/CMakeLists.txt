@@ -7,4 +7,4 @@ target_compile_definitions(dv_python_tests PRIVATE
   DV_PROCESS_PROBE="none"
   DV_PYTHON_PACKAGE="${PROJECT_BINARY_DIR}/node/python"
   DV_PYTHON_PROGRAMS="${CMAKE_CURRENT_SOURCE_DIR}/programs")
-add_dependencies(dv_python_tests davinci-launch)
+add_dependencies(dv_python_tests davinci-launch dv_python_package)
