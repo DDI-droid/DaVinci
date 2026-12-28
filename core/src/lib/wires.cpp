@@ -12,6 +12,7 @@
 #include "davinci/input.hpp"
 #include "davinci/lib/machines.hpp"
 #include "davinci/lib/routing.hpp"
+#include "davinci/lib/share.hpp"
 #include "davinci/lib/tree_sync.hpp"
 #include "davinci/net/sources.hpp"
 
@@ -218,7 +219,7 @@ bool Wires::raise(Link& link, const net::Arrival& a) {
         link.asked = missing;
         return false;
     }
-    if (to == here) w_.emit_raw(e.type, e.id, e.bytes.data(), e.bytes.size(), e.step);
+    if (to == here) w_.emit_raw(e.type, here == kMainMachine ? share::raised_on(w_, e.id) : e.id, e.bytes.data(), e.bytes.size(), e.step);
     else passing_.push_back(event_to(to, e));
     return true;
 }
