@@ -263,14 +263,24 @@ TEST_CASE("python: a component that gets another field while a program runs is r
 }
 
 TEST_CASE("python: a program that can't hand in the rest at its end says so") {
+    PythonBoard b;
+    const Id id = b.world.create(b.rig.root, Ball{});
+    const Id program = b.run_for_agent("let_go.py", {arg(id)});
+    REQUIRE(b.until([&] { return b.world.get<Ball>(id)->x == 1 || b.ended(program); }));
+    b.world.enable_author(kAgent, false);
+    REQUIRE(b.until([&] { return b.ended(program); }));
+    INFO(b.said("let_go.py"));
+    CHECK(b.said("let_go.py").find("since the last push") != std::string::npos);
+    CHECK(b.world.get<Ball>(id)->x == 1);
+}
+
+TEST_CASE("python: the end of a program hands in what a thread that has ended left, and says nothing of one that goes on") {
     for (const char* thread : {"has ended", "goes on"}) {
         PythonBoard b;
         const Id id = b.world.create(b.rig.root, Ball{});
-        const Id program = b.run("threads.py", {arg(id), thread});
-        REQUIRE(b.until([&] { return b.ended(program); }));
-        INFO(b.said("threads.py"));
-        CHECK(b.said("threads.py").find("since the last push") != std::string::npos);
-        CHECK(b.world.get<Ball>(id)->x == 0);
+        b.finish(b.run("threads.py", {arg(id), thread}), "threads.py");
+        CHECK(b.said("threads.py") == "");
+        CHECK(b.world.get<Ball>(id)->x == (thread == std::string("has ended") ? 1 : 0));
     }
 }
 

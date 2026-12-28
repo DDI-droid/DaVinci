@@ -174,9 +174,10 @@ DV_CALL int dv_connect(int channel) {
 // Whether the program needs a new copy; not inside a loop over the one it had.
 DV_CALL int dv_lost() { return own && !own->world->iterating() && lost(*own); }
 
-// Hands in the rest, as the program is done.
+// Hands in the rest, as the program is done; the thread that connected may have ended before.
 DV_CALL int dv_close() {
     return checked([] {
+        if (own) own->thread = std::this_thread::get_id();
         hand_in();
         let_go(*static_cast<CopyBlock*>(own->block));
         own = nullptr;
