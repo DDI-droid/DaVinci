@@ -107,10 +107,14 @@ bool GpuScene::drawn_here(Id id, bool drew) const {
 
 bool GpuScene::draws(Id id, uint32_t methods, bool drew) const {
     const auto among = [&](RenderMethod m) { return (methods & (1u << uint32_t(m))) != 0; };
-    const RenderOn* on = w_.get<RenderOn>(id);
-    const RenderMethod method = on ? on->method : RenderMethod::IPadNative;
+    const RenderMethod method = method_of(id);
     if (among(method)) return true;
     return drew && among(RenderMethod::IPadNative) && method != RenderMethod::None && !picture(id);
+}
+
+RenderMethod GpuScene::method_of(Id id) const {
+    const RenderOn* on = w_.get<RenderOn>(id);
+    return on ? on->method : RenderMethod::IPadNative;
 }
 
 void GpuScene::show_picture(Id id, const NodePicture& picture) {
@@ -169,7 +173,7 @@ void GpuScene::update(uint32_t methods) {
 
 // An entity's own items, or a node's picture of it until they can be drawn; false when the scene draws nothing of it.
 bool GpuScene::make(Id id, bool drew, ItemBuilder& out) {
-    if (!w_.alive(id)) pictures_.erase(id.v);
+    if (!w_.alive(id) || method_of(id) == RenderMethod::None) pictures_.erase(id.v);
     if (!w_.alive(id) || !w_.get<WorldPlacement>(id)) return false;
     const Payloads::For look(w_.payloads(), id);
     const ItemMaker* maker = drawn_here(id, drew) ? maker_for(id) : nullptr;

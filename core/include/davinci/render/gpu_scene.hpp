@@ -151,6 +151,7 @@ private:
 
     void observe(std::span<const Change> changes, std::span<const LoggedOp> ops);
     const ItemMaker* maker_for(Id id) const;
+    RenderMethod method_of(Id id) const;
     bool drawn_here(Id id, bool drew) const;
     bool make(Id id, bool drew, ItemBuilder& out);
     void remake(Id id, bool drew);
