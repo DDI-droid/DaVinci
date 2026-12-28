@@ -21,6 +21,8 @@ CodeProcessController::CodeProcessController(SharedWorld& shared, World& w, Id b
     host_.on_registered = [this](const Registered& r, uint16_t agent) {
         const ProblemsTo told(w_, [&](const std::string& why) { host_.tell(agent, why); });
         carry_out(r, agent);
+        // The next snippet in the queue is compiled for a board that runs this one.
+        keep_session();
     };
     host_.on_asked = [this](const Registered& r, uint16_t agent) { carry_out(r, agent); };
     host_.on_loaded = [this](const LoadResult& r) {

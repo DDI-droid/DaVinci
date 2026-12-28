@@ -476,15 +476,20 @@ void Host::tell_unused(const std::vector<compiler::Unfit>& unfit) {
             tell(s->agent, "a snippet that nothing uses doesn't fit the board's components any more, so it isn't loaded:\n" + u.diagnostics + "It is:\n" + s->source);
 }
 
-// Code that doesn't fit is in the way only if the board goes on running it.
-std::string Host::why_not() const {
+// Only code that the board goes on running is in the way: what doesn't fit, and what lost its library as if nothing ran it.
+std::string Host::why_not() {
     const CompiledCode& code = *under_way_->code;
     const std::set<uint64_t> used = in_use(under_way_->started->registered, under_way_->what.agent);
-    const auto running = [&](const compiler::Unfit& u) {
-        return std::any_of(session_.snippets.begin(), session_.snippets.end(),
-                           [&](const KeptSnippet& s) { return s.id == u.id && runs(s, used); });
+    const auto running = [&](uint32_t id) {
+        const KeptSnippet* s = snippet(id);
+        return s && runs(*s, used);
     };
-    if (std::any_of(code.unfit.begin(), code.unfit.end(), running)) return misfits(code.unfit);
+    const auto left_out = [&](const std::vector<std::byte>& bytes) {
+        compiler::Code user;
+        return compiler::decode(bytes, user) && user.library.empty() && running(user.id);
+    };
+    if (std::any_of(code.unfit.begin(), code.unfit.end(), [&](const compiler::Unfit& u) { return running(u.id); })) return misfits(code.unfit);
+    if (std::any_of(code.users.begin(), code.users.end(), left_out)) return "the board began to run code that uses what this changes, so nothing was changed; send it again\n";
     return components_ ? components_->why_not(code.changed) : std::string();
 }
 
