@@ -348,7 +348,7 @@ TypeId Store::register_type(const TypeDesc& desc) {
     }
     types.push(arena, ti);
     meta.push(arena, TypeMeta{d.size, ti.pool});
-    changed_types.resize(arena, align_up(meta.n, 8), false);
+    changed_types.push(arena, 0);
     type_by_name.insert(arena, h, id);
     if (has_prev && types[prev].version < d.version) types[prev].next_version = id;
     ensure_stride(uint32_t(types.n));

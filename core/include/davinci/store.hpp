@@ -414,8 +414,8 @@ struct Store {
 
     Vec<TypeInfo> types;
     Vec<TypeMeta> meta;
-    // Whether each type has a value written this step; a byte each, as systems that write different types run at the same time.
-    Vec<bool> changed_types;
+    // Whether each type has a value written this step; a word each, as systems that write different types run at the same time.
+    Vec<uint64_t> changed_types;
     // How often the marks were taken and cleared.
     uint64_t drains = 0;
     HashIndex type_by_name;
@@ -613,7 +613,7 @@ struct Store {
     DV_INLINE void mark_block(uint32_t block, TypeId t) {
         uint64_t* changed = meta.data[t].changed;
         if (get_bit(changed, block)) return;
-        changed_types.data[t] = true;
+        changed_types.data[t] = 1;
         set_bit(changed, block);
     }
     // Marks a type's values in the first n rows of a table.
@@ -769,27 +769,19 @@ template <class F> DV_INLINE void take_bits(uint64_t* bits, size_t n, F&& f) {
     }
 }
 
-// Calls f(i) for each i whose flag is set, looking at eight at a time.
-template <class F> DV_INLINE void each_set(const Vec<bool>& flags, F&& f) {
-    for (size_t first = 0; first < flags.n; first += 8) {
-        uint64_t some;
-        std::memcpy(&some, flags.data + first, sizeof(some));
-        for (; some; some &= some - 1) f(uint32_t(first) + uint32_t(std::countr_zero(some)) / 8);
-    }
-}
-
 // How many of n rows stand in the block whose first row is this one.
 DV_INLINE uint32_t rows_in_block(uint32_t n, uint32_t first) { return n > first ? std::min(n - first, kBlockRows) : 0; }
 } // namespace detail
 
 template <class F> void Store::drain_changes(F&& f) {
-    detail::each_set(changed_types, [&](TypeId t) { drain_changes_of(t, f); });
+    for (TypeId t = 0; t < meta.n; ++t)
+        if (changed_types[t]) drain_changes_of(t, f);
 }
 
 template <class F> void Store::drain_changes_of(TypeId t, F&& f) {
     ++drains;
     const TypeMeta m = meta[t];
-    changed_types.data[t] = false;
+    changed_types[t] = 0;
     if (m.pool >= 0) {
         const Pool& p = pools[size_t(m.pool)];
         detail::take_bits(m.changed, pool_blocks(p.cap), [&](uint32_t block) {
