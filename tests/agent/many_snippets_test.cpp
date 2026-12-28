@@ -23,11 +23,6 @@ double ms(Steady::duration d) { return std::chrono::duration<double, std::milli>
 
 Host& host(AgentBoard& b) { return b.code_process_controller->host(); }
 
-pid_t child_named(const std::string& name) {
-    for (pid_t child : node_run::children_of(getpid()))
-        if (node_run::text_of("/proc/" + std::to_string(child) + "/comm").starts_with(name)) return child;
-    return 0;
-}
 double resident_mb(pid_t pid) {
     const std::string status = node_run::text_of("/proc/" + std::to_string(pid) + "/status");
     const size_t at = status.find("VmRSS:");
@@ -50,6 +45,12 @@ std::string piece(AgentBoard& b, int n) {
     return std::string(kHeaders) + "#include <string>\n#include <vector>\nstruct Note" + i + " { float at = " + i + "; };\nint words" + i +
            "(const std::string& text) { std::vector<std::string> all(3, text); return int(all.size()) + " + i + "; }\n" +
            "dv::code_process::once([](dv::World& w) { w.write<dv::StepRate>(" + id_of(b.other) + ")->hz += float(words" + i + "(\"a\") - " + i + "); });\n";
+}
+
+// An observer, of one entity or of all, that adds this much to an entity's rate each time a rate becomes 7.
+std::string hears_rates(const std::string& name, Id counts, Id one, const std::string& by) {
+    return std::string(kHeaders) + "dv::code_process::on_set<dv::StepRate>(" + (one ? id_of(one) + ", " : "") + "\"" + name +
+           "\", [](dv::World& w, dv::Id id, const dv::StepRate& r) { if (r.hz == 7) w.write<dv::StepRate>(" + id_of(counts) + ")->hz += " + by + "; });\n";
 }
 
 // A snippet's namespace, as the names in its library contain it.
@@ -78,17 +79,25 @@ TEST_CASE("compiled code: run-once code that has finished and code that was repl
     ok(b.compile(std::string(kHeaders) + "dv::code_process::replace_system(\"runs\", [](dv::World& w) { w.write<dv::StepRate>(" + id_of(b.counted) +
                  ")->hz += float(words2(\"a\")); });\n"));
     ok(b.compile("int only_defined() { return 1; }\n"));
+    const Id knocked = b.world->create(b.root), brief = b.world->create(b.root);
+    b.world->set(knocked, StepRate{0});
+    for (const char* by : {"100", "1"}) ok(b.compile(hears_rates("hears", knocked, {}, by)));
+    ok(b.compile(hears_rates("hears one", knocked, brief, "100")));
     b.step();
     CHECK(b.count(b.other) == 6);
 
-    // The second piece is there for the system that uses its function; the first and the replaced one have nothing left to do.
+    // The second piece is there for the system that uses its function; the first and the two that were replaced have nothing left to do.
+    b.world->destroy(brief);
     start_again(b);
-    CHECK(loads.back() == 3);
+    CHECK(loads.back() == 5);
     const float was = b.count();
     b.step();
     CHECK(b.count() == was + 5);
     CHECK(b.count(b.other) == 6);
     CHECK(b.notices("no longer") == 0);
+    b.world->set(b.other, StepRate{7});
+    b.step();
+    CHECK(b.count(knocked) == 1);
 
     // Later code can keep a component that the first piece defines, for which that isn't loaded.
     const Id noted = b.world->create(b.root);
@@ -97,14 +106,15 @@ TEST_CASE("compiled code: run-once code that has finished and code that was repl
     for (int i = 0; i < 2; ++i) b.step();
     CHECK(b.count(noted) == 7);
     start_again(b);
-    CHECK(loads.back() == 4);
+    // The observer of one entity went with it.
+    CHECK(loads.back() == 5);
 
     // It can use all of the first piece again, which then stays.
     ok(b.compile(system_snippet("uses the first", b.other, "r->hz = float(words1(\"a\")) + Note1{}.at;")));
     b.step();
     CHECK(b.count(b.other) == 5);
     start_again(b);
-    CHECK(loads.back() == 6);
+    CHECK(loads.back() == 7);
     b.step();
     CHECK(b.count(b.other) == 5);
 }
@@ -147,7 +157,27 @@ TEST_CASE("compiled code: a board with 1,000 finished snippets opens and compile
     CHECK(loads == std::vector<uint32_t>{1});
     CHECK(took < kOpensIn);
     std::printf("RESULT %d finished snippets: the board opens and runs one more in %.0f ms; the code process holds %.0f MB, the agent process %.0f MB\n", kMany, ms(took),
-                resident_mb(host(b).pid()), resident_mb(child_named("davinci-agent-p")));
+                resident_mb(host(b).pid()), resident_mb(node_run::agent_process(getpid())));
+}
+
+TEST_CASE("compiled code: a board that is compiled again for another build of DaVinci isn't taken for one that hangs, however many snippets it has") {
+    constexpr int kSystems = 20;
+    AgentBoard b;
+    REQUIRE(b.attach());
+    const auto from = Steady::now();
+    for (int i = 0; i < kSystems; ++i) ok(b.compile(system_snippet("runs " + std::to_string(i), b.counted, "r->hz += 1;")));
+    HostSettings settings = test_settings();
+    settings.compile_deadline = std::chrono::milliseconds(int64_t(4 * ms(Steady::now() - from) / kSystems));
+    SessionState s = host(b).session();
+    s.build = "another build";
+    b.code_process_controller.reset();
+    b.open(settings);
+    host(b).set_session(s);
+    REQUIRE(b.attach());
+    CHECK(b.notices("answered nothing for") == 0);
+    const float was = b.count();
+    b.step();
+    CHECK(b.count() == was + kSystems);
 }
 
 // Printed, not checked: run with --no-skip --test-case="speed: *". Each size is a board of its own, whose snippets are all compiled for real.
@@ -172,7 +202,7 @@ TEST_CASE("speed: boards of 100, 300 and 1,000 run-once snippets" * doctest::ski
         next("settles");
         const double after = next("comes last");
         std::printf("RESULT %d run-once snippets: compiled in %.0f ms; one more runs after %.0f ms; the code process holds %.0f MB, the agent process %.0f MB\n", n, filled, after,
-                    resident_mb(host(b).pid()), resident_mb(child_named("davinci-agent-p")));
+                    resident_mb(host(b).pid()), resident_mb(node_run::agent_process(getpid())));
         const SessionState s = host(b).session();
         size_t bytes = 0;
         for (const KeptSnippet& k : s.snippets) bytes += k.code.size();
@@ -185,7 +215,7 @@ TEST_CASE("speed: boards of 100, 300 and 1,000 run-once snippets" * doctest::ski
         for (const KeptSnippet& k : host(b).session().snippets) kept += k.code.size();
         std::printf("RESULT %d run-once snippets: the board opens in %.0f ms, one more runs %.0f ms later; the code process holds %.0f MB, the agent process %.0f MB; "
                     "%.1f MB of code were saved, now %.1f MB\n",
-                    n, attached, first, resident_mb(host(b).pid()), resident_mb(child_named("davinci-agent-p")), double(bytes) / 1e6, double(kept) / 1e6);
+                    n, attached, first, resident_mb(host(b).pid()), resident_mb(node_run::agent_process(getpid())), double(bytes) / 1e6, double(kept) / 1e6);
         std::fflush(stdout);
     }
 }

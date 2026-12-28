@@ -226,3 +226,48 @@ TEST_CASE("compiled code: a component that comes to the board only while a snipp
     CHECK(std::count(b.added.begin(), b.added.end(), kTwoFields) == kStepsAfter);
     CHECK(b.count(b.shown) == kAsWritten);
 }
+
+TEST_CASE("compiled code: observers of a component that gets other fields don't hear that, and hear all that happens to it after it, with its new fields") {
+    AgentBoard b;
+    REQUIRE(b.attach());
+    const auto counter = [&] {
+        const Id e = b.world->create(b.root);
+        b.world->set(e, StepRate{0});
+        return e;
+    };
+    std::string said;
+    b.world->on_error = [&](const std::string& problem) { said += problem + "\n"; };
+    const Id added = counter(), changed = counter(), removed = counter(), heard = counter(), stays = counter(), goes = counter();
+    const auto counts = [&] { return std::vector<float>{b.count(added), b.count(changed), b.count(removed), b.count(heard)}; };
+    const auto observer = [&](const std::string& call, const std::string& params, Id adds_to, const std::string& what) {
+        return std::string(kHeaders) + "dv::code_process::" + call + ", [](dv::World& w, dv::Id" + params + ") { w.write<dv::StepRate>(" + id_of(adds_to) + ")->hz += " + what +
+               "; });\n";
+    };
+    const std::string starts = "dv::code_process::once([](dv::World& w) { w.set(" + id_of(stays) + ", Speed{2}); w.set(" + id_of(goes) + ", Speed{3}); });\n";
+    for (const std::string& s : {kHeaders + std::string("struct Speed { float x = 1; };\nstruct Knock { int n = 0; };\n") + starts,
+                                 observer("on_add<Speed>(\"hears new\"", "", added, "1"),
+                                 observer("on_set<Speed>(\"hears changed\"", ", const Speed&", changed, "sizeof(Speed)"),
+                                 observer("on_remove<Speed>(\"hears removed\"", ", const Speed& s", removed, "s.x"),
+                                 observer("on<Knock>(\"hears knocks\"", ", const Knock&", heard, "sizeof(Knock)")}) {
+        const CompileResult r = sent(b, s);
+        REQUIRE_MESSAGE(r.ok, r.diagnostics);
+    }
+    b.step();
+    CHECK(counts() == std::vector<float>{0, 0, 0, 0});
+    const CompileResult without = sent(b, "struct Speed { float y = 5; };\n");
+    CHECK_FALSE(without.ok);
+    CHECK_MESSAGE(without.diagnostics.find("hears removed") != std::string::npos, without.diagnostics);
+
+    const CompileResult r = sent(b, "struct Speed { float x = 1; float y = 5; };\nstruct Knock { int n = 0; int m = 0; };\n");
+    REQUIRE_MESSAGE(r.ok, r.diagnostics);
+    for (int i = 0; i < 3; ++i) b.step();
+    CHECK(counts() == std::vector<float>{0, 0, 0, 0});
+
+    const std::string all = "w.write<Speed>(" + id_of(stays) + ")->y = 6; w.remove<Speed>(" + id_of(goes) + "); w.set(" + id_of(added) + ", Speed{4, 4}); w.send(" + id_of(stays) + ", Knock{1, 2});";
+    const CompileResult after = sent(b, kHeaders + ("dv::code_process::once([](dv::World& w) { " + all + " });\n"));
+    REQUIRE_MESSAGE(after.ok, after.diagnostics);
+    CHECK(counts() == std::vector<float>{1, 2 * kTwoFields, 3, kTwoFields});
+    // Nothing asks for the old fields any more.
+    CHECK(said == "");
+    CHECK(host(b).starts() == 1);
+}
