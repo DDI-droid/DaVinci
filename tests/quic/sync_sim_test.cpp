@@ -137,7 +137,6 @@ private:
     // The main node's own changes to an element: the last step of each, for its place, its note and its outline.
     struct MainLast {
         uint64_t place = 0, note = 0, shape = 0;
-        uint64_t any() const { return std::max({place, note, shape}); }
     };
     // What the main node holds of an element, from its own changes and the machine changes it took, in the order it made and took them.
     struct Expect {
@@ -649,7 +648,7 @@ const Sim::Own* Sim::last_own(uint64_t v, uint64_t through, std::initializer_lis
     return found;
 }
 
-// Each machine change the main node decides, judged as it decides: refused for a tie only over a main-node change to it after the step it was made with, taken only with none.
+// Each machine change the main node decides, judged as it decides: refused for a tie only over a main-node change to it after the step it was made with, a delete only over what the main node made or moved there, taken only with none.
 void Sim::judge(const dv::sync::Judged& j) {
     using dv::sync::Msg;
     using Why = dv::sync::Judged::Why;
@@ -698,12 +697,14 @@ void Sim::judge(const dv::sync::Judged& j) {
     case Why::Tie: {
         uint64_t at = 0, on = 0;
         if (j.kind == Msg::Destroy) {
+            // Only what the main node made or moved there since refuses a delete, never what the machine deleted itself.
             if (j.place)
-                for (Id u : tree_in(w, j.place))
-                    if (main_last_[u.v].any() > at) {
-                        at = main_last_[u.v].any();
-                        on = u.v;
-                    }
+                for (Id u : tree_in(w, j.place)) {
+                    const bool counts = j.why == Why::Tie ? u == j.overlap : !last_own(u.v, j.step, {Thing::Deleted});
+                    if (!counts || main_last_[u.v].place <= at) continue;
+                    at = main_last_[u.v].place;
+                    on = u.v;
+                }
         } else if (thing == Thing::Place) {
             at = main_last_[v].place;
         } else if (thing == Thing::Note) {

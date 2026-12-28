@@ -278,18 +278,58 @@ TEST_CASE("sync: a machine's change carries the last main-node step its tree hel
     const uint64_t made_with = t.x.sync->made_with();
     REQUIRE(made_with < t.x.sync->main_step());
 
-    // Its delete ends that wait, and still goes with the step it was made with, so the main node's outline it never had refuses it.
+    // Its delete ends that wait, and still goes with the step it was made with; the outline it never had doesn't keep the entity.
     REQUIRE(xw.destroy(shaped));
     REQUIRE(t.forest.until([&] { return std::any_of(judged.begin(), judged.end(), [&](const dv::sync::Judged& j) { return j.id == shaped; }); }));
     for (const dv::sync::Judged& j : judged) {
         if (j.id != shaped) continue;
         CHECK(j.kind == dv::sync::Msg::Destroy);
         CHECK(j.applied == made_with);
-        CHECK(j.why == dv::sync::Judged::Why::Tie);
+        CHECK(j.why == dv::sync::Judged::Why::Taken);
     }
 }
 
-TEST_CASE("sync: a machine's delete is refused when the main node changed something under the element after the machine's step, and the machine gets the element back whole") {
+TEST_CASE("sync: a machine's delete is taken although the main node changed, moved or gave components to what it deletes after the machine's step, and the machine never shows it again") {
+    Start main_start;
+    main_start.sync.timing.summary_every = 1000000;
+    Two t(std::move(main_start));
+    World& w = t.w();
+    World& xw = t.xw();
+    const Id shelf = make(w, t.xe, 1), box = make(w, t.xe, 2), inner = make(w, box, 3), leaf = make(w, inner, 4), out = make(w, box, 5);
+    REQUIRE(t.forest.until([&] { return note_of(xw, leaf) == 4 && note_of(xw, out) == 5; }));
+    xw.set(t.xe, dv::SyncRate{0.01f});
+    const std::vector<Id> deleted{leaf, inner, out, box};
+    for (Id id : deleted) REQUIRE(xw.destroy(id));
+    t.forest.run(1);
+    w.set(box, Note{20});
+    w.set(inner, dv::Placement{});
+    w.remove<Note>(leaf);
+    REQUIRE(w.set_parent(leaf, box));
+    REQUIRE(w.set_parent(out, shelf));
+    REQUIRE(w.set_parent(box, shelf));
+    bool shown = false;
+    const auto gone = [&] {
+        for (Id id : deleted) shown = shown || xw.alive(id);
+        return std::none_of(deleted.begin(), deleted.end(), [&](Id id) { return w.alive(id); });
+    };
+    const auto steps = [&](int n) {
+        for (; n > 0; --n) {
+            t.forest.run(1);
+            gone();
+        }
+    };
+    steps(30);
+    CHECK_FALSE(gone());
+    xw.remove<dv::SyncRate>(t.xe);
+    REQUIRE(t.forest.until(gone));
+    steps(60);
+    CHECK_FALSE(shown);
+    CHECK(gone());
+    CHECK(t.x.sync->hidden() == 0);
+    CHECK(xw.kids(shelf).size() == 0);
+}
+
+TEST_CASE("sync: a machine's delete is refused when the main node made something under the entity after the machine's step, and the machine gets the entity back whole, with what the main node changed in it") {
     Start main_start;
     main_start.sync.timing.summary_every = 1000000;
     Two t(std::move(main_start));
@@ -303,16 +343,18 @@ TEST_CASE("sync: a machine's delete is refused when the main node changed someth
     for (Id id : {leaf, side_leaf, inner, box}) REQUIRE(xw.destroy(id));
     t.forest.run(1);
     w.set(leaf, Note{30});
+    const Id fresh = make(w, inner, 5);
     t.forest.run(30);
     CHECK(!xw.alive(box));
     xw.remove<dv::SyncRate>(t.xe);
-    REQUIRE(t.forest.until([&] { return xw.alive(box) && xw.alive(inner) && xw.alive(leaf) && xw.alive(side_leaf); }));
+    REQUIRE(t.forest.until([&] { return xw.alive(box) && xw.alive(inner) && xw.alive(leaf) && xw.alive(side_leaf) && xw.alive(fresh); }));
     t.forest.run(30);
     for (World* side : {&w, &xw}) {
         CHECK(side->parent(box) == t.xe);
         CHECK(side->parent(inner) == box);
         CHECK(side->parent(leaf) == inner);
         CHECK(side->parent(side_leaf) == inner);
+        CHECK(side->parent(fresh) == inner);
         CHECK(note_of(*side, leaf) == 30);
         CHECK(note_of(*side, side_leaf) == 4);
     }
@@ -413,8 +455,8 @@ TEST_CASE("sync: what a machine hides under its pending delete goes once the mai
         return std::any_of(judged.begin(), judged.end(), [&](const dv::sync::Judged& j) { return j.id == id && j.kind == dv::sync::Msg::Destroy && j.why == why; });
     };
 
-    // The machine deletes what is in the box as the main node changes it, so the main node refuses that delete and answers with it.
-    w.set(inside, Note{20});
+    // The machine deletes what is in the box as the main node makes something in that, so the main node refuses that delete and answers with it.
+    const Id fresh = make(w, inside, 3);
     w.step();
     std::this_thread::sleep_for(std::chrono::milliseconds(50));
     REQUIRE(xw.destroy(inside));
@@ -425,7 +467,7 @@ TEST_CASE("sync: what a machine hides under its pending delete goes once the mai
     }, kJoinMs));
     w.step();
     std::this_thread::sleep_for(std::chrono::milliseconds(50));
-    // Before the machine takes the answer it deletes the box, having had the main node's change: the answer's element is hidden with the box.
+    // Before the machine takes the answer it deletes the box, having had the main node's step: the answer's entity is hidden with the box.
     REQUIRE(xw.destroy(box));
     xw.step();
     CHECK(!xw.alive(inside));
@@ -433,10 +475,8 @@ TEST_CASE("sync: what a machine hides under its pending delete goes once the mai
     REQUIRE(t.forest.until([&] { return judged_as(box, dv::sync::Judged::Why::Taken); }));
     REQUIRE(t.forest.until([&] { return t.x.sync->hidden() == 0; }));
     t.forest.run(10);
-    for (World* side : {&w, &xw}) {
-        CHECK(!side->alive(box));
-        CHECK(!side->alive(inside));
-    }
+    for (World* side : {&w, &xw})
+        for (Id id : {box, inside, fresh}) CHECK(!side->alive(id));
 }
 
 TEST_CASE("sync: an answer to a refused change is part of the main node's step, so a machine that starts again as it goes out gets it by catching up") {
@@ -451,8 +491,9 @@ TEST_CASE("sync: an answer to a refused change is part of the main node's step, 
     std::vector<dv::sync::Judged> judged;
     t.main.sync->on_judged = [&](const dv::sync::Judged& j) { judged.push_back(j); };
 
-    // The main node changes what is in the box as the machine deletes the box, so it refuses the delete.
+    // The main node makes something in the box as the machine deletes the box, so it refuses the delete.
     w.set(inside, Note{20});
+    const Id fresh = make(w, inside, 3);
     w.step();
     REQUIRE(t.xw().destroy(inside));
     REQUIRE(t.xw().destroy(box));
@@ -478,7 +519,7 @@ TEST_CASE("sync: an answer to a refused change is part of the main node's step, 
     t.x = joining("n4-x", dv::MachineKind::IPad, t.main, std::move(again));
     t.forest.machines.push_back(&t.x);
     REQUIRE(t.forest.until([&] { return t.x.sync->joined(); }));
-    REQUIRE(t.forest.until([&] { return t.xw().alive(box) && t.xw().alive(inside); }));
+    REQUIRE(t.forest.until([&] { return t.xw().alive(box) && t.xw().alive(inside) && t.xw().alive(fresh); }));
     t.forest.run(10);
     for (World* side : {&w, &t.xw()}) {
         CHECK(side->parent(box) == t.xe);
@@ -592,6 +633,7 @@ TEST_CASE("sync: steps a machine merges while they wait keep a change made befor
     REQUIRE(xw.destroy(valued));
     t.forest.run(1);
     REQUIRE(w.set_parent(valued, other));
+    make(w, valued, 3);
     t.forest.run(5);
     CHECK(t.x.sync->outbox() < 64);
     w.remove<dv::SyncRate>(t.xe);
@@ -604,7 +646,7 @@ TEST_CASE("sync: steps a machine merges while they wait keep a change made befor
     }
 }
 
-TEST_CASE("sync: the main node wins ties over a machine's moves and deletes: its move stands, its change keeps what the machine deleted and what holds that, and the machine gets it back with its own changes made before, its delete stands") {
+TEST_CASE("sync: the main node wins ties over a machine's moves and deletes: its move stands, what it makes keeps what the machine deleted and what holds that, and the machine gets it back with its own changes made before, its delete stands") {
     Start main_start;
     main_start.sync.timing.summary_every = 1000000;
     Two t(std::move(main_start));
@@ -650,8 +692,10 @@ TEST_CASE("sync: the main node wins ties over a machine's moves and deletes: its
     REQUIRE(w.destroy(deleted));
     REQUIRE(w.set_parent(out, elsewhere));
     REQUIRE(w.set_parent(valued, other));
-    // A change below what the machine deleted keeps that too, so the changed element stays in its place.
+    const Id in_valued = make(w, valued, 20);
+    // Something made below what the machine deleted keeps all of that, each in its place and as the main node has it.
     w.set(inner, Note{80});
+    const Id in_inner = make(w, inner, 21);
     const Id fresh = make(w, shell, 13);
     REQUIRE(w.destroy(gone_place));
     REQUIRE(w.set_parent(lower, upper));
@@ -668,15 +712,15 @@ TEST_CASE("sync: the main node wins ties over a machine's moves and deletes: its
                                         << ", upper under " << xw.parent(upper).v << ", lower under " << xw.parent(lower).v << "; crate on the main node "
                                         << w.alive(crate) << "; the machine's sync: " << t.x.sync->describe() << "; the main node's: " << t.main.sync->describe());
     REQUIRE(t.forest.until([&] {
-        return xw.parent(moved) == other && xw.alive(changed) && xw.alive(valued) && xw.alive(holder) && xw.alive(shell) && !w.alive(crate) && !xw.alive(kid) &&
+        return xw.parent(moved) == other && !w.alive(changed) && xw.alive(in_valued) && xw.alive(in_inner) && xw.alive(shell) && !w.alive(crate) && !xw.alive(kid) &&
                xw.parent(wanderer) == t.xe && xw.parent(upper) == t.xe && xw.parent(lower) == upper;
     }));
     t.forest.run(30);
     CHECK(w.parent(moved) == other);
     CHECK(xw.parent(moved) == other);
-    CHECK(note_of(w, changed) == 40);
-    CHECK(note_of(xw, changed) == 40);
-    CHECK(xw.parent(changed) == t.xe);
+    // A changed value alone keeps nothing.
+    CHECK(!w.alive(changed));
+    CHECK(!xw.alive(changed));
     CHECK(!w.alive(deleted));
     CHECK(!xw.alive(deleted));
     CHECK(w.alive(out));
@@ -692,6 +736,8 @@ TEST_CASE("sync: the main node wins ties over a machine's moves and deletes: its
     CHECK(xw.parent(inner) == holder);
     CHECK(note_of(w, inner) == 80);
     CHECK(note_of(xw, inner) == 80);
+    CHECK(xw.parent(in_valued) == valued);
+    CHECK(xw.parent(in_inner) == inner);
     CHECK(w.parent(shell) == t.xe);
     CHECK(xw.parent(shell) == t.xe);
     CHECK(w.parent(fresh) == shell);
@@ -2496,7 +2542,7 @@ TEST_CASE("sync: deletes stick through a hold: a create held for its payload nev
     CHECK(!xw.alive(gone));
 }
 
-// While the machine is away, each side deletes an element the other changes meanwhile and both change one value; the main node names bytes it puts only once the machine is back on one the machine deleted and on one it deletes once back; the machine names bytes on one it then deletes.
+// While the machine is away, the main node deletes an entity the machine changes, the machine deletes some that the main node changes and makes something in, and both change one value; the main node names bytes it puts only once the machine is back on one the machine deleted and on one it deletes once back; the machine names bytes on one it then deletes.
 void deleted_while_away(uint64_t catch_up_steps) {
     ScratchDir dir;
     const std::string session = dir.path + "/x.session";
@@ -2522,15 +2568,18 @@ void deleted_while_away(uint64_t catch_up_steps) {
     relay.reset();
     REQUIRE(x.world->destroy(mine));
     w.set(mine, Note{10});
+    const Id in_mine = make(w, mine, 12);
     REQUIRE(w.destroy(theirs));
     x.world->set(theirs, Note{20});
     REQUIRE(x.world->destroy(held));
     const std::vector<std::byte> never = bytes(500, 11);
     const dv::Hash128 lost = dv::content_hash(never.data(), never.size());
     w.set(held, Shape{lost});
+    make(w, held, 13);
     w.set(later, Shape{lost});
-    // A change with no tie, then in a later step a delete of what the main node moved meanwhile: the change stands and the element comes back.
+    // A change with no tie, then in a later step a delete of what the main node moved and made something in meanwhile: the change stands and the entity comes back.
     REQUIRE(w.set_parent(valued, box));
+    make(w, valued, 14);
     x.world->set(valued, Note{70});
     const std::vector<std::byte> drawn = bytes(700, 12);
     const dv::Hash128 drawn_hash = x.world->payloads().put(drawn.data(), drawn.size(), x.world->step_number());
@@ -2559,7 +2608,7 @@ void deleted_while_away(uint64_t catch_up_steps) {
     CHECK(!x.world->alive(held));
     w.payloads().put(never.data(), never.size(), w.step_number());
     REQUIRE(x.world->destroy(later));
-    // The main node's delete stands; the machine's deletes of what the main node changed meanwhile do not, and it gets them back (user 12-20: the main node wins ties).
+    // The main node's delete stands; the machine's deletes of what the main node made something in meanwhile do not, and it gets them back whole.
     REQUIRE(forest.until([&] { return main.sync->joined(xe) && !w.alive(later) && note_of(*x.world, mine) == 10 && x.world->alive(held); }));
     CHECK(x.sync->caught_up() == (catch_up_steps > 100));
     forest.run(150);
@@ -2574,6 +2623,7 @@ void deleted_while_away(uint64_t catch_up_steps) {
     }
     CHECK(note_of(w, mine) == 10);
     CHECK(note_of(*x.world, mine) == 10);
+    CHECK(x.world->parent(in_mine) == mine);
     REQUIRE(w.get<Shape>(held));
     REQUIRE(x.world->get<Shape>(held));
     CHECK(w.get<Shape>(held)->outline == lost);
@@ -2599,11 +2649,11 @@ void deleted_while_away(uint64_t catch_up_steps) {
     CHECK(main.sync->held() == 0);
 }
 
-TEST_CASE("sync: through catch-up, what the main node deleted while the machine was away stays deleted though the machine changed it; what the machine deleted that the main node changed meanwhile comes back") {
+TEST_CASE("sync: through catch-up, what the main node deleted while the machine was away stays deleted though the machine changed it; what the machine deleted that the main node made something in meanwhile comes back") {
     deleted_while_away(216000);
 }
 
-TEST_CASE("sync: through a snapshot, what the main node deleted while the machine was away stays deleted though the machine changed it; what the machine deleted that the main node changed meanwhile comes back") {
+TEST_CASE("sync: through a snapshot, what the main node deleted while the machine was away stays deleted though the machine changed it; what the machine deleted that the main node made something in meanwhile comes back") {
     deleted_while_away(10);
 }
 
