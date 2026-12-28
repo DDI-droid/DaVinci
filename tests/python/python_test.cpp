@@ -192,28 +192,21 @@ TEST_CASE("python: what a program changes is in the name of the one who asked fo
     PythonBoard b;
     const Id chart = b.world.create(b.rig.root, LossCurve{});
     b.world.step();
-    Id program;
-    constexpr Author kAgent{kLocalDevice, 7};
-    b.world.system("test.agent", [&](World&) { program = b.run("training.py", {arg(chart)}); }, once(), kAgent);
     std::set<uint16_t> authors;
     b.world.system(World::Phase::Publish, "test.authors", [&](World& w) {
         for (const Change& c : w.step_changes())
             if (c.id == chart) authors.insert(c.author.agent);
     });
-    REQUIRE(b.until([&] { return bool(program); }));
-    b.finish(program, "training.py");
-    CHECK(authors == std::set<uint16_t>{7});
+    b.finish(b.run_for_agent("training.py", {arg(chart)}), "training.py");
+    CHECK(authors == std::set<uint16_t>{kAgent});
 }
 
 TEST_CASE("python: what a program tells its author reaches the one who asked for the program") {
     std::vector<std::pair<uint16_t, std::string>> heard;
     PythonBoard b;
     on_async_news(b.world, [&](const std::string&, Author author, const std::string& what, bool) { heard.push_back({author.agent, what}); });
-    Id program;
-    b.world.system("test.agent", [&](World&) { program = b.run("tells.py"); }, once(), Author{kLocalDevice, 7});
-    REQUIRE(b.until([&] { return bool(program); }));
-    b.finish(program, "tells.py");
-    CHECK(heard == std::vector<std::pair<uint16_t, std::string>>{{7, "the loss went up"}});
+    b.finish(b.run_for_agent("tells.py"), "tells.py");
+    CHECK(heard == std::vector<std::pair<uint16_t, std::string>>{{kAgent, "the loss went up"}});
 }
 
 TEST_CASE("python: a program that has no connection is told what it lacks") {
@@ -224,4 +217,98 @@ TEST_CASE("python: a program that has no connection is told what it lacks") {
     const Id program = b.rig.program(spec);
     REQUIRE(b.until([&] { return b.ended(program); }));
     CHECK(slurp(spec.log).find("only a program that DaVinci started") != std::string::npos);
+}
+
+TEST_CASE("python: ids and whole numbers as NumPy has them are as good as Python's own") {
+    PythonBoard b;
+    const Id id = b.world.create(b.rig.root, Ball{});
+    b.finish(b.run("numpy_ids.py", {arg(id)}), "numpy_ids.py");
+    CHECK(b.world.get<Ball>(id)->x == 2);
+}
+
+TEST_CASE("python: a component with a bool, an enum and a gap has its values and its defaults") {
+    PythonBoard b;
+    const Id id = b.world.create(b.rig.root, Valve{false, Mode::Fast, 0.5, 9});
+    b.finish(b.run("valve.py", {arg(id)}), "valve.py");
+    const Valve now = *b.world.get<Valve>(id);
+    CHECK(!now.open);
+    CHECK(now.mode == Mode::Off);
+    CHECK(now.level == 0.25);
+    CHECK(now.turns == 3);
+}
+
+TEST_CASE("python: a component that gets another field while a program runs is refused until the program gets it again") {
+    PythonBoard b;
+    const auto shape = [&](TypeDesc written) {
+        written.name = "Shape";
+        written.source = "struct Shape { ... };";
+        return register_agent_type(b.world, written);
+    };
+    const TypeId before = shape(describe<Shape>());
+    const Id id = b.world.create(b.rig.root);
+    const Shape first;
+    b.world.set_raw(id, before, &first);
+    const Id program = b.run("layouts.py", {arg(id)});
+    REQUIRE(b.until([&] { return static_cast<const Shape*>(b.world.store().get(id, before))->width == 2 || b.ended(program); }));
+    TypeId after = kNoType;
+    b.in_step([&](World& w) {
+        after = shape(describe<TallShape>());
+        const TallShape tall{3, 7};
+        w.set_raw(id, after, &tall);
+    });
+    b.finish(program, "layouts.py");
+    const TallShape now = *static_cast<const TallShape*>(b.world.store().get(id, after));
+    CHECK(now.width == 3);
+    CHECK(now.height == 8);
+}
+
+TEST_CASE("python: a program that can't hand in the rest at its end says so") {
+    for (const char* thread : {"has ended", "goes on"}) {
+        PythonBoard b;
+        const Id id = b.world.create(b.rig.root, Ball{});
+        const Id program = b.run("threads.py", {arg(id), thread});
+        REQUIRE(b.until([&] { return b.ended(program); }));
+        INFO(b.said("threads.py"));
+        CHECK(b.said("threads.py").find("since the last push") != std::string::npos);
+        CHECK(b.world.get<Ball>(id)->x == 0);
+    }
+}
+
+TEST_CASE("python: a program whose agent was off for more than the grace is told so, and connects again") {
+    PythonBoard b;
+    const Id id = b.world.create(b.rig.root, Ball{});
+    const Id program = b.run_for_agent("reconnects.py", {arg(id)});
+    REQUIRE(b.until([&] { return b.world.get<Ball>(id)->x == 1 || b.ended(program); }));
+    b.world.enable_author(kAgent, false);
+    REQUIRE(b.until([&] { return b.said("reconnects.py").find("connecting again") != std::string::npos || b.ended(program); }));
+    b.world.enable_author(kAgent, true);
+    b.finish(program, "reconnects.py");
+    CHECK(b.world.get<Ball>(id)->x == 2);
+}
+
+TEST_CASE("python: a signal handler runs while the program waits for its copy") {
+    PythonBoard b;
+    const Id id = b.world.create(b.rig.root, Ball{});
+    const Id program = b.run("interrupted.py", {arg(id)});
+    REQUIRE(b.rig.reaches(program, Doing::Running));
+    CHECK(b.says("interrupted.py", "the handler ran"));
+    b.finish(program, "interrupted.py");
+    CHECK(b.world.get<Ball>(id)->x == 1);
+}
+
+TEST_CASE("python: a program that asks for many copies at once gets a few with each step") {
+    PythonBoard b;
+    const Id program = b.run("asks.py", {"open"});
+    REQUIRE(b.rig.reaches(program, Doing::Running));
+    REQUIRE(b.says("asks.py", "asked"));
+    b.world.step();
+    CHECK(b.programs() > 0);
+    CHECK(b.programs() < 10);
+    CHECK(b.until([&] { return b.programs() == 40; }));
+}
+
+TEST_CASE("python: a program whose sockets are full holds up no step") {
+    PythonBoard b;
+    b.finish(b.run("asks.py", {"full"}), "asks.py");
+    CHECK(b.rig.longest_step < std::chrono::seconds(1));
 }
