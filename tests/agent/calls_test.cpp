@@ -3,6 +3,7 @@
 #include <algorithm>
 
 #include "agent_code.hpp"
+#include "davinci/copy.hpp"
 #include "davinci/lib/machines.hpp"
 #include "davinci/lib/order.hpp"
 
@@ -227,6 +228,7 @@ TEST_CASE("agent calls: what a turn can't change is refused as at a snippet's to
     World& w = *b.world;
     const save::Saver saver(w, b.dir.path + "/saved", 1);
     w.payloads();
+    w.system("train", [](World& copy) { while (wait(copy)) {} }, asynchronous);
     REQUIRE(b.attach());
     const std::string f = adds("void f", b.counted);
     const auto said = [&](const std::string& body) { return compile_as(b, 7, kHeaders + now(body)).output; };
@@ -237,7 +239,7 @@ TEST_CASE("agent calls: what a turn can't change is refused as at a snippet's to
     CHECK(times(all, "there is no system named nobody") == 4);
     CHECK(times(all, "agent 0 is DaVinci itself and can't be switched off") == 1);
     CHECK(b.code_process_controller->host().starts() == 1);
-    for (const char* fixed : {"dv.code_process", "dv.code_process.observers", "dv.payloads", "dv.text.changed", "dv.derive", "dv.save"}) {
+    for (const char* fixed : {"dv.code_process", "dv.code_process.observers", "dv.payloads", "dv.text.changed", "dv.derive", "dv.save", "dv.running"}) {
         INFO(fixed);
         REQUIRE(w.has_system(fixed));
         const std::string name = "\"" + std::string(fixed) + "\"";
@@ -253,6 +255,33 @@ TEST_CASE("agent calls: what a turn can't change is refused as at a snippet's to
     b.step();
     CHECK(b.notices("for agent 7: system asks: there is no system named nobody") == 1);
     CHECK(b.code_process_controller->host().starts() == 1);
+}
+
+TEST_CASE("agent calls: a component that a turn removes and then sets or adds is there after it with its new value, in a system, an observer and run-once code") {
+    AgentBoard b;
+    World& w = *b.world;
+    REQUIRE(b.attach());
+    struct Two {
+        Id set, added;
+    };
+    const Two system{counter(b), counter(b)}, observer{counter(b), counter(b)}, run_once{counter(b), counter(b)};
+    const std::string again = "void again(dv::World& w, dv::Id set, dv::Id added) {\n"
+                              "    w.remove<dv::StepRate>(set);\n"
+                              "    w.set(set, dv::StepRate{5});\n"
+                              "    w.remove<dv::StepRate>(added);\n"
+                              "    w.add<dv::StepRate>(added);\n"
+                              "}\n";
+    const auto call = [](const Two& t) { return "again(w, " + id_of(t.set) + ", " + id_of(t.added) + ");"; };
+    compile_as(b, 7, kHeaders + kTypes + again + top_level("system(\"again\", [](dv::World& w) { " + call(system) + " })") +
+                         top_level("on<calls_test::Knock>(\"again\", [](dv::World& w, dv::Id, const calls_test::Knock&) { " + call(observer) + " })") + now(call(run_once)));
+    w.emit(b.counted, Knock{1});
+    steps(b, 2);
+    for (const Two& t : {system, observer, run_once}) {
+        REQUIRE(w.has<StepRate>(t.set));
+        CHECK(b.count(t.set) == 5);
+        REQUIRE(w.has<StepRate>(t.added));
+        CHECK(b.count(t.added) == StepRate{}.hz);
+    }
 }
 
 TEST_CASE("agent calls: an event emitted in a turn is heard, as one that is sent") {
