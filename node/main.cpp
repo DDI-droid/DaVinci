@@ -34,6 +34,7 @@
 #include "devices/devices.hpp"
 #include "node_process.hpp"
 #include "pairing.hpp"
+#include "short_slices.hpp"
 
 #if DV_CODE_PROCESS
 #include "agent/code_process_controller.hpp"
@@ -425,6 +426,8 @@ int run_board(const Args& args, const dv::node_process::Tell& tell) {
     }
     std::fflush(stdout);
 
+    // Steps begin on time also while agents' systems keep every core busy.
+    dv::ask_for_short_slices();
     auto next = std::chrono::steady_clock::now();
     while (!g_stop) {
         world->step();
