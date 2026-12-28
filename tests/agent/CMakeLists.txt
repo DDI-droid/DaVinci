@@ -17,6 +17,7 @@ add_executable(dv_code_process_tests
   agent_writes_test.cpp
   answers_test.cpp
   app_test.cpp
+  async_code_test.cpp
   async_test.cpp
   calls_test.cpp
   changed_component_test.cpp

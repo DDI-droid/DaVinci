@@ -167,6 +167,8 @@ void system(Id entity, std::string name, EntityFn fn, HowOften how_often) {
     Behaviors::get().add_system(std::move(name), fn.plain(), how_often, entity);
 }
 
+void system(std::string, SystemFn, Asynchronous) {}
+
 void replace_system(std::string name, SystemFn fn) { Behaviors::get().replace_system(std::move(name), fn.plain()); }
 
 void set_how_often(std::string name, HowOften how_often) { Behaviors::get().set_how_often(std::move(name), how_often); }

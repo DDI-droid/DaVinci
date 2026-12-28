@@ -2,12 +2,14 @@
 #include <string>
 #include <string_view>
 
+#include "davinci/copy.hpp"
 #include "davinci/world.hpp"
 
 // What agent code calls from a snippet's top level, compiled into the code process.
 namespace dv::code_process {
 
 using dv::also_existing;
+using dv::asynchronous;
 using dv::every;
 using dv::once;
 using dv::once_after;
@@ -17,6 +19,9 @@ void system(std::string name, SystemFn fn, HowOften how_often = {});
 
 // A system of one entity, which it is given in the call and goes away with.
 void system(Id entity, std::string name, EntityFn fn, HowOften how_often = {});
+
+// A system that runs beside the steps until it returns, on a copy of the ECS and in a process of its own: pull, push and wait (davinci/copy.hpp).
+void system(std::string name, SystemFn fn, Asynchronous);
 
 // A system without a name that runs once, in the step its snippet arrives in; what it prints comes back with the snippet's answer.
 void once(SystemFn fn);
