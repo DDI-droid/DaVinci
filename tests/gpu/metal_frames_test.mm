@@ -3,6 +3,7 @@
 #import <Metal/Metal.h>
 #import <objc/runtime.h>
 
+#include <algorithm>
 #include <chrono>
 #include <cstring>
 #include <thread>
@@ -27,7 +28,10 @@ constexpr uint32_t kThreads = 64;
 constexpr double kSlowMs = 200;
 // What the CPU's own work stays well under, and a wait for a slow frame well over.
 constexpr double kWaitMs = kSlowMs / 4;
-constexpr uint32_t kFirstTurns = 1u << 18, kMostTurns = 1u << 30;
+// Less than a slow frame has left at its start, and more than any does.
+constexpr std::chrono::milliseconds kFar{100}, kNear{60000};
+constexpr uint32_t kTriedTurns = 1u << 21;
+constexpr double kMostTurns = 1u << 30;
 constexpr uint64_t kBytes = kThreads * sizeof(Vec4);
 constexpr Vec4 kRed{1, 0, 0, 1}, kGreen{0, 1, 0, 1}, kBlue{0, 0, 1, 1};
 
@@ -60,6 +64,11 @@ using Clock = std::chrono::steady_clock;
 
 double ms_since(Clock::time_point start) { return std::chrono::duration<double, std::milli>(Clock::now() - start).count(); }
 
+// CI's Mac can sleep twice as long as it was asked to.
+void work_until(Clock::time_point then) {
+    while (Clock::now() < then) {}
+}
+
 MetalDevice* metal_device() { return dynamic_cast<MetalDevice*>(gpu::device()); }
 
 std::vector<std::byte> filled(Vec4 colour, size_t values = kThreads) {
@@ -81,15 +90,17 @@ public:
         image_ = fill("image_fragment");
         turns_ = d_.create_buffer({sizeof(uint32_t), kUseStorage | kUseUpload});
         const DeviceHandle from = d_.create_buffer({kBytes, kUseStorage}), to = d_.create_buffer({kBytes, kUseStorage});
-        double took = 0;
-        for (uint32_t turns = kFirstTurns; took < kSlowMs && turns < kMostTurns; turns *= 2) {
+        const auto timed = [&](uint32_t turns) {
             d_.write_buffer(turns_, 0, std::as_bytes(std::span(&turns, 1)));
             const auto began = Clock::now();
             copy(from, to);
             REQUIRE(d_.submit(nullptr));
-            took = ms_since(began);
-        }
-        REQUIRE(took >= kSlowMs);
+            return ms_since(began);
+        };
+        // The GPU of CI's Mac is slower for a while now and then, so the quickest try says how much work is enough.
+        double quickest = timed(kTriedTurns);
+        for (int i = 0; i < 4; ++i) quickest = std::min(quickest, timed(kTriedTurns));
+        REQUIRE(timed(uint32_t(std::min(kTriedTurns * 1.6 * kSlowMs / quickest, kMostTurns))) >= kSlowMs);
         d_.destroy(from);
         d_.destroy(to);
     }
@@ -286,6 +297,91 @@ TEST_CASE("metal frames: the CPU goes on while the GPU draws the frame it was ha
     check_clean();
 }
 
+TEST_CASE("metal frames: whether the GPU is busy goes by how long the last frame took it") {
+    MetalDevice* d = metal_device();
+    if (!d) return;
+    Frames frames(*d);
+    const DeviceHandle from = d->create_buffer({kBytes, kUseStorage}), to = d->create_buffer({kBytes, kUseStorage});
+    const auto send = [&] {
+        frames.copy(from, to);
+        CHECK(d->send(nullptr));
+    };
+    send();
+    CHECK(d->submit(nullptr));
+
+    // What is far from done isn't waited for.
+    send();
+    auto asked = Clock::now();
+    CHECK(d->busy(kFar));
+    CHECK(ms_since(asked) < kWaitMs);
+    // New work can go behind what is done in time, without a wait.
+    CHECK_FALSE(d->busy(kNear));
+    CHECK(d->busy());
+    // Behind that there is room only when both are done.
+    send();
+    asked = Clock::now();
+    CHECK_FALSE(d->busy(kNear));
+    CHECK(ms_since(asked) > kWaitMs);
+    CHECK_FALSE(d->busy());
+
+    // What takes longer than the last one did is waited for, here after a short one.
+    double took = kWaitMs;
+    for (int i = 0; i < 10 && took > kWaitMs / 5; ++i) {
+        const auto began = Clock::now();
+        d->zero_buffer(to);
+        CHECK(d->submit(nullptr));
+        took = ms_since(began);
+    }
+    send();
+    work_until(Clock::now() + std::chrono::milliseconds(int(kWaitMs)));
+    asked = Clock::now();
+    CHECK(d->busy(std::chrono::milliseconds(20)));
+    CHECK(ms_since(asked) > 15);
+    CHECK(d->submit(nullptr));
+    for (DeviceHandle h : {from, to}) d->destroy(h);
+    check_clean();
+}
+
+TEST_CASE("metal frames: every update has its frame while the GPU draws one within an update, however long recording takes") {
+    MetalDevice* d = metal_device();
+    if (!d) return;
+    Frames frames(*d);
+    const DeviceHandle from = d->create_buffer({kBytes, kUseStorage}), to = d->create_buffer({kBytes, kUseStorage});
+    double took = 0;
+    for (int i = 0; i < 3; ++i) {
+        const auto began = Clock::now();
+        frames.copy(from, to);
+        CHECK(d->submit(nullptr));
+        took = ms_since(began);
+    }
+    using Ms = std::chrono::duration<double, std::milli>;
+    const Ms update(took * 1.15), recording(took * 0.4);
+    const auto patience = std::chrono::duration_cast<std::chrono::microseconds>(update / 2);
+    const auto updates_without_a_frame = [&] {
+        int left_out = 0;
+        const auto start = Clock::now();
+        for (int u = 0; u < 8; ++u) {
+            work_until(start + std::chrono::duration_cast<Clock::duration>(update * u));
+            if (d->busy(patience)) {
+                ++left_out;
+                continue;
+            }
+            work_until(Clock::now() + std::chrono::duration_cast<Clock::duration>(recording));
+            frames.copy(from, to);
+            CHECK(d->send(nullptr));
+        }
+        CHECK(d->submit(nullptr));
+        return left_out;
+    };
+    // Once in dozens of tries the GPU of CI's Mac takes a frame longer than an update, which then rightly has none.
+    int left_out = updates_without_a_frame();
+    for (int again = 0; again < 2 && left_out > 0; ++again) left_out = updates_without_a_frame();
+    INFO("a frame takes the GPU " << took << " ms, an update lasts " << update.count() << " ms, recording " << recording.count() << " ms");
+    CHECK(left_out == 0);
+    for (DeviceHandle h : {from, to}) d->destroy(h);
+    check_clean();
+}
+
 TEST_CASE("metal frames: the CPU's next writes don't reach a frame the GPU still draws") {
     MetalDevice* d = metal_device();
     if (!d) return;
@@ -368,7 +464,8 @@ TEST_CASE("metal frames: an image removed while a frame still draws it is drawn,
     check_shows(*d, next_target, kBlue);
     const uint64_t one_left = gpu.currentAllocatedSize;
     INFO(both << " bytes with both images, " << one_left << " after the frame");
-    CHECK(one_left + uint64_t(kImageSide) * kImageSide * bytes_per_pixel(kWorkingFormat) <= both);
+    // The removed image, and the bytes the second one came in.
+    CHECK(one_left + 2 * uint64_t(kImageSide) * kImageSide * bytes_per_pixel(kWorkingFormat) <= both);
     for (DeviceHandle h : {one, copied, target, next_target, next}) d->destroy(h);
     check_clean();
 }
