@@ -17,6 +17,8 @@ ViewParams view_of(const ViewState& view, const Screen& screen);
 // The pixel a board point falls on, and back: screen point = (board - camera) * zoom + screen / 2.
 Vec2 pixel_of(const ViewParams& v, Vec3d board);
 Vec3d board_of(const ViewParams& v, Vec2 pixel);
+// Whether the view shows some of an entity's bounds on the board; one without bounds always counts as shown.
+bool in_view(const ViewParams& v, const WorldPlacement& at, bool has_bounds);
 
 // A double as a float and the float remainder, so positions far from the origin keep their precision on the GPU.
 struct Split {

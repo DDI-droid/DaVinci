@@ -10,6 +10,13 @@ Vec2 pixel_of(const ViewParams& v, Vec3d board) {
     return {float(x * v.scale), float(y * v.scale)};
 }
 
+bool in_view(const ViewParams& v, const WorldPlacement& at, bool has_bounds) {
+    if (!has_bounds) return true;
+    double half_w = v.screen.x / 2.0 / v.zoom, half_h = v.screen.y / 2.0 / v.zoom;
+    return at.bmax.x >= v.camera.x - half_w && at.bmin.x <= v.camera.x + half_w && at.bmax.y >= v.camera.y - half_h &&
+           at.bmin.y <= v.camera.y + half_h;
+}
+
 Vec3d board_of(const ViewParams& v, Vec2 pixel) {
     double x = (double(pixel.x) / v.scale - v.screen.x / 2.0) / v.zoom + v.camera.x;
     double y = (double(pixel.y) / v.scale - v.screen.y / 2.0) / v.zoom + v.camera.y;
