@@ -247,4 +247,6 @@ bool Place::take(const Record& r) {
     return true;
 }
 
+bool Follower::take(std::span<const std::byte>) { return true; }
+
 } // namespace dv::surface

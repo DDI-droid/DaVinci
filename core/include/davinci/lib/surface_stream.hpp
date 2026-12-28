@@ -127,6 +127,37 @@ private:
     uint32_t video_ = 0;
 };
 
+// What a follower draws into, in memory or on a GPU: the picture that is shown, and the next one.
+class Picture {
+public:
+    virtual ~Picture() = default;
+    // The next picture is of this surface, and nothing of it is drawn yet.
+    virtual void begin(const Surface& s) = 0;
+    // Draws squares over the next picture; false if that failed, and then only a new beginning helps.
+    virtual bool draw(const Surface& s, std::span<const Square> squares) = 0;
+    virtual bool draw(const Surface& s, const Video& video) = 0;
+    // Shows the next picture as it is now, and the one after it starts with the same pixels; false if that failed, like a draw.
+    virtual bool show(const Head& head) = 0;
+};
+
+// Follows a stream's records in the order they come, and shows each step's picture once all of it has come.
+class Follower {
+public:
+    explicit Follower(Picture& picture) : picture_(picture) {}
+    // False when it lost its way: it leaves out all before the next beginning, which has to be asked for, and what it showed last stays.
+    bool take(std::span<const std::byte> bytes);
+
+private:
+    bool draw(const Record& r);
+    bool show();
+
+    Picture& picture_;
+    Place place_;
+    // The last record's, while its picture is not shown yet.
+    Head head_;
+    bool drawn_ = false;
+};
+
 } // namespace surface
 } // namespace dv
 
