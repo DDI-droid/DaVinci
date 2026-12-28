@@ -1,12 +1,17 @@
 #include "davinci/bulk.hpp"
 
 #include <algorithm>
+#include <bit>
 #include <cmath>
+#include <limits>
 #include <stdexcept>
 #include <string>
 #include <type_traits>
+#include <utility>
 
 namespace dv::bulk {
+
+using detail::Cells;
 
 namespace {
 
@@ -21,7 +26,8 @@ template <class F> void each2(F32 dst, F32 a, F&& f) {
     }
 }
 
-constexpr int32_t kMaxCellsPerAxis = 4096;
+// A box over more cells than this is tested with every point instead.
+constexpr int64_t kMostCells = 4096;
 
 [[noreturn]] void too_many(const char* search, size_t most, const char* what) { throw std::length_error(search + (" needs more than " + std::to_string(most)) + what); }
 
@@ -30,8 +36,8 @@ struct Counted {
     const char* search;
     Limits most;
     size_t cells = 0, tests = 0;
-    void cover(int32_t wide, int32_t high) {
-        if ((cells += size_t(std::max(wide, 0)) * size_t(std::max(high, 0))) > most.pairs) too_many(search, most.pairs, " cells: its boxes are too large for them");
+    void cover(size_t n) {
+        if ((cells += n) > most.pairs) too_many(search, most.pairs, " cells: its boxes are too large for them");
     }
     void test(size_t n) { tests += n; }
     void check() const {
@@ -47,19 +53,16 @@ Counted count_for(const char* search, Limits most) { return {search, most}; }
 NoLimits count_for(const char*, NoLimits most) { return most; }
 template <class Most> constexpr bool kLimited = std::is_same_v<Most, Limits>;
 
-// Cell index of v, clamped to [0, n) before converting, so huge or non-finite coordinates stay defined.
-int32_t cell_of(float v, float origin, float cell, int32_t n) {
-    float c = (v - origin) / cell;
-    if (!(c > 0)) return 0;
-    if (c >= float(n - 1)) return n - 1;
-    return int32_t(c);
-}
+constexpr Cells::Span kNone{Cells::kFar, Cells::kFar, -Cells::kFar, -Cells::kFar};
 
-// Cells along an extent, at most kMaxCellsPerAxis; grows the cell size when the extent would need more.
-int32_t axis_cells(float extent, float& cell) {
-    if (!(extent > 0)) return 1;
-    if (extent / cell >= float(kMaxCellsPerAxis)) cell = extent / float(kMaxCellsPerAxis - 1);
-    return std::max(1, int32_t(extent / cell) + 1);
+constexpr int64_t cells_in(const Cells::Span& s) { return int64_t(std::max(s.x1 - s.x0 + 1, 0)) * std::max(s.y1 - s.y0 + 1, 0); }
+
+constexpr Cells::Span both(const Cells::Span& a, const Cells::Span& b) { return {std::min(a.x0, b.x0), std::min(a.y0, b.y0), std::max(a.x1, b.x1), std::max(a.y1, b.y1)}; }
+
+// From how many slot s holds, in start[s + 2], to where its next one goes, in start[s + 1]: at the end that is where slot s + 1 starts.
+void add_up(std::vector<uint32_t>& start) {
+    uint32_t before = 0;
+    for (uint32_t& s : start) s = before += s;
 }
 
 template <class F> void each3(F32 dst, F32 a, F32 b, F&& f) {
@@ -117,85 +120,109 @@ size_t select_idx(I32 out, F32 a, float lo) {
     return k;
 }
 
+void detail::Cells::lay_out(const Span& all, size_t things) {
+    const int64_t cells = cells_in(all);
+    if (cells <= int64_t(8 * things)) {
+        slots_ = size_t(cells);
+        next_ = 1;
+        row_ = uint32_t(all.x1 - all.x0 + 1);
+        origin_ = uint32_t(all.x0) + uint32_t(all.y0) * row_;
+        shift_ = 0;
+        return;
+    }
+    slots_ = std::bit_ceil(std::max(2 * things, size_t(2)));
+    shift_ = 32 - std::countr_zero(slots_);
+    // A little over one slot, so that things which lie a round number of cells apart don't all share one.
+    next_ = uint32_t(double(uint64_t(1) << shift_) * 1.03) | 1;
+    // The golden section, which spreads any number of rows evenly.
+    row_ = 0x9E3779B9;
+    origin_ = 0;
+}
+
 template <class Most> void Grid::build(F32 minx, F32 miny, F32 maxx, F32 maxy, float cell, Most most) {
     [[maybe_unused]] auto count = count_for("Grid", most);
     minx_ = minx;
     miny_ = miny;
     maxx_ = maxx;
     maxy_ = maxy;
-    cell_ = cell > 0 ? cell : 1;
-    size_t n = minx.n;
-    if (!n) {
-        nx_ = ny_ = 0;
-        start_.assign(1, 0);
-        items_.clear();
-        return;
+    cells_ = Cells(cell);
+    spans_.resize(minx.n);
+    wide_.clear();
+    Cells::Span all = kNone;
+    size_t things = 0;
+    for (size_t i = 0; i < minx.n; ++i) {
+        const Cells::Span span{cells_.along(minx[i]), cells_.along(miny[i]), cells_.along(maxx[i]), cells_.along(maxy[i])};
+        const int64_t n = cells_in(span);
+        if (n > kMostCells) {
+            spans_[i] = kNone;
+            wide_.push_back(int32_t(i));
+            continue;
+        }
+        spans_[i] = span;
+        if constexpr (kLimited<Most>) count.cover(size_t(n));
+        if (n) all = both(all, span);
+        things += size_t(n);
     }
-    float lx = minx[0], ly = miny[0], hx = maxx[0], hy = maxy[0];
-    for (size_t i = 1; i < n; ++i) {
-        lx = std::min(lx, minx[i]);
-        ly = std::min(ly, miny[i]);
-        hx = std::max(hx, maxx[i]);
-        hy = std::max(hy, maxy[i]);
-    }
-    x0_ = lx;
-    y0_ = ly;
-    float extent = std::max(hx - lx, hy - ly);
-    axis_cells(extent, cell_);
-    nx_ = axis_cells(hx - lx, cell_);
-    ny_ = axis_cells(hy - ly, cell_);
-    start_.assign(size_t(nx_) * ny_ + 1, 0);
-    auto range = [&](size_t i, int32_t& cx0, int32_t& cy0, int32_t& cx1, int32_t& cy1) {
-        cx0 = cell_of(minx[i], x0_, cell_, nx_);
-        cy0 = cell_of(miny[i], y0_, cell_, ny_);
-        cx1 = cell_of(maxx[i], x0_, cell_, nx_);
-        cy1 = cell_of(maxy[i], y0_, cell_, ny_);
+    all_ = all;
+    cells_.lay_out(all, things);
+    start_.assign(cells_.slots() + 2, 0);
+    items_.resize(things);
+    const auto each_slot = [&](auto&& fn) {
+        const Cells cells = cells_;
+        for (size_t i = 0; i < spans_.size(); ++i) {
+            const Cells::Span span = spans_[i];
+            for (int32_t y = span.y0; y <= span.y1; ++y) {
+                uint32_t at = cells.at(span.x0, y);
+                for (int32_t x = span.x0; x <= span.x1; ++x, at += cells.next()) fn(cells.slot(at), int32_t(i));
+            }
+        }
     };
-    for (size_t i = 0; i < n; ++i) {
-        int32_t cx0, cy0, cx1, cy1;
-        range(i, cx0, cy0, cx1, cy1);
-        if constexpr (kLimited<Most>) count.cover(cx1 - cx0 + 1, cy1 - cy0 + 1);
-        for (int32_t cy = cy0; cy <= cy1; ++cy)
-            for (int32_t cx = cx0; cx <= cx1; ++cx) ++start_[size_t(cy) * nx_ + cx + 1];
-    }
-    for (size_t c = 1; c < start_.size(); ++c) start_[c] += start_[c - 1];
-    items_.resize(start_.back());
-    std::vector<uint32_t> fill(start_.begin(), start_.end() - 1);
-    for (size_t i = 0; i < n; ++i) {
-        int32_t cx0, cy0, cx1, cy1;
-        range(i, cx0, cy0, cx1, cy1);
-        for (int32_t cy = cy0; cy <= cy1; ++cy)
-            for (int32_t cx = cx0; cx <= cx1; ++cx) items_[fill[size_t(cy) * nx_ + cx]++] = int32_t(i);
-    }
+    each_slot([&](uint32_t s, int32_t) { ++start_[size_t(s) + 2]; });
+    add_up(start_);
+    each_slot([&](uint32_t s, int32_t i) { items_[start_[size_t(s) + 1]++] = i; });
 }
 
 template <class Most> size_t Grid::pairs(F32 x, F32 y, F32 r, std::vector<int32_t>& point_out, std::vector<int32_t>& box_out, Most most) const {
     [[maybe_unused]] auto count = count_for("Grid", most);
-    size_t before = point_out.size();
-    if (!nx_) return 0;
+    const size_t before = point_out.size(), boxes = spans_.size();
+    // Copies, which the compiler needn't read again after each pair that is written.
+    const Cells cells = cells_;
+    const Cells::Span all = all_;
+    const F32 minx = minx_, miny = miny_, maxx = maxx_, maxy = maxy_;
+    const uint32_t* const start = start_.data();
+    const int32_t* const items = items_.data();
     for (size_t i = 0; i < x.n; ++i) {
-        float px = x[i], py = y[i], rad = r.n ? r[i] : 0;
-        int32_t cx0 = cell_of(px - rad, x0_, cell_, nx_), cx1 = cell_of(px + rad, x0_, cell_, nx_);
-        int32_t cy0 = cell_of(py - rad, y0_, cell_, ny_), cy1 = cell_of(py + rad, y0_, cell_, ny_);
-        size_t first = box_out.size();
-        for (int32_t cy = cy0; cy <= cy1; ++cy)
-            for (int32_t cx = cx0; cx <= cx1; ++cx) {
-                size_t c = size_t(cy) * nx_ + cx;
-                if constexpr (kLimited<Most>) count.test(1 + start_[c + 1] - start_[c]);
-                for (uint32_t k = start_[c]; k < start_[c + 1]; ++k) {
-                    int32_t j = items_[k];
-                    if (px + rad < minx_[size_t(j)] || px - rad > maxx_[size_t(j)] || py + rad < miny_[size_t(j)] || py - rad > maxy_[size_t(j)]) continue;
-                    if constexpr (kLimited<Most>) {
-                        count.test(box_out.size() - first);
-                        count.check();
+        const float px = x[i], py = y[i], rad = r.n ? r[i] : 0;
+        const auto inside = [&](int32_t j) { return !(px + rad < minx[size_t(j)] || px - rad > maxx[size_t(j)] || py + rad < miny[size_t(j)] || py - rad > maxy[size_t(j)]); };
+        const auto found = [&](int32_t j) {
+            point_out.push_back(int32_t(i));
+            box_out.push_back(j);
+        };
+        const Cells::Span near{std::max(cells.along(px - rad), all.x0), std::max(cells.along(py - rad), all.y0), std::min(cells.along(px + rad), all.x1),
+                               std::min(cells.along(py + rad), all.y1)};
+        if (cells_in(near) > int64_t(boxes)) {
+            if constexpr (kLimited<Most>) count.test(boxes);
+            for (size_t j = 0; j < boxes; ++j)
+                if (inside(int32_t(j))) found(int32_t(j));
+        } else {
+            for (int32_t cy = near.y0; cy <= near.y1; ++cy) {
+                uint32_t at = cells.at(near.x0, cy);
+                for (int32_t cx = near.x0; cx <= near.x1; ++cx, at += cells.next()) {
+                    const uint32_t s = cells.slot(at), first = start[s], last = start[s + 1];
+                    if constexpr (kLimited<Most>) count.test(1 + last - first);
+                    for (uint32_t k = first; k < last; ++k) {
+                        const int32_t j = items[k];
+                        if (!inside(j)) continue;
+                        // A box is found once: in the first cell that it shares with the point, and there the first time it stands in the slot.
+                        const Cells::Span& box = spans_[size_t(j)];
+                        if (cx == std::max(near.x0, box.x0) && cy == std::max(near.y0, box.y0) && (k == first || items[k - 1] != j)) found(j);
                     }
-                    bool seen = false;
-                    for (size_t q = first; q < box_out.size() && !seen; ++q) seen = box_out[q] == j;
-                    if (seen) continue;
-                    point_out.push_back(int32_t(i));
-                    box_out.push_back(j);
                 }
             }
+            if constexpr (kLimited<Most>) count.test(wide_.size());
+            for (int32_t j : wide_)
+                if (inside(j)) found(j);
+        }
         if constexpr (kLimited<Most>) count.check(point_out.size() - before);
     }
     return point_out.size() - before;
@@ -203,48 +230,70 @@ template <class Most> size_t Grid::pairs(F32 x, F32 y, F32 r, std::vector<int32_
 
 template <class Most> size_t point_pairs(F32 x, F32 y, F32 r, float cell, std::vector<int32_t>& a_out, std::vector<int32_t>& b_out, Most most) {
     [[maybe_unused]] auto count = count_for("point_pairs", most);
-    size_t n = x.n, before = a_out.size();
-    if (!n) return 0;
-    float lx = x[0], ly = y[0], hx = x[0], hy = y[0];
-    for (size_t i = 1; i < n; ++i) {
-        lx = std::min(lx, x[i]);
-        ly = std::min(ly, y[i]);
-        hx = std::max(hx, x[i]);
-        hy = std::max(hy, y[i]);
+    const size_t n = x.n, before = a_out.size();
+    if (!(cell > 0)) cell = 1;
+    float largest = 0;
+    for (size_t i = 0; i < r.n; ++i) largest = std::max(largest, r[i]);
+    double cells_near = std::ceil(2.0 * largest / cell);
+    // Where a body has more cells near it than there are bodies, one cell holds them all.
+    if (!((2 * cells_near + 1) * (cells_near + 1) <= double(n))) {
+        cell = std::numeric_limits<float>::infinity();
+        cells_near = 0;
     }
-    cell = cell > 0 ? cell : 1;
-    axis_cells(std::max(hx - lx, hy - ly), cell);
-    int32_t nx = axis_cells(hx - lx, cell), ny = axis_cells(hy - ly, cell);
-    std::vector<uint32_t> start(size_t(nx) * ny + 1, 0);
-    std::vector<int32_t> home(n);
+    const int32_t reach = int32_t(cells_near);
+    Cells cells(cell);
+
+    struct Place {
+        int32_t x, y;
+    };
+    struct Body {
+        float x, y, r;
+        int32_t i;
+        uint32_t at;
+    };
+    std::vector<Place> places(n);
+    Cells::Span all = kNone;
     for (size_t i = 0; i < n; ++i) {
-        home[i] = cell_of(y[i], ly, cell, ny) * nx + cell_of(x[i], lx, cell, nx);
-        ++start[size_t(home[i]) + 1];
+        places[i] = {cells.along(x[i]), cells.along(y[i])};
+        all = both(all, {places[i].x, places[i].y, places[i].x, places[i].y});
     }
-    for (size_t c = 1; c < start.size(); ++c) start[c] += start[c - 1];
-    std::vector<int32_t> items(n);
-    std::vector<uint32_t> fill(start.begin(), start.end() - 1);
-    for (size_t i = 0; i < n; ++i) items[fill[size_t(home[i])]++] = int32_t(i);
-    float rmax = 0;
-    for (size_t i = 0; i < r.n; ++i) rmax = std::max(rmax, r[i]);
-    float reach_f = std::ceil(2 * rmax / cell);
-    int32_t reach = reach_f >= float(std::max(nx, ny)) || !(reach_f >= 0) ? std::max(nx, ny) : int32_t(reach_f);
+    // With room for the cells near the outermost bodies.
+    cells.lay_out({all.x0 - reach, all.y0, all.x1 + reach, all.y1 + reach}, n);
+    std::vector<uint32_t> start(cells.slots() + 2, 0);
+    for (const Place& p : places) ++start[size_t(cells.slot(cells.at(p.x, p.y))) + 2];
+    add_up(start);
+    std::vector<Body> bodies(n);
     for (size_t i = 0; i < n; ++i) {
-        int32_t cx = home[i] % nx, cy = home[i] / nx;
-        for (int32_t gy = std::max(0, cy - reach); gy <= std::min(ny - 1, cy + reach); ++gy)
-            for (int32_t gx = std::max(0, cx - reach); gx <= std::min(nx - 1, cx + reach); ++gx) {
-                size_t c = size_t(gy) * nx + gx;
-                if constexpr (kLimited<Most>) count.test(1 + start[c + 1] - start[c]);
-                for (uint32_t k = start[c]; k < start[c + 1]; ++k) {
-                    size_t j = size_t(items[k]);
-                    if (j <= i) continue;
-                    float dx = x[i] - x[j], dy = y[i] - y[j], rr = (r.n ? r[i] + r[j] : 0);
-                    if (dx * dx + dy * dy < rr * rr) {
-                        a_out.push_back(int32_t(i));
-                        b_out.push_back(int32_t(j));
-                    }
+        const uint32_t at = cells.at(places[i].x, places[i].y);
+        bodies[start[size_t(cells.slot(at)) + 1]++] = {x[i], y[i], r.n ? r[i] : 0, int32_t(i), at};
+    }
+
+    // Each body meets those after it in its own cell, those in the next cells of its row, and those in the rows after it.
+    const uint32_t side = uint32_t(reach) * cells.next();
+    for (uint32_t k = 0; k < n; ++k) {
+        const Body body = bodies[k];
+        for (int32_t row = 0; row <= reach; ++row) {
+            const uint32_t at = body.at + uint32_t(row) * cells.row();
+            const uint32_t first = cells.slot(row ? at - side : at), last = cells.slot(at + side), to = start[size_t(last) + 1];
+            uint32_t q = row ? start[first] : k + 1;
+            // Past the last slot comes the first.
+            bool wraps = first > last;
+            do {
+                const uint32_t end = wraps ? uint32_t(n) : to;
+                if constexpr (kLimited<Most>) count.test(1 + end - q);
+                for (; q < end; ++q) {
+                    const Body& other = bodies[q];
+                    const float dx = body.x - other.x, dy = body.y - other.y, rr = body.r + other.r;
+                    if (!(dx * dx + dy * dy < rr * rr)) continue;
+                    // One from elsewhere that shares this slot is met where it is, or meets this body itself.
+                    const Place &here = places[size_t(body.i)], &there = places[size_t(other.i)];
+                    if (there.y != here.y + row || (!row && there.x < here.x)) continue;
+                    a_out.push_back(std::min(body.i, other.i));
+                    b_out.push_back(std::max(body.i, other.i));
                 }
-            }
+                q = 0;
+            } while (std::exchange(wraps, false));
+        }
         if constexpr (kLimited<Most>) count.check(a_out.size() - before);
     }
     return a_out.size() - before;

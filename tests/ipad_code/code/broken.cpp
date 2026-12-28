@@ -107,19 +107,20 @@ dv::code_process::system("crowded cell", [](dv::World& w) {
     dv::bulk::point_pairs({at.data(), kCrowd}, {at.data(), kCrowd}, {}, 1000, a, b);
 });
 
+// Boxes in one cell, and points beside them.
 dv::code_process::system("crowded grid", [](dv::World& w) {
     begin(w);
-    std::vector<float> at(kCrowd);
-    const dv::bulk::F32 all{at.data(), kCrowd};
+    std::vector<float> at(kCrowd), beside(kCrowd, 1);
+    const dv::bulk::F32 all{at.data(), kCrowd}, none{beside.data(), kCrowd};
     dv::bulk::Grid grid;
     grid.build(all, all, all, all, 4);
     std::vector<int32_t> points, boxes;
-    grid.pairs(all, all, {}, points, boxes);
+    grid.pairs(none, none, {}, points, boxes);
 });
 
 dv::code_process::system("boxes everywhere", [](dv::World& w) {
     begin(w);
-    std::vector<float> low(kCrowd), high(kCrowd, 4000);
+    std::vector<float> low(kCrowd), high(kCrowd, 60);
     dv::bulk::Grid grid;
     grid.build({low.data(), kCrowd}, {low.data(), kCrowd}, {high.data(), kCrowd}, {high.data(), kCrowd}, 1);
 });
