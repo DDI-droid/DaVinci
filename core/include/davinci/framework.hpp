@@ -225,6 +225,8 @@ template <class T> const T* root_setting(World& w) {
 
 // How often the main node steps the board, or the given default until that is known.
 float steps_per_second(World& w, float fallback = 60);
+// How often this machine steps: the main node as often as the board, an iPad as often as its display shows frames, any other the given default.
+float own_steps_per_second(World& w, float fallback = 60);
 
 // A sorted, deduplicated list of 64-bit values stored as a payload; none for an empty list.
 Hash128 sorted_list(World& w, std::vector<uint64_t> values);

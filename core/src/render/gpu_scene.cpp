@@ -98,6 +98,7 @@ bool GpuScene::drawn_here(Id id) {
 
 void GpuScene::show_at(double seconds) {
     if (!smoothing_) smoothing_ = std::make_unique<Smoothing>(w_, system_ + ".smooth");
+    w_.shown_at(seconds);
     smoothing_->show_at(seconds);
 }
 
