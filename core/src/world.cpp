@@ -95,8 +95,12 @@ TypeId World::resolve(uint32_t key, TypeDesc (*describe_fn)()) {
     TypeDesc d = describe_fn();
     TypeId t = s_->find_type(d.name);
     const bool found = t != kNoType && s_->type(t).layout_hash == layout_hash(d);
-    // Only the step's own thread notes and registers types, so beside other systems one that isn't found is one that no entity has.
-    if (together_) return found ? t : placeholder(key);
+    // Beside other systems a type is only looked up, and the step's thread notes and registers it after them; no entity has one that isn't found.
+    if (together_) {
+        std::lock_guard<std::mutex> g(asked_m_);
+        asked_.try_emplace(d.name, key, describe_fn);
+        return found ? t : placeholder(key);
+    }
     if (!found) t = deferred_ ? queue_type(d, key) : component(d);
     remember(key, describe_fn, t);
     return type_cache_[key];
@@ -1069,11 +1073,11 @@ inline bool World::due(const System& s, double& rate) {
 
 size_t World::run_stretch(const std::shared_ptr<const SystemList>& systems, size_t first, double& rate) {
     Stretch& stretch = planned(systems, first);
-    for (Group& group : stretch.groups) {
+    for (const std::vector<System*>& group : stretch.groups) {
         running_.clear();
-        for (System* s : group.systems)
+        for (System* s : group)
             if (s->enabled && !s->stopped && due(*s, rate) && may_run(*s)) running_.push_back(s);
-        if (!running_.empty()) run_group(running_, group.took);
+        if (!running_.empty()) run_group(running_);
     }
     return stretch.end;
 }

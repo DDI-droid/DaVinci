@@ -13,8 +13,8 @@ namespace {
 constexpr double kAwake = 50e-6;
 // A split loop has this many pieces for each thread, so that all end at about the same time, of at most so many rows.
 constexpr size_t kPieces = 8, kPieceRows = 4096;
-// Short systems are timed in every so many steps: one that gets long is shared within a quarter of a second.
-constexpr uint64_t kTimedEvery = 16;
+// A short system is timed again after so many steps: one that gets long is shared within a quarter of a second.
+constexpr uint64_t kTimedAfter = 16;
 
 double seconds() { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
 
@@ -122,11 +122,12 @@ void Commands::in_part(Parts& parts, uint32_t index, const std::function<void()>
 
 void Commands::apply(World& w) {
     for (const Command& c : queue_.commands) c.run(w, c, queue_.values.data() + c.values);
-    queue_.commands.clear();
-    queue_.values.clear();
+    queue_.clear();
 }
 
 void QuerySystem::prepare(World& w, uint64_t types) {
+    // A run that threw left its commands here.
+    commands_.queue_.clear();
     if (types_ == types) return;
     types_ = types;
     commands_.w_ = &w;
@@ -251,12 +252,12 @@ World::Stretch& World::planned(const std::shared_ptr<const SystemList>& systems,
     }
     const std::vector<uint32_t> groups = groups_of(access);
     s.groups.resize(size_t(*std::ranges::max_element(groups)) + 1);
-    for (size_t i = 0; i < found.size(); ++i) s.groups[groups[i]].systems.push_back(found[i]);
+    for (size_t i = 0; i < found.size(); ++i) s.groups[groups[i]].push_back(found[i]);
     return plan_.stretches.emplace_back(std::move(s));
 }
 
 // Marks don't say whose they are: with several authors, those from before are collected first and each system's own after.
-void World::run_group(const std::vector<System*>& systems, double& took) {
+void World::run_group(const std::vector<System*>& systems) {
     const bool one_author = std::ranges::all_of(systems, [&](const System* s) { return s->author == systems[0]->author; });
     if (one_author) write_as(systems[0]->author);
     else collect(author_);
@@ -264,8 +265,10 @@ void World::run_group(const std::vector<System*>& systems, double& took) {
     {
         together_ = true;
         const detail::AtEnd end([this] { together_ = false; });
-        run_beside(systems, took);
+        run_beside(systems);
     }
+    if (!asked_.empty())
+        for (const auto& [name, type] : std::exchange(asked_, {})) resolve(type.first, type.second);
     // Only the last of a group takes Commands, so nothing of an earlier one is left to collect.
     for (System* s : systems) {
         if (!one_author) collect_writes(*s);
@@ -275,14 +278,10 @@ void World::run_group(const std::vector<System*>& systems, double& took) {
     }
 }
 
-// Each is timed by itself only once all of them are long enough to share, so that short ones cost what they cost on one thread.
-void World::run_beside(const std::vector<System*>& systems, double& took) {
-    const bool may_share = systems.size() > 1 && most_threads_ > 1;
-    if (!may_share || took < worth_waking_) {
-        const bool timed = may_share && step_number() % kTimedEvery == 0;
-        const double from = timed ? seconds() : 0;
-        for (System* s : systems) s->queries->run();
-        if (timed) took = seconds() - from;
+// Those that are shared are timed in every run, short ones only now and then, so that they cost what they cost on one thread.
+void World::run_beside(const std::vector<System*>& systems) {
+    if (systems.size() == 1 || most_threads_ == 1) {
+        for (const System* s : systems) s->queries->run();
         return;
     }
     double all = 0, longest = 0;
@@ -290,15 +289,17 @@ void World::run_beside(const std::vector<System*>& systems, double& took) {
         all += s->took;
         longest = std::max(longest, s->took);
     }
+    const uint32_t more = helpers(all - longest, systems.size() - 1);
     const auto run = [&](uint32_t i) {
+        System& s = *systems[i];
+        if (!more && step_number() < s.timed_next) return s.queries->run();
         const double began = seconds();
-        systems[i]->queries->run();
-        systems[i]->took = seconds() - began;
+        s.queries->run();
+        s.took = seconds() - began;
+        s.timed_next = step_number() + kTimedAfter;
     };
-    if (const uint32_t more = helpers(all - longest, systems.size() - 1)) threads().run(uint32_t(systems.size()), more, run);
-    else for (uint32_t i = 0; i < systems.size(); ++i) run(i);
-    took = 0;
-    for (const System* s : systems) took += s->took;
+    if (more) return threads().run(uint32_t(systems.size()), more, run);
+    for (uint32_t i = 0; i < systems.size(); ++i) run(i);
 }
 
 void World::collect_writes(const System& s) {
@@ -308,9 +309,9 @@ void World::collect_writes(const System& s) {
             s_->drain_changes_of(t, [&](Id id, TypeId type, const void*) { changes_.push_back({id, type, author}); });
 }
 
-// On this thread at first, until that tells how long the rest will take.
+// On this thread at first, until that tells how long the rest will take. A loop inside a part of another stays there whole, so its commands keep their place.
 void World::split(size_t rows, Commands* commands, const std::function<void(size_t, size_t)>& f) {
-    if (most_threads_ == 1) return f(0, rows);
+    if (most_threads_ == 1 || Commands::part().of) return f(0, rows);
     const size_t piece = std::clamp(rows / (most_threads_ * kPieces), size_t(1), kPieceRows);
     const double enough = worth_waking_ / 10, from = seconds();
     size_t done = 0;
