@@ -21,6 +21,8 @@ constexpr const char* kInput = "dv.processes.input";
 constexpr const char* kAsked = "dv.processes.asked";
 // Then the program's entity and a number for each of its processes that connected.
 constexpr const char* kConnected = "dv.program.";
+// How many copies one program gets in a step; it gets the rest in the next ones.
+constexpr int kCopiesInStep = 4;
 constexpr const char* kStoppedByRestart = "its board was opened again, which stops every program";
 
 SupervisorSettings with_python(SupervisorSettings settings) {
@@ -143,14 +145,15 @@ void Processes::read_devices() {
 void Processes::connect_programs() {
     std::erase_if(channels_, [&](const auto& entry) {
         const auto& [program, channel] = entry;
-        char asks = 0;
-        std::vector<Fd> connection;
-        ssize_t came = 0;
-        while ((came = python::receive_files(channel.get(), &asks, sizeof(asks), connection, MSG_DONTWAIT)) > 0) {
+        for (int copies = 0; copies < kCopiesInStep; ++copies) {
+            char asks = 0;
+            std::vector<Fd> connection;
+            const ssize_t came = python::receive_files(channel.get(), &asks, sizeof(asks), connection, MSG_DONTWAIT);
+            if (came <= 0) return came == 0 || errno != EAGAIN;
             const std::string name = kConnected + std::to_string(program.v) + "." + std::to_string(++connected_);
-            if (connection.size() == 1) async_system(w_, name, python::on_connection(*shared_, std::move(connection[0])), askers_[program]);
+            if (connection.size() == 1) python::add_program(w_, name, askers_[program], *shared_, std::move(connection[0]));
         }
-        return came == 0 || errno != EAGAIN;
+        return false;
     });
 }
 

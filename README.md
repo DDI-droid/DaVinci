@@ -152,8 +152,9 @@ for step, loss in enumerate(train()):
 ```
 
 `w.pull()` brings the copy up to date, and `w.wait(chart)` sleeps until something changes there. `w.query(Ball).each_chunk(f)` hands out whole columns, as NumPy
-arrays when NumPy is installed. The connection is only for programs that DaVinci started. What one of them starts in turn can connect too, if it keeps the open
-descriptor that `DAVINCI_BOARD` names; Python's `subprocess` closes it unless `pass_fds` has it.
+arrays when NumPy is installed. When the agent that started the program is switched off for more than two seconds, the board lets go of its copy: `w.pull()` gives
+False, `w.push()` raises, and `davinci.connect()` gives a new copy once the agent is on again. The connection is only for programs that DaVinci started. What one of
+them starts in turn can connect too, if it keeps the open descriptor that `DAVINCI_BOARD` names; Python's `subprocess` closes it unless `pass_fds` has it.
 
 ## Controllers, keyboards and mice on the node
 

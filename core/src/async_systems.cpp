@@ -645,4 +645,6 @@ void let_go(CopyBlock& block) {
     nobody_takes(block);
 }
 
+bool was_let_go(const CopyBlock& block) { return block.returned.load() != 0; }
+
 } // namespace dv
