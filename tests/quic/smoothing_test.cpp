@@ -83,5 +83,51 @@ TEST_CASE("sync: a ball that a system on the main node moves is drawn evenly on 
     CHECK(pw.board_step() - scene.shown_step() <= 2);
 }
 
+TEST_CASE("sync: a ball with live sync is drawn evenly on the iPad before its steps are whole there, though a frame brings none of its places, the next one and the next two") {
+    constexpr int kEachFrame[] = {1, 0, 1, 2};
+    Start main_start;
+    main_start.sync.timing.summary_every = 1000000;
+    Machine main = main_node("smoothing-main", std::move(main_start));
+    dv::board::Library library{*main.world};
+    library.open();
+    Machine pad = joining("smoothing-pad", dv::MachineKind::IPad, main);
+    dv::board::Library pad_library{*pad.world};
+    pad_library.open();
+    dv::render::GpuScene scene{*pad.world, pad_library.order()};
+    Forest forest{main, {&pad}};
+    World& w = *main.world;
+    World& pw = *pad.world;
+    const Id machine = join(forest, pad), ball = w.create(machine, Placement{});
+    dv::live_sync(w, ball, 0);
+    REQUIRE(forest.until([&] { return x_of(pw, ball) == 0 && pw.has<dv::LiveSync>(ball); }));
+    // From now on whole steps go seldom, and live places as before.
+    w.set(machine, dv::SyncRate{0.01f});
+    forest.run(10);
+    const uint64_t whole = pw.board_step();
+    double now = 100;
+    scene.show_at(now);
+    int step = 0;
+    std::vector<double> by;
+    for (int frame = 0; frame < kSteps; ++frame) {
+        for (int i = 0; i < kEachFrame[frame % 4]; ++i) {
+            ++step;
+            move(w, ball, kSpeed);
+            w.step();
+            REQUIRE(wait_until([&] {
+                pw.step();
+                return x_of(pw, ball) == kSpeed * step;
+            }, kJoinMs));
+        }
+        const double was = scene.drawn_at(ball)->pos.x;
+        scene.show_at(now += 1.0 / 60);
+        by.push_back(scene.drawn_at(ball)->pos.x - was);
+    }
+    CHECK(pw.board_step() == whole);
+    const auto [least, most] = std::minmax_element(by.begin() + kFirstStep, by.end());
+    MESSAGE("points moved in each frame once under way, live: " << *least << " to " << *most);
+    CHECK(*least >= 0.9 * kSpeed);
+    CHECK(*most <= 1.1 * kSpeed);
+}
+
 } // namespace
 } // namespace quic_test
