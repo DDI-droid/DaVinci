@@ -244,6 +244,22 @@ TEST_CASE("agent system: an asynchronous one hands in settings, a system of an e
     CHECK_FALSE(w.has_system("adds"));
 }
 
+TEST_CASE("agent system: an asynchronous one starts again with its new code when a component that it uses gets new fields") {
+    AgentBoard b;
+    REQUIRE(b.attach());
+    compile_as(b, kAgent, kHeaders + std::string("struct Speed { float x = 0; };\n"));
+    compile_as(b, kAgent, kHeaders + top_level("system(\"moves\", [](dv::World& w) { const dv::Id id = " + id_of(b.counted) + "; dv::pull(w); w.set(id, Speed{}); "
+                                               "w.set(id, dv::StepRate{w.get<dv::StepRate>(id)->hz + sizeof(Speed)}); dv::push(w); "
+                                               "while (dv::wait(w, 0.001)) { w.write<Speed>(id)->x += 1; dv::push(w); } }, dv::asynchronous)"));
+    compile_as(b, kAgent, beside("uses no speed", b.other, kOneMore));
+    REQUIRE(b.step_until([&] { return b.count() == 4 && b.count(b.other) == 1; }));
+    compile_as(b, 7, kHeaders + std::string("struct Speed { float x = 0, y = 0; };\n"));
+    CHECK(b.step_until([&] { return b.count() == 4 + 8; }));
+    CHECK(b.notices("older layout") == 0);
+    CHECK(info_of(*b.world, "moves").author.agent == kAgent);
+    CHECK(b.count(b.other) == 1);
+}
+
 TEST_CASE("agent system: of a push whose system ends in the middle of it the board writes nothing, and of one that was whole everything") {
     AgentBoard b;
     REQUIRE(b.attach());
