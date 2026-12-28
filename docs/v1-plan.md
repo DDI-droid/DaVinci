@@ -745,6 +745,12 @@ adopted into the doc (rev 151); the sync rebuild builds them.
     events to it.
   - The code process and the agent process end with the board process through a pidfd on it, watched by a thread of their
     own, so which node thread started them no longer matters (review L5; PR_SET_PDEATHSIG followed that thread).
+  - Several iPads on one board: agent code makes an entity once, under the board of any one iPad, and `dv.share` copies it
+    under the others'. Each iPad has its copy, and what is written to one of them reaches all. A query meets the entity and
+    all its copies; with `.without<dv::share::Copy>()` it visits each once. A tap with a wire to the main node is heard once,
+    on the entity agent code made, whichever iPad was tapped; that iPad is `dv::machines::machine_of(w, tap.viewer)`.
+    `dv::share::keep_own(w, id)` keeps an entity and all under it for the one iPad whose board it is under, and
+    `keep_own(w, id, types)` only those components of it. (`davinci/lib/share.hpp`)
   - Clang CLI limits decided by the user: 1024 clients at once, 64 MB a request, 256 MB of unread answers, one request
     at a time. The node raises its soft limit on open files to the hard limit at start, as Redis does, and serves fewer
     clients, logging why, where the limit cannot hold them beside the node's own 256.
