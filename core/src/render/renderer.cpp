@@ -80,14 +80,6 @@ uint64_t buffer_bytes(const Resource& r, uint32_t instances, uint32_t segments) 
     return r.per_instance || r.per_segment ? std::bit_ceil(bytes) : bytes;
 }
 
-// Whether world bounds [lo, hi] overlap what the view shows; an element without bounds is always drawn.
-bool in_view(const ViewParams& v, const WorldPlacement& at, bool has_bounds) {
-    if (!has_bounds) return true;
-    double half_w = v.screen.x / 2.0 / v.zoom, half_h = v.screen.y / 2.0 / v.zoom;
-    return at.bmax.x >= v.camera.x - half_w && at.bmin.x <= v.camera.x + half_w && at.bmax.y >= v.camera.y - half_h &&
-           at.bmin.y <= v.camera.y + half_h;
-}
-
 std::vector<std::byte> padded(const void* data, size_t n) {
     std::vector<std::byte> out(align_up(std::max<size_t>(n, 1), kWorldDataAlign));
     std::memcpy(out.data(), data, n);
