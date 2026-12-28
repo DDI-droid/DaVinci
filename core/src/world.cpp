@@ -294,6 +294,7 @@ void World::set_deferred(bool on) {
 
 std::vector<StructChange> World::take_structure() {
     queued_types_.clear();
+    removed_.clear();
     return std::exchange(structure_, {});
 }
 
@@ -340,16 +341,16 @@ bool World::set_raw(Handle h, TypeId t, const void* value) {
 
 // One that is there when a queued change is applied keeps its value too.
 bool World::add_raw(Handle h, TypeId t, const void* start) {
-    if (s_->has(h.id, t)) return set_raw(h, t, nullptr);
+    if (s_->has(h.id, t) && !removed_in_turn(h.id, t)) return set_raw(h, t, nullptr);
     if (!set_raw(h, t, start)) return false;
     if (deferred_) structure_.back().has_value = false;
     else if (iterating_) cmds_.back().has_value = false;
     return true;
 }
 
-// Agents' code: a value the entity has is written in place, if it is different; a new component is queued.
+// Agents' code: a value the entity has is written in place, if it is different; a new component is queued, also one that this turn removed.
 bool World::set_in_turn(Handle h, Store::Seat seat, TypeId t, const void* value, uint32_t size) {
-    if (const void* now = s_->get(seat, t)) {
+    if (const void* now = s_->get(seat, t); now && !removed_in_turn(h.id, t)) {
         if (value && !same_value(s_->type(t), now, value)) s_->add(h, seat, t, value);
         return true;
     }
@@ -360,8 +361,10 @@ bool World::set_in_turn(Handle h, Store::Seat seat, TypeId t, const void* value,
 }
 
 bool World::remove_raw(Handle h, TypeId t) {
-    if (deferred_) queue(StructChange::Kind::Remove, h.id, {}, t);
-    else if (!iterating_) s_->remove(h, t);
+    if (deferred_) {
+        queue(StructChange::Kind::Remove, h.id, {}, t);
+        removed_.insert({h.id.v, t});
+    } else if (!iterating_) s_->remove(h, t);
     else cmds_.push_back({CmdKind::Remove, t, h.id, {}, {}, 0, 0, false});
     return true;
 }
@@ -577,6 +580,11 @@ World::System World::with_code(System s, SystemFn fn) {
     return s;
 }
 
+void World::set_code(System& s, SystemFn fn) {
+    if (s.start) s.start = std::make_shared<const AsyncStart>(beside_->on_thread(std::move(fn)));
+    else s.code = std::make_shared<const SystemFn>(std::move(fn));
+}
+
 World::SystemList::const_iterator World::find_system(const std::string& name) const {
     return std::find_if(systems_->begin(), systems_->end(), [&](const auto& s) { return !s->stopped && s->name == name; });
 }
@@ -625,6 +633,7 @@ void World::add_system(SystemList::const_iterator at, System s) {
         if (const auto mine = find_own(s.name); mine != systems_->end() && (*mine)->stopped) {
             (*mine)->installed = s.installed;
             (*mine)->code = std::move(s.code);
+            (*mine)->start = std::move(s.start);
             return;
         }
         s.stopped = contains(stopped_systems_, s.name) || (taken != systems_->end() && !(*taken)->own);
@@ -633,10 +642,10 @@ void World::add_system(SystemList::const_iterator at, System s) {
     insert(at, std::move(s));
 }
 
-// DaVinci's own before agents' code, which goes to the end.
+// DaVinci's own before agents' code, which goes to the end; only dv.running comes after that.
 void World::add_last(System s) {
     s.agents = !s.own;
-    const auto at = s.agents ? find_system(kRunning) : std::find_if(systems_->begin(), systems_->end(), [&](const auto& other) { return other->agents && other->phase == s.phase; });
+    const auto at = s.agents ? find_own(kRunning) : std::find_if(systems_->begin(), systems_->end(), [&](const auto& other) { return other->agents && other->phase == s.phase; });
     add_system(at, std::move(s));
 }
 
@@ -648,7 +657,7 @@ void World::add_beside(const Place& place, System s) {
     if (at == systems_->end()) return add_system(systems_->begin(), std::move(s));
     s.phase = (*at)->phase;
     s.agents = (*at)->agents;
-    add_system(place.before ? at : std::next(at), std::move(s));
+    add_system(place.before || (*at)->name == kRunning ? at : std::next(at), std::move(s));
 }
 
 void World::system(std::string name, SystemFn fn, HowOften how_often, Author author) {
@@ -699,6 +708,7 @@ bool World::system(const std::string& name) {
             s.enabled = true;
             s.how_often = s.installed;
             s.since = step_number();
+            if (s.start) s.start = std::make_shared<const AsyncStart>(*s.start);
             started = true;
         }
     }
@@ -719,10 +729,23 @@ void World::replace_system(const std::string& name, SystemFn fn) {
         return;
     }
     System& s = system_named(name);
-    if (s.start) s.start = std::make_shared<const AsyncStart>(beside_->on_thread(std::move(fn)));
-    else s.code = std::make_shared<const SystemFn>(std::move(fn));
+    set_code(s, std::move(fn));
     s.crashed = false;
     ++systems_version_;
+}
+
+// The one that is there, so it runs in this step if its turn is still to come.
+World::System& World::hand_over(SystemList::const_iterator at, Author author) {
+    System& s = **at;
+    if (s.own) {
+        System mine = s;
+        mine.stopped = true;
+        s.own = false;
+        add_name(stopped_systems_, s.name);
+        insert(std::next(at), std::move(mine));
+    }
+    s.author = author;
+    return s;
 }
 
 bool World::replace_system(const std::string& name, SystemFn fn, Author author) {
@@ -733,19 +756,13 @@ bool World::replace_system(const std::string& name, SystemFn fn, Author author) 
     const auto at = find_system(name), own = find_own(name);
     if (at == systems_->end() && own == systems_->end()) return false;
     if (at == systems_->end()) {
-        add_system(own, with_code({name, author, (*own)->installed, (*own)->phase}, std::move(fn)));
+        System next{name, author, (*own)->installed, (*own)->phase};
+        next.start = (*own)->start;
+        set_code(next, std::move(fn));
+        add_system(own, std::move(next));
         return true;
     }
-    System& s = **at;
-    if (s.own) {
-        // The one that runs becomes the agent's, so it runs in this step if its turn is still to come; the library keeps a copy.
-        System mine = s;
-        mine.stopped = true;
-        s.own = false;
-        add_name(stopped_systems_, name);
-        insert(std::next(at), std::move(mine));
-    }
-    s.author = author;
+    hand_over(at, author);
     replace_system(name, std::move(fn));
     return true;
 }

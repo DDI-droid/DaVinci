@@ -59,6 +59,7 @@ private:
     void replace(const SystemEntry& s, uint16_t agent);
     void set_how_often(const SystemEntry& s, uint16_t agent);
     bool changeable(const std::string& name);
+    bool replaceable(const std::string& name);
     // What agents' code set on one of DaVinci's own systems, for the session to keep.
     void note_setting(const std::string& name, uint16_t agent);
     void apply_setting(const KeptSystem& k);

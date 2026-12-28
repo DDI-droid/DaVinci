@@ -196,7 +196,7 @@ bool set(Code& c, Id id, uint32_t type, uint32_t value) {
     const Memory memory = c.room.memory();
     const std::byte* bytes = value ? memory.at<const std::byte>(value, size) : nullptr;
     const std::optional<Loc> at = row_of(c.world.store(), id, t);
-    const uint32_t copy = bytes && at ? c.copies.to_overwrite(t, *at) : 0;
+    const uint32_t copy = bytes && at && !c.world.removed_in_turn(id, t) ? c.copies.to_overwrite(t, *at) : 0;
     if (!copy) return c.world.set_raw(id, t, bytes);
     std::memmove(memory.at<std::byte>(copy, size), bytes, size);
     return true;
