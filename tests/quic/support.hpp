@@ -165,6 +165,8 @@ public:
     void point_at(const std::string& target);
     // Drops the next datagram from that side whose size is within the range.
     void drop_next(From from, std::size_t at_least = 0, std::size_t at_most = SIZE_MAX);
+    // From now on drops every datagram from that side that is larger, so what needs one doesn't arrive however often it is sent.
+    void pass_up_to(From from, std::size_t bytes) { drops_[static_cast<std::size_t>(from)].passes.store(bytes); }
     // Drops every datagram both ways while on, as a link that went away.
     void block(bool on) { blocked_.store(on); }
     // Forwards at most that many bytes a second, both ways together, each arriving after the delay, as a slow link; before anything connects.
@@ -181,6 +183,7 @@ private:
         std::atomic<bool> armed{false};
         std::atomic<std::size_t> at_least{0};
         std::atomic<std::size_t> at_most{0};
+        std::atomic<std::size_t> passes{SIZE_MAX};
     };
 
     void run();

@@ -836,17 +836,20 @@ TEST_CASE("stream: a record that a newer one overtook on the way counts as dropp
     Consumer consumer = r.pads[0]->streams.consumer(sink);
     Producer producer = r.main.streams.producer(stream);
     r.wire(stream, 0, sink);
-    // The first one loses a packet, which is sent again only a round trip later; the second is a datagram.
-    r.relay->drop_next(UdpRelay::From::Server, 1000);
+    // The first one's packets are lost until the second, a datagram, has arrived.
+    r.relay->pass_up_to(UdpRelay::From::Server, 1000);
     CHECK(producer.put(record(1, 3000)));
-    const std::uint64_t began = now_ns();
-    while (!r.relay->dropped() && ms_since(began) < double(kPatience.count())) std::this_thread::yield();
+    REQUIRE(wait_until([&] { return producer.ready(); }, int(kPatience.count())));
     CHECK(producer.put(record(2, 100)));
-    CHECK(times_of(take(consumer, 1)) == std::vector<uint64_t>{2});
+    const std::optional<StreamRecord> first = consumer.next(kPatience);
+    REQUIRE(first);
+    CHECK(first->time == 2);
+    r.relay->pass_up_to(UdpRelay::From::Server, SIZE_MAX);
     REQUIRE(r.forest.until([&] {
         const StreamState* state = r.pads[0]->world().get<StreamState>(sink);
         return state && state->newest == 2 && state->dropped == 1;
     }));
+    CHECK(!consumer.next());
 }
 
 TEST_CASE("stream: a consumer whose machine's streams are gone waits as long as it's told") {
