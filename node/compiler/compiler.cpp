@@ -221,11 +221,16 @@ Compiled Compiler::build_here(Code& code, const Outside& outside) {
     return {ok, session_->messages(), std::move(code), {}, {}, {}, false};
 }
 
-// Brings a snippet up to date with what it uses, and gives it a library if it's to be loaded. False when it doesn't fit any more.
+// Brings a snippet up to date with what it uses, and gives it a library if it's to be loaded. False when it, or what it uses, doesn't fit any more.
 bool Compiler::freshen(uint32_t id, bool load) {
     if (unfits(id) || !next_.contains(id)) return false;
+    const std::set<uint32_t> used = used_by(next_.at(id)->code.uses);
     if (looked_at_.insert(id).second)
-        for (uint32_t used : used_by(next_.at(id)->code.uses)) freshen(used, false);
+        for (uint32_t each : used) freshen(each, false);
+    if (const auto misfit = std::find_if(unfit_.begin(), unfit_.end(), [&](const Unfit& u) { return used.contains(u.id); }); misfit != unfit_.end()) {
+        unfit_.push_back({id, std::string(misfit->diagnostics)});
+        return false;
+    }
     const std::shared_ptr<const Known> now = next_.at(id);
     return stale(now->code) || (load && !now->loads) ? remake(now->code, load) : true;
 }
