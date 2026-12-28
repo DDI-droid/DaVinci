@@ -45,15 +45,17 @@ double x_of(World& w, Id id) {
     return p ? p->pos.x : -1;
 }
 
-// Steps each side on a timetable of its own.
+// Steps each side on a timetable of its own. A step that comes late moves the rest back, so steps never follow at once and what one sent has its time to arrive.
 template <class Main, class Pad> void run_both(double main_hz, double pad_hz, double seconds, Main&& main_step, Pad&& pad_step) {
     using Clock = std::chrono::steady_clock;
-    const Clock::time_point began = Clock::now();
+    Clock::time_point began = Clock::now();
     int mains = 0, pads = 0;
     while (true) {
         const double main_at = mains / main_hz, pad_at = pads / pad_hz, next = std::min(main_at, pad_at);
         if (next >= seconds) return;
-        std::this_thread::sleep_until(began + std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(next)));
+        const Clock::time_point at = began + std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(next));
+        std::this_thread::sleep_until(at);
+        began += std::max(Clock::now() - at, Clock::duration::zero());
         if (main_at <= pad_at) main_step(++mains);
         else pad_step(++pads);
     }
