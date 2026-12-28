@@ -527,20 +527,20 @@ TEST_CASE("quic fit: batching never waits") {
     Pair pair;
     pair.connect();
     Sink& sink = pair.server_side->sink;
-    std::atomic<bool> reading{true};
+    std::atomic<bool> refused{false};
     std::thread reader([&] {
-        while (reading.load()) {
+        const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+        while (sink.event_delay_us.size() < 40 && !refused && std::chrono::steady_clock::now() < until) {
             pair.server_side->pump();
             std::this_thread::sleep_for(std::chrono::microseconds(20));
         }
     });
-    for (int i = 0; i < 40; ++i) {
-        REQUIRE(send_one(*pair.client, Pair::kLink, event_record(0)));
+    for (int i = 0; i < 40 && !refused; ++i) {
+        refused = !send_one(*pair.client, Pair::kLink, event_record(0));
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
     }
-    std::this_thread::sleep_for(std::chrono::milliseconds(profile().rtt_ms * 4 + 200));
-    reading = false;
     reader.join();
+    REQUIRE(!refused);
     REQUIRE(sink.event_delay_us.size() >= 40);
     const double trickle99 = quantile(sink.event_delay_us, profile().lossy ? 0.5 : 0.99);
     const double limit = double(profile().rtt_ms) * 500 + (profile().lossy ? 6000 : 3000);
