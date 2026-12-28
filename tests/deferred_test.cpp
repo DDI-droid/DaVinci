@@ -215,14 +215,18 @@ TEST_CASE("deferred: a component that a turn removes and then sets or adds is th
     CHECK(p.agent.take_structure().empty());
 }
 
-TEST_CASE("deferred: a turn can't add an asynchronous system yet, and is told so") {
+TEST_CASE("deferred: a turn asks for an asynchronous system like for any other") {
     Pair p;
     std::vector<std::string> told;
     p.agent.on_error = [&](const std::string& why) { told.push_back(why); };
     p.agent.set_deferred(true);
     p.agent.system("train", [](World&) {}, asynchronous);
-    CHECK(told == std::vector<std::string>{"system train is not added: a turn can't add an asynchronous one yet"});
-    CHECK(p.agent.take_asks().empty());
+    CHECK(told.empty());
+    const std::vector<World::SystemAsk> asks = p.agent.take_asks();
+    REQUIRE(asks.size() == 1);
+    CHECK(asks[0].kind == World::SystemAsk::Kind::Add);
+    CHECK(asks[0].name == "train");
+    CHECK(asks[0].asynchronous);
 }
 
 TEST_CASE("create_with_id, copy and copy_as refuse a taken id; a copy takes the source's children") {

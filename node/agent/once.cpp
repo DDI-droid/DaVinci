@@ -2,12 +2,14 @@
 
 #include "agent/api.hpp"
 #include "agent/behaviors.hpp"
+#include "davinci/copy.hpp"
 
 namespace dv::code_process {
 
 namespace {
 thread_local uint64_t t_request = OnceQueue::kReplay;
 thread_local std::string* t_out = nullptr;
+thread_local World* t_copy = nullptr;
 } // namespace
 
 OnceQueue& OnceQueue::get() {
@@ -33,7 +35,10 @@ void OnceQueue::add() {
 
 void OnceQueue::print(std::string_view text) {
     if (t_out) t_out->append(text);
+    else if (t_copy) tell_author(*t_copy, std::string(text));
 }
+
+void OnceQueue::print_on(World& copy) { t_copy = &copy; }
 
 void once(SystemFn fn) { Behaviors::get().add_once(fn.plain()); }
 

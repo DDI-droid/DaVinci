@@ -5,6 +5,7 @@
 #include <exception>
 #include <thread>
 
+#include "agent/async_process.hpp"
 #include "agent/behaviors.hpp"
 #include "agent/compiled_types.hpp"
 #include "agent/load_service.hpp"
@@ -106,8 +107,9 @@ Answer take_over(CodeProcessRuntime& rt) {
 } // namespace
 
 void run_code_process(int argc, char** argv, const std::function<void(CodeProcessRuntime&)>& install) {
-    CodeProcessRuntime rt(argc, argv);
     use_compiled_layouts();
+    if (const ProgramArgs args = parse_program_args(argc, argv); !args.system.empty()) run_async_process(args, load_system);
+    CodeProcessRuntime rt(argc, argv);
     rt.world().on_error = [](const std::string& why) { OnceQueue::get().print(why + "\n"); };
     rt.on(kShowSystems, [&rt](std::span<const std::byte> call) { return show_systems(rt, call); });
     rt.on(kRunSystem, [&rt](std::span<const std::byte> call) { return run_system(rt, call); });

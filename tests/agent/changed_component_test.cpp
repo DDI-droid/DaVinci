@@ -7,6 +7,7 @@
 
 #include "agent/async_process.hpp"
 #include "agent_code.hpp"
+#include "davinci/copy.hpp"
 #include "node_support.hpp"
 #include "test_code_process.hpp"
 
@@ -419,7 +420,8 @@ TEST_CASE("compiled code: an asynchronous system can't give a component other fi
     w.set(id, Counter{7});
     std::vector<std::string> told;
     on_async_news(w, [&](const std::string&, Author, const std::string& what, bool) { told.push_back(what); });
-    async_system(w, "other", in_own_process(*b.shared, DV_TEST_ASYNC_SYSTEM, "brings another counter"), Author{kLocalDevice, kAuthor});
+    const auto start = [&](const CopyStart& copy) { return run_in_own_process(*b.shared, DV_TEST_ASYNC_SYSTEM, "brings another counter", copy); };
+    async_system(w, "other", start, Author{kLocalDevice, kAuthor});
     REQUIRE(b.step_until([&] { return !told.empty() || w.store().find_type(brought_by_agents.name) != counter; }));
     CHECK(w.store().find_type(brought_by_agents.name) == counter);
     REQUIRE(w.get<Counter>(id));

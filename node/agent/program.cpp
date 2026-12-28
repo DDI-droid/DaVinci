@@ -46,6 +46,7 @@ ProgramArgs parse_program_args(int argc, char** argv) {
         if (std::strcmp(k, "--parent") == 0) a.parent = pid_t(std::atol(v));
         else if (std::strcmp(k, "--core-dumps") == 0) a.core_dumps = true;
         else if (std::strcmp(k, "--memory") == 0) a.memory_limit = std::strtoull(v, nullptr, 10);
+        else if (std::strcmp(k, "--system") == 0) a.system = v;
         else if (std::strcmp(k, "--world") == 0 && std::sscanf(v, "%" SCNxPTR ":%zu", &a.place.address, &a.place.reserve) != 2)
             quit("--world ADDRESS:RESERVE is malformed");
     }

@@ -7,6 +7,7 @@
 #include <thread>
 
 #include "agent/async_process.hpp"
+#include "davinci/copy.hpp"
 #include "test_code_process.hpp"
 
 using namespace dv;
@@ -86,5 +87,5 @@ const std::map<std::string, World::SystemFn> kSystems = {
 } // namespace
 
 int main(int argc, char** argv) {
-    code_process::run_async_process(argc, argv, [](const std::string& what) { return kSystems.at(what); });
+    code_process::run_async_process(code_process::parse_program_args(argc, argv), [](const std::string& what) { return kSystems.at(what); });
 }

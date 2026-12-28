@@ -24,6 +24,9 @@ bool wait(World& w, double seconds = kForever);
 
 // A payload's bytes come with w.payloads().fetch and stay until the next pull. Those the board doesn't hold it's asked for, and fetch finds them some steps later.
 
+// Tells the author of the system something, with the next push.
+void tell_author(World& w, const std::string& text);
+
 // The memory one asynchronous system shares with its board.
 struct CopyBlock;
 struct StepList;
