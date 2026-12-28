@@ -82,6 +82,7 @@ add_library(dv_core STATIC
   src/lib/wires.cpp
   src/render/description.cpp
   src/render/image_tags.cpp
+  src/render/lasso_lines.cpp
   src/render/shader.cpp
   src/render/atlas.cpp
   src/render/cover.cpp

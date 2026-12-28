@@ -10,6 +10,7 @@
 
 #include "davinci/lib/loader.hpp"
 #include "davinci/step_reads.hpp"
+#include "lasso_lines.hpp"
 
 namespace dv::render {
 
@@ -993,6 +994,7 @@ RenderResult Renderer::render(const ViewParams& view, DeviceHandle target, uint3
     segments_.clear();
     if (scene_description_) {
         scene_->update(options.methods);
+        if (!options.only) draw_lasso(w_, *scene_, view.zoom);
         scene_->atlas().sweep(rendering_);
         segments_ = options.only ? scene_->segments_of(options.only) : scene_->segments(keys);
         std::string error;
