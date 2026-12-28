@@ -638,7 +638,7 @@ World::System& World::system_named(const std::string& name) const {
 }
 
 World::SystemAsk& World::ask(SystemAsk::Kind kind, const std::string& name) {
-    queue(StructChange::Kind::Ask, {});
+    if (deferred_) queue(StructChange::Kind::Ask, {});
     SystemAsk& a = asks_.emplace_back();
     a.kind = kind;
     a.name = name;
@@ -705,12 +705,12 @@ void World::system(std::string name, SystemCode fn, HowOften how_often, Author a
 }
 
 void World::system(Phase phase, std::string name, SystemCode fn, HowOften how_often, Author author) {
-    if (deferred_) return ask_add(std::move(name), fn.plain().at, how_often, {phase});
+    if (asks()) return ask_add(std::move(name), fn.plain().at, how_often, {phase});
     add_last(with_code(own_system(std::move(name), how_often, author, phase), std::move(fn)));
 }
 
 void World::agent_system(std::string name, SystemCode fn, HowOften how_often, Author author, const Place& place, Id entity) {
-    if (deferred_) return ask_add(std::move(name), fn.plain().at, how_often, place, entity);
+    if (asks()) return ask_add(std::move(name), fn.plain().at, how_often, place, entity);
     System s = with_code({std::move(name), author, how_often, place.phase}, std::move(fn));
     s.entity = entity;
     if (place.beside.empty()) add_last(std::move(s));
@@ -718,24 +718,24 @@ void World::agent_system(std::string name, SystemCode fn, HowOften how_often, Au
 }
 
 void World::system(Id entity, std::string name, EntityFn fn, HowOften how_often, Author author) {
-    if (deferred_) return ask_add(std::move(name), fn.plain().at, how_often, {}, entity);
+    if (asks()) return ask_add(std::move(name), fn.plain().at, how_often, {}, entity);
     System s = with_code(own_system(std::move(name), how_often, author), [entity, fn = std::move(fn)](World& w) { fn(w, entity); });
     s.entity = entity;
     add_last(std::move(s));
 }
 
 void World::system_before(const std::string& before, std::string name, SystemCode fn, HowOften how_often, Author author) {
-    if (deferred_) return ask_add(std::move(name), fn.plain().at, how_often, {Phase::Systems, before, true});
+    if (asks()) return ask_add(std::move(name), fn.plain().at, how_often, {Phase::Systems, before, true});
     add_beside({Phase::Systems, before, true}, with_code(own_system(std::move(name), how_often, author), std::move(fn)));
 }
 
 void World::system_after(const std::string& after, std::string name, SystemCode fn, HowOften how_often, Author author) {
-    if (deferred_) return ask_add(std::move(name), fn.plain().at, how_often, {Phase::Systems, after, false});
+    if (asks()) return ask_add(std::move(name), fn.plain().at, how_often, {Phase::Systems, after, false});
     add_beside({Phase::Systems, after, false}, with_code(own_system(std::move(name), how_often, author), std::move(fn)));
 }
 
 bool World::system(const std::string& name) {
-    if (deferred_) {
+    if (asks()) {
         ask(SystemAsk::Kind::Start, name);
         return true;
     }
@@ -764,7 +764,7 @@ bool World::system(const std::string& name) {
 }
 
 void World::replace_system(const std::string& name, SystemCode fn) {
-    if (deferred_) {
+    if (asks()) {
         ask(SystemAsk::Kind::Replace, name).code = fn.plain().at;
         return;
     }
@@ -789,7 +789,7 @@ World::System& World::hand_over(SystemList::const_iterator at, Author author) {
 }
 
 bool World::replace_system(const std::string& name, SystemCode fn, Author author) {
-    if (deferred_) {
+    if (asks()) {
         replace_system(name, std::move(fn));
         return true;
     }
@@ -808,7 +808,7 @@ bool World::replace_system(const std::string& name, SystemCode fn, Author author
 }
 
 void World::set_how_often(const std::string& name, HowOften how_often) {
-    if (deferred_) {
+    if (asks()) {
         ask(SystemAsk::Kind::SetHowOften, name).how_often = how_often;
         return;
     }
@@ -847,7 +847,7 @@ void World::set_crashed(const std::string& name, bool crashed) {
 }
 
 void World::enable_system(const std::string& name, bool on) {
-    if (deferred_) {
+    if (asks()) {
         ask(SystemAsk::Kind::Enable, name).on = on;
         return;
     }
@@ -858,7 +858,7 @@ void World::enable_system(const std::string& name, bool on) {
 }
 
 void World::enable_author(uint16_t agent, bool on) {
-    if (deferred_) {
+    if (asks()) {
         SystemAsk& a = ask(SystemAsk::Kind::EnableAuthor, {});
         a.agent = agent;
         a.on = on;
@@ -881,14 +881,14 @@ void World::drop_system(System& s) {
 }
 
 void World::remove_system(const std::string& name) {
-    if (deferred_) return stop_system(name);
+    if (asks()) return stop_system(name);
     auto at = find_own(name);
     if (at == systems_->end()) at = find_system(name);
     if (at != systems_->end()) drop_system(*std::shared_ptr<System>(*at));
 }
 
 void World::stop_system(const std::string& name) {
-    if (deferred_) {
+    if (asks()) {
         ask(SystemAsk::Kind::Remove, name);
         return;
     }

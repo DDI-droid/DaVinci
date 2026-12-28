@@ -1263,7 +1263,7 @@ TEST_CASE("async: what the old code handed in keeps the old author when another 
     CHECK(authors == std::vector<uint16_t>{4});
 }
 
-TEST_CASE("async: a system or an observer of components added to a copy never runs there, and its author is told") {
+TEST_CASE("async: a system or an observer of components added to a copy never runs there, and its author is told, as only agents' ones hand in systems") {
     Board board;
     News news(board);
     OnCopy copy(board, "builder", Author{kLocalDevice, 6});
@@ -1275,8 +1275,9 @@ TEST_CASE("async: a system or an observer of components added to a copy never ru
     });
     copy.push_to(board);
     copy.push_to(board);
-    REQUIRE(news.lines.size() == 1);
-    CHECK(news.count("builder: systems and observers of components don't run on a copy") == 1);
+    REQUIRE(news.lines.size() == 2);
+    CHECK(news.count("builder: only agents' asynchronous systems can hand in systems") == 1);
+    CHECK(news.count("builder: observers of components don't run on a copy") == 1);
 }
 
 TEST_CASE("async: ids that many systems got just before a power cut are never handed out again") {

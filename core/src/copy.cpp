@@ -189,7 +189,7 @@ void sleep_on(CopyBlock& b, uint32_t heard, double seconds) {
 // A system's copy of the ECS, beside what the board had when they last met.
 class Copy {
 public:
-    explicit Copy(CopyBlock& b);
+    Copy(CopyBlock& b, const PutAskFn& put_ask);
     static Copy& of(World& w) {
         DV_CHECK(w.copy_, "pull, push and wait work on an asynchronous system's copy only");
         return *w.copy_;
@@ -255,6 +255,7 @@ private:
     void hand_entities();
     bool hand_parent(Id id);
     void hand_value(Id id, TypeId t);
+    void hand_asks();
     void hand_events();
     void hand_lines();
     const World::ObserversByType& observed(World::Hears what) const { return w_->observers_[size_t(what)]; }
@@ -262,9 +263,11 @@ private:
     void tell_type(TypeId t);
     template <class F> void command(Handed what, F&& write);
     void send_frame();
+    void send_the_rest();
     bool wait_for_room(uint64_t bytes);
 
     CopyBlock& b_;
+    const PutAskFn& put_ask_;
     const StepList& steps_;
     BoardReader board_;
     // The copy the system works on, and what the board had, or was handed, when they last met. Both number types alike.
@@ -319,8 +322,8 @@ private:
     std::vector<bool> told_;
 };
 
-Copy::Copy(CopyBlock& b)
-    : b_(b), steps_(*b.start.steps), board_(b.start.board, b.start.steps), w_(World::create(b.start.board->device, b.start.board->arena->reserved())),
+Copy::Copy(CopyBlock& b, const PutAskFn& put_ask)
+    : b_(b), put_ask_(put_ask), steps_(*b.start.steps), board_(b.start.board, b.start.steps), w_(World::create(b.start.board->device, b.start.board->arena->reserved())),
       last_(World::create(b.start.board->device, b.start.board->arena->reserved())), mine_(w_->store()), theirs_(last_->store()),
       ids_end_(b.start.first_id + kIdBlock), changes_read_(steps_.changes.end.load()), events_read_(steps_.events.end.load()) {
     w_->copy_ = this;
@@ -397,7 +400,7 @@ TypeId Copy::ours(TypeId t) const {
 bool Copy::pull() {
     DV_CHECK(!w_->iterating(), "pull: not inside a loop over the copy");
     // By now the board has what was put here; what was read goes too.
-    if (payloads_.empty() && b_.taken.load() == handed_) w_->payloads().sweep(~uint64_t(0), 0);
+    if (payloads_.empty() && b_.written.load() == handed_) w_->payloads().sweep(~uint64_t(0), 0);
     asked_.clear();
     take_own();
     same_types();
@@ -418,14 +421,14 @@ bool Copy::pull() {
     if (std::exchange(missed_events_, false) && !observed(World::Hears::Event).empty())
         lines_.push_back("it missed events, as more came than are kept while it worked");
     hand_lines();
-    send_frame();
+    send_the_rest();
     deliver();
     return true;
 }
 
 // What was in the pushes that the board is done with. Values of a type that isn't known to be on the board stay noted.
 void Copy::look_again() {
-    flying_.landed(b_.taken.load(), landed_);
+    flying_.landed(b_.written.load(), landed_);
     std::erase_if(landed_.keys, [&](const Key& k) {
         const bool known = k.type == kNoType || on_board(k.type);
         if (known) rest_.add(k.id, k.type == kNoType ? kNoType : board_type_[k.type]);
@@ -755,9 +758,10 @@ void Copy::push() {
     same_types();
     hand_payloads();
     hand_entities();
+    hand_asks();
     hand_events();
     hand_lines();
-    send_frame();
+    send_the_rest();
     flying_.ends_at(handed_);
     own_.clear();
     forget_marks(theirs_);
@@ -789,7 +793,7 @@ void Copy::ask_for(Hash128 h, bool ask) {
         w.put(h);
         w.u8(ask);
     });
-    send_frame();
+    send_the_rest();
 }
 
 void Copy::hand_payloads() {
@@ -900,6 +904,18 @@ void Copy::hand_value(Id id, TypeId t) {
     });
 }
 
+// What the system asked of the board's systems, once the entities they may belong to are there.
+void Copy::hand_asks() {
+    for (World::SystemAsk& a : w_->take_asks()) {
+        if (!put_ask_) {
+            say("only agents' asynchronous systems can hand in systems");
+            continue;
+        }
+        const std::vector<std::byte> ask = put_ask_(a);
+        command(Handed::Ask, [&](Writer& w) { w.bytes(ask.data(), ask.size()); });
+    }
+}
+
 // What was sent and raised on the copy; the board gives it to its observers.
 void Copy::hand_events() {
     World::each_event(std::exchange(w_->events_, {}), [&](const RaisedEvent& e) {
@@ -914,9 +930,9 @@ void Copy::hand_events() {
 }
 
 void Copy::hand_lines() {
-    bool idle = !w_->systems_->empty();
+    bool idle = false;
     for (const World::Hears what : {World::Hears::Added, World::Hears::Changed, World::Hears::Removed}) idle |= !observed(what).empty();
-    if (idle) say("systems and observers of components don't run on a copy, only observers of events do");
+    if (idle) say("observers of components don't run on a copy, only observers of events do");
     for (const std::string& line : std::exchange(lines_, {})) command(Handed::Line, [&](Writer& w) { w.str(line); });
 }
 
@@ -955,6 +971,12 @@ void Copy::send_frame() {
     frame_.clear();
 }
 
+// From here on the board may write what was handed in.
+void Copy::send_the_rest() {
+    send_frame();
+    b_.complete.store(handed_);
+}
+
 // Only a push larger than all the room waits here, for the steps to make some; false when there are no more steps.
 bool Copy::wait_for_room(uint64_t bytes) {
     const auto room = [&] { return handed_ + bytes - b_.taken.load() <= kPushBytes; };
@@ -980,8 +1002,8 @@ CopyBlock& make_copy_block(void* memory, const CopyStart& start) {
     return *b;
 }
 
-void run_on_copy(CopyBlock& block, const World::SystemFn& fn) {
-    Copy copy(block);
+void run_on_copy(CopyBlock& block, const World::SystemFn& fn, const PutAskFn& put_ask) {
+    Copy copy(block, put_ask);
     fn(copy.world());
     copy.push();
     block.returned.store(1);

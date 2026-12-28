@@ -46,6 +46,9 @@ struct CommandsApplied {
 // `ask` does what the turn asked of the systems and observers, one at a time.
 CommandsApplied apply_commands(World& board, std::span<const std::byte> commands, const std::function<void(const Registered&)>& ask = {});
 
+// What an asynchronous system on its copy asks of the systems, as get_registered reads it.
+std::vector<std::byte> put_ask(World::SystemAsk& a);
+
 // While it lives, `to` hears of the board's problems.
 class ProblemsTo {
 public:
