@@ -606,7 +606,7 @@ struct Planned {
 };
 constexpr int kKinds = 8;
 
-template <class W, class R> World::SystemFn system_of(const Planned& s, Watch& watch) {
+template <class W, class R> SystemCode system_of(const Planned& s, Watch& watch) {
     const uint64_t k = s.number;
     const std::vector<int> r{kNumber<R>}, wr{kNumber<W>};
     const auto change = [k](Id, W& w, const R& r) { w.v = mixed(w.v, r.v + k); };
@@ -664,9 +664,9 @@ template <class W, class R> World::SystemFn system_of(const Planned& s, Watch& w
     }
 }
 
-World::SystemFn code_of(const Planned& s, Watch& watch) {
+SystemCode code_of(const Planned& s, Watch& watch) {
     using namespace p;
-    using Make = World::SystemFn (*)(const Planned&, Watch&);
+    using Make = SystemCode (*)(const Planned&, Watch&);
     static constexpr Make kMake[4][4] = {{nullptr, &system_of<A, B>, &system_of<A, C>, &system_of<A, D>},
                                          {&system_of<B, A>, nullptr, &system_of<B, C>, &system_of<B, D>},
                                          {&system_of<C, A>, &system_of<C, B>, nullptr, &system_of<C, D>},

@@ -234,7 +234,7 @@ uint32_t World::helpers(double seconds, size_t pieces) const {
     return uint32_t(worth_waking_ > 0 ? std::min(most, seconds / worth_waking_) : most);
 }
 
-// Those of other phases stand between them and are left out.
+// Those of other phases and asynchronous ones stand between them and are left out.
 World::Stretch& World::planned(const std::shared_ptr<const SystemList>& systems, size_t first) {
     if (plan_.systems != systems || plan_.code_version != code_version_) plan_ = {systems, code_version_, {}};
     for (Stretch& s : plan_.stretches)
@@ -244,7 +244,7 @@ World::Stretch& World::planned(const std::shared_ptr<const SystemList>& systems,
     std::vector<const SystemAccess*> access;
     for (; s.end < systems->size(); ++s.end) {
         System& next = *(*systems)[s.end];
-        if (next.phase != (*systems)[first]->phase) continue;
+        if (next.phase != (*systems)[first]->phase || next.start) continue;
         if (!next.queries) break;
         next.queries->prepare(*this, code_version_);
         found.push_back(&next);
