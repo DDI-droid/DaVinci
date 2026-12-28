@@ -94,7 +94,7 @@ struct CopyBlock {
 constexpr uint64_t kIdBlock = uint64_t(1) << 18;
 
 void ring(CopyBlock& b);
-// Sleeps unless the bell rang since it was `heard`, at most so many seconds.
-void sleep_on(CopyBlock& b, uint32_t heard, double seconds);
+// Sleeps unless the bell rang since it was `heard`, at most so many seconds. False when a signal handler ran.
+bool sleep_on(CopyBlock& b, uint32_t heard, double seconds);
 
 } // namespace dv

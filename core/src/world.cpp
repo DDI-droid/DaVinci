@@ -1393,6 +1393,12 @@ void QueryBase::keep_matches(Kept& kept, const TypeId* types, const bool* writte
             if (written[k]) kept.rows(w_->s_->tables[ti], types[k]);
 }
 
+std::vector<Id> QueryBase::matching() {
+    std::vector<Id> ids;
+    each_match([&](Store::Seat seat) { ids.push_back(w_->s_->id_at(seat.slot)); });
+    return ids;
+}
+
 size_t QueryBase::count() {
     size_t n = 0;
     if (!tables_only()) {

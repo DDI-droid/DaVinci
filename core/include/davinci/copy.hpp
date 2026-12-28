@@ -20,7 +20,7 @@ constexpr double kForever = std::numeric_limits<double>::infinity();
 bool pull(World& w);
 // Hands in what the system changed since its last push, all of it or none; the board writes it at the end of a step. Agents' ones also hand in systems and observers of components, with w.system(), w.on_set() and the like.
 void push(World& w);
-// Sleeps until something changes on the entity or an event comes for it, at most so many seconds, then pulls.
+// Sleeps until something changes on the entity or an event comes for it, at most so many seconds, then pulls. A signal handler that ran wakes it too.
 bool wait(World& w, Id entity, double seconds = kForever);
 // The same for anything on the copy.
 bool wait(World& w, double seconds = kForever);
@@ -70,6 +70,10 @@ using PutAskFn = std::function<std::vector<std::byte>(World::SystemAsk&)>;
 
 // Runs fn on a copy that meets its board through the block, and hands in the rest when it returns.
 void run_on_copy(CopyBlock& block, const World::SystemFn& fn, const PutAskFn& put_ask = {});
+// The same without a function, for a program that connected: its copy, which it pulls first, and pushes and lets go of when it is done.
+std::shared_ptr<World> open_copy(CopyBlock& block);
+// The end of such a copy, said by either side; it hands in nothing more.
+void let_go(CopyBlock& block);
 
 // Who hears what the author of an asynchronous system should know, such as why it crashed; without this the board reports it.
 using AsyncTellFn = std::function<void(const std::string& system, Author author, const std::string& what, bool crashed)>;

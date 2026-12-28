@@ -314,6 +314,7 @@ protected:
     template <class F> void each_match(F&& f);
     // Keeps the values of the types that a loop may write, of n, in every entity that matches.
     void keep_matches(Kept& kept, const TypeId* types, const bool* written, size_t n);
+    std::vector<Id> matching();
 
     World* w_;
     std::vector<TypeId> table_req_, sparse_req_, table_excl_, sparse_excl_;
