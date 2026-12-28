@@ -15,7 +15,7 @@ namespace {
 // How far a taker may fall behind before it loses what waits for it.
 constexpr size_t kMostRecords = 32;
 constexpr size_t kMostBytes = size_t(4) << 20;
-// One that has had no room for this long takes nothing any more.
+// One that has taken nothing for this long, though something waits for it, takes nothing any more.
 constexpr auto kStopped = std::chrono::seconds(1);
 // How many of a stream's records may wait in the network itself, so that it never runs out between two looks at the stream.
 constexpr size_t kMostUnsent = 4;
@@ -133,17 +133,18 @@ void Waiting::add(const Record& record, bool newest_only) {
         return;
     }
     needs_beginning_ = false;
+    if (empty()) took_at_ = std::chrono::steady_clock::now();
     records_.push_back(record);
     bytes_ += record.bytes->size();
-    if (!room()) full_since_ = std::chrono::steady_clock::now();
 }
 
-bool Waiting::goes_on() const { return !needs_beginning_ && (room() || std::chrono::steady_clock::now() - full_since_ < kStopped); }
+bool Waiting::goes_on() const { return !needs_beginning_ && (empty() || std::chrono::steady_clock::now() - took_at_ < kStopped); }
 
 Record Waiting::take() {
     Record record = std::move(records_.front());
     records_.pop_front();
     bytes_ -= record.bytes->size();
+    took_at_ = std::chrono::steady_clock::now();
     return record;
 }
 
@@ -276,18 +277,18 @@ std::vector<std::pair<Id, StreamState>> Flows::states(double seconds) {
     return states;
 }
 
-// An Ordered stream goes at the pace of its fastest taker: while any is full it waits until another has taken all it had. Those that don't go on decide only when no other does.
+// An Ordered stream goes at the pace of its fastest taker: while any is full it waits until another has taken all it had. Those that don't go on decide only when no other does, and one that is away never makes another lose any.
 bool Flows::room(Id stream) {
     const auto found = flows_.find(stream);
     if (found == flows_.end() || found->second.newest_only) return true;
-    bool some = false, full = false, goes_on = false, took_all = false;
+    bool full = false, goes_on = false, took_all = false, waits = false;
     each_taker(stream, [&](const auto& taker) {
-        (taker.room() ? some : full) = true;
-        if (!taker.goes_on()) return;
-        goes_on = true;
-        took_all |= taker.waiting.empty();
+        full |= !taker.room();
+        goes_on |= taker.goes_on();
+        took_all |= taker.goes_on() && taker.waiting.empty();
+        waits |= taker.open() && taker.room();
     });
-    return !full || took_all || (some && !goes_on);
+    return !full || took_all || (waits && !goes_on);
 }
 
 bool Flows::wants_beginning(Id stream) {

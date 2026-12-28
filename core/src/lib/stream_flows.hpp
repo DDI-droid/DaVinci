@@ -22,7 +22,7 @@ public:
     bool empty() const { return records_.empty(); }
     // Whether the taker keeps up; one more record for one that doesn't makes it start over.
     bool room() const;
-    // Whether it takes record after record: it doesn't wait for one that begins, and hasn't been full so long that it must have stopped.
+    // Whether it takes record after record: it doesn't wait for one that begins, and what waits for it hasn't waited so long that it must have stopped.
     bool goes_on() const;
     // Drops what the record makes useless, or the record itself while the taker needs one that begins.
     void add(const Record& record, bool newest_only);
@@ -45,15 +45,16 @@ private:
     size_t bytes_ = 0;
     uint64_t dropped_ = 0;
     bool needs_beginning_ = true;
-    std::chrono::steady_clock::time_point full_since_;
+    std::chrono::steady_clock::time_point took_at_;
 };
 
 // What a consumer takes from; its stream is the one its sink names now.
 struct Inbox {
-    bool room() const { return waiting.room() && !away; }
-    bool goes_on() const { return !away && waiting.goes_on(); }
+    bool open() const { return !away; }
+    bool room() const { return open() && waiting.room(); }
+    bool goes_on() const { return open() && waiting.goes_on(); }
     // Whether a record put now is the next one taken.
-    bool free() const { return waiting.empty() && !away; }
+    bool free() const { return open() && waiting.empty(); }
     bool wants_beginning() const { return free() && waiting.needs_beginning(); }
 
     Id sink;
