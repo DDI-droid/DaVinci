@@ -36,7 +36,8 @@ struct Heard {
     std::vector<std::byte> value;
 };
 
-struct Connection {
+// This process's copy, and what Python holds of it.
+struct OwnCopy {
     process::Fd socket;
     code_process::WorldPlace place;
     void* block = nullptr;
@@ -53,7 +54,7 @@ struct Connection {
 };
 
 // Never freed: the end of the process does that.
-Connection* connection = nullptr;
+OwnCopy* own = nullptr;
 thread_local std::string error;
 
 [[noreturn]] void refuse(const std::string& why) { throw std::runtime_error(why); }
@@ -67,10 +68,10 @@ template <class F> auto checked(F&& f) -> decltype(f()) {
     return static_cast<decltype(f())>(-1);
 }
 
-Connection& mine() {
-    if (!connection) refuse("this process has no copy of the board: call davinci.connect() in it");
-    if (connection->thread != std::this_thread::get_id()) refuse("a copy of the board is for the thread that called davinci.connect()");
-    return *connection;
+OwnCopy& mine() {
+    if (!own) refuse("this process has no copy of the board: call davinci.connect() in it");
+    if (own->thread != std::this_thread::get_id()) refuse("a copy of the board is for the thread that called davinci.connect()");
+    return *own;
 }
 World& world() { return *mine().world; }
 
@@ -87,7 +88,7 @@ const TypeInfo& type_in(World& w, TypeId t) {
     return type;
 }
 
-void need(Connection& c, Id id) {
+void need(OwnCopy& c, Id id) {
     if (!c.world->iterating()) c.made.clear();
     if (!c.world->alive(id) && std::find(c.made.begin(), c.made.end(), id) == c.made.end())
         refuse("entity " + std::to_string(id.v) + " is gone, or was never there");
@@ -95,13 +96,13 @@ void need(Connection& c, Id id) {
 
 // The world, once the entity is known to be there and the type to be the board's.
 World& with(uint64_t id, TypeId t) {
-    Connection& c = mine();
+    OwnCopy& c = mine();
     type_in(*c.world, t);
     need(c, Id(id));
     return *c.world;
 }
 
-uint64_t made(Connection& c, Id id) {
+uint64_t made(OwnCopy& c, Id id) {
     if (c.world->iterating()) c.made.push_back(id);
     return id.v;
 }
@@ -122,10 +123,10 @@ void ask(int channel, int answer) {
     if (!python::send_files(channel, &asks, sizeof(asks), {answer})) refuse(std::string("the board can't be asked: ") + std::strerror(errno));
 }
 
-Connection* open_connection(int channel) {
+OwnCopy* new_copy(int channel) {
     int ends[2];
     if (::socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, ends) != 0) refuse(std::string("no socket: ") + std::strerror(errno));
-    auto c = std::make_unique<Connection>();
+    auto c = std::make_unique<OwnCopy>();
     c->socket.reset(ends[0]);
     process::Fd boards(ends[1]);
     ask(channel, boards.get());
@@ -153,7 +154,7 @@ DV_CALL const char* dv_error() { return error.c_str(); }
 
 DV_CALL int dv_connect(int channel) {
     return checked([&] {
-        connection = open_connection(channel);
+        own = new_copy(channel);
         return 0;
     });
 }
@@ -162,18 +163,19 @@ DV_CALL int dv_connect(int channel) {
 DV_CALL int dv_close() {
     return checked([] {
         push(outside_loops("push"));
-        let_go(*static_cast<CopyBlock*>(connection->block));
-        connection = nullptr;
+        let_go(*static_cast<CopyBlock*>(own->block));
+        own = nullptr;
         return 0;
     });
 }
 
 // In a process that was just forked: the copy stays its parent's, and this one can connect for itself.
 DV_CALL void dv_forget() {
-    if (!connection) return;
-    connection->socket.reset();
-    ::munmap(reinterpret_cast<void*>(connection->place.address), connection->place.reserve);
-    connection = nullptr;
+    if (!own) return;
+    own->socket.reset();
+    ::munmap(reinterpret_cast<void*>(own->place.address), own->place.reserve);
+    ::munmap(own->block, copy_block_bytes());
+    own = nullptr;
 }
 
 DV_CALL int dv_pull() {
@@ -254,7 +256,7 @@ DV_CALL int dv_send(uint32_t t, uint64_t id, const void* event) {
 
 DV_CALL uint64_t dv_create(uint64_t parent, uint32_t n, const uint32_t* types, const void* const* values) {
     return checked([&] {
-        Connection& c = mine();
+        OwnCopy& c = mine();
         if (parent) need(c, Id(parent));
         std::vector<ComponentValue> all;
         types_of(*c.world, types, n);
@@ -271,7 +273,7 @@ DV_CALL int dv_destroy(uint64_t id) {
 // A copy beside the entity, or under another parent.
 DV_CALL uint64_t dv_copy(uint64_t id, int elsewhere, uint64_t parent) {
     return checked([&] {
-        Connection& c = mine();
+        OwnCopy& c = mine();
         need(c, Id(id));
         if (parent) need(c, Id(parent));
         return made(c, elsewhere ? c.world->copy(Id(id), Id(parent)) : c.world->copy(Id(id)));
@@ -300,7 +302,7 @@ DV_CALL uint64_t dv_parent(uint64_t id) {
 }
 DV_CALL int64_t dv_children(uint64_t id, const Id** children) {
     return checked([&] {
-        Connection& c = mine();
+        OwnCopy& c = mine();
         need(c, Id(id));
         c.children.clear();
         for (const Id child : c.world->kids(Id(id))) c.children.push_back(child);
@@ -312,10 +314,10 @@ DV_CALL int64_t dv_children(uint64_t id, const Id** children) {
 // An observer of events, whose number Python knows its function by. One that has the name already ends.
 DV_CALL int dv_on(uint32_t t, uint64_t entity, const char* name, uint32_t observer) {
     return checked([&] {
-        Connection& c = mine();
+        OwnCopy& c = mine();
         const uint32_t size = type_in(*c.world, t).size;
         if (entity) need(c, Id(entity));
-        if (*name) c.world->remove_observer(name);
+        if (*name && c.world->has_observer(name)) c.world->remove_observer(name);
         c.world->observe(World::Hears::Event, t, name, [&c, observer, size](World&, Id id, const void* event) {
             const auto* bytes = static_cast<const std::byte*>(event);
             c.heard.push_back({observer, id, {bytes, bytes + size}});
@@ -326,7 +328,7 @@ DV_CALL int dv_on(uint32_t t, uint64_t entity, const char* name, uint32_t observ
 // The next event that was heard, good until the one after it; 0 when there is none.
 DV_CALL int dv_heard(uint32_t* observer, uint64_t* id, const void** event) {
     return checked([&] {
-        Connection& c = mine();
+        OwnCopy& c = mine();
         if (c.heard.empty()) return 0;
         c.taken = std::move(c.heard.front());
         c.heard.pop_front();
