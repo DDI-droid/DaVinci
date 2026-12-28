@@ -82,7 +82,7 @@ private:
     int fd_ = -1;
 };
 
-bool runs(const std::future<void>& work) { return work.valid() && work.wait_for(std::chrono::seconds(0)) != std::future_status::ready; }
+bool runs(const std::future<bool>& work) { return work.valid() && work.wait_for(std::chrono::seconds(0)) != std::future_status::ready; }
 
 // A socket for programs on this machine, and its address; no socket when the path is too long for one.
 int local_socket(const std::string& path, sockaddr_un& address, int flags) {
@@ -117,7 +117,7 @@ void Paired::refresh() {
         std::puts("the code to pair a device with has ended; for another: davinci-node pair");
         std::fflush(stdout);
     }
-    if (!runs(read_)) read_ = std::async(std::launch::async, [this] { read_now(); });
+    if (!runs(read_)) read_ = std::async(std::launch::async, [this] { return read_now(); });
 }
 
 bool Paired::read_now() {
@@ -171,18 +171,16 @@ std::string Paired::code() const {
 // One device is saved at a time, and the others wait their turn.
 net::PairResult Paired::pair(const std::string& key, MachineKind kind, const net::PairingCode& code) {
     if (runs(saved_)) return net::PairResult::Saving;
-    if (saved_.valid() && key == saving_) {
-        saved_ = {};
-        return has(key) ? net::PairResult::Paired : net::PairResult::Refused;
-    }
+    if (has(key)) return net::PairResult::Paired;
+    if (saved_.valid() && key == saving_ && !saved_.get()) return net::PairResult::Refused;
     if (!expects_one() || CRYPTO_memcmp(code.data(), code_.data(), code.size()) != 0) return net::PairResult::Refused;
     saving_ = key;
-    saved_ = std::async(std::launch::async, [this, key, kind, until = until_.load()] { save(key, kind, until); });
+    saved_ = std::async(std::launch::async, [this, key, kind, until = until_.load()] { return save(key, kind, until); });
     return net::PairResult::Saving;
 }
 
 // The device's code is spent once its key is on disk; one that was asked for since goes on waiting.
-void Paired::save(const std::string& key, MachineKind kind, Clock::time_point until) {
+bool Paired::save(const std::string& key, MachineKind kind, Clock::time_point until) {
     const Device device{key, kind == MachineKind::IPad ? "iPad" : "node", today()};
     const auto put = [&](std::vector<Device>& devices) {
         // Another board may have paired it a moment ago.
@@ -191,12 +189,13 @@ void Paired::save(const std::string& key, MachineKind kind, Clock::time_point un
     };
     if (!change(put)) {
         std::fprintf(stderr, "cannot pair a device: its key cannot be saved in %s: %s\n", file_.c_str(), std::strerror(errno));
-        return;
+        return false;
     }
     until_.compare_exchange_strong(until, Clock::time_point::min());
     const std::string name = key.substr(0, kNameKeyChars);
     std::printf("a new device is paired: %s %s; if it isn't yours, take it off with: davinci-node unpair %s\n", device.kind.c_str(), name.c_str(), name.c_str());
     std::fflush(stdout);
+    return true;
 }
 
 bool Paired::remove(const std::string& key) {
