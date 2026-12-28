@@ -105,7 +105,7 @@ public:
     ~RawSession() override { --of_.sessions; }
 
     std::optional<stream::EncodedPicture> encode(uint32_t input, uint32_t number, bool from_nothing) override {
-        std::this_thread::sleep_for(std::chrono::milliseconds(of_.takes_ms));
+        for (const uint64_t begun = of_.steps; of_.steps < begun + of_.takes_steps;) std::this_thread::sleep_for(std::chrono::milliseconds(1));
         if (of_.fails) return std::nullopt;
         const size_t row = size_t(format_.width) * surface::kPixelBytes;
         std::vector<uint8_t> picture(row * format_.height);
@@ -337,11 +337,10 @@ void Stage::step(int count) {
     }
 }
 
-void Stage::run(int count) {
-    for (int i = 0; i < count; ++i) {
-        w->step();
-        std::this_thread::sleep_for(std::chrono::milliseconds(8));
-    }
+void Stage::run(RawEncoders& encoders) {
+    w->step();
+    ++encoders.steps;
+    std::this_thread::sleep_for(std::chrono::milliseconds(8));
 }
 
 Stream& Stage::stream(Id id) {

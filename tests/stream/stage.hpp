@@ -115,8 +115,9 @@ public:
     std::atomic<int> most{4}, sessions{0}, opened{0};
     std::atomic<bool> alpha{false};
     std::atomic<uint32_t> bits{0};
-    // How long each picture takes, whether each fails, and whether the GPU's memory can be read.
-    std::atomic<int> takes_ms{0};
+    // How many steps go by while it makes a picture, as Stage::run counts them; back to 0 before the test waits for its pictures.
+    std::atomic<uint64_t> takes_steps{0}, steps{0};
+    // Whether each picture fails, and whether the GPU's memory can be read.
     std::atomic<bool> fails{false}, shares{true};
 };
 
@@ -131,8 +132,8 @@ public:
     void look_at(dv::Vec3d camera, float zoom = 1);
     // One step, and the wait until the pictures it drew are in their streams.
     void step(int count = 1);
-    // Steps that go on without waiting for any picture, a moment apart.
-    void run(int count = 1);
+    // A step that goes on without waiting for any picture, and a moment after it.
+    void run(RawEncoders& encoders);
 
     Stream& stream(dv::Id id);
     const dv::stream::Picture& picture(dv::Id id);
