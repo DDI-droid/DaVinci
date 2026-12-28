@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cerrno>
 #include <chrono>
 #include <climits>
 #include <cmath>
@@ -156,12 +157,12 @@ void ring(CopyBlock& b) {
     syscall(SYS_futex, reinterpret_cast<uint32_t*>(&b.bell), FUTEX_WAKE, INT_MAX, nullptr, nullptr, 0);
 }
 
-void sleep_on(CopyBlock& b, uint32_t heard, double seconds) {
+bool sleep_on(CopyBlock& b, uint32_t heard, double seconds) {
     constexpr double kNsPerSecond = 1e9;
     const double whole = std::floor(seconds);
     timespec t{};
     if (std::isfinite(seconds)) t = {time_t(whole), long((seconds - whole) * kNsPerSecond)};
-    syscall(SYS_futex, reinterpret_cast<uint32_t*>(&b.bell), FUTEX_WAIT, heard, std::isfinite(seconds) ? &t : nullptr, nullptr, 0);
+    return syscall(SYS_futex, reinterpret_cast<uint32_t*>(&b.bell), FUTEX_WAIT, heard, std::isfinite(seconds) ? &t : nullptr, nullptr, 0) == 0 || errno != EINTR;
 }
 #else
 namespace {
@@ -178,11 +179,12 @@ void ring(CopyBlock& b) {
     bells.notify_all();
 }
 
-void sleep_on(CopyBlock& b, uint32_t heard, double seconds) {
+bool sleep_on(CopyBlock& b, uint32_t heard, double seconds) {
     std::unique_lock<std::mutex> g(bells_m);
     const auto rang = [&] { return b.bell.load() != heard; };
     if (std::isfinite(seconds)) bells.wait_for(g, std::chrono::duration<double>(seconds), rang);
     else bells.wait(g, rang);
+    return true;
 }
 #endif
 
@@ -742,7 +744,7 @@ bool Copy::wait(Id entity, double seconds) {
         const uint32_t bell = b_.bell.load();
         const double left = seconds - std::chrono::duration<double>(Clock::now() - from).count();
         news = b_.news.load() || stopped() || left <= 0;
-        if (!news) sleep_on(b_, bell, left);
+        if (!news) news = !sleep_on(b_, bell, left);
         // It also wakes everyone before the list of events has gone round, or some would be lost.
         news |= read_events(entity);
     }
@@ -1004,6 +1006,12 @@ void run_on_copy(CopyBlock& block, const World::SystemFn& fn, const PutAskFn& pu
     fn(copy.world());
     copy.push();
     block.returned.store(1);
+}
+
+std::shared_ptr<World> open_copy(CopyBlock& block) {
+    static const PutAskFn hands_in_no_systems;
+    const auto copy = std::make_shared<Copy>(block, hands_in_no_systems);
+    return {copy, &copy->world()};
 }
 
 } // namespace dv

@@ -640,4 +640,9 @@ void on_async_news(World& w, AsyncTellFn tell, AskedFn asked) {
     all.asked = std::move(asked);
 }
 
+void let_go(CopyBlock& block) {
+    block.returned.store(1);
+    nobody_takes(block);
+}
+
 } // namespace dv
