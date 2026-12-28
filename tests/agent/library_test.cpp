@@ -53,7 +53,7 @@ using Phase = World::Phase;
 // Everything of DaVinci's that runs on a main node. A new system or observer goes in here, and so is started again below.
 Names on_a_main_node() {
     Names all = all_run("system", Phase::Receive, {"dv.code_process", "dv.pairing", "dv.order.made", "dv.network", "dv.sync", "dv.receive_events", "dv.processes", "dv.devices"});
-    all = both(all, all_run("system", Phase::Systems, {"dv.connection_ends", "dv.streams", "dv.lifetime", "dv.text.layout", "dv.ink.shape", "dv.video.clock"}));
+    all = both(all, all_run("system", Phase::Systems, {"dv.connection_ends", "dv.streams", "dv.lifetime", "dv.text.layout", "dv.ink.shape", "dv.video.clock", "dv.load", "dv.running"}));
     all = both(all, all_run("system", Phase::Observers, {"dv.sync.stamp", "dv.code_process.observers", "dv.share"}));
     all = both(all, all_run("system", Phase::Publish, {"dv.payloads", "dv.text.changed", "dv.derive", "dv.save", "dv.sync.send", "dv.send_events", "dv.streams.changed"}));
     all = both(all, all_run("observer", Phase::Observers, {"dv.parent_gone", "dv.order", "dv.pairing", "dv.let_go", "dv.ask_anew", "dv.unask", "dv.processes.input"}));
@@ -66,7 +66,7 @@ Names on_a_main_node() {
 // ... and on an iPad.
 Names on_an_ipad() {
     Names all = all_run("system", Phase::Receive, {"dv.order.made", "dv.network", "dv.sync", "dv.receive_events"});
-    all = both(all, all_run("system", Phase::Systems, {"dv.lifetime", "dv.text.layout", "dv.ink.shape", "dv.video.clock"}));
+    all = both(all, all_run("system", Phase::Systems, {"dv.lifetime", "dv.text.layout", "dv.ink.shape", "dv.video.clock", "dv.load", "dv.running"}));
     all = both(all, all_run("system", Phase::Publish, {"dv.payloads", "dv.text.changed", "dv.derive", "dv.sync.send", "dv.send_events", "dv.scene"}));
     all = both(all, all_run("observer", Phase::Observers, {"dv.parent_gone", "dv.order", "dv.held", "dv.ink.cut.apply"}));
     return sorted(all);
@@ -88,7 +88,7 @@ Names lines_of(const std::string& text) {
     return sorted(out);
 }
 
-const Names kFixed = {"dv.code_process", "dv.code_process.observers", "dv.payloads", "dv.text.changed", "dv.derive", "dv.save"};
+const Names kFixed = {"dv.code_process", "dv.code_process.observers", "dv.payloads", "dv.text.changed", "dv.derive", "dv.save", "dv.load", "dv.running"};
 
 bool runs(World& w, const std::string& name) {
     const auto all = w.library();
@@ -99,7 +99,7 @@ bool runs(World& w, const std::string& name) {
 
 } // namespace
 
-TEST_CASE("library: a running main node has everything of DaVinci's in it by name, and an agent stops and starts all but the six it can't change") {
+TEST_CASE("library: a running main node has everything of DaVinci's in it by name, and an agent stops and starts all but the eight it can't change") {
     ScratchDir dir;
     const std::string board = dir.path + "/board", log = dir.path + "/node.log";
     node_run::Node node(board, log, node_run::kCompileMs, {"--all-interfaces"});
