@@ -137,6 +137,24 @@ Stopping the node stops its programs: each gets SIGTERM, and what is left of it 
 The board is saved before that wait, and the terminal says how long it can take.
 If the board process crashes, its programs end at once. Nothing starts a program again by itself; agents' code does.
 
+A Python program that was started this way can work on the board itself, with the calls that agents' code has. `import davinci` is there already, for any Python from 3.9 on:
+
+```python
+import davinci
+
+w = davinci.connect()                  # its own copy of the board
+Curve = w.type("chart::LossCurve")     # a component, by its name in C++
+for step, loss in enumerate(train()):
+    curve = w.get(Curve, chart)        # chart: the id of an entity
+    curve.values[step] = loss
+    w.set(chart, curve)
+    w.push()                           # the board has it now
+```
+
+`w.pull()` brings the copy up to date, and `w.wait(chart)` sleeps until something changes there. `w.query(Ball).each_chunk(f)` hands out whole columns, as NumPy
+arrays when NumPy is installed. The connection is only for programs that DaVinci started. What one of them starts in turn can connect too, if it keeps the open
+descriptor that `DAVINCI_BOARD` names; Python's `subprocess` closes it unless `pass_fds` has it.
+
 ## Controllers, keyboards and mice on the node
 
 Agents' code can use a controller, keyboard or mouse that is plugged into this machine: tell your agent that it is there, and what it should do.
