@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "davinci/lib/board.hpp"
+#include "davinci/sync.hpp"
 #include "davinci/world.hpp"
 
 // Draws what another machine moves on its way between the places it sent, so it moves evenly on a display that draws more often than that machine steps.
@@ -57,6 +58,7 @@ private:
     void follow();
     void changed(Id id, Author author, bool new_parent);
     void keep_time();
+    double due(Id id);
     void list_again();
     void list_under(Id top, std::span<const Moving> old, const std::unordered_map<uint64_t, uint32_t>& was);
 
@@ -66,13 +68,14 @@ private:
     std::unordered_map<uint64_t, uint32_t> index_;
     // When this frame is shown.
     double seconds_ = 0;
-    // On the frames' clock, in the board's steps: this frame, when the newest places are due, and how far it is ahead of the board's steps.
-    double now_ = 0, due_ = 0, ahead_ = 0;
-    // The newest board step a frame knew.
+    // On the frames' clock, in the board's steps: this frame, and how far it is ahead of the board's steps.
+    double now_ = 0, ahead_ = 0;
+    // The newest board step a frame knew, whole or of a live value.
     uint64_t step_;
+    sync::ListCache lists_;
     // How many were on their way when they were last listed.
     size_t listed_ = 0;
-    bool came_ = false, list_again_ = false;
+    bool list_again_ = false;
 };
 
 } // namespace dv::render
