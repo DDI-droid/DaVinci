@@ -663,7 +663,8 @@ adopted into the doc (rev 151); the sync rebuild builds them.
     new code runs in place of the old: fields of the same name keep their values, new ones start with the value the
     definition gives them. If code that goes on running doesn't fit the new fields, or a value would be lost because
     a field's type can't hold it, nothing changes, and the author is told why and whose code it is. A snippet can bring
-    replace_system code for the systems that don't fit. Variables of code that was compiled again start afresh.
+    replace_system code for the systems that don't fit. Variables of code that was compiled again start afresh, and
+    observers hear nothing of the change itself.
   - Systems of agent code: a snippet's top level adds one with `dv::code_process::system(name, fn, how_often)`;
     it is kept only if the snippet compiled and started. Its behavior is its name in its snippet's text, the same in every process
     that loads the session. On the main node each is a system of the board's world whose run is one turn of the code
