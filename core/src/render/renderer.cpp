@@ -204,12 +204,18 @@ RenderStats Renderer::stats() const {
             shaders_.size()};
 }
 
+// What an empty hash names never comes.
+void Renderer::note_missing(Hash128 h) {
+    to_come_ |= h && !w_.payloads().has(h);
+    loading_ |= w_.payloads().being_read(h);
+}
+
 std::shared_ptr<const Description> Renderer::description(Hash128 h, std::string& error) {
     auto it = descriptions_.find(h);
     if (it == descriptions_.end()) {
         std::optional<Description> d = get(w_, h, &error);
         if (!d) {
-            to_come_ |= !w_.payloads().has(h);
+            note_missing(h);
             return nullptr;
         }
         it = descriptions_.emplace(h, CachedDescription{std::make_shared<const Description>(std::move(*d)), 0}).first;
@@ -227,7 +233,7 @@ const Renderer::ShaderEntry* Renderer::shader(Hash128 h, std::string& error) {
     }
     std::optional<Shader> s = get_shader(w_, h, &error);
     if (!s) {
-        to_come_ |= !w_.payloads().has(h);
+        note_missing(h);
         return nullptr;
     }
     ShaderEntry entry;
@@ -238,7 +244,7 @@ const Renderer::ShaderEntry* Renderer::shader(Hash128 h, std::string& error) {
     for (Hash128 code : wanted) {
         if (!code || !w_.payloads().fetch(code, w_.step_number())) {
             error = "the shader's code for this device is not here";
-            to_come_ = true;
+            note_missing(code);
             return nullptr;
         }
         entry.code.push_back(w_.payloads().share(code));
@@ -393,15 +399,16 @@ DeviceHandle Renderer::placeholder_texture() {
     return kept(constants_, "placeholder texture", [&] { return zeroed_texture({1, 1, kWorkingFormat, kUseSampled}); });
 }
 
-// The payload that the resource's component field names on the entity.
+// The payload that the resource's component field names on the entity; false when that is none.
 bool Renderer::payload_of(Id entity, const Resource& r, Hash128& h, std::string& error) const {
     const Store& s = w_.store();
     TypeId t = s.find_type(r.world.type);
     const void* v = t == kNoType ? nullptr : s.get(entity, t);
     const FieldInfo* f = v ? hash_field(s.type(t), r.world.field) : nullptr;
     if (f) std::memcpy(&h, static_cast<const std::byte*>(v) + f->offset, sizeof(h));
-    else error = "the entity has no payload " + r.world.type + "." + r.world.field;
-    return f != nullptr;
+    if (f && h) return true;
+    error = "the entity has no payload " + r.world.type + "." + r.world.field;
+    return false;
 }
 
 // What the view makes of the payload; null while the payload isn't here. Whoever asks is reached once it's done.
@@ -411,7 +418,7 @@ Renderer::Made* Renderer::made(Id entity, Hash128 h, const std::string& view) {
     const PayloadKey key{h, view, 0};
     std::shared_ptr<Made> made;
     if (const auto known = made_.find(key); known != made_.end() && known->second->state != State::Dropped) made = known->second;
-    if (!made && (!h || !payloads.fetch(h, w_.step_number()))) return nullptr;
+    if (!made && !payloads.fetch(h, w_.step_number())) return nullptr;
     const bool first = !made;
     if (first) made_[key] = made = std::make_shared<Made>();
     made->used = rendering_;
@@ -458,15 +465,19 @@ bool Renderer::bind_payload(Id entity, const Resource& r, uint32_t usage, Bound&
         error = "this device has no payload view " + r.world.view;
         return false;
     }
-    Hash128 h;
-    if (!payload_of(entity, r, h, error)) return false;
-    const Payloads::For look(w_.payloads(), entity);
     Hash128& shown = shown_[entity.v].payloads[r.name];
+    Hash128 h;
+    if (!payload_of(entity, r, h, error)) {
+        shown = {};
+        return false;
+    }
+    const Payloads::For look(w_.payloads(), entity);
     auto it = payload_data_.find({h, r.world.view, usage});
     if (it == payload_data_.end()) {
         const Made* m = made(entity, h, r.world.view);
         if (!m || m->state == Made::State::Working) {
             to_come_ = true;
+            loading_ |= m || w_.payloads().being_read(h);
             it = payload_data_.find({shown, r.world.view, usage});
             if (it == payload_data_.end()) error = "the payload " + r.world.type + "." + r.world.field + " is not here yet";
         } else if (m->state == Made::State::Failed) {
@@ -696,9 +707,10 @@ void Renderer::bind_segment_payloads(Prepared& p, std::vector<Refusal>& refused)
             Bound& b = p.segment_bound[s * n + i];
             b = p.bound[i];
             std::string error;
+            loading_ = false;
             if (segments_[s].image && !bind_payload(segments_[s].image, d.resources[i], p.usage[i], b, error)) {
                 b = p.bound[i];
-                refused.push_back({segments_[s].image, error});
+                refused.push_back({segments_[s].image, error, loading_});
             }
         }
 }
@@ -953,7 +965,7 @@ RenderResult Renderer::render(const ViewParams& view, DeviceHandle target, uint3
         const Payloads::For look(w_.payloads(), id);
         Prepared p;
         std::string error;
-        to_come_ = false;
+        to_come_ = loading_ = false;
         bool prepared = prepare(id, w_.get<RenderDescription>(id)->description, p, width, height, error);
         const bool failed = !prepared && !to_come_;
         result.to_come |= to_come_;
@@ -968,7 +980,7 @@ RenderResult Renderer::render(const ViewParams& view, DeviceHandle target, uint3
         if (failed) tell_failure(id, error);
         if (!prepared) {
             shown = {};
-            result.refused.push_back({id, error});
+            result.refused.push_back({id, error, loading_});
             continue;
         }
         shown = p.hash;
