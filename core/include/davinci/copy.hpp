@@ -74,6 +74,7 @@ void run_on_copy(CopyBlock& block, const World::SystemFn& fn, const PutAskFn& pu
 std::shared_ptr<World> open_copy(CopyBlock& block);
 // The end of such a copy, said by either side; it hands in nothing more.
 void let_go(CopyBlock& block);
+bool was_let_go(const CopyBlock& block);
 
 // Who hears what the author of an asynchronous system should know, such as why it crashed; without this the board reports it.
 using AsyncTellFn = std::function<void(const std::string& system, Author author, const std::string& what, bool crashed)>;

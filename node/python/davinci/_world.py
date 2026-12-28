@@ -18,10 +18,14 @@ _world = None
 def connect():
     """The program's own copy of the board: read and changed here, and kept in step with the board by pull and push."""
     global _world
+    if _library.lost():
+        _forget()
     if _world is None:
         if _VARIABLE not in os.environ:
             raise Error("only a program that DaVinci started can connect to the board, and this one isn't")
-        checked(_library.connect(int(os.environ[_VARIABLE])))
+        # It comes back for each signal, so that the program's handlers run.
+        while not checked(_library.connect(int(os.environ[_VARIABLE]))):
+            pass
         _world = World()
     return _world
 
@@ -34,8 +38,8 @@ def _forget():
 
 def _finish():
     # As with a system, the rest is handed in when the program is done, and not when an exception ended it.
-    if _world is not None and not hasattr(sys, "last_type"):
-        _library.close()
+    if _world is not None and not hasattr(sys, "last_type") and _library.close() < 0:
+        raise Error("what changed since the last push isn't on the board: %s" % error())
 
 
 os.register_at_fork(after_in_child=_forget)
