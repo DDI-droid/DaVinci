@@ -23,6 +23,8 @@ public:
     ~CodeProcessController();
     // The system dv.code_process runs this as each step begins, so what a compile added runs in that step's Systems, and agents' code sees the systems as they are then.
     void poll();
+    // Adds one of the agents' own systems, which runs in the agent process, where it has the name `what`. The session doesn't keep it.
+    void run_in_agent_process(const std::string& name, const std::string& what, uint16_t agent) { systems_.run_in_agent_process(name, what, agent); }
     Host& host() { return host_; }
     const SystemTurns& systems() const { return systems_; }
     const ObserverTurns& observers() const { return observers_; }

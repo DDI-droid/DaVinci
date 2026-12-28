@@ -21,8 +21,8 @@ namespace {
 constexpr uint64_t kNsPerMs = 1000000;
 
 // What starts `program`, with all that every program the board process starts is told.
-std::vector<std::string> command(const std::string& program, const HostSettings& settings) {
-    std::vector<std::string> c = {program, "--parent", std::to_string(getpid())};
+std::vector<std::string> command(const std::string& program, const HostSettings& settings, const SharedWorld& world) {
+    std::vector<std::string> c = {program, "--parent", std::to_string(getpid()), "--world", world_arg(world.place())};
     if (settings.core_dumps) c.push_back("--core-dumps");
     if (settings.memory_limit) c.insert(c.end(), {"--memory", std::to_string(settings.memory_limit)});
     return c;
@@ -79,7 +79,7 @@ struct Host::Process {
 
 Host::Host(SharedWorld& world, HostSettings settings)
     : world_(world), settings_(std::move(settings)), restarts_(settings_.restart),
-      agent_(command(settings_.agent_program, settings_), settings_.restart, settings_.compile_deadline, session_) {
+      agent_(world, command(settings_.agent_program, settings_, world), settings_.restart, settings_.compile_deadline, session_) {
     agent_.on_compiled = [this](CompiledCode code) { compiled(std::move(code)); };
     agent_.on_recompiled = [this](CompiledCode all) { recompiled(std::move(all)); };
     agent_.on_crash = [this](const std::string& how) { notice("the agent process " + how); };
@@ -109,11 +109,9 @@ std::unique_ptr<Host::Process> Host::spawn() {
     p->turns = Turns::create(settings_.turn_bytes, settings_.wait, &error);
     DV_CHECK(p->turns, "code process: %s", error.c_str());
     p->code_file = new_code_file();
-    std::vector<std::string> c = command(settings_.program, settings_);
-    c.insert(c.end(), {"--world", world_arg(world_.place())});
     const int files[] = {world_.fd(), p->turns->fd(), p->code_file};
     ++starts_;
-    p->child = ChildProcess::start(std::move(c), files, &error);
+    p->child = ChildProcess::start(command(settings_.program, settings_, world_), files, &error);
     if (p->child) return p;
     Crash crash;
     crash.what = error;
@@ -485,13 +483,14 @@ void Host::taken_over(const compiler::Code& code) {
     if (components_) components_->change(done.code->changed);
     agent_.started(true);
     const bool only_new = done.code->first.empty() && done.code->users.empty();
-    set_codes(std::move(done.code->first));
+    std::set<uint64_t> changed = set_codes(std::move(done.code->first));
     set_code(session_.snippets.emplace_back(KeptSnippet{std::move(done.what.source), done.what.agent}), code, std::move(done.code->code));
-    set_codes(std::move(done.code->users));
+    changed.merge(set_codes(std::move(done.code->users)));
     set_behaviors(r.registered);
     tell_unused(done.code->unfit);
     if (r.once) awaiting_once_.push_back({r, r.once});
     if (!r.registered.empty() && on_registered) on_registered(r.registered, done.what.agent);
+    if (on_new_code) on_new_code(changed);
     session_changed(only_new ? SessionPart::LastSnippet : SessionPart::Snippets);
     if (!r.once && on_compiled) on_compiled(r);
 }
@@ -573,10 +572,17 @@ void Host::set_code(KeptSnippet& s, const compiler::Code& code, std::vector<std:
     s.code = std::move(bytes);
 }
 
-void Host::set_codes(std::vector<std::vector<std::byte>> codes) {
-    for (std::vector<std::byte>& bytes : codes)
-        if (compiler::Code code; compiler::decode(bytes, code))
-            if (KeptSnippet* s = snippet(code.id)) set_code(*s, code, std::move(bytes));
+std::set<uint64_t> Host::set_codes(std::vector<std::vector<std::byte>> codes) {
+    std::set<uint64_t> behaviors;
+    for (std::vector<std::byte>& bytes : codes) {
+        compiler::Code code;
+        KeptSnippet* s = compiler::decode(bytes, code) ? snippet(code.id) : nullptr;
+        if (!s) continue;
+        set_code(*s, code, std::move(bytes));
+        behaviors.insert(s->behaviors.begin(), s->behaviors.end());
+        behaviors.insert(s->functions.begin(), s->functions.end());
+    }
+    return behaviors;
 }
 
 bool Host::set_behaviors(const Registered& registered) {
