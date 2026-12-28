@@ -27,4 +27,10 @@ std::vector<std::string> build_environment(const LaunchSpec& spec, const std::ve
 // The node's own environment, as "NAME=value" entries.
 std::vector<std::string> current_environment();
 
+// The same program, able to connect to the board: with a channel to ask on, and with `python_path` among the places its Python looks in.
+LaunchSpec with_board(LaunchSpec spec, const std::string& python_path);
+
+// A file beside the running program.
+std::string beside_this_program(const std::string& name);
+
 } // namespace dv::process

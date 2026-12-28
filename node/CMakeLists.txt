@@ -36,8 +36,9 @@ add_library(dv_process STATIC
   src/process/start.cpp
   src/process/supervisor.cpp
   src/process/uhid_device.cpp
+  python/program_run.cpp
 )
-target_include_directories(dv_process PUBLIC include)
+target_include_directories(dv_process PUBLIC include PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(dv_process PUBLIC dv_core Threads::Threads PRIVATE dv_warnings)
 add_dependencies(dv_process davinci-launch)
 
@@ -91,11 +92,12 @@ add_subdirectory(compiler)
 if(DV_BUILD_CODE_PROCESS)
   add_subdirectory(agent)
   add_subdirectory(agent_process)
+  add_subdirectory(python)
   if(TARGET davinci-node)
     target_link_libraries(davinci-node PRIVATE dv_code_process)
     target_compile_definitions(davinci-node PRIVATE DV_CODE_PROCESS=1 DV_CODE_PROCESS_PROGRAM="$<TARGET_FILE:davinci-code-process>"
                                DV_AGENT_PROCESS_PROGRAM="$<TARGET_FILE:davinci-agent-process>")
-    add_dependencies(davinci-node davinci-code-process davinci-agent-process davinci-clang)
+    add_dependencies(davinci-node davinci-code-process davinci-agent-process davinci-clang dv_python_package)
   endif()
 endif()
 
