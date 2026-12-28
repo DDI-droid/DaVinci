@@ -89,7 +89,16 @@ void SystemTurns::open(const KeptSystem& k) {
 void SystemTurns::run_beside(const std::string& name) {
     const Entry& e = systems_.at(name);
     async_system(w_, name, host_.asynchronous(e.behavior), agent_author(e.agent));
-    on_async_news(w_, [this](const std::string& system, Author author, const std::string& what, bool ended) { heard(system, author.agent, what, ended); });
+    on_async_news(
+        w_, [this](const std::string& system, Author author, const std::string& what, bool ended) { heard(system, author.agent, what, ended); },
+        [this](Author author, std::span<const std::byte> ask) { asked(author.agent, ask); });
+}
+
+// What an asynchronous system handed in about the systems, as if its author had.
+void SystemTurns::asked(uint16_t agent, std::span<const std::byte> ask) {
+    Reader in(ask);
+    const ProblemsTo told(w_, [&](const std::string& why) { host_.tell(agent, why); });
+    host_.on_asked(get_registered(in), agent);
 }
 
 // What an asynchronous system's author should know, such as why it crashed.

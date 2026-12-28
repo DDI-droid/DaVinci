@@ -645,7 +645,7 @@ public:
     void remove_observer(const std::string& name);
     bool has_observer(const std::string& name) const;
 
-    // What a turn of agents' code asks of the systems and observers, for the process that runs them.
+    // What a turn of agents' code, or an asynchronous system on its copy, asks of the systems and observers, for the process that runs them.
     struct SystemAsk {
         enum class Kind : uint8_t { Add, Start, Replace, SetHowOften, Enable, Remove, EnableAuthor, Observe, RemoveObserver };
         Kind kind = Kind::Add;
@@ -666,7 +666,7 @@ public:
         TypeDesc type;
         Existing existing = Existing::Skip;
     };
-    // What this turn asked, leaving none.
+    // What was asked, leaving none.
     std::vector<SystemAsk> take_asks() { return std::exchange(asks_, {}); }
 
     template <class E> void emit(Id id, const E& e) { emit_raw(type<E>(), id, &e, sizeof(E)); }
@@ -813,6 +813,8 @@ private:
     void move_observers(TypeId from, TypeId to);
     bool reshape(TypeId from, TypeId to, const std::vector<std::byte>& defaults);
     void apply_commands();
+    // Whether systems are the board's to change, which hears of it with the rest of a turn or a push.
+    bool asks() const { return deferred_ || copy_; }
     SystemAsk& ask(SystemAsk::Kind kind, const std::string& name);
     void ask_add(std::string name, void* code, HowOften how_often, Place place, Id entity = {});
     void ask_observe(Hears what, TypeId t, const std::string& name, void* code, const ObserverSettings& settings);

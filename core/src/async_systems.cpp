@@ -1,6 +1,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cstring>
+#include <deque>
 #include <future>
 #include <optional>
 #include <thread>
@@ -102,8 +103,14 @@ public:
     AsyncStart on_thread(World::SystemFn fn) const override;
 
     AsyncTellFn tell;
+    AskedFn asked;
 
 private:
+    // A frame of a push, and where in the pushes it ends.
+    struct Frame {
+        uint64_t end;
+        std::vector<std::byte> commands;
+    };
     // One that runs, for as long as its system is on the list and on.
     struct Running {
         std::shared_ptr<World::System> system;
@@ -114,6 +121,8 @@ private:
         std::unique_ptr<AsyncRun> run;
         // The board's number for each of the system's types.
         std::vector<TypeId> types;
+        // Of a push too large for the room, what waits for the rest of it.
+        std::deque<Frame> aside;
         // A payload that came in part, how much of it, and its hash once all of it is here.
         Payloads::NewBytes payload;
         size_t filled = 0;
@@ -137,7 +146,8 @@ private:
     void stop_the_rest();
     uint64_t block_of_ids();
     void take(Running& r, Room& room);
-    size_t write_frame(Running& r, const std::vector<std::byte>& frame);
+    bool take_frame(Running& r, uint64_t complete, uint64_t handed, Room& room);
+    void write_frame(Running& r, const Frame& frame, Room& room);
     bool write(Running& r, Reader& in);
     bool write_value(Running& r, Reader& in);
     bool write_payload(Running& r, Reader& in);
@@ -254,7 +264,7 @@ void AsyncSystems::start_new() {
         // Numbers go round; 0 and the last are taken.
         last_number_ = uint16_t(last_number_ % (kFollows - 1) + 1);
         const uint64_t ids = w_.store().next_counter(w_.device());
-        Running r{s, last_number_, s->start, s->author, {}, {}, {}, {}, {}, {}, {}};
+        Running r{s, last_number_, s->start, s->author, {}, {}, {}, {}, {}, {}, {}, {}};
         try {
             r.run = (*s->start)({&w_.store(), steps_, ids, last_number_});
         } catch (const std::exception& e) {
@@ -288,36 +298,21 @@ uint64_t AsyncSystems::block_of_ids() {
     return first;
 }
 
-// Whole frames, in the author's name. What a system that is switched off hands in is dropped.
+// Complete pushes, in the author's name. What a system that is switched off hands in is dropped.
 void AsyncSystems::take(Running& r, Room& room) {
     CopyBlock& b = r.run->block();
-    const uint64_t handed = b.handed.load();
-    uint64_t taken = b.taken.load();
+    const uint64_t complete = b.complete.load(), handed = b.handed.load();
     if (!r.broken.empty() || !w_.author_enabled(r.author.agent) || (listed(r) && !r.system->enabled)) {
+        r.aside.clear();
         b.taken.store(handed);
+        b.written.store(handed);
         return;
     }
-    if (!payload_stored(r) || taken == handed || !room) return;
+    if (!payload_stored(r) || b.written.load() == handed || !room) return;
     w_.collect(w_.author_);
     w_.author_ = r.author;
     Pushed p{r.number, w_.changes_.size(), 0, w_.ops_.size(), 0, w_.heard_.size() + w_.events_.size(), 0};
-    std::vector<std::byte> frame;
-    while (taken != handed && room && r.broken.empty() && payload_stored(r)) {
-        const uint64_t at = taken % kPushBytes, behind = kPushBytes - at;
-        uint32_t size = 0;
-        std::memcpy(&size, b.pushes + at, sizeof(size));
-        const uint64_t whole = size == kFromTheStart ? behind : align_up(sizeof(size) + size, 8);
-        // Another process wrote this, so none of it is taken for granted.
-        if (whole > behind || whole > handed - taken) {
-            r.broken = kNoCommands;
-            break;
-        }
-        if (size != kFromTheStart) {
-            frame.assign(b.pushes + at + sizeof(size), b.pushes + at + sizeof(size) + size);
-            room.use(write_frame(r, frame), size);
-        }
-        b.taken.store(taken += whole);
-    }
+    while (room && r.broken.empty() && payload_stored(r) && take_frame(r, complete, handed, room)) {}
     w_.collect(w_.author_);
     p.changes_end = w_.changes_.size();
     p.ops_end = w_.ops_.size();
@@ -326,13 +321,47 @@ void AsyncSystems::take(Running& r, Room& room) {
     w_.author_ = {};
 }
 
-size_t AsyncSystems::write_frame(Running& r, const std::vector<std::byte>& frame) {
-    Reader in(frame);
+// Writes the next frame, or puts it aside while its push isn't complete and the system waits for room; false when there is none for now.
+bool AsyncSystems::take_frame(Running& r, uint64_t complete, uint64_t handed, Room& room) {
+    CopyBlock& b = r.run->block();
+    if (!r.aside.empty() && r.aside.front().end <= complete) {
+        write_frame(r, r.aside.front(), room);
+        r.aside.pop_front();
+        return true;
+    }
+    const uint64_t taken = b.taken.load(), at = taken % kPushBytes, behind = kPushBytes - at;
+    if (taken == handed) return false;
+    uint32_t size = 0;
+    std::memcpy(&size, b.pushes + at, sizeof(size));
+    const uint64_t length = size == kFromTheStart ? behind : align_up(sizeof(size) + size, 8);
+    // Another process wrote this, so none of it is taken for granted.
+    if (length > behind || length > handed - taken) {
+        r.broken = kNoCommands;
+        return false;
+    }
+    const std::byte* from = b.pushes + at + sizeof(size);
+    // A payload shows nowhere until the rest is written, so it's stored at once.
+    const bool ready = taken + length <= complete || size == kFromTheStart || Handed(*from) == Handed::Payload;
+    if (!ready && b.asleep.load() != Asleep::ForRoom) return false;
+    Frame frame{taken + length, {from, from + size}};
+    if (ready && r.aside.empty()) {
+        write_frame(r, frame, room);
+    } else {
+        room.use(0, size);
+        r.aside.push_back(std::move(frame));
+    }
+    b.taken.store(taken + length);
+    return true;
+}
+
+void AsyncSystems::write_frame(Running& r, const Frame& frame, Room& room) {
+    Reader in(frame.commands);
     size_t n = 0;
     bool read = true;
     for (; read && !in.done(); ++n) read = write(r, in);
     if (!read && r.broken.empty()) r.broken = kNoCommands;
-    return n;
+    room.use(n, frame.commands.size());
+    r.run->block().written.store(frame.end);
 }
 
 // One command; a change to an entity that is gone by now is dropped. False when it can't be read.
@@ -373,6 +402,11 @@ bool AsyncSystems::write(Running& r, Reader& in) {
     case Handed::Destroy: {
         const Id id = in.id();
         if (!in.failed()) w_.destroy(id);
+        return !in.failed();
+    }
+    case Handed::Ask: {
+        const auto [p, n] = in.bytes();
+        if (!in.failed() && asked) asked(r.author, {p, n});
         return !in.failed();
     }
     case Handed::Event: {
@@ -467,8 +501,8 @@ bool AsyncSystems::ended(Running& r) {
     // It has handed in everything, so nothing is lost with the rest of it.
     if (b.returned.load()) r.run->end();
     if (!r.run->gone(why)) return false;
-    // It may have handed in more just before; that is taken first.
-    if (r.broken.empty() && (b.taken.load() != b.handed.load() || !payload_stored(r))) return false;
+    // It may have handed in more just before; that is written first. A push that it didn't finish goes with it.
+    if (r.broken.empty() && (b.written.load() < std::min(b.complete.load(), b.handed.load()) || !payload_stored(r))) return false;
     // One that was asked to stop did.
     if (!listed(r) || r.replaced() || (r.stopped && r.broken.empty())) return true;
     if (!r.broken.empty()) crash(*r.system, r.broken);
@@ -583,7 +617,7 @@ AsyncStart AsyncSystems::on_thread(World::SystemFn fn) const {
 }
 
 void World::system(std::string name, SystemFn fn, Asynchronous, Author author) {
-    if (deferred_) {
+    if (asks()) {
         ask_add(std::move(name), fn.plain().at, {}, {});
         asks_.back().asynchronous = true;
         return;
@@ -596,6 +630,10 @@ void async_system(World& w, const std::string& name, AsyncStart start, Author au
 
 void library_async_system(World& w, const std::string& name, AsyncStart start) { AsyncSystems::of(w).add_own(name, std::move(start), {}); }
 
-void on_async_news(World& w, AsyncTellFn tell) { AsyncSystems::of(w).tell = std::move(tell); }
+void on_async_news(World& w, AsyncTellFn tell, AskedFn asked) {
+    AsyncSystems& all = AsyncSystems::of(w);
+    all.tell = std::move(tell);
+    all.asked = std::move(asked);
+}
 
 } // namespace dv

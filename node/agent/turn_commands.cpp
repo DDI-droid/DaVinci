@@ -221,6 +221,12 @@ private:
 
 } // namespace
 
+std::vector<std::byte> put_ask(World::SystemAsk& a) {
+    Writer w;
+    put_registered(w, registered(a));
+    return std::move(w.buf());
+}
+
 TurnCommands::TurnCommands(World& w) : w_(w) {
     w_.set_deferred(true);
     Payloads& p = w_.payloads();
