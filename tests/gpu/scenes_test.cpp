@@ -1334,6 +1334,26 @@ TEST_CASE("scene: an image that changes shows its old picture until the new one 
     check_clean();
 }
 
+TEST_CASE("scene: an entity whose description is cleared isn't drawn any more") {
+    Device* d = scene_device();
+    if (!d) return;
+    Scene s;
+    const Id shown = s.square({16, 16, 0}, 8, kBlue);
+    s.w->step();
+    DeviceHandle target = d->create_texture({kSize, kSize, kWorkingFormat, kUseAttachment | kUseSampled});
+    Renderer r(*s.w, *d, s.lib.order());
+    CHECK(r.render(unit_view(), target, kSize, kSize).drawn == 1);
+    check_pixel(read_image(*d, target), 16, 16, kBlue);
+    s.w->set(shown, RenderDescription{});
+    s.w->step();
+    const RenderResult cleared = r.render(unit_view(), target, kSize, kSize);
+    CHECK(cleared.drawn == 0);
+    CHECK(cleared.refused.size() == 1);
+    check_pixel(read_image(*d, target), 16, 16, kClear);
+    d->destroy(target);
+    check_clean();
+}
+
 TEST_CASE("scene: one Renderer matches a fresh Renderer after incremental board changes") {
     Device* d = scene_device();
     if (!d) return;
