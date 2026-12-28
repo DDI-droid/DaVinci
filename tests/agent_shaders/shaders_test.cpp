@@ -162,6 +162,25 @@ void fail_to_draw(Board& b, Viewer& screen, const std::string& name, const std::
     b.world->set(b.square, failure);
 }
 
+// The call that brings the green stripes.
+std::string brings_stripes() { return "dv::code_process::shader(w, R\"slang(" + kGreenStripes + ")slang\")"; }
+
+// A system that shows this on `counted` once it has its shader.
+std::string shows_with(Board& b, const std::string& shader, const std::string& shown) {
+    return system_snippet("shows", b.counted, "if (" + shader + ".lo) r->hz = float(" + shown + ");");
+}
+
+bool comes_to(Board& b, float shown) {
+    return b.step_until([&] { return b.count() == shown; });
+}
+
+// The same once more on a board that opens from the disk.
+bool comes_to_again(Board& b, float shown) {
+    b.restart();
+    b.world->set(b.counted, StepRate{0});
+    return b.attach() && comes_to(b, shown);
+}
+
 // The line of a snippet that a text is on.
 std::string line_of(const std::string& source, const std::string& text) {
     const size_t at = source.find(text);
@@ -319,4 +338,29 @@ dv::code_process::system("reads", [](dv::World& w) {
     REQUIRE_MESSAGE(r.ok, r.diagnostics);
     REQUIRE(b.step_until([&] { return b.count() != 0; }));
     CHECK(b.count() == 1);
+}
+
+TEST_CASE("agents' shaders: code compiled again for a component's new field still has its shader, after a restart too") {
+    Board b;
+    const std::string square = id_of(b.square);
+    REQUIRE(b.hand_in(std::string(kHeaders) + "struct Wave { float height = 1; };\ndv::code_process::once([](dv::World& w) { w.set(" + square + ", Wave{}); });\n").ok);
+    REQUIRE(b.hand_in(shows_with(b, brings_stripes(), "w.get<Wave>(" + square + ") ? sizeof(Wave) : 0")).ok);
+    CHECK(comes_to(b, 4));
+    REQUIRE(b.hand_in(std::string(kHeaders) + "struct Wave { float height = 1, length = 2; };\n").ok);
+    CHECK(comes_to(b, 8));
+    CHECK(comes_to_again(b, 8));
+}
+
+TEST_CASE("agents' shaders: a function of code at rest has its shader once later code calls it, after a restart too") {
+    Board b;
+    std::string made = "dv::Hash128 made(dv::World& w) { return " + brings_stripes() + "; }\n";
+    SUBCASE("a function that stays in its own library") {}
+    SUBCASE("an inline function, which is in its caller's library") { made = "inline " + made; }
+    REQUIRE(b.hand_in(kHeaders + made + "dv::code_process::once([](dv::World&) {});\n").ok);
+    // It has run, so from here on it isn't loaded.
+    b.restart();
+    REQUIRE(b.attach());
+    REQUIRE(b.hand_in(shows_with(b, "made(w)", "1")).ok);
+    CHECK(comes_to(b, 1));
+    CHECK(comes_to_again(b, 1));
 }
