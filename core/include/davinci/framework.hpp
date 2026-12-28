@@ -194,7 +194,7 @@ struct BoardJoined {
     uint64_t step = 0;
 };
 
-// The board's step rate, set by code on the root; the node advances the board at this rate.
+// The board's step rate, set by code on the root; the main node steps the board at this rate, and says it on every iPad's board.
 struct StepRate {
     float hz = 60;
 };
@@ -223,7 +223,7 @@ template <class T> const T* root_setting(World& w) {
     return r ? w.get<T>(r) : nullptr;
 }
 
-// The board's step rate from the root, or the given default.
+// How often the main node steps the board, or the given default until that is known.
 float steps_per_second(World& w, float fallback = 60);
 
 // A sorted, deduplicated list of 64-bit values stored as a payload; none for an empty list.

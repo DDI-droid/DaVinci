@@ -64,7 +64,9 @@ private:
     const std::string system_;
     std::vector<Moving> moving_;
     std::unordered_map<uint64_t, uint32_t> index_;
-    // On the frames' clock, in steps: this frame, when the newest places are due, and how far it is ahead of the board's steps.
+    // When this frame is shown.
+    double seconds_ = 0;
+    // On the frames' clock, in the board's steps: this frame, when the newest places are due, and how far it is ahead of the board's steps.
     double now_ = 0, due_ = 0, ahead_ = 0;
     // The newest board step a frame knew.
     uint64_t step_;

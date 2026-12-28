@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cmath>
 
+#include "davinci/lib/machines.hpp"
 #include "davinci/payloads.hpp"
 #include "davinci/session.hpp"
 
@@ -52,7 +53,8 @@ Id root(World& w) {
 }
 
 float steps_per_second(World& w, float fallback) {
-    const StepRate* r = root_setting<StepRate>(w);
+    const Id board = machines::own_board(w);
+    const StepRate* r = board ? w.get<StepRate>(board) : nullptr;
     return r && r->hz > 0 ? r->hz : fallback;
 }
 
