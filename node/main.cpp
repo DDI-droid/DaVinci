@@ -231,7 +231,7 @@ void show_link(const std::string& link) {
 
 // Without its list, a main node would turn every paired iPad away, and a change would lose the others.
 bool can_read(dv::pairing::Paired& paired, const Args& args) {
-    if (paired.refresh()) return true;
+    if (paired.read_now()) return true;
     std::fprintf(stderr, "cannot read the list of paired devices %s: %s\n", beside_key(args, kPaired).c_str(), std::strerror(errno));
     return false;
 }

@@ -28,6 +28,7 @@
 #include <utility>
 
 #include "davinci/net/quic/udp.hpp"
+#include "davinci/step_reads.hpp"
 
 namespace dv::pairing {
 
@@ -95,7 +96,7 @@ int local_socket(const std::string& path, sockaddr_un& address, int flags) {
 
 } // namespace
 
-Paired::Paired(std::string file, std::function<Clock::time_point()> now) : file_(std::move(file)), now_(std::move(now)) { refresh(); }
+Paired::Paired(std::string file, std::function<Clock::time_point()> now) : file_(std::move(file)), now_(std::move(now)) { read_now(); }
 
 std::vector<Device> Paired::list() const {
     const std::lock_guard<std::mutex> guard(lock_);
@@ -107,13 +108,17 @@ bool Paired::has(const std::string& key) const {
     return std::any_of(devices_.begin(), devices_.end(), [&](const Device& d) { return d.key == key; });
 }
 
-bool Paired::refresh() {
+void Paired::refresh() {
     if (until_.load() != Clock::time_point::min() && !expects_one()) {
         until_ = Clock::time_point::min();
         code_ = {};
         std::puts("the code to pair a device with has ended; for another: davinci-node pair");
         std::fflush(stdout);
     }
+    read_now();
+}
+
+bool Paired::read_now() {
     std::optional<std::vector<Device>> devices = read();
     if (devices) know(std::move(*devices));
     return devices.has_value();
@@ -121,6 +126,7 @@ bool Paired::refresh() {
 
 // The list as the file has it, empty before the first device; nothing if it can't be read whole, with errno saying why.
 std::optional<std::vector<Device>> Paired::read() const {
+    reads_file(file_.c_str());
     std::vector<Device> devices;
     std::ifstream file(file_);
     if (!file) return errno == ENOENT ? std::optional(devices) : std::nullopt;
@@ -159,8 +165,8 @@ std::string Paired::code() const {
     return hex;
 }
 
-bool Paired::pair(const std::string& key, MachineKind kind, const net::PairingCode& code) {
-    if (!expects_one() || CRYPTO_memcmp(code.data(), code_.data(), code.size()) != 0) return false;
+net::PairResult Paired::pair(const std::string& key, MachineKind kind, const net::PairingCode& code) {
+    if (!expects_one() || CRYPTO_memcmp(code.data(), code_.data(), code.size()) != 0) return net::PairResult::Refused;
     const Device device{key, kind == MachineKind::IPad ? "iPad" : "node", today()};
     const auto put = [&](std::vector<Device>& devices) {
         // Another board may have paired it a moment ago.
@@ -169,14 +175,14 @@ bool Paired::pair(const std::string& key, MachineKind kind, const net::PairingCo
     };
     if (!change(put)) {
         std::fprintf(stderr, "cannot pair a device: its key cannot be saved in %s: %s\n", file_.c_str(), std::strerror(errno));
-        return false;
+        return net::PairResult::Refused;
     }
     until_ = Clock::time_point::min();
     code_ = {};
     const std::string name = key.substr(0, kNameKeyChars);
     std::printf("a new device is paired: %s %s; if it isn't yours, take it off with: davinci-node unpair %s\n", device.kind.c_str(), name.c_str(), name.c_str());
     std::fflush(stdout);
-    return true;
+    return net::PairResult::Paired;
 }
 
 bool Paired::remove(const std::string& key) {

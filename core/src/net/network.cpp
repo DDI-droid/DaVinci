@@ -308,7 +308,7 @@ void Network::arrived(Arrival&& arrival) {
         }
         PairingCode code;
         std::memcpy(code.data(), bytes.data() + kCodeAt, sizeof(code));
-        device.refused = device.refused || !config_.paired->pair(device.key, kind_said, code);
+        device.refused = device.refused || config_.paired->pair(device.key, kind_said, code) != PairResult::Paired;
         if (device.refused) return;
         early = std::move(device.early);
         came_up(arrival.link, device.key);

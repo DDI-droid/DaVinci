@@ -34,15 +34,27 @@ public:
         const std::lock_guard<std::mutex> guard(lock_);
         return waiting_;
     }
-    bool refresh() override { return true; }
-    bool pair(const std::string& key, dv::MachineKind, const PairingCode& code) override {
+    void refresh() override {}
+    PairResult pair(const std::string& key, dv::MachineKind, const PairingCode& code) override {
         const std::lock_guard<std::mutex> guard(lock_);
         for (size_t i = 0; i < code.size(); ++i)
-            if (code[i] != i) return false;
-        if (!waiting_) return false;
+            if (code[i] != i) return PairResult::Refused;
+        if (!waiting_) return PairResult::Refused;
+        ++asked_;
+        if (saving_ != PairResult::Paired) return saving_;
         waiting_ = false;
         keys_.insert(key);
-        return true;
+        return PairResult::Paired;
+    }
+    // What saving the list comes to: still going on, failed or done.
+    void saving(PairResult result) {
+        const std::lock_guard<std::mutex> guard(lock_);
+        saving_ = result;
+    }
+    // How often a device with the right code has asked.
+    int asked() const {
+        const std::lock_guard<std::mutex> guard(lock_);
+        return asked_;
     }
     void expect_one(bool on) {
         const std::lock_guard<std::mutex> guard(lock_);
@@ -61,6 +73,8 @@ private:
     mutable std::mutex lock_;
     std::set<std::string> keys_;
     bool waiting_ = false;
+    PairResult saving_ = PairResult::Paired;
+    int asked_ = 0;
 };
 
 Machine main_with(List& list) {
@@ -317,6 +331,33 @@ TEST_CASE("network: what a device sends ahead of its first message waits until i
         REQUIRE(device.send(first_message(right ? kRight : kWrong)));
         CHECK(device.until([&] { return right ? !got.empty() : device.side.last_error == LinkError::KeyProofFailed; }));
         CHECK(got == (right ? std::vector<size_t>{100} : std::vector<size_t>{}));
+    }
+}
+
+TEST_CASE("network: a device with the right code gets in once its key is saved, with all it has sent by then, and is turned away when that fails") {
+    for (const bool saved : {true, false}) {
+        CAPTURE(saved);
+        List list;
+        Machine main = main_with(list);
+        std::vector<size_t> got;
+        main.network->handle(TrafficKind::Stream, [&](Arrival&& arrival) { got.push_back(arrival.bytes.size()); });
+        list.expect_one(true);
+        list.saving(PairResult::Saving);
+        Raw device("pair-raw", main);
+        REQUIRE(device.until([&] { return device.side.ups >= 1; }));
+        REQUIRE(device.send(first_message(kRight)));
+        REQUIRE(device.until([&] { return list.asked() > 0; }));
+        // More, and larger, than a stranger may send.
+        const std::vector<size_t> sent(12, 2000);
+        for (const size_t size : sent) REQUIRE(device.send(data_record(1, 1, size)));
+        for (int i = 0; i < 200; ++i) device.step();
+        CHECK(got.empty());
+        CHECK_FALSE(dv::machines::find(*main.world, std::span<const uint8_t, 32>(key_of(device.stack))));
+        CHECK(device.side.downs == 0);
+
+        list.saving(saved ? PairResult::Paired : PairResult::Refused);
+        CHECK(device.until([&] { return saved ? got.size() == sent.size() : device.side.last_error == LinkError::KeyProofFailed; }));
+        CHECK(got == (saved ? sent : std::vector<size_t>{}));
     }
 }
 

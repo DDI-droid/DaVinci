@@ -20,16 +20,18 @@ namespace dv::net {
 // The secret in a pairing link, which a device shows the main node once.
 using PairingCode = std::array<std::uint8_t, 16>;
 
+enum class PairResult : uint8_t { Refused, Saving, Paired };
+
 // The devices a main node takes: those on its list, and one more while a code waits for it. has and expects_one answer from memory, also on the stack's key thread.
 class PairedDevices {
 public:
     virtual ~PairedDevices() = default;
     virtual bool has(const std::string& key) const = 0;
     virtual bool expects_one() const = 0;
-    // Asked once a second: what another program changed counts from here on. False if the list can't be read, which leaves it as it was.
-    virtual bool refresh() = 0;
-    // Puts the device on the list if it shows the code that waits; true once the list is saved.
-    virtual bool pair(const std::string& key, MachineKind kind, const PairingCode& code) = 0;
+    // Asked once a second: the list is read again beside the steps, and what another program changed counts from then on.
+    virtual void refresh() = 0;
+    // Puts the device on the list if it shows the code that waits. The list is saved beside the steps, so whoever asks goes on asking while that lasts.
+    virtual PairResult pair(const std::string& key, MachineKind kind, const PairingCode& code) = 0;
 };
 
 struct NetworkConfig {
