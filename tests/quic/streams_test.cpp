@@ -89,8 +89,8 @@ public:
         return keys_.count(key) != 0;
     }
     bool expects_one() const override { return true; }
-    bool refresh() override { return true; }
-    bool pair(const std::string&, dv::MachineKind, const PairingCode&) override { return false; }
+    void refresh() override {}
+    PairResult pair(const std::string&, dv::MachineKind, const PairingCode&) override { return PairResult::Refused; }
     void put(const std::string& key) {
         const std::lock_guard<std::mutex> guard(lock_);
         keys_.insert(key);

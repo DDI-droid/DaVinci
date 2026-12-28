@@ -35,9 +35,11 @@ public:
 
     bool has(const std::string& key) const override;
     bool expects_one() const override;
+    // Reads the list again; false, and it stays as it was, if that can't be done.
+    bool read_now();
     // Also says when the code has ended unused.
-    bool refresh() override;
-    bool pair(const std::string& key, MachineKind kind, const net::PairingCode& code) override;
+    void refresh() override;
+    net::PairResult pair(const std::string& key, MachineKind kind, const net::PairingCode& code) override;
 
 private:
     std::optional<std::vector<Device>> read() const;
