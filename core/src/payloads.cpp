@@ -268,11 +268,13 @@ const PayloadBytes* Payloads::fetch(Hash128 h, uint64_t step) { return bring(h, 
 
 const PayloadBytes* Payloads::held(Hash128 h, uint64_t step) { return bring(h, step, false); }
 
-// The one place where bytes that aren't here are asked for.
+// The one place where bytes that aren't here are asked for; an empty hash names none.
 const PayloadBytes* Payloads::bring(Hash128 h, uint64_t step, bool ask) {
+    if (!h) return nullptr;
     if (const PayloadBytes* here = get(h)) return here;
     if (!loader)
         if (const PayloadBytes* read = read_now(h, step)) return read;
+    if (asks_) asks_->missed_ = true;
     if (on_miss) {
         on_miss(h, ask);
         return nullptr;
