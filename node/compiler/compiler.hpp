@@ -43,6 +43,8 @@ struct Compiled {
 
 struct Again {
     std::vector<Code> codes;
+    // Components that got other fields with one that they contain.
+    std::vector<TypeDesc> changed;
     std::vector<Unfit> unfit;
 };
 
@@ -114,9 +116,10 @@ private:
     std::map<uint32_t, std::string> absent_;
     // The board's components, with the layouts that the code compiled last gives them.
     std::map<std::string, uint64_t> components_;
-    // Since the last snippet came: what was looked at for changes, what was compiled again, and what doesn't fit.
+    // Since the last snippet came: what was looked at for changes, what was compiled again, which components changed, and what doesn't fit.
     std::set<uint32_t> looked_at_;
     std::vector<Code> made_;
+    std::vector<TypeDesc> changed_;
     std::vector<Unfit> unfit_;
     // Which compile of a snippet the session took in last, and the loaded ones whose uses it hasn't taken in yet.
     std::map<uint32_t, uint32_t> taken_;
