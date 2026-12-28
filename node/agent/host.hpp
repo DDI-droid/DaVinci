@@ -173,6 +173,8 @@ private:
     void compiled(CompiledCode code);
     void started(CompileResult r);
     void take_over();
+    void taken_over(const compiler::Code& code);
+    void tell_unused(const std::vector<compiler::Unfit>& unfit);
     // Why what has started can't take over; empty when it can.
     std::string why_not() const;
     std::string misfits(const std::vector<compiler::Unfit>& unfit) const;

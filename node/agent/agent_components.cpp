@@ -95,6 +95,7 @@ void AgentComponents::change(const std::vector<TypeDesc>& changed) {
         d.storage = had.storage;
         d.flags |= had.flags & ~uint32_t(kTypeTag);
         register_agent_type(w_, d);
+        changed_.push_back(std::move(d));
     }
 }
 

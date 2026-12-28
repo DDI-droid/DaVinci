@@ -446,7 +446,11 @@ void Host::take_over() {
         under_way_ = UnderWay{std::move(under_way_->what), {}, {}, {}};
         return agent_.compile(request());
     }
-    if (call(kTakeOver, 0) != Waited::Answered) return;
+    if (call(kTakeOver, 0) == Waited::Answered) taken_over(code);
+}
+
+// The board goes on with it, and so does its session.
+void Host::taken_over(const compiler::Code& code) {
     UnderWay done = std::move(*under_way_);
     under_way_.reset();
     CompileResult r = std::move(*done.started);
@@ -458,13 +462,18 @@ void Host::take_over() {
     set_code(session_.snippets.emplace_back(KeptSnippet{std::move(done.what.source), done.what.agent}), code, std::move(done.code->code));
     set_codes(std::move(done.code->users));
     set_behaviors(r.registered);
-    for (const compiler::Unfit& u : done.code->unfit)
-        if (const KeptSnippet* s = snippet(u.id); s && s->behaviors.empty())
-            tell(s->agent, "a snippet that nothing uses doesn't fit the board's components any more, so it isn't loaded:\n" + u.diagnostics + "It is:\n" + s->source);
+    tell_unused(done.code->unfit);
     if (r.once) awaiting_once_.push_back({r, r.once});
     if (!r.registered.empty() && on_registered) on_registered(r.registered, done.what.agent);
     session_changed(only_new ? SessionPart::LastSnippet : SessionPart::Snippets);
     if (!r.once && on_compiled) on_compiled(r);
+}
+
+// What registered nothing is there for others to use, so its author hears that it no longer is.
+void Host::tell_unused(const std::vector<compiler::Unfit>& unfit) {
+    for (const compiler::Unfit& u : unfit)
+        if (const KeptSnippet* s = snippet(u.id); s && s->behaviors.empty())
+            tell(s->agent, "a snippet that nothing uses doesn't fit the board's components any more, so it isn't loaded:\n" + u.diagnostics + "It is:\n" + s->source);
 }
 
 // Code that doesn't fit is in the way only if the board goes on running it.

@@ -43,8 +43,10 @@ void AgentProcess::stop() {
 void AgentProcess::poll() {
     if (process_) {
         const bool open = process_->pump();
-        for (Frame f; process_->next(f);)
+        for (Frame f; process_->next(f);) {
+            if (f.kind == uint32_t(Msg::Compiling)) went_on_ = Clock::now();
             if (CompiledCode answer; f.kind == uint32_t(Msg::Code) && decode(f.body, answer)) take(std::move(answer));
+        }
         if (!open || !process_->alive()) ended(exit_text(process_->end()));
         else if (hangs()) ended("answered nothing for " + std::to_string(kPatience * deadline_.count()) + " ms and was ended");
     }

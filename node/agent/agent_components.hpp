@@ -1,5 +1,6 @@
 #pragma once
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "compiler/code.hpp"
@@ -18,9 +19,12 @@ public:
     std::string why_not(const std::vector<TypeDesc>& changed) const;
     // Every value the board has gets the new fields.
     void change(const std::vector<TypeDesc>& changed);
+    // What it changed since it was last asked.
+    std::vector<TypeDesc> take_changed() { return std::exchange(changed_, {}); }
 
 private:
     World& w_;
+    std::vector<TypeDesc> changed_;
 };
 
 } // namespace dv::code_process

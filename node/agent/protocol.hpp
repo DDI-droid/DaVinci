@@ -28,8 +28,10 @@ enum class Msg : uint32_t {
     Off = 6,
     // Code process, first of all: which build it is and what it offers agents' code. Carries a Hello.
     Hello = 7,
-    // Agent process: what came of one Compile. Carries a CompiledCode.
+    // Agent process: what came of one Compile, or of an Again. Carries a CompiledCode.
     Code = 8,
+    // Agent process: it compiles the next snippet, of which what it was asked for can have many. Empty.
+    Compiling = 9,
     // Board process to the code process: the session's compiled code is in its file (kCodeFd). Empty.
     Load = 16,
     // Board process to the agent process, and the CLI to the node: C++ for the board's session. Carries a CompileRequest.

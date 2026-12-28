@@ -26,6 +26,8 @@ public:
     void add(const std::vector<ObserverEntry>& observers, uint16_t agent);
     // A code process loaded the session: an observer it has no code for goes.
     void loaded(const Registered& loaded);
+    // Observers of types that got other fields hear those from now on.
+    void follow_types(const std::vector<TypeDesc>& changed);
     // The observers as the session keeps them.
     std::vector<KeptObserver> kept() const;
     std::vector<std::string> names() const;
@@ -53,6 +55,7 @@ private:
     void forget_ended();
     const Observer* named(const std::string& name) const;
     void listen(const ObserverEntry& e, uint16_t agent);
+    void watch(const std::shared_ptr<Observer>& o, Existing existing);
     void refuse(const std::string& why);
     bool davincis(const std::string& name) const;
     void take_away(const std::string& name);

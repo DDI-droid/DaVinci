@@ -49,6 +49,7 @@ public:
         std::string error;
         compiler_ = compiler::Compiler::open(settings_for(request), &error);
         if (!compiler_) quit("no compiler: %s", error.c_str());
+        compiler_->on_compile = [] { send_frame(kFirstFd, uint32_t(Msg::Compiling), {}); };
     }
 
     void know(std::span<const std::byte> bytes) {

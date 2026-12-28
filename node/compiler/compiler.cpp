@@ -179,6 +179,7 @@ Compiled Compiler::make(const Code& snippet) {
 }
 
 Compiled Compiler::build(Code code) {
+    on_compile();
     code.number = next_number_++;
     const Outside outside = outside_of(code);
     make_room_for(code, outside);
