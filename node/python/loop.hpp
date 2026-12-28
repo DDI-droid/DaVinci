@@ -16,12 +16,10 @@ public:
         table_excl_ = stored(w, without, false);
         sparse_excl_ = stored(w, without, true);
         refresh();
-        begin_loop();
     }
     ~Loop() {
         write_back();
         mark_table();
-        end_loop();
     }
     Loop(const Loop&) = delete;
     Loop& operator=(const Loop&) = delete;
@@ -93,6 +91,7 @@ private:
     Id entity_;
     std::vector<void*> values_;
     std::vector<std::byte> given_;
+    Iterating iterating_{w_};
 };
 
 } // namespace dv::python
