@@ -11,6 +11,7 @@
 #include <memory>
 #include <optional>
 #include <random>
+#include <set>
 #include <string>
 #include <thread>
 #include <utility>
@@ -19,6 +20,7 @@
 #include "davinci/lib/board.hpp"
 #include "davinci/lib/interact.hpp"
 #include "davinci/lib/share.hpp"
+#include "davinci/lib/wires.hpp"
 #include "davinci/save.hpp"
 #include "scratch_dir.hpp"
 #include "sync_rig.hpp"
@@ -45,6 +47,7 @@ using dv::Vec2d;
 using dv::input::Held;
 using dv::input::Phase;
 using dv::input::Stage;
+using dv::input::Tap;
 using sharetest::Link;
 using sharetest::Paint;
 namespace ink = dv::ink;
@@ -226,6 +229,22 @@ struct Shared {
     std::vector<std::unique_ptr<Pad>> pads;
     Forest forest;
 };
+
+// The wires of the main node and of every iPad, as their programs have them.
+struct Wiring {
+    explicit Wiring(Shared& s) : main(s.w(), *s.main.network) {
+        for (const auto& p : s.pads) pads.push_back(std::make_unique<dv::wires::Wires>(p->w(), *p->m.network));
+    }
+    dv::wires::Wires main;
+    std::vector<std::unique_ptr<dv::wires::Wires>> pads;
+};
+
+// Something on a board whose taps also go to the main node, as a button of agents' code.
+Id button_on(World& w, Id board) {
+    const Id button = w.create(board);
+    w.set(button, dv::SendTo<Tap>{dv::kMainMachine});
+    return button;
+}
 
 // An iPad's finger and the view it looks through; the board is shown one to one.
 struct Finger {
@@ -588,9 +607,80 @@ TEST_CASE("sync: sharing: a delete the main node refuses gives back all it took,
     REQUIRE(a.w().set_parent(other, box));
     REQUIRE(s.until_among({&a}, [&] { return s.w().parent(other_b) == box_b; }));
     s.w().write<Paint>(box_b)->red = 10;
+    const Id made = s.w().create(box_b);
+    s.w().set(made, Paint{5, 5, 5});
     REQUIRE(s.w().set_parent(inner_b, other_b));
     b.m.stack->unpause();
-    CHECK(s.forest.until([&] { return s.painted(box, {10, 1, 1}) && s.painted(inner, {2, 2, 2}) && b.w().parent(other_b) == shelf_b; }));
+    CHECK(s.forest.until([&] { return s.painted(box, {10, 1, 1}) && s.painted(made, {5, 5, 5}) && s.painted(inner, {2, 2, 2}) && b.w().parent(other_b) == shelf_b; }));
+    s.settle();
+}
+
+TEST_CASE("sync: sharing: what the main node changes in every step an iPad can erase: it goes from all and never shows again") {
+    Shared s(3);
+    World& w = s.w();
+    Pad& b = s.pad(1);
+    const Id ball = s.make(s.pad(0), Paint{1, 1, 1}), left = s.make(s.pad(0), Paint{2, 2, 2}), right = s.make(s.pad(0), Paint{3, 3, 3});
+    const std::vector<Id> balls = s.all_of(ball);
+    std::function<void(World&)> play;
+    dv::Author by;
+    SUBCASE("a system moves it") {
+        play = [&](World& world) { world.write<Placement>(ball)->pos.x += 1; };
+    }
+    SUBCASE("an agent's system sets a value") {
+        by = {dv::kLocalDevice, kAgent};
+        play = [&](World& world) { world.write<Paint>(ball)->red += 1; };
+    }
+    SUBCASE("a system puts it into one group after the other") {
+        play = [&](World& world) { world.set_parent(ball, world.parent(ball) == left ? right : left); };
+    }
+    SUBCASE("a system gives it a component and takes it off") {
+        play = [&](World& world) {
+            if (world.has<Link>(ball)) world.remove<Link>(ball);
+            else world.set(ball, Link{left});
+        };
+    }
+    w.system("test.play", [&](World& world) {
+        if (world.alive(ball)) play(world);
+    }, by);
+    s.forest.run(20);
+    // A step of the main node that the iPad has not heard of when it erases the ball.
+    w.step();
+    REQUIRE(b.w().destroy(balls[1]));
+    bool back = false;
+    const auto gone = [&] {
+        back = back || b.w().alive(balls[1]);
+        return s.nowhere(balls);
+    };
+    CHECK(s.forest.until(gone));
+    for (int i = 0; i < 60; ++i) {
+        s.forest.run(1);
+        CHECK(gone());
+    }
+    CHECK_FALSE(back);
+    s.settle();
+}
+
+TEST_CASE("sync: sharing: what the main node makes in a group or moves into it as an iPad erases the group keeps the group with all in it, on every iPad") {
+    Shared s(3);
+    World& w = s.w();
+    Pad& b = s.pad(1);
+    const Id group = s.make(s.pad(0), Paint{1, 1, 1}), inside = s.make(s.pad(0), Paint{2, 2, 2}, group), other = s.make(s.pad(0), Paint{3, 3, 3});
+    const Id group_b = s.at(b, group);
+    Id put;
+    SUBCASE("made there") {
+        Shared::in_a_step(w, [&](World& world) {
+            put = world.create(inside);
+            world.set(put, Paint{3, 3, 3});
+        });
+    }
+    SUBCASE("moved there") {
+        put = other;
+        Shared::in_a_step(w, [&](World& world) { world.set_parent(put, inside); });
+    }
+    REQUIRE(b.w().destroy(group_b));
+    CHECK(s.forest.until([&] { return s.painted(group, {1, 1, 1}) && s.painted(inside, {2, 2, 2}) && s.painted(put, {3, 3, 3}); }));
+    CHECK(w.parent(put) == inside);
+    CHECK(w.parent(inside) == group);
     s.settle();
 }
 
@@ -794,6 +884,54 @@ TEST_CASE("sync: sharing: what agents' code makes in one iPad's tree appears on 
     s.settle();
 }
 
+TEST_CASE("sync: sharing: a tap on a button of agents' code reaches it from every iPad, once, and says which iPad it was") {
+    Shared s(3);
+    const Wiring wires(s);
+    World& w = s.w();
+    const Id button = button_on(w, s.pad(0).board);
+    std::vector<Id> tapped, from, heard;
+    w.on<Tap>(button, "test.button", [&](World& world, Id, const Tap& tap) { from.push_back(machines::machine_of(world, tap.viewer)); });
+    w.on<Tap>([&](World&, Id id, const Tap&) { heard.push_back(id); });
+    REQUIRE(s.forest.until([&] { return s.everywhere(button, [](World& world, Id id) { return world.has<dv::SendTo<Tap>>(id); }); }));
+    for (const auto& p : s.pads) {
+        const Id view = p->w().create(p->machine);
+        REQUIRE(s.forest.until([&] { return w.alive(view); }));
+        p->w().emit(s.at(*p, button), Tap{0, view, {}});
+        tapped.push_back(p->machine);
+        CHECK(s.forest.until([&] { return from.size() == tapped.size(); }));
+        s.forest.run(20);
+    }
+    CHECK(from == tapped);
+    CHECK(heard == std::vector<Id>(3, button));
+}
+
+TEST_CASE("sync: sharing: a tap on what one iPad has for itself, or on a copy whose original is gone, is heard on the entity that was tapped") {
+    Shared s(3);
+    const Wiring wires(s);
+    World& w = s.w();
+    Pad &b = s.pad(1), &c = s.pad(2);
+    const Id button = button_on(w, s.pad(0).board), only = button_on(w, b.board);
+    share::keep_own(w, only);
+    REQUIRE(s.forest.until([&] { return s.everywhere(button, [](World& world, Id id) { return world.has<dv::SendTo<Tap>>(id); }) && b.w().has<dv::SendTo<Tap>>(only); }));
+    const std::vector<Id> buttons = s.all_of(button);
+    std::vector<Id> heard;
+    w.on<Tap>([&](World&, Id id, const Tap&) { heard.push_back(id); });
+    const auto tapped = [&](Pad& p, Id id) {
+        heard.clear();
+        p.w().emit(id, Tap{});
+        CHECK(s.until_among({&b, &c}, [&] { return !heard.empty(); }));
+        return heard;
+    };
+    CHECK(tapped(b, only) == std::vector<Id>{only});
+    share::keep_own(w, buttons[1]);
+    CHECK(tapped(b, buttons[1]) == std::vector<Id>{buttons[1]});
+    CHECK(tapped(c, buttons[2]) == std::vector<Id>{button});
+    // The iPad the button was made for is taken off the board.
+    REQUIRE(w.destroy(s.pad(0).machine));
+    REQUIRE(s.until_among({&b, &c}, [&] { return !w.alive(button); }));
+    CHECK(tapped(c, buttons[2]) == std::vector<Id>{buttons[2]});
+}
+
 TEST_CASE("sync: sharing: with one iPad nothing is copied, and dv.share is a system code can replace") {
     Shared s(1);
     Pad& a = s.pad(0);
@@ -915,8 +1053,14 @@ public:
             shared_->add(name, std::move(start));
         }
         shared_->w().system("test.play", [this](World& w) {
+            if (playing_) roll(w);
             for (; due_; --due_) change(w, shared_->pad(below(3)).board);
         });
+        // Only what the main node made or moved somewhere keeps an iPad's delete from being taken.
+        shared_->main.sync->on_judged = [this](const dv::sync::Judged& j) {
+            if (j.kind != dv::sync::Msg::Destroy || j.why != dv::sync::Judged::Why::Tie) return;
+            if (!put_.count({original(shared_->w(), j.overlap).v, j.overlap_step})) ++refused_wrongly_;
+        };
     }
     void run(int rounds) {
         for (int round = 0; round < rounds; ++round) {
@@ -941,9 +1085,12 @@ public:
         }
         for (const auto& relay : relays_) relay->block(false);
         if (away_) away_->unpause();
+        playing_ = false;
         shared_->settle(4 * kJoinMs);
     }
     int made() const { return made_; }
+    int balls() const { return balls_; }
+    int refused_wrongly() const { return refused_wrongly_; }
 
 private:
     // Without the hash check, which would put right what the steps left different.
@@ -956,6 +1103,19 @@ private:
     size_t below(size_t n) { return size_t(rng_() % n); }
     bool one_in(size_t n) { return below(n) == 0; }
 
+    // The main node changes one entity in every step, so whoever erases it has not heard of the last change.
+    void roll(World& w) {
+        if (!w.alive(ball_)) {
+            ball_ = w.create(shared_->pad(below(3)).board);
+            put(w, ball_);
+            ++balls_;
+        }
+        w.set(ball_, Paint{value(), value(), value()});
+    }
+    // The main node made the entity or moved it, in this step.
+    void put(World& w, Id id) {
+        if (&w == &shared_->w()) put_.emplace(original(w, id).v, w.step_number());
+    }
     // One change in a world to something under this board.
     void change(World& w, Id board) {
         std::vector<Id> ids{board};
@@ -963,7 +1123,9 @@ private:
             for (dv::Handle kid : w.kids(ids[i])) ids.push_back(kid.id);
         const size_t what = below(20);
         if (ids.size() < 8 || what < 4) {
-            w.set(w.create(ids[below(ids.size())]), Paint{value(), value(), value()});
+            const Id made = w.create(ids[below(ids.size())]);
+            w.set(made, Paint{value(), value(), value()});
+            put(w, made);
             ++made_;
             return;
         }
@@ -972,9 +1134,10 @@ private:
             const auto paint = w.write<Paint>(id);
             (one_in(3) ? paint->red : one_in(2) ? paint->green : paint->blue) = value();
         } else if (what < 15) {
-            w.set_parent(id, ids[below(ids.size())]);
+            if (w.set_parent(id, ids[below(ids.size())])) put(w, id);
         } else if (what < 16) {
-            w.destroy(id);
+            const Id ball = share::in_tree(shared_->w(), ball_, w.parent(board));
+            w.destroy(one_in(2) && w.alive(ball) ? ball : id);
         } else if (what < 17) {
             w.remove<Paint>(id);
         } else if (what < 18) {
@@ -988,8 +1151,11 @@ private:
     std::mt19937_64 rng_;
     std::unique_ptr<Shared> shared_;
     std::vector<std::unique_ptr<UdpRelay>> relays_;
-    int due_ = 0, made_ = 0;
-    bool blocked_ = false;
+    int due_ = 0, made_ = 0, balls_ = 0, refused_wrongly_ = 0;
+    bool blocked_ = false, playing_ = true;
+    Id ball_;
+    // By original, and the step it was in.
+    std::set<std::pair<uint64_t, uint64_t>> put_;
     QuicStack* away_ = nullptr;
 };
 
@@ -1007,6 +1173,8 @@ TEST_CASE("sync: sharing: random changes on three iPads and the main node, each 
         Play play(seed);
         play.run(600);
         CHECK(play.made() > 50);
+        CHECK(play.balls() > 3);
+        CHECK(play.refused_wrongly() == 0);
     }
 }
 
