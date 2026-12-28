@@ -200,7 +200,7 @@ def gate_table(verdicts: list[dict]) -> str:
         row = budgets.by_id(verdict["id"])
         if row.aggregate != "ranges":
             continue
-        result = "FAIL" if not verdict["holds"] else "pass"
+        result = "printed only" if row.tier == "tracked" else "pass" if verdict["holds"] else "FAIL"
         lines.append(f"| `{row.id}` ({row.op}) | {span(verdict['values'])} | {span(verdict.get('against', []))} | {verdict.get('comparison', verdict.get('why', ''))} | {result} |")
     return "\n".join(lines)
 
