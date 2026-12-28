@@ -260,16 +260,17 @@ void QuicStack::Impl::end_connection(Link& link, std::uint64_t now_us) {
     }
     link.phase = Phase::Idle;
     if (link.inbound) return;
-    if (established || link.undecided) {
-        link.backoff_ms = config.reconnect_min_ms; // A key hook still deciding is no failure: the next attempt takes its answer.
-        if (established) link.failure_reported = false;
-    } else {
+    if (established) {
+        link.backoff_ms = config.reconnect_min_ms;
+        link.failure_reported = false;
+    } else if (!link.undecided) {
         if (!link.failure_reported || link.stats.key_refused) push_error(link, link.ended_error);
         link.failure_reported = true;
         link.backoff_ms = refused ? config.reconnect_max_ms : std::min<std::uint32_t>(std::max<std::uint32_t>(link.backoff_ms, 1) * 2, config.reconnect_max_ms);
     }
     if (link.handshake_rejected && !link.reach) link.phase = Phase::Failed; // A reach keeps trying: another of the peer's addresses may be the peer.
-    link.dial_at_us = now_us + std::uint64_t(link.backoff_ms) * 1000;
+    // A key hook still deciding is no failure: the next attempt comes soon for its answer, and leaves the wait after a refusal as long as it was.
+    link.dial_at_us = now_us + std::uint64_t(link.undecided ? config.reconnect_min_ms : link.backoff_ms) * 1000;
 }
 
 void QuicStack::Impl::dial_failed(Link& link, std::uint64_t now_us, const char* why) {
