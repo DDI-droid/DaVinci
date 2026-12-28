@@ -182,9 +182,8 @@ std::vector<Id> Renderer::visible(const ViewParams& view, const RenderOptions& o
     w_.query<const RenderDescription>().each([&](Id id, const RenderDescription&) {
         const WorldPlacement* at = scene_->drawn_at(id);
         if (!at || (options.only && id != options.only)) return;
-        const RenderOn* on = w_.get<RenderOn>(id);
-        RenderMethod method = on ? on->method : RenderMethod::IPadNative;
-        if (!(options.methods & (1u << uint32_t(method)))) return;
+        const auto shown = shown_.find(id.v);
+        if (!scene_->draws(id, options.methods, shown != shown_.end() && shown->second.description)) return;
         if (!in_view(view, *at, w_.has<Bounds>(id))) return;
         found.push_back(draw_key(*at, id, order_));
     });
@@ -697,7 +696,7 @@ bool Renderer::bind_resources(Prepared& p, uint32_t width, uint32_t height, std:
     return true;
 }
 
-// Each image segment binds its own element's payload; one whose payload cannot be had is refused and shows nothing.
+// Each image segment binds its own element's payload or a node's picture of it; one whose payload cannot be had is refused and shows nothing.
 void Renderer::bind_segment_payloads(Prepared& p, std::vector<Refusal>& refused) {
     const Description& d = *p.d;
     size_t n = d.resources.size();
@@ -709,7 +708,9 @@ void Renderer::bind_segment_payloads(Prepared& p, std::vector<Refusal>& refused)
             b = p.bound[i];
             std::string error;
             loading_ = false;
-            if (segments_[s].image && !bind_payload(segments_[s].image, d.resources[i], p.usage[i], b, error)) {
+            if (const NodePicture* picture = scene_->picture(segments_[s].image)) {
+                b.handle = picture->texture;
+            } else if (segments_[s].image && !bind_payload(segments_[s].image, d.resources[i], p.usage[i], b, error)) {
                 b = p.bound[i];
                 refused.push_back({segments_[s].image, error, loading_});
             }
@@ -970,6 +971,11 @@ RenderResult Renderer::render(const ViewParams& view, DeviceHandle target, uint3
         bool prepared = prepare(id, w_.get<RenderDescription>(id)->description, p, width, height, error);
         const bool failed = !prepared && !to_come_;
         result.to_come |= to_come_;
+        // A node's picture is newer than what this device drew before, and stays until all of the description is here.
+        if (to_come_ && scene_->picture(id)) {
+            scene_->set_plain(id, false);
+            continue;
+        }
         Hash128& shown = shown_[id.v].description;
         // One whose new description isn't all here yet is drawn by the one before.
         if (!prepared && to_come_ && shown && shown != p.hash) {
@@ -986,6 +992,7 @@ RenderResult Renderer::render(const ViewParams& view, DeviceHandle target, uint3
         }
         shown = p.hash;
         bind_frame(p);
+        scene_->drop_picture(id);
         keys.push_back(draw_key(p.at, p.id, order_));
         ready.push_back(std::move(p));
     }

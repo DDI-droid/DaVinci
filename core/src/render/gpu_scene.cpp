@@ -6,6 +6,7 @@
 #include <limits>
 #include <utility>
 
+#include "davinci/lib/board.hpp"
 #include "davinci/lib/tree_systems.hpp"
 #include "davinci/payloads.hpp"
 #include "davinci/render/world_data.hpp"
@@ -99,11 +100,31 @@ void GpuScene::set_plain(Id id, bool on) {
 }
 
 // An entity with a description of its own is drawn by it, and here only while it shows its plain look.
-bool GpuScene::drawn_here(Id id) {
-    if (!w_.alive(id) || !w_.get<WorldPlacement>(id) || w_.has<Root>(id)) return false;
+bool GpuScene::drawn_here(Id id, bool drew) const {
     if (w_.has<RenderDescription>(id) && !plain_.count(id.v)) return false;
+    return !w_.has<Root>(id) && draws(id, methods_, drew);
+}
+
+bool GpuScene::draws(Id id, uint32_t methods, bool drew) const {
+    const auto among = [&](RenderMethod m) { return (methods & (1u << uint32_t(m))) != 0; };
     const RenderOn* on = w_.get<RenderOn>(id);
-    return (methods_ & (1u << uint32_t(on ? on->method : RenderMethod::IPadNative))) != 0;
+    const RenderMethod method = on ? on->method : RenderMethod::IPadNative;
+    if (among(method)) return true;
+    return drew && among(RenderMethod::IPadNative) && method != RenderMethod::None && !picture(id);
+}
+
+void GpuScene::show_picture(Id id, const NodePicture& picture) {
+    pictures_[id.v] = picture;
+    to_make_.insert(id.v);
+}
+
+const NodePicture* GpuScene::picture(Id id) const {
+    const auto it = pictures_.find(id.v);
+    return it == pictures_.end() ? nullptr : &it->second;
+}
+
+void GpuScene::drop_picture(Id id) {
+    if (pictures_.erase(id.v)) to_make_.insert(id.v);
 }
 
 void GpuScene::show_at(double seconds) {
@@ -116,19 +137,16 @@ const WorldPlacement* GpuScene::drawn_at(Id id) const { return smoothing_ ? smoo
 
 uint64_t GpuScene::shown_step() const { return smoothing_ ? smoothing_->step() : w_.board_step(); }
 
-void GpuScene::show_picture(Id, const NodePicture&) {}
-
-const NodePicture* GpuScene::picture(Id) const { return nullptr; }
-
 void GpuScene::update(uint32_t methods) {
     std::erase_if(plain_, [&](uint64_t v) { return !w_.alive(Id(v)); });
-    if (!started_ || methods != methods_) {
+    const bool anew = !started_ || methods != methods_;
+    if (anew) {
         methods_ = methods;
         started_ = true;
         w_.query<const WorldPlacement>().each([&](Id id, const WorldPlacement&) { to_make_.insert(id.v); });
         for (const auto& [v, m] : members_) to_make_.insert(v);
     }
-    for (uint64_t v : std::exchange(to_make_, {})) remake(Id(v));
+    for (uint64_t v : std::exchange(to_make_, {})) remake(Id(v), !anew && members_.contains(v));
     const Store& s = w_.store();
     const auto moves = [&](uint64_t v) { return smoothing_ && smoothing_->moves(Id(v)); };
     for (uint64_t v : std::exchange(moved_, {})) {
@@ -149,19 +167,33 @@ void GpuScene::update(uint32_t methods) {
     if (order_dirty_ || order_index_.version() != indexed_) rebuild_order();
 }
 
-void GpuScene::remake(Id id) {
-    const ItemMaker* maker = drawn_here(id) ? maker_for(id) : nullptr;
-    if (!maker) {
+// An entity's own items, or a node's picture of it until they can be drawn; false when the scene draws nothing of it.
+bool GpuScene::make(Id id, bool drew, ItemBuilder& out) {
+    if (!w_.alive(id)) pictures_.erase(id.v);
+    if (!w_.alive(id) || !w_.get<WorldPlacement>(id)) return false;
+    const Payloads::For look(w_.payloads(), id);
+    const ItemMaker* maker = drawn_here(id, drew) ? maker_for(id) : nullptr;
+    if (maker) (*maker)(w_, id, out);
+    if (out.has_image && image_here && !image_here(id)) out.wait();
+    if (maker && !out.waiting()) pictures_.erase(id.v);
+    const NodePicture* from_node = picture(id);
+    if (!from_node) return maker != nullptr;
+    out.items.clear();
+    out.held.clear();
+    const surface::Surface& s = from_node->surface;
+    out.image({s.min.x, s.min.y, s.max.x, s.max.y}, {1, 1, 1, 1});
+    return true;
+}
+
+void GpuScene::remake(Id id, bool drew) {
+    ItemBuilder out(atlas_);
+    if (!make(id, drew, out)) {
         remove(id);
         return;
     }
-    const Payloads::For look(w_.payloads(), id);
-    ItemBuilder out(atlas_);
-    (*maker)(w_, id, out);
-    if (out.has_image && image_here && !image_here(id)) out.wait();
     waiting_.erase(id.v);
-    if (out.waiting()) {
-        waiting_.insert(id.v);
+    if (out.waiting()) waiting_.insert(id.v);
+    if (out.waiting() && !picture(id)) {
         if (const auto m = members_.find(id.v); m != members_.end() && m->second.count) return refresh(id);
         if (out.has_image) out.items.clear();
         out.has_image = false;
@@ -198,10 +230,15 @@ void GpuScene::refresh(Id id) {
     if (const WorldPlacement* at = drawn_at(id)) write(id, members_.at(id.v), *at);
 }
 
-// An entity's record from where it is drawn and its bounds, and its place in draw order.
+// An entity's record from where it is drawn and its bounds, and its place in draw order; a node's picture turns only by what the entity turned since.
 void GpuScene::write(Id id, Member& m, const WorldPlacement& at) {
     const Bounds* b = w_.get<Bounds>(id);
-    elements_[m.slot] = element_data(id, at, b ? *b : Bounds{});
+    WorldPlacement shown = at;
+    if (const NodePicture* p = picture(id)) {
+        const Quat& turn = p->surface.turn;
+        shown.rot = multiply(at.rot, {-turn.x, -turn.y, -turn.z, turn.w});
+    }
+    elements_[m.slot] = element_data(id, shown, b ? *b : Bounds{});
     pools_->elements_written.mark(m.slot, 1);
     DrawKey k = draw_key(at, id, order_index_);
     if (k.layer != m.key.layer || k.rank != m.key.rank || k.id.v != m.key.id.v) order_dirty_ = true;
