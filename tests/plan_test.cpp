@@ -343,6 +343,36 @@ TEST_CASE("plan: how often, switched off, replaced and removed hold for systems 
     CHECK(c == 100);
 }
 
+TEST_CASE("plan: one of DaVinci's own that takes queries is stopped, gets new code in the library and starts again") {
+    auto w = world_on(2);
+    w->create({}, t::Pos{}, t::Vel{});
+    int a = 0, b = 0;
+    w->system("a", [&](Query<t::Pos>) { ++a; });
+    w->system("b", [&](Query<t::Vel>) { ++b; });
+    w->step();
+    w->stop_system("a");
+    w->step();
+    CHECK(a == 1);
+    CHECK(b == 2);
+    w->system("a", [&](Query<const t::Pos>) { a += 10; });
+    w->step();
+    CHECK(a == 1);
+    CHECK(w->system("a"));
+    w->step();
+    CHECK(a == 11);
+    CHECK(b == 4);
+}
+
+TEST_CASE("plan: an entity made after the marks of one type were taken is marked too") {
+    auto w = world_on(1);
+    int heard = 0;
+    for (int i = 0; i < 2; ++i) {
+        w->create({}, t::Pos{}, t::Vel{});
+        w->store().drain_changes_of(w->type<t::Pos>(), [&](Id, TypeId, const void*) { ++heard; });
+    }
+    CHECK(heard == 2);
+}
+
 namespace {
 
 void waits(World& copy) {
