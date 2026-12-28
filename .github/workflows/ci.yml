@@ -684,6 +684,11 @@ jobs:
         run: python3 .github/any-linux/check_archive.py "$PROGRAMS"
       - name: The archive's node runs a Python program for agents' code, which reads its exit code
         run: XDG_RUNTIME_DIR="/run/user/$(id -u)" bash .github/any-linux/run_program.sh "$PROGRAMS"
+      - name: The Python package loads in Python 3.9 on a system with glibc 2.28
+        run: |
+          docker run --rm -v "$PWD/$PROGRAMS/python:/python:ro" -e PYTHONPATH=/python almalinux:8 sh -c \
+            'dnf install -y -q python39 > /dev/null 2>&1; ldd --version | head -1; python3.9 --version; python3.9 -c "import davinci; davinci.connect()"' 2>&1 | tee loaded.txt
+          grep "only a program that DaVinci started" loaded.txt
       - name: A system with a much newer g++
         run: |
           docker run --name newer-gcc fedora:latest dnf install -y -q gcc-c++ > /dev/null
