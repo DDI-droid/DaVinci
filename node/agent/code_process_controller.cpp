@@ -54,6 +54,7 @@ void CodeProcessController::poll() {
     if (!std::exchange(opened_, true)) open_systems();
     host_.wake();
     host_.poll();
+    observers_.follow_types(components_.take_changed());
     cli_->poll();
     show_systems();
 }

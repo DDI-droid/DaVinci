@@ -1,6 +1,7 @@
 #pragma once
 #include <chrono>
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <memory>
 #include <set>
@@ -64,6 +65,8 @@ public:
     std::string started(bool ok);
     // Takes in code compiled before, oldest first. The problem, or empty; code with one stays out.
     std::string know(std::span<const Code> earlier);
+    // Before each compile, of which one call can take many.
+    std::function<void()> on_compile = [] {};
 
 private:
     struct Known;

@@ -132,9 +132,25 @@ void ObserverTurns::listen(const ObserverEntry& e, uint16_t agent) {
         return;
     }
     remove(e.name);
-    const auto o = observers_.emplace_back(std::make_shared<Observer>(next));
-    w_.observe(e.hears, t, board_name(e.name), [this, o](World&, Id id, const void* value) { hear(o, id, value); },
-               {.entity = e.entity, .existing = e.existing, .author = Author{kLocalDevice, agent}, .agents = true});
+    watch(observers_.emplace_back(std::make_shared<Observer>(next)), e.existing);
+}
+
+void ObserverTurns::watch(const std::shared_ptr<Observer>& o, Existing existing) {
+    w_.observe(o->entry.hears, o->type, board_name(o->entry.name), [this, o](World&, Id id, const void* value) { hear(o, id, value); },
+               {.entity = o->entry.entity, .existing = existing, .author = Author{kLocalDevice, o->agent}, .agents = true});
+}
+
+// What the change itself did isn't told: the values are the ones there were.
+void ObserverTurns::follow_types(const std::vector<TypeDesc>& changed) {
+    for (const TypeDesc& d : changed)
+        for (const auto& o : observers_) {
+            const TypeId now = w_.store().find_type(d.name);
+            if (o->entry.type.name != d.name || o->type == now) continue;
+            o->entry.type = d;
+            o->type = now;
+            w_.remove_observer(board_name(o->entry.name));
+            watch(o, Existing::Skip);
+        }
 }
 
 void ObserverTurns::remove(const std::string& name) {
