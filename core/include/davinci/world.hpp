@@ -304,9 +304,12 @@ protected:
     void refresh();
     bool matches(uint32_t table) const;
     bool tables_only() const { return sparse_req_.empty() && sparse_excl_.empty(); }
-    // Around a loop: what code in it changes through the world is done when the outermost loop ends, also if it throws. A system's own queries leave the world alone.
-    void enter_loop();
-    void leave_loop();
+    // What code in a loop changes through the world is done when the outermost loop ends, also if it throws; the loops of a system's own queries have no world here.
+    struct Iterating {
+        World* w;
+        explicit Iterating(World* world);
+        ~Iterating();
+    };
     // f(seat) for each entity that matches, in a query with sparse components or exclusions.
     template <class F> void each_match(F&& f);
     // Keeps the values of the types that a loop may write, of n, in every entity that matches.
@@ -1059,12 +1062,12 @@ template <class... Ts> template <class X> Query<Ts...>& Query<Ts...>::without() 
     return *this;
 }
 
-inline void QueryBase::enter_loop() {
-    if (!taken_) ++w_->iterating_;
+inline QueryBase::Iterating::Iterating(World* world) : w(world) {
+    if (w) ++w->iterating_;
 }
 
-inline void QueryBase::leave_loop() {
-    if (!taken_ && --w_->iterating_ == 0) w_->flush();
+inline QueryBase::Iterating::~Iterating() {
+    if (w && --w->iterating_ == 0) w->flush();
 }
 
 template <class... Ts> template <class F> void Query<Ts...>::with_columns(uint32_t table, F&& f) {
@@ -1079,11 +1082,15 @@ template <class... Ts> template <class F> void Query<Ts...>::with_columns(uint32
 // Finds each table's columns once, before its first row, so the loops below look nothing up.
 template <class... Ts> template <class F> void Query<Ts...>::each_table(F&& f) {
     refresh();
-    enter_loop();
-    const detail::AtEnd leave([this] { leave_loop(); });
+    Store& s = *w_->s_;
+    const Iterating loop(taken_ ? nullptr : w_);
     for (uint32_t ti : matched_) {
-        const Table& tb = w_->s_->tables[ti];
-        if (tb.rows) with_columns(ti, [&](detail::TableColumn<Ts>... cols) { f(tb, tb.rows, cols...); });
+        Table& tb = s.tables[ti];
+        if (!tb.rows) continue;
+        const int16_t* at = s.col_index + size_t(ti) * s.stride;
+        [&]<size_t... I>(std::index_sequence<I...>) {
+            f(tb, tb.rows, detail::TableColumn<Ts>(s, tb, uint32_t(at[ids_[I]]))...);
+        }(std::index_sequence_for<Ts...>{});
     }
 }
 
@@ -1140,8 +1147,7 @@ template <class... Ts> template <class F> void Query<Ts...>::par_each(F&& f) {
         first.push_back(rows);
         rows += w_->s_->tables[ti].rows;
     }
-    enter_loop();
-    const detail::AtEnd leave([this] { leave_loop(); });
+    const Iterating loop(taken_ ? nullptr : w_);
     const detail::AtEnd marks([&] {
         for (uint32_t ti : matched_) with_columns(ti, [&](detail::TableColumn<Ts>... cols) { (cols.mark(cols.table->rows), ...); });
     });
@@ -1162,8 +1168,7 @@ template <class... Ts> template <class F> void Query<Ts...>::par_each(F&& f) {
 template <class... Ts> template <bool Tracked, class F> void Query<Ts...>::run_sparse(F&& f) {
     refresh();
     Store& s = *w_->s_;
-    enter_loop();
-    const detail::AtEnd leave([this] { leave_loop(); });
+    const Iterating loop(taken_ ? nullptr : w_);
     constexpr std::array<uint32_t, N> sizes{detail::kStoredSize<std::remove_const_t<Ts>>...};
     std::array<Pool*, N> pools{};
     Kept* const kept = w_->kept();
