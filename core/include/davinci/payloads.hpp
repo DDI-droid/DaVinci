@@ -137,6 +137,8 @@ public:
         ~For() { p_.asks_ = outer_; }
         For(const For&) = delete;
         For& operator=(const For&) = delete;
+        // Something it looked for isn't here yet.
+        bool missed() const { return missed_; }
         // Something it looked for may still be in this machine's files.
         bool reading() const { return reading_; }
 
@@ -144,7 +146,7 @@ public:
         friend class Payloads;
         Payloads& p_;
         Id id_;
-        bool reading_ = false;
+        bool missed_ = false, reading_ = false;
         For* outer_;
     };
     // The entities something came for since the step before that they waited for; from dv.payloads on, for the rest of Publish.

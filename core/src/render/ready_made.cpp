@@ -25,11 +25,10 @@ constexpr uint32_t kWordBytes = 4, kDrawBytes = 16;
 void make_text(World& w, Id id, ItemBuilder& out) {
     const text::Text* t = w.get<text::Text>(id);
     if (!t) return;
+    const Payloads::For look(w.payloads(), id);
     text::GlyphRuns g = text::glyph_runs(w, id);
-    if (g.glyphs.empty()) {
-        if (t->layout && !w.payloads().has(t->layout)) out.wait();
-        return;
-    }
+    // Its layout isn't here yet, or a font of it.
+    if (look.missed()) out.wait();
     Vec4 color = working_colour(t->style.color);
     for (const text::Run& run : g.runs)
         for (uint32_t i = run.first; i < run.first + run.count && i < g.glyphs.size(); ++i) {
