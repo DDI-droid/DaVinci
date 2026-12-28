@@ -1946,6 +1946,33 @@ TEST_CASE("how often: set_how_often counts from then on, and a board that steps 
     CHECK(c.ran["clock"].size() == 6);
 }
 
+TEST_CASE("how often: on an iPad, which steps with its display, every second is once a second at 120 frames a second, at 60, after that changed and after a pause") {
+    auto w = test_world(5, size_t(1) << 30);
+    w->follow_registry(true);
+    double now = 1000;
+    std::vector<double> ran;
+    w->system("clock", [&](World&) { ran.push_back(now); }, every(1));
+    // A frame that isn't drawn gives no time, and its step counts all the same.
+    const auto steps = [&](int hz, int n, int drawn_each) {
+        for (int i = 0; i < n; ++i) {
+            now += 1.0 / hz;
+            w->step();
+            if (i % drawn_each == 0) w->shown_at(now);
+        }
+    };
+    for (const int drawn_each : {1, 2})
+        for (const int hz : {120, 60, 120}) {
+            CAPTURE(hz);
+            CAPTURE(drawn_each);
+            steps(hz, 2 * hz, drawn_each);
+            ran.clear();
+            steps(hz, 4 * hz, drawn_each);
+            REQUIRE(ran.size() >= 3);
+            for (size_t i = 1; i < ran.size(); ++i) CHECK(ran[i] - ran[i - 1] == doctest::Approx(1).epsilon(0.02));
+            now += 3600;
+        }
+}
+
 TEST_CASE("how often: a system put back with the step it counts from runs when it would have, and systems_version goes up when that step changes") {
     Clocked c{60};
     c.w->system("clock", c.note("clock"), every(1));
