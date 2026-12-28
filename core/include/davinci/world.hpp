@@ -388,8 +388,14 @@ public:
     double usual_step_seconds() const { return usual_step_; }
     // The board's step: the node's own count; on an iPad, the latest node step it applied.
     uint64_t board_step() const { return follows_registry_ ? board_step_ : s_->step; }
-    void set_board_step(uint64_t step) { board_step_ = step; }
-    void raise_live_step(uint64_t) {}
+    void set_board_step(uint64_t step) {
+        // A main node that started again counts on from what it had saved, its live values too.
+        if (step < board_step_) live_step_ = step;
+        board_step_ = step;
+    }
+    // On an iPad, the newest node step a live value came with, which may not be whole here yet: for drawing only.
+    uint64_t live_step() const { return live_step_; }
+    void raise_live_step(uint64_t step) { live_step_ = std::max(live_step_, step); }
     // The last step whose changes are safely on disk; with nothing saving the world, every step counts.
     uint64_t durable_step() const { return durable_.load(std::memory_order_acquire); }
     // Called by whatever saves the world, from any thread.
@@ -922,7 +928,7 @@ private:
     std::vector<TypeId> type_cache_ = std::vector<TypeId>(detail::kMaxTypeKeys, kNoType);
     std::vector<TypeDesc (*)()> describers_;
     std::vector<uint32_t> list_cache_;
-    uint64_t board_step_ = 0;
+    uint64_t board_step_ = 0, live_step_ = 0;
     std::atomic<uint64_t> durable_{~uint64_t(0)};
     bool durable_needed_ = false;
     std::mutex session_m_;

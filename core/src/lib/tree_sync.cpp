@@ -1885,6 +1885,7 @@ void TreeSync::apply_live(Peer& p, Reader& r) {
     }
     for (const auto& [t, v] : values)
         if (value_steps_.live(h.id, t, h.step)) put_value(h.id, t, v);
+    if (!config_.main) w_.raise_live_step(h.step);
 }
 
 // What waited for its payloads goes with a delete of it, so a create held there never shows later.

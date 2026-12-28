@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <utility>
 
 #include "davinci/framework.hpp"
@@ -46,10 +47,12 @@ Placement inside(const WorldPlacement& parent, const WorldPlacement& at) {
 
 bool on_its_way(const Smoothing::Moving& m) { return m.came || m.count > 1; }
 
-// The newest place is due then; a way that has ended goes on from where the last frame drew it.
+// The newest place is due then, or a little after the one before; a way that has ended goes on from where the last frame drew it. The same place again is no news.
 void add_place(Smoothing::Moving& m, const Placement& newest, double start, double due) {
     Smoothing::Due& last = m.way[m.count - 1];
+    if (std::memcmp(&last.at, &newest, sizeof(Placement)) == 0) return;
     last.time = std::max(last.time, start);
+    due = std::max(due, last.time + kLeastSteps);
     if (m.count == Smoothing::kWay) --m.count;
     m.way[m.count++] = {newest, due};
 }
@@ -89,7 +92,7 @@ WorldPlacement Smoothing::place_of(Id id) const {
 
 uint64_t Smoothing::step() const {
     if (moving_.empty()) return w_.board_step();
-    return uint64_t(std::clamp(std::round(now_ - ahead_), 0.0, double(step_)));
+    return uint64_t(std::clamp(std::round(now_ - ahead_), 0.0, double(std::min(step_, w_.board_step()))));
 }
 
 void Smoothing::follow() {
@@ -126,23 +129,23 @@ void Smoothing::changed(Id id, Author author, bool new_parent) {
         m->way[0] = {from, 0};
         m->count = 1;
     }
-    m->came = came_ = true;
+    m->came = true;
 }
 
-// A step is due the delay after it is usually seen; a live value, which has no step, the delay after it came.
+// The clock follows the newest step that anything came with, so that a step is due the delay after it is usually seen.
 void Smoothing::keep_time() {
-    const uint64_t step = w_.board_step();
-    double due = now_ + kDelaySteps;
-    if (step != step_) {
-        const double late = due - ahead_ - double(step);
-        ahead_ += std::abs(late) < kDelaySteps ? late * kPull : late;
-        due = double(step) + ahead_;
-        step_ = step;
-    } else if (!came_) {
-        return;
-    }
-    due_ = std::max(due, due_ + kLeastSteps);
-    came_ = false;
+    const uint64_t newest = std::max(w_.board_step(), w_.live_step());
+    if (newest == step_) return;
+    const double late = now_ + kDelaySteps - ahead_ - double(newest);
+    ahead_ += std::abs(late) < kDelaySteps ? late * kPull : late;
+    step_ = newest;
+}
+
+// When the step is due that an entity's newest place came with.
+double Smoothing::due(Id id) {
+    const LiveSync* live = w_.get<LiveSync>(id);
+    const bool came_live = live && sync::live_type(w_.store(), lists_.get(w_, live->types), w_.type<Placement>());
+    return ahead_ + double(came_live ? w_.live_step() : w_.board_step());
 }
 
 void Smoothing::show_at(double seconds) {
@@ -156,7 +159,7 @@ void Smoothing::show_at(double seconds) {
     for (Moving& m : moving_) {
         const Placement* newest = w_.get<Placement>(m.id);
         if (!newest) continue;
-        if (std::exchange(m.came, false)) add_place(m, *newest, start, due_);
+        if (std::exchange(m.came, false)) add_place(m, *newest, start, due(m.id));
         pass_places(m, now_);
         Placement at = *newest;
         if (m.count > 1) {
