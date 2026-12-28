@@ -61,6 +61,8 @@ struct SupervisorSettings {
     std::string root;
     // davinci-launch; empty uses the one beside the running program.
     std::string launcher;
+    // Where Python programs find `import davinci`; empty uses `python` beside the running program.
+    std::string python;
     // How long the destructor waits, in all, for the killed trees to empty.
     std::chrono::milliseconds drain_wait{5000};
     // How long a launch waits for davinci-launch to start the app or report why it could not.

@@ -17,7 +17,7 @@ constexpr const char* kStoppedByRestart = "its board was opened again, which sto
 
 } // namespace
 
-Processes::Processes(World& w, SupervisorSettings settings) : w_(w), keeper_(std::move(settings)) {
+Processes::Processes(World& w, SupervisorSettings settings, const code_process::SharedWorld*) : w_(w), keeper_(std::move(settings)) {
     register_types(w);
     for (Id program : programs()) reset(program);
     library_system(w, kSystem, [this](World&) { step(); });
