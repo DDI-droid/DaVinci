@@ -1,0 +1,65 @@
+#pragma once
+#include <functional>
+
+#include "davinci/lib/interact.hpp"
+#include "davinci/spatial.hpp"
+
+// The lasso: the Pencil circles things on the board, and a finger or the Pencil then moves them together.
+namespace dv::input {
+
+// The lasso, a component of a ready-made tool entity: it picks each thing of which more than this share lies inside the loop.
+struct Lasso {
+    float inside = 0.5f;
+};
+
+// On an entity a loop picked, or agents' code chose: the view it is selected in. It isn't saved, and no other iPad gets it.
+struct Selected {
+    Id viewer;
+};
+
+constexpr uint32_t kMostLoopPoints = 1024;
+
+// On an iPad's view while the Pencil circles things: the line so far, on the board. It never leaves the iPad.
+struct LassoLoop {
+    uint32_t count = 0;
+    // Set once the Pencil lifts; a tap beside the selection is a closed loop around nothing.
+    uint32_t closed = 0;
+    Vec2d points[kMostLoopPoints] = {};
+};
+
+// On an iPad's view while its selection is dragged, from one board point to another. It never leaves the iPad.
+struct SelectionDrag {
+    // Began until the drag is over, then how it ended.
+    Stage stage = Stage::Began;
+    // Whether the finger moved since dv.selection last looked.
+    uint8_t moved = 1;
+    uint8_t pad[6] = {};
+    uint64_t step = 0;
+    Vec2d from, to;
+};
+
+// Screen points from what is selected to the frame around it.
+constexpr double kFrameMargin = 12;
+
+// Where an entity is, as WorldPlacement says or as it is drawn.
+using PlaceOf = std::function<const WorldPlacement*(Id)>;
+// The frame around what a view has selected, on the board; empty when that is nothing.
+Box2 selection_frame(World& w, Id viewer, double zoom, const PlaceOf& place);
+
+// Whether this touch may move what the iPad has selected: it is inside the frame, and a finger's or the lasso's Pencil's.
+bool moves_selection(Router& r, const Input& down);
+
+void register_lasso(World& w);
+// The loop's and the frame's recognizers, and the systems that pick, move and let go: "dv.lasso", "dv.selection" and "dv.selection.tool".
+void install_lasso(Router& router);
+
+} // namespace dv::input
+
+DV_FIELDS(dv::input::Lasso, inside)
+DV_SPARSE(dv::input::Lasso)
+DV_FIELDS(dv::input::Selected, viewer)
+DV_SPARSE(dv::input::Selected)
+DV_FIELDS(dv::input::LassoLoop, count, closed, points)
+DV_LOCAL(dv::input::LassoLoop)
+DV_FIELDS(dv::input::SelectionDrag, stage, moved, pad, step, from, to)
+DV_LOCAL(dv::input::SelectionDrag)

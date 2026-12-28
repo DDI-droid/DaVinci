@@ -1172,6 +1172,59 @@ TEST_CASE("scene: an image draws in a segment of its own, over the strokes befor
     check_clean();
 }
 
+TEST_CASE("scene: the lasso's loop is a thin dashed line and a selection has a thin frame, over everything, equally thick at any zoom, and only on the iPad whose they are") {
+    Device* d = scene_device();
+    if (!d) return;
+    const Vec4 red{1, 0, 0, 1};
+    for (const float zoom : {1.f, 2.f}) {
+        CAPTURE(zoom);
+        Scene s;
+        s.use_gpu_scene();
+        const Id view = s.w->create(s.lib.root());
+        s.w->set(view, ViewState{});
+        // On the screen the line runs along y = 10 from x = 4, and the square is 8 wide around (32, 40).
+        input::LassoLoop loop;
+        loop.count = 2;
+        loop.points[0] = {4 / zoom, 10 / zoom};
+        loop.points[1] = {60 / zoom, 10 / zoom};
+        s.w->set(view, loop);
+        s.square({16 / zoom, 10 / zoom, 0}, 3 / zoom, red);
+        const Id square = s.square({32 / zoom, 40 / zoom, 0}, 4 / zoom, red);
+        s.w->set(square, input::Selected{view});
+        s.w->step();
+        const ViewParams look{{kSize / 2.0 / zoom, kSize / 2.0 / zoom, 0}, zoom, {float(kSize), float(kSize)}, 1};
+        const std::string name = "lasso-zoom-" + std::to_string(int(zoom));
+        const Image img = draw(s, *d, look, name);
+        const auto painted = [&](uint32_t x, uint32_t y) { return img.at(x, y).z > 0.5f; };
+        // Six points drawn, four left out.
+        for (const uint32_t x : {6u, 7u, 17u, 26u, 27u}) CHECK_MESSAGE(painted(x, 9), x);
+        for (const uint32_t x : {2u, 11u, 12u, 21u, 22u, 62u}) CHECK_MESSAGE(!painted(x, 9), x);
+        for (const uint32_t y : {7u, 12u}) CHECK_MESSAGE(!painted(7, y), y);
+        // Its own size and the margin: from 16 to 48 across, and from 24 to 56 down.
+        const std::pair<uint32_t, uint32_t> on_frame[] = {{32, 24}, {32, 55}, {16, 40}, {47, 40}}, beside_it[] = {{32, 21}, {32, 27}, {12, 40}, {20, 40}, {32, 60}};
+        for (const auto& p : on_frame) CHECK_MESSAGE(painted(p.first, p.second), p.first << "," << p.second);
+        for (const auto& p : beside_it) check_pixel(img, p.first, p.second, kClear);
+        check_pixel(img, 32, 40, red);
+    }
+    // Another iPad's view and selection, as the main node holds them.
+    Scene s;
+    s.use_gpu_scene();
+    const Id machine(7, 1), view(7, 2), square(7, 3);
+    REQUIRE(s.w->create_with_id(machine));
+    s.w->set(machine, MachineKey{});
+    REQUIRE(s.w->create_with_id(view, machine));
+    s.w->set(view, ViewState{});
+    REQUIRE(s.w->create_with_id(square, machine));
+    s.w->set(square, Placement{{32, 32, 0}});
+    s.w->set(square, Bounds{{-4, -4, 0}, {4, 4, 0}});
+    s.w->set(square, input::Selected{view});
+    s.w->step();
+    RenderResult res;
+    draw(s, *d, unit_view(), "lasso-elsewhere", &res);
+    check_drew(res, 0, 0);
+    check_clean();
+}
+
 TEST_CASE("scene: items off screen are culled across many workgroups, and those on screen keep draw order") {
     Device* d = scene_device();
     if (!d) return;

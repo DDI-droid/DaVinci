@@ -86,7 +86,7 @@ TEST_CASE("tree systems: a machine starts with the network and sync only; the re
     Forest forest{main.machine, {&pad.machine, &node.machine}};
     const Id ipad = join(forest, pad.machine), other = join(forest, node.machine);
     CHECK(running(node.w(), on_ipads) == on_nodes);
-    // The app adds the four that need its screen and its fingers.
+    // The app adds the rest, which need its screen and its fingers.
     for (const std::string& name : on_nodes) CHECK_MESSAGE(runs(pad.w(), name), name);
     pad.w().system("dv.held", [](World&) {});
     CHECK(runs(pad.w(), "dv.held"));
