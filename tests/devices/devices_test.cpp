@@ -354,8 +354,9 @@ TEST_CASE("devices: every key of a keyboard arrives as the usage it has") {
         keys.now({{keyboard(key), 1}});
         keys.now({});
         expected.insert(expected.end(), {down(keyboard(key)), up(keyboard(key))});
+        // Linux drops keys when too many are unread, so each is read before the next is pressed.
+        REQUIRE(b.until([&] { return b.heard.size() >= expected.size(); }));
     }
-    b.until([&] { return b.heard.size() >= expected.size(); });
     CHECK(lines(b.heard) == lines(expected));
 }
 
