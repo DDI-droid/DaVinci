@@ -61,7 +61,7 @@ template <class T, class F> void on_remove(Id entity, std::string name, F&& fn) 
 }
 template <class T, class F> void on_remove(std::string name, F&& fn) { on_remove<T>(Id{}, std::move(name), std::forward<F>(fn)); }
 
-// The shader this Slang makes, for a description's pipelines. It is compiled with this code, so the text is a string literal.
+// The shader this Slang makes, for a description's pipelines; the text is a string literal. Call it again rather than keep the hash: an unused shader is freed.
 Hash128 shader(World& w, const char* slang);
 
 // For whoever wrote the code that prints: with the answer to its snippet, or as a notice once that has gone.
