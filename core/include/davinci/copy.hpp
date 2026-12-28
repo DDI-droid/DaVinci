@@ -52,6 +52,8 @@ public:
 
 // Adds an agent's, which `start` makes run, such as in a process. For one that is there already this is its new code: the old one ends first, and one of DaVinci's own stays in the library, stopped.
 void async_system(World& w, const std::string& name, AsyncStart start, Author author = {});
+// Adds one of DaVinci's own, to its library.
+void library_async_system(World& w, const std::string& name, AsyncStart start);
 
 size_t copy_block_bytes();
 CopyBlock& make_copy_block(void* memory, const CopyStart& start);

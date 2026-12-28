@@ -284,7 +284,7 @@ void Loader::install(World& w) {
     if (w.has_system(kLoad)) return;
     auto loader = std::make_shared<Loader>(w);
     w.payloads().loader = loader;
-    async_system(w, kLoad, [kept = std::weak_ptr<Loader>(loader)](const CopyStart&) -> std::unique_ptr<AsyncRun> {
+    library_async_system(w, kLoad, [kept = std::weak_ptr<Loader>(loader)](const CopyStart&) -> std::unique_ptr<AsyncRun> {
         std::shared_ptr<Loader> loader = kept.lock();
         return loader ? std::make_unique<Run>(std::move(loader)) : nullptr;
     });

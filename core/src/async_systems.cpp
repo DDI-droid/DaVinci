@@ -95,6 +95,7 @@ public:
     static AsyncSystems& of(World& w);
 
     void add(const std::string& name, AsyncStart start, Author author);
+    void add_own(const std::string& name, AsyncStart start, Author author);
     void before_step() override;
     void after_step() override;
     void describe(const World::System& s, World::SystemInfo& info) const override;
@@ -194,6 +195,12 @@ void AsyncSystems::add(const std::string& name, AsyncStart start, Author author)
     }
     World::System s{name, author};
     s.start = std::move(code);
+    w_.add_last(std::move(s));
+}
+
+void AsyncSystems::add_own(const std::string& name, AsyncStart start, Author author) {
+    World::System s = World::own_system(name, {}, author);
+    s.start = std::make_shared<const AsyncStart>(std::move(start));
     w_.add_last(std::move(s));
 }
 
@@ -577,12 +584,13 @@ AsyncStart AsyncSystems::on_thread(World::SystemFn fn) const {
 
 void World::system(std::string name, SystemFn fn, Asynchronous, Author author) {
     if (deferred_) return report("system %s is not added: a turn can't add an asynchronous one yet", name.c_str());
-    System s = own_system(std::move(name), {}, author);
-    s.start = std::make_shared<const AsyncStart>(AsyncSystems::of(*this).on_thread(std::move(fn)));
-    add_last(std::move(s));
+    AsyncSystems& beside = AsyncSystems::of(*this);
+    beside.add_own(name, beside.on_thread(std::move(fn)), author);
 }
 
 void async_system(World& w, const std::string& name, AsyncStart start, Author author) { AsyncSystems::of(w).add(name, std::move(start), author); }
+
+void library_async_system(World& w, const std::string& name, AsyncStart start) { AsyncSystems::of(w).add_own(name, std::move(start), {}); }
 
 void on_async_news(World& w, AsyncTellFn tell) { AsyncSystems::of(w).tell = std::move(tell); }
 
