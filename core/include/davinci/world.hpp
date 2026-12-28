@@ -382,6 +382,8 @@ public:
     uint64_t step_number() const { return s_->step; }
     // The measured seconds since this machine's last step; 0 in its first.
     double step_seconds() const { return s_->step_seconds; }
+    // The time a frame is drawn for, in seconds of a steady clock: an iPad steps with its display, so its frames say how often.
+    void shown_at(double seconds);
     // The board's step: the node's own count; on an iPad, the latest node step it applied.
     uint64_t board_step() const { return follows_registry_ ? board_step_ : s_->step; }
     void set_board_step(uint64_t step) { board_step_ = step; }
