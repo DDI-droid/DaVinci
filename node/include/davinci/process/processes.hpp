@@ -9,13 +9,17 @@
 #include "davinci/process/keeper.hpp"
 #include "davinci/world.hpp"
 
+namespace dv::code_process {
+class SharedWorld;
+}
+
 namespace dv::process {
 
 // dv.processes: has the keeper make each program match what its entity asks for, and writes beside it what the program is doing.
 class Processes {
 public:
-    // After a board loads every program is stopped, until code asks for it again.
-    explicit Processes(World& w, SupervisorSettings settings = {});
+    // After a board loads every program is stopped, until code asks for it again. Programs can connect to a board that is in shared memory.
+    explicit Processes(World& w, SupervisorSettings settings = {}, const code_process::SharedWorld* shared = nullptr);
     // Stops every program.
     ~Processes();
     Processes(const Processes&) = delete;
