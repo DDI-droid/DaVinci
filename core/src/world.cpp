@@ -937,7 +937,7 @@ void World::mirror_systems(Mirrored board) {
 
 // One of DaVinci's own whose name was stopped goes into the library stopped, in place of an earlier one.
 void World::observe(Hears what, TypeId t, std::string name, ObserverFn fn, ObserverSettings settings) {
-    if (deferred_) return ask_observe(what, t, name, fn.plain().at, settings);
+    if (deferred_ || (copy_ && what != Hears::Event)) return ask_observe(what, t, name, fn.plain().at, settings);
     // What was written so far came before it.
     if (what != Hears::Event) collect(author_);
     prepare(what, t);
@@ -960,7 +960,7 @@ void World::ask_observe(Hears what, TypeId t, const std::string& name, void* cod
 }
 
 void World::remove_observer(const std::string& name) {
-    if (deferred_) return stop_observer(name);
+    if (asks_to_remove(name)) return stop_observer(name);
     each_observer(*this, [&](Observer& o) {
         if (o.name == name) o.ended = to_tidy_ = true;
     });
@@ -968,7 +968,7 @@ void World::remove_observer(const std::string& name) {
 }
 
 void World::stop_observer(const std::string& name) {
-    if (deferred_) {
+    if (asks_to_remove(name)) {
         ask(SystemAsk::Kind::RemoveObserver, name);
         return;
     }

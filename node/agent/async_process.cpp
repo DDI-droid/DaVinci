@@ -105,13 +105,13 @@ int read_only(int fd) { return checked(open(("/proc/self/fd/" + std::to_string(f
 
 class ProcessRun final : public AsyncRun {
 public:
-    ProcessRun(const SharedWorld& world, const std::string& program, const std::string& what, const CopyStart& copy, int code_file) {
-        const Descriptor code{code_file}, shared{new_memory()}, board{read_only(world.fd())};
+    ProcessRun(const SharedWorld& world, const std::string& program, const std::string& what, const CopyStart& copy, std::span<const std::byte> code) {
+        const Descriptor shared{new_memory()}, board{read_only(world.fd())}, code_file{new_memory()};
         make_room(shared.fd, 1);
         copy_.emplace(shared.fd, 0);
         copy_->begin(copy);
-        std::vector<int> files = {board.fd, shared.fd};
-        if (code.fd >= 0) files.push_back(code.fd);
+        if (write(code_file.fd, code.data(), code.size()) != ssize_t(code.size())) throw std::runtime_error(std::string("its code could not be written: ") + strerror(errno));
+        const int files[] = {board.fd, shared.fd, code_file.fd};
         process_ = ChildProcess::start({program, "--world", world_arg(world.place()), "--parent", std::to_string(getpid()), "--system", what}, files, &how_);
     }
     CopyBlock& block() override { return copy_->block(); }
@@ -136,8 +136,8 @@ private:
 
 } // namespace
 
-std::unique_ptr<AsyncRun> run_in_own_process(const SharedWorld& world, const std::string& program, const std::string& what, const CopyStart& copy, int code_file) {
-    return std::make_unique<ProcessRun>(world, program, what, copy, code_file);
+std::unique_ptr<AsyncRun> run_in_own_process(const SharedWorld& world, const std::string& program, const std::string& what, const CopyStart& copy, std::span<const std::byte> code) {
+    return std::make_unique<ProcessRun>(world, program, what, copy, code);
 }
 
 void map_board(const WorldPlace& where) {
@@ -147,6 +147,8 @@ void map_board(const WorldPlace& where) {
 }
 
 void run_async_process(const ProgramArgs& args, const std::function<World::SystemFn(const std::string& what)>& find) {
+    // Ctrl-C, a service's stop and a closed terminal reach every process of the node. The board hears them, and this one ends with it.
+    for (const int stop : {SIGINT, SIGTERM, SIGHUP}) signal(stop, SIG_IGN);
     map_board(args.place);
     const SharedCopy copy(kSharedFd, 0);
     begin_program(args);
