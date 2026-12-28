@@ -216,10 +216,12 @@ Compiled Compiler::build_here(Code& code, const Outside& outside) {
     if (ok) {
         const std::set<uint32_t> used = used_by(code.uses);
         code.used_records.clear();
+        code.used_shaders.clear();
         for (uint32_t id : used) {
             const Known& k = *next_.at(id);
             if (k.loads) names_->add(k.code.names);
             code.used_records.insert(code.used_records.end(), k.code.records.begin(), k.code.records.end());
+            code.used_shaders.insert(code.used_shaders.end(), k.code.shaders.begin(), k.code.shaders.end());
         }
         ok = session_->link(code, std::move(parts), *names_, [&](const std::string& name) { return owner_of(name, used); });
     }

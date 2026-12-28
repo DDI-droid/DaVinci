@@ -77,6 +77,8 @@ struct Code {
     std::vector<Use> uses;
     std::vector<uint32_t> needs;
     std::vector<Shader> shaders;
+    // Those of other snippets it can use: their inline functions can be in its own library.
+    std::vector<Shader> used_shaders;
 };
 
 // A component on the board, and its layout_hash there.

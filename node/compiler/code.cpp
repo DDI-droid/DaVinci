@@ -123,6 +123,7 @@ void put_to_rest(Code& code) {
     code.library = {};
     code.functions = {};
     code.used_records = {};
+    code.used_shaders = {};
     std::erase_if(code.names, [](const std::string& name) { return !agents_own(name); });
 }
 
@@ -163,6 +164,7 @@ std::vector<std::byte> encode(const Code& code) {
     w.var(code.needs.size());
     for (uint32_t id : code.needs) w.u32(id);
     put_shaders(w, code.shaders);
+    put_shaders(w, code.used_shaders);
     return std::move(w.buf());
 }
 
@@ -203,6 +205,7 @@ bool decode(std::span<const std::byte> bytes, Code& code) {
     code.needs.resize(count_of(r));
     for (uint32_t& id : code.needs) id = r.u32();
     get_shaders(r, code.shaders);
+    get_shaders(r, code.used_shaders);
     return !r.failed() && r.done();
 }
 
