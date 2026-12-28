@@ -1052,10 +1052,6 @@ void World::write_as(Author author) {
 // A system whose work wasn't done stays due.
 void World::run_one(System& s) {
     if (!may_run(s)) return;
-    if (s.queries) {
-        double took = 0;
-        return run_group({&s}, took);
-    }
     write_as(s.author);
     s.set_again = still_due_ = false;
     runs_once_ = s.how_often.once;
