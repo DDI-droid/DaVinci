@@ -90,6 +90,8 @@ public:
     std::vector<TypeId> take(Id id, uint64_t step);
     // The element's waiting changes, left waiting.
     const std::vector<TypeId>* waiting(Id id) const;
+    // The entities with waiting changes that were last taken at least gap(id) steps ago, longest-waiting first.
+    template <class Gap> std::vector<Id> due(uint64_t step, Gap&& gap);
     // Due elements go within budget, gap(id) steps apart, send(id, types) returning bytes written.
     template <class Gap, class Send> size_t flush(uint64_t step, size_t budget, Gap&& gap, Send&& send);
     // Every change marked up to this step has gone out.
@@ -108,8 +110,8 @@ private:
     std::map<uint64_t, size_t> since_;
 };
 
-template <class Gap, class Send> size_t SendQueue::flush(uint64_t step, size_t budget, Gap&& gap, Send&& send) {
-    std::vector<std::pair<uint64_t, uint64_t>> due;
+template <class Gap> std::vector<Id> SendQueue::due(uint64_t step, Gap&& gap) {
+    std::vector<std::pair<uint64_t, uint64_t>> found;
     for (auto it = entries_.begin(); it != entries_.end();) {
         Entry& e = it->second;
         bool ready = !e.last_sent || step >= e.last_sent + gap(Id(it->first));
@@ -117,19 +119,22 @@ template <class Gap, class Send> size_t SendQueue::flush(uint64_t step, size_t b
             it = entries_.erase(it);
             continue;
         }
-        if (!e.types.empty() && ready) due.push_back({e.since, it->first});
+        if (!e.types.empty() && ready) found.push_back({e.since, it->first});
         ++it;
     }
-    std::sort(due.begin(), due.end());
+    std::sort(found.begin(), found.end());
+    std::vector<Id> ids;
+    ids.reserve(found.size());
+    for (const auto& [since, key] : found) ids.push_back(Id(key));
+    return ids;
+}
+
+template <class Gap, class Send> size_t SendQueue::flush(uint64_t step, size_t budget, Gap&& gap, Send&& send) {
     size_t used = 0;
-    for (auto [since, key] : due) {
+    for (Id id : due(step, gap)) {
         if (used >= budget) break;
-        Entry& e = entries_[key];
-        std::vector<TypeId> types;
-        types.swap(e.types);
-        settle(e);
-        e.last_sent = step;
-        used += send(Id(key), types);
+        const std::vector<TypeId> types = take(id, step);
+        used += send(id, types);
     }
     return used;
 }

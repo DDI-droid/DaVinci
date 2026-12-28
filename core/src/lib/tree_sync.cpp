@@ -93,6 +93,25 @@ net::RecordSourceHandle resident(std::shared_ptr<const std::vector<std::byte>> b
     return std::make_shared<net::ResidentSource>(std::make_shared<const net::Buffer>(std::move(bytes), view));
 }
 
+// A record of live values, which holds its token until its last byte has left for the network.
+class LiveSource final : public net::RecordSource {
+public:
+    LiveSource(net::RecordSourceHandle bytes, std::shared_ptr<const void> leaving) : source_(std::move(bytes)), leaving_(std::move(leaving)) {}
+
+    uint64_t size() const noexcept override { return source_->size(); }
+    uint64_t retained_bytes(size_t window) const noexcept override { return source_->retained_bytes(window); }
+
+    net::BufferHandle read_chunk(uint64_t offset, size_t max_bytes) const override {
+        net::BufferHandle chunk = source_->read_chunk(offset, max_bytes);
+        if (chunk && offset + chunk->size() == size()) leaving_.reset();
+        return chunk;
+    }
+
+private:
+    net::RecordSourceHandle source_;
+    mutable std::shared_ptr<const void> leaving_;
+};
+
 // A payload record: its header, then the stored bytes past the base, viewed in place.
 class PayloadSource final : public net::RecordSource {
 public:
@@ -2616,27 +2635,37 @@ void TreeSync::push(Peer& p, Hash128 h, Hash128 base) {
     p.payloads.push_back({h, base, channel});
 }
 
+// What is due goes together, once what went before has left. What has no room stays due, and goes with its newest value.
 void TreeSync::send_live(Peer& p) {
+    if (!p.live_leaving.expired()) return;
     const float sps = steps_per_second(w_, config_.timing.steps_per_second);
     const uint64_t now = w_.step_number(), step = config_.main ? now : seq();
     const uint64_t applied = config_.main ? 0 : step_seen_;
-    p.live.flush(
-        now, SIZE_MAX,
-        [&](Id id) {
+    const std::vector<Id> due = p.live.due(now, [&](Id id) {
+        const LiveSync* ls = live_policy(id);
+        return ls ? live_gap(*ls, sps) : uint64_t(1);
+    });
+    for (size_t at = 0; at < due.size();) {
+        FrameWriter f;
+        size_t end = at;
+        for (; end < due.size() && f.w.size() < config_.timing.record_bytes; ++end) {
+            const Id id = due[end];
             const LiveSync* ls = live_policy(id);
-            return ls ? live_gap(*ls, sps) : uint64_t(1);
-        },
-        [&](Id id, const std::vector<TypeId>& types) {
-            const LiveSync* ls = live_policy(id);
-            if (!ls || !p.held.has(id) || !in_tree(p, id)) return size_t(0);
+            if (!ls || !p.held.has(id) || !in_tree(p, id)) continue;
+            const std::vector<TypeId>& types = *p.live.waiting(id);
             for (TypeId t : types)
                 if (const void* v = s_.get(id, t)) offer(p, s_.type(t), v);
-            FrameWriter f;
             write_live(f, LiveHeader{step, applied, id, 0}, w_, types, lists_.get(w_, ls->types), ls->precision, config_.timing.zero_run);
-            auto bytes = std::make_shared<const std::vector<std::byte>>(std::move(f.w.buf()));
-            send_record(p, kLiveChannel, net::DeliveryRule::LatestOnly, id.v, kLiveWeight, resident(std::move(bytes)));
-            return size_t(0);
-        });
+        }
+        if (f.w.size()) {
+            const auto leaving = std::make_shared<const char>();
+            auto record = std::make_shared<LiveSource>(resident(std::make_shared<const std::vector<std::byte>>(std::move(f.w.buf()))), leaving);
+            // Each has a key of its own, as the next may not have every entity that is in this one.
+            if (send_record(p, kLiveChannel, net::DeliveryRule::LatestOnly, ++p.live_records, kLiveWeight, std::move(record)) == Sent::Wait) return;
+            p.live_leaving = leaving;
+        }
+        for (; at < end; ++at) p.live.take(due[at], now);
+    }
 }
 
 void TreeSync::send_summary(Peer& p) {
