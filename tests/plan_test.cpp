@@ -16,6 +16,7 @@
 #include <unistd.h>
 #include <xxhash.h>
 
+#include "davinci/copy.hpp"
 #include "davinci/framework.hpp"
 #include "davinci/save.hpp"
 #include "test_components.hpp"
@@ -340,6 +341,51 @@ TEST_CASE("plan: how often, switched off, replaced and removed hold for systems 
     w->remove_system("off");
     w->step();
     CHECK(c == 100);
+}
+
+namespace {
+
+void waits(World& copy) {
+    while (wait(copy)) {}
+}
+
+// Whether an asynchronous system can have code of this type.
+template <class Code> constexpr bool kRunsBeside = requires(World& w, Code code) { w.system("beside", code, asynchronous); };
+
+} // namespace
+
+TEST_CASE("plan: an asynchronous system takes no part in a step, and those before and after it run at the same time") {
+    auto w = world_on(2);
+    w->create({}, t::Pos{}, t::Vel{});
+    Meeting m;
+    std::atomic<int> met{0};
+    w->system("first", waits, asynchronous);
+    w->system("a", [&](Query<t::Pos>) { met += m.wait(2); });
+    w->system("between", waits, asynchronous);
+    w->system("b", [&](Query<t::Vel>) { met += m.wait(2); });
+    w->step();
+    CHECK(met == 2);
+}
+
+TEST_CASE("plan: new code for an asynchronous system runs beside the steps too") {
+    auto w = world_on(2);
+    w->system("beside", waits, asynchronous);
+    w->step();
+    std::atomic<bool> ran{false}, in_step{false};
+    w->replace_system("beside", [&, own = std::this_thread::get_id()](World& copy) {
+        in_step = std::this_thread::get_id() == own;
+        ran = true;
+        waits(copy);
+    });
+    for (const auto until = Clock::now() + std::chrono::seconds(20); !ran && Clock::now() < until; std::this_thread::yield()) w->step();
+    CHECK(ran);
+    CHECK_FALSE(in_step);
+}
+
+TEST_CASE("plan: an asynchronous system has a copy of the World and no queries, so code that takes some doesn't compile for it") {
+    CHECK(kRunsBeside<void (*)(World&)>);
+    CHECK_FALSE(kRunsBeside<void (*)(Query<t::Pos>)>);
+    CHECK_FALSE(kRunsBeside<SystemCode>);
 }
 
 TEST_CASE("plan: a query leaves out what without() names, for that run, also a component nobody has met yet") {
