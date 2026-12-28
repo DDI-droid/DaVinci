@@ -15,6 +15,8 @@ namespace {
 // How far a taker may fall behind before it loses what waits for it.
 constexpr size_t kMostRecords = 32;
 constexpr size_t kMostBytes = size_t(4) << 20;
+// One that has had no room for this long takes nothing any more.
+constexpr auto kStopped = std::chrono::seconds(1);
 // How many of a stream's records may wait in the network itself, so that it never runs out between two looks at the stream.
 constexpr size_t kMostUnsent = 4;
 // How many small records wait for the step that finds their link.
@@ -133,7 +135,10 @@ void Waiting::add(const Record& record, bool newest_only) {
     needs_beginning_ = false;
     records_.push_back(record);
     bytes_ += record.bytes->size();
+    if (!room()) full_since_ = std::chrono::steady_clock::now();
 }
+
+bool Waiting::goes_on() const { return !needs_beginning_ && (room() || std::chrono::steady_clock::now() - full_since_ < kStopped); }
 
 Record Waiting::take() {
     Record record = std::move(records_.front());
@@ -271,11 +276,18 @@ std::vector<std::pair<Id, StreamState>> Flows::states(double seconds) {
     return states;
 }
 
-// Nobody waits for another's slow link or slow code: there is room while any taker has some, or when nobody takes the stream.
+// An Ordered stream goes at the pace of its fastest taker: while any is full it waits until another has taken all it had. Those that don't go on decide only when no other does.
 bool Flows::room(Id stream) {
-    bool some = false, full = false;
-    each_taker(stream, [&](const auto& taker) { (taker.room() ? some : full) = true; });
-    return some || !full;
+    const auto found = flows_.find(stream);
+    if (found == flows_.end() || found->second.newest_only) return true;
+    bool some = false, full = false, goes_on = false, took_all = false;
+    each_taker(stream, [&](const auto& taker) {
+        (taker.room() ? some : full) = true;
+        if (!taker.goes_on()) return;
+        goes_on = true;
+        took_all |= taker.waiting.empty();
+    });
+    return !full || took_all || (some && !goes_on);
 }
 
 bool Flows::wants_beginning(Id stream) {
@@ -315,7 +327,7 @@ bool Flows::put(Id stream, Record record) {
     const auto found = flows_.find(stream);
     if (!links_ || found == flows_.end() || !found->second.made_here) return true;
     Flow& flow = found->second;
-    if (!flow.newest_only && !room(stream)) return false;
+    if (!room(stream)) return false;
     if (!record.bytes) record.bytes = std::make_shared<const net::Buffer>(nullptr, std::span<const std::byte>());
     record.number = ++flow.newest;
     pass(stream, flow, record);
@@ -327,7 +339,7 @@ bool Flows::ready(Id stream) {
     const std::lock_guard lock(mutex_);
     bool free = false;
     each_taker(stream, [&](const auto& taker) { free |= taker.free(); });
-    return free;
+    return free && room(stream);
 }
 
 bool Flows::beginning_wanted(Id stream) {
@@ -351,6 +363,7 @@ std::optional<Record> Flows::take(Inbox& inbox, std::chrono::microseconds wait, 
         if (inbox.waiting.empty() && std::exchange(inbox.away, false)) wake(); // It can take a beginning again.
         return !inbox.waiting.empty();
     };
+    if (inbox.waiting.needs_beginning() && std::exchange(held_, false)) wake(); // The one that had no room may have stopped by now.
     if (!there() && wait.count() > 0) inbox.came.wait_for(lock, wait, there);
     if (newest) inbox.waiting.skip();
     if (inbox.waiting.empty()) return std::nullopt;
@@ -467,8 +480,7 @@ void Flows::asked_for(Flow& flow, net::LinkId link, bool same_run, uint64_t seen
 
 bool Flows::ready(net::LinkId link, net::ChannelId channel) {
     const std::lock_guard lock(mutex_);
-    const auto found = flows_.find(Id(channel));
-    if (has(link) && (found == flows_.end() || found->second.newest_only || room(found->first))) return true;
+    if (has(link) && room(Id(channel))) return true;
     held_ = true;
     return false;
 }
@@ -519,7 +531,7 @@ void Flows::whole(net::LinkId link, Id stream, const net::BufferHandle& bytes) {
     Flow& flow = flows_[stream];
     pending_ = true;
     if (head->flags & kAsks) return asked_for(flow, link, head->run == flow.run, head->number);
-    if (flow.made_here) return;
+    if (flow.made_here || (flow.from && flow.from != link)) return;
     flow.lively = true;
     if (head->run != flow.run) {
         flow.run = head->run;

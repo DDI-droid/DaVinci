@@ -1,5 +1,6 @@
 #pragma once
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <cstdint>
 #include <deque>
@@ -21,6 +22,8 @@ public:
     bool empty() const { return records_.empty(); }
     // Whether the taker keeps up; one more record for one that doesn't makes it start over.
     bool room() const;
+    // Whether it takes record after record: it doesn't wait for one that begins, and hasn't been full so long that it must have stopped.
+    bool goes_on() const;
     // Drops what the record makes useless, or the record itself while the taker needs one that begins.
     void add(const Record& record, bool newest_only);
     const Record& front() const { return records_.front(); }
@@ -42,11 +45,13 @@ private:
     size_t bytes_ = 0;
     uint64_t dropped_ = 0;
     bool needs_beginning_ = true;
+    std::chrono::steady_clock::time_point full_since_;
 };
 
 // What a consumer takes from; its stream is the one its sink names now.
 struct Inbox {
     bool room() const { return waiting.room() && !away; }
+    bool goes_on() const { return !away && waiting.goes_on(); }
     // Whether a record put now is the next one taken.
     bool free() const { return waiting.empty() && !away; }
     bool wants_beginning() const { return free() && waiting.needs_beginning(); }
@@ -102,7 +107,7 @@ public:
     void wire(const Wiring& wiring);
     // How each end and each sink did in the seconds since this was last asked.
     std::vector<std::pair<Id, StreamState>> states(double seconds);
-    // The network is about to go: nothing moves any more, and waiting consumers return.
+    // The network is about to go: nothing moves any more, and a consumer that waits gets nothing until its time is up.
     void close();
 
     // The producer's part, from any thread.
@@ -138,6 +143,7 @@ private:
     struct Path {
         bool open() const { return link && !away && !down; }
         bool room() const { return waiting.room(); }
+        bool goes_on() const { return open() && waiting.goes_on(); }
         // Whether a record put now goes out next.
         bool free() const { return open() && waiting.empty() && !held->unsent; }
         // A machine that is away asks for nothing until it is back.
