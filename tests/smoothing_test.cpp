@@ -13,6 +13,7 @@
 #include <string>
 #include <vector>
 
+#include "davinci/lib/machines.hpp"
 #include "davinci/lib/picking.hpp"
 #include "davinci/lib/tree_sync.hpp"
 #include "davinci/render/gpu_scene.hpp"
@@ -286,6 +287,31 @@ TEST_CASE("smoothing: a ball whose steps stop coming stands still at its last pl
     std::vector<double> after(std::find_if(xs.begin(), xs.end(), [](double x) { return x > kSpeed * kStop; }) - 1, xs.end());
     check_even(moves(after), 1e-4);
     CHECK(xs.back() == kSpeed * kSteps);
+}
+
+TEST_CASE("smoothing: a ball goes on evenly when the board steps half as often, and as often again as before") {
+    Pad pad;
+    pad.w->follow_registry(false);
+    const Id board = pad.w->create(Id(kPad, 1), machines::Board{});
+    pad.w->follow_registry(true);
+    REQUIRE(machines::own_board(*pad.w) == board);
+    const Id ball = pad.ball(pad.root);
+    double x = 0;
+    for (const int frames : {2, 4, 1, 2}) {
+        CAPTURE(frames);
+        const float hz = float(120 / frames);
+        std::vector<double> behind;
+        for (int step = 0; step < 40; ++step) {
+            pad.arrive([&](World& w) {
+                w.set(board, StepRate{hz});
+                place(w, ball, at(x += kSpeed, 0));
+            });
+            for (int i = 0; i < frames; ++i) pad.frame();
+            behind.push_back((x - pad.drawn(ball).x) / kSpeed);
+        }
+        CHECK(*std::max_element(behind.begin(), behind.end()) <= 3);
+        CHECK(*std::max_element(behind.end() - 10, behind.end()) <= 1.5 + kStill);
+    }
 }
 
 TEST_CASE("smoothing: what this iPad moves itself is drawn at once, also what the main node moved until then") {

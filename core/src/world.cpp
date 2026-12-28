@@ -1097,6 +1097,8 @@ void World::run_phase(Phase phase) {
     write_as(own);
 }
 
+void World::shown_at(double) {}
+
 // Changes made since the last step are the world's own author's.
 void World::step() {
     const InStep in_step;
