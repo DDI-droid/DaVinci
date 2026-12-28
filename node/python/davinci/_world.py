@@ -3,6 +3,7 @@ import atexit
 import ctypes
 import os
 import sys
+import threading
 from ctypes import ArgumentError, byref
 
 from . import _library
@@ -13,11 +14,13 @@ _FOREVER = float("inf")
 # The descriptor on which a program that DaVinci started asks for its copy.
 _VARIABLE = "DAVINCI_BOARD"
 _world = None
+# The thread that connected, which is the one that may use the copy.
+_thread = None
 
 
 def connect():
     """The program's own copy of the board: read and changed here, and kept in step with the board by pull and push."""
-    global _world
+    global _world, _thread
     if _library.lost():
         _forget()
     if _world is None:
@@ -26,7 +29,7 @@ def connect():
         # It comes back for each signal, so that the program's handlers run.
         while not checked(_library.connect(int(os.environ[_VARIABLE]))):
             pass
-        _world = World()
+        _world, _thread = World(), threading.current_thread()
     return _world
 
 
@@ -38,7 +41,12 @@ def _forget():
 
 def _finish():
     # As with a system, the rest is handed in when the program is done, and not when an exception ended it.
-    if _world is not None and not hasattr(sys, "last_type") and _library.close() < 0:
+    if _world is None or hasattr(sys, "last_type"):
+        return
+    # A thread that goes on may be using its copy right now.
+    if _thread is not threading.current_thread() and _thread.is_alive():
+        return
+    if _library.close() < 0:
         raise Error("what changed since the last push isn't on the board: %s" % error())
 
 
