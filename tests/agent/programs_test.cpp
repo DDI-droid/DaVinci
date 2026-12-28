@@ -3,6 +3,7 @@
 #include <signal.h>
 #include <sys/wait.h>
 
+#include <algorithm>
 #include <chrono>
 #include <cstdlib>
 #include <filesystem>
@@ -198,6 +199,44 @@ TEST_CASE("node: closing its terminal stops it as Ctrl-C does: the last change i
     REQUIRE_MESSAGE(attached(board), text_of(log));
     const std::string saved = clang(board, "", kPrintChange).output;
     CHECK_MESSAGE(saved.find("last change: 42") != std::string::npos, saved);
+}
+
+TEST_CASE("node: Ctrl-C reaches an asynchronous system's program before the node is done, yet it ends with the node and runs again with the next one") {
+    ScratchDir dir;
+    const std::string board = dir.path + "/board", log = dir.path + "/node.log", began = dir.path + "/began";
+    const std::string says_that_it_began = R"cpp(
+#include <fstream>
+#include <unistd.h>
+#include "agent/api.hpp"
+dv::code_process::system("stays", [](dv::World& w) {
+    std::ofstream(")cpp" + began + R"cpp(", std::ios::app) << getpid() << std::endl;
+    while (dv::wait(w)) {}
+}, dv::asynchronous);
+)cpp";
+    {
+        Node node(board, log);
+        REQUIRE_MESSAGE(attached(board), text_of(log));
+        const Run added = clang(board, "", says_that_it_began);
+        REQUIRE_MESSAGE(added.code == 0, added.output);
+        const pid_t program = pid_in(began), its_board = board_process(node.pid);
+        REQUIRE(kill(program, SIGINT) == 0);
+        // The board is still at work for some steps.
+        const Run changed = clang(board, "", kChange);
+        CHECK_MESSAGE(changed.code == 0, changed.output);
+        kill(its_board, SIGINT);
+        kill(node.pid, SIGINT);
+        int status = 0;
+        REQUIRE_MESSAGE(within(kPatience, [&] { return waitpid(node.pid, &status, WNOHANG) == node.pid; }), text_of(log));
+        node.pid = 0;
+        CHECK(WIFEXITED(status));
+        CHECK(WEXITSTATUS(status) == 0);
+        CHECK(within(10s, [&] { return ended(program); }));
+    }
+    Node again(board, log);
+    CHECK_MESSAGE(within(kPatience, [&] {
+        const std::string starts = text_of(began);
+        return std::count(starts.begin(), starts.end(), '\n') == 2;
+    }), text_of(log));
 }
 
 TEST_CASE("node: started with SIGHUP ignored, as nohup starts it, it goes on when its terminal closes") {

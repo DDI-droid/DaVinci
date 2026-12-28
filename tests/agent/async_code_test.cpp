@@ -19,21 +19,26 @@ struct Height {
 struct Filler {
     float values[250] = {};
 };
+struct Knock {
+    int32_t n = 0;
+};
 } // namespace async_code
 DV_FIELDS(async_code::Height, y)
 DV_FIELDS(async_code::Filler, values)
+DV_FIELDS(async_code::Knock, n)
 
 namespace {
 
 using async_code::Filler;
 using async_code::Height;
+using async_code::Knock;
 
 constexpr uint16_t kAgent = 4;
 constexpr int kFillers = 30000;
 
 // The test's types as agents' code defines them for itself, and two functions that steps can run.
 const std::string kCode = std::string("#include <unistd.h>\n") + kHeaders +
-                          "namespace async_code { struct Height { float y; }; struct Filler { float values[250]; }; }\n"
+                          "namespace async_code { struct Height { float y; }; struct Filler { float values[250]; }; struct Knock { int n; }; }\n"
                           "static void falls(dv::World& w) { w.query<async_code::Height>().each([](dv::Id, async_code::Height& h) { h.y -= 1; }); }\n"
                           "static void rises(dv::World& w) { w.query<async_code::Height>().each([](dv::Id, async_code::Height& h) { h.y += 1; }); }\n";
 
@@ -132,6 +137,22 @@ TEST_CASE("agent system: an agent's asynchronous one that crashes ends alone and
     CHECK_FALSE(info_of(*b.world, "faulty").crashed);
 }
 
+TEST_CASE("agent system: an asynchronous one goes on when its program is told to stop with the node, ends with its board, and runs again when that opens") {
+    AgentBoard b;
+    REQUIRE(b.attach());
+    compile_as(b, kAgent, beside("stays", b.counted, "dv::pull(w); w.set(id, dv::StepRate{float(getpid())}); dv::push(w); while (dv::wait(w)) {}"));
+    REQUIRE(b.step_until([&] { return b.count() != 0; }));
+    const pid_t program = pid_t(b.count());
+    // As Ctrl-C, a service's stop and a closed terminal do, while its board is still in a step.
+    for (const int stop : {SIGINT, SIGTERM, SIGHUP}) REQUIRE(kill(program, stop) == 0);
+    steps(b, 100);
+    CHECK_FALSE(info_of(*b.world, "stays").crashed);
+    reopen(b);
+    CHECK(b.step_until([&] { return pid_t(b.count()) != program; }));
+    CHECK(kill(program, 0) != 0);
+    CHECK_FALSE(info_of(*b.world, "stays").crashed);
+}
+
 TEST_CASE("agent system: a turn adds an asynchronous one, switches it off and on, gives it other code and removes it, but it has no how often") {
     AgentBoard b;
     World& w = *b.world;
@@ -203,6 +224,54 @@ TEST_CASE("agent system: an asynchronous one hands in a system that makes a box 
     CHECK(height(b) == was);
 }
 
+TEST_CASE("agent system: an asynchronous one hands in an observer of a component, which hears the board's steps, a restart keeps it, and a push removes it") {
+    AgentBoard b;
+    World& w = *b.world;
+    REQUIRE(b.attach());
+    const Id box = w.create(b.root);
+    w.set(box, Height{1});
+    b.step();
+    const auto hears = [&](float y) {
+        w.set(box, Height{y});
+        return b.step_until([&] { return b.count() == y; });
+    };
+    hand_in(b, "w.on_set<async_code::Height>(\"sees\", [](dv::World& w, dv::Id, const async_code::Height& h) { w.set(" + id_of(b.counted) + ", dv::StepRate{h.y}); });");
+    CHECK(b.count() == 0);
+    CHECK(hears(7));
+    reopen(b);
+    CHECK(hears(8));
+
+    hand_in(b, "w.remove_observer(\"sees\");");
+    w.set(box, Height{9});
+    steps(b, 20);
+    CHECK(b.count() == 8);
+    reopen(b);
+    w.set(box, Height{10});
+    steps(b, 20);
+    CHECK(b.count() == 8);
+}
+
+TEST_CASE("agent system: an asynchronous one's own observer of an event stays on its copy, and a system that it hands in to run once adds one to the board") {
+    AgentBoard b;
+    World& w = *b.world;
+    REQUIRE(b.attach());
+    hand_in(b, "w.system(\"adds it\", [](dv::World& w) { w.on<async_code::Knock>(\"hears\", [](dv::World& w, dv::Id id, const async_code::Knock& k) "
+               "{ w.write<dv::StepRate>(id)->hz += float(k.n); }); }, dv::once());");
+    REQUIRE(b.step_until([&] { return !w.has_system("adds it"); }));
+    w.emit(b.counted, Knock{3});
+    CHECK(b.step_until([&] { return b.count() == 3; }));
+
+    // Removed there, its own goes and the board's stays.
+    hand_in(b, "w.on<async_code::Knock>(\"hears\", [](dv::World&, dv::Id, const async_code::Knock&) {}); w.remove_observer(\"hears\");");
+    w.emit(b.counted, Knock{4});
+    CHECK(b.step_until([&] { return b.count() == 7; }));
+
+    hand_in(b, "w.remove_observer(\"hears\");");
+    w.emit(b.counted, Knock{5});
+    steps(b, 20);
+    CHECK(b.count() == 7);
+}
+
 TEST_CASE("agent system: what an asynchronous one hands in under a taken name is refused and its author told, and the rest of the push is written") {
     AgentBoard b;
     World& w = *b.world;
@@ -211,13 +280,18 @@ TEST_CASE("agent system: what an asynchronous one hands in under a taken name is
     compile_as(b, 7, call_snippet("system", "taken", theirs, "r->hz += 1;"));
     hand_in(b, "w.set(w.create(" + id_of(b.root) + "), async_code::Height{1000}); w.system(\"taken\", falls); w.system(\"free\", falls); w.set(id, dv::StepRate{5});");
     CHECK(b.notices("a system named taken already runs on the board: it is agent 7's. This one is not added") == 1);
-    CHECK(info_of(w, "taken").author.agent == 7);
-    CHECK(info_of(w, "free").author.agent == kAgent);
     CHECK(b.count() == 5);
-    const float was = b.count(theirs), high = height(b);
-    steps(b, 10);
-    CHECK(b.count(theirs) == was + 10);
-    CHECK(height(b) == high - 10);
+    const auto each_runs_for_its_own = [&] {
+        CHECK(info_of(w, "taken").author.agent == 7);
+        CHECK(info_of(w, "free").author.agent == kAgent);
+        const float was = b.count(theirs), high = height(b);
+        steps(b, 10);
+        CHECK(b.count(theirs) == was + 10);
+        CHECK(height(b) == high - 10);
+    };
+    each_runs_for_its_own();
+    reopen(b);
+    each_runs_for_its_own();
 }
 
 TEST_CASE("agent system: an asynchronous one hands in settings, a system of an entity it made, and another asynchronous one") {
