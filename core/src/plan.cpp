@@ -13,8 +13,8 @@ namespace {
 constexpr double kAwake = 50e-6;
 // A split loop has this many pieces for each thread, so that all end at about the same time, of at most so many rows.
 constexpr size_t kPieces = 8, kPieceRows = 4096;
-// A short system is timed again after so many steps: one that gets long is shared within a quarter of a second.
-constexpr uint64_t kTimedAfter = 16;
+// A short system is timed again after so many steps: one that gets long is shared about half a second later.
+constexpr uint64_t kTimedAfter = 32;
 
 double seconds() { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
 
@@ -280,19 +280,22 @@ void World::run_group(const std::vector<System*>& systems) {
 
 // Those that are shared are timed in every run, short ones only now and then, so that they cost what they cost on one thread.
 void World::run_beside(const std::vector<System*>& systems) {
-    if (systems.size() == 1 || most_threads_ == 1) {
+    const bool may_share = systems.size() > 1 && most_threads_ > 1;
+    double all = 0, longest = 0;
+    bool timed = false;
+    if (may_share)
+        for (const System* s : systems) {
+            all += s->took;
+            longest = std::max(longest, s->took);
+            timed |= step_number() >= s->timed_next;
+        }
+    const uint32_t more = may_share ? helpers(all - longest, systems.size() - 1) : 0;
+    if (!more && !timed) {
         for (const System* s : systems) s->queries->run();
         return;
     }
-    double all = 0, longest = 0;
-    for (const System* s : systems) {
-        all += s->took;
-        longest = std::max(longest, s->took);
-    }
-    const uint32_t more = helpers(all - longest, systems.size() - 1);
     const auto run = [&](uint32_t i) {
         System& s = *systems[i];
-        if (!more && step_number() < s.timed_next) return s.queries->run();
         const double began = seconds();
         s.queries->run();
         s.took = seconds() - began;
