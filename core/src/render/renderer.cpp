@@ -428,7 +428,7 @@ Renderer::Made* Renderer::made(Id entity, Hash128 h, const std::string& view) {
     const auto work = [made, h, beside, make = *views_.find(view), bytes = payloads.share(h)]() -> Loader::Done {
         auto data = std::make_shared<GpuData>();
         std::string error;
-        const bool ok = make(*bytes, *data, error);
+        const bool ok = Loader::worked([&] { return make(*bytes, *data, error); }, error);
         const auto finish = [made, h, beside, data, ok, error](World& w) {
             const bool wanted = !beside || w.payloads().refs(h);
             made->state = !wanted ? State::Dropped : ok ? State::Ready : State::Failed;

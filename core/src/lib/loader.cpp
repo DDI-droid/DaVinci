@@ -8,6 +8,7 @@
 #include <limits>
 #include <mutex>
 #include <optional>
+#include <string>
 #include <thread>
 #include <tuple>
 #include <unordered_map>
@@ -301,7 +302,18 @@ void Loader::stop() {
 
 void Loader::read(Hash128 h, Id entity) {
     reading_->ask(h, entity, [&payloads = std::as_const(w_.payloads()), h]() -> Done {
-        return {[h, bytes = payloads.read_file(h)](World& w) { w.payloads().arrive(h, bytes, w.step_number()); }, 0};
+        std::shared_ptr<const PayloadBytes> bytes;
+        std::string error;
+        const auto read = [&] {
+            bytes = payloads.read_file(h);
+            return true;
+        };
+        worked(read, error);
+        return {[h, bytes, error](World& w) {
+                    if (!error.empty()) w.report("payload %016llx%016llx can't be read: %s", (unsigned long long)h.hi, (unsigned long long)h.lo, error.c_str());
+                    w.payloads().arrive(h, bytes, w.step_number());
+                },
+                0};
     });
 }
 

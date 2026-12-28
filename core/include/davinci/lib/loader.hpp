@@ -1,6 +1,8 @@
 #pragma once
+#include <exception>
 #include <functional>
 #include <memory>
+#include <string>
 #include <vector>
 
 #include "davinci/payloads.hpp"
@@ -18,6 +20,15 @@ public:
         size_t bytes = 0;
     };
     using Work = std::function<Done()>;
+    // Runs a job's work; it has also failed when it throws, such as for want of memory.
+    template <class F> static bool worked(F&& run, std::string& error) {
+        try {
+            return run();
+        } catch (const std::exception& e) {
+            error = e.what();
+            return false;
+        }
+    }
 
     explicit Loader(World& w);
     ~Loader();
