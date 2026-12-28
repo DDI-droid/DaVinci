@@ -10,6 +10,7 @@
 #include "agent/load_service.hpp"
 #include "agent/once.hpp"
 #include "davinci/bytes.hpp"
+#include "short_slices.hpp"
 
 namespace dv::code_process {
 
@@ -90,6 +91,8 @@ void run_code_process(int argc, char** argv, const std::function<void(CodeProces
     rt.on(kRunSystem, [&rt](std::span<const std::byte> call) { return run_system(rt, call); });
     rt.on(kRunObservers, [&rt](std::span<const std::byte> call) { return run_observers(rt, call); });
     if (install) install(rt);
+    // The step waits for each turn.
+    ask_for_short_slices();
     std::thread([&rt] { serve_loads(rt); }).detach();
     rt.serve();
 }
