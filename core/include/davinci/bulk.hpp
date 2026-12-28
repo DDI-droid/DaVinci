@@ -52,6 +52,42 @@ struct Limits {
 // As on the main node: a search with these runs to its end, and is compiled without the counting.
 struct NoLimits {};
 
+namespace detail {
+
+// Square cells without an end, in a table of slots whose size follows what lies in them: where that is far apart, cells share slots.
+class Cells {
+public:
+    // The cells from one to another, both counted.
+    struct Span {
+        int32_t x0, y0, x1, y1;
+    };
+    explicit Cells(float size = 1) : per_unit_(1 / double(size > 0 ? size : 1)) {}
+    // Makes the table for this many things, which all lie in `all`.
+    void lay_out(const Span& all, size_t things);
+    size_t slots() const { return slots_; }
+    // Cells are counted this far each way; beyond it a float is coarser than any cell.
+    static constexpr int32_t kFar = 1 << 29;
+    // Which cell v lies in, along x or y; the one around zero is twice as wide.
+    int32_t along(float v) const {
+        const double c = v * per_unit_;
+        if (!(c > -kFar)) return -kFar;
+        return c < kFar ? int32_t(c) : kFar;
+    }
+    // Where a cell is in the table, finer than its slot; the next one along x is next() further, and the next row row().
+    uint32_t at(int32_t x, int32_t y) const { return uint32_t(x) * next_ + uint32_t(y) * row_ - origin_; }
+    uint32_t next() const { return next_; }
+    uint32_t row() const { return row_; }
+    uint32_t slot(uint32_t at) const { return at >> shift_; }
+
+private:
+    double per_unit_;
+    size_t slots_ = 0;
+    uint32_t next_ = 1, row_ = 0, origin_ = 0;
+    int shift_ = 0;
+};
+
+} // namespace detail
+
 // Uniform grid over boxes for near pairs without testing all pairs; build()'s columns must outlive the pairs() calls.
 class Grid {
 public:
@@ -60,14 +96,21 @@ public:
     template <class Most = NoLimits> size_t pairs(F32 x, F32 y, F32 r, std::vector<int32_t>& point_out, std::vector<int32_t>& box_out, Most most = {}) const;
 
 private:
-    float cell_ = 1, x0_ = 0, y0_ = 0;
-    int32_t nx_ = 0, ny_ = 0;
-    std::vector<uint32_t> start_;
-    std::vector<int32_t> items_;
+#ifdef __wasm__
+    // In agents' code on an iPad: which of the iPad's grids this is.
+    int32_t number_ = 0;
+#endif
+    detail::Cells cells_;
+    // All cells that boxes lie in, but for those over too many.
+    detail::Cells::Span all_{0, 0, -1, -1};
     F32 minx_, miny_, maxx_, maxy_;
+    std::vector<uint32_t> start_;
+    std::vector<detail::Cells::Span> spans_;
+    // The boxes in each slot, and those over too many cells to be there.
+    std::vector<int32_t> items_, wide_;
 };
 
-// Pairs (i, j), i < j, of points closer than r[i] + r[j].
+// Pairs (i, j), i < j, of points closer than r[i] + r[j], in an order that is the same on every machine.
 template <class Most = NoLimits> size_t point_pairs(F32 x, F32 y, F32 r, float cell, std::vector<int32_t>& a_out, std::vector<int32_t>& b_out, Most most = {});
 
 } // namespace dv::bulk
