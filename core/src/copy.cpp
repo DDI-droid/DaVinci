@@ -466,23 +466,22 @@ void Copy::begin_part() {
 
 // Does what one pause allows; true once this part is done.
 bool Copy::caught_up() {
+    const bool nothing = !everything_ && everyone_.empty() && looks_.empty() && landed_.keys.empty();
+    if (nothing && types_needed_ <= type_of_.size()) return true;
     const uint32_t bell = b_.bell.load();
+    if (board_.open() && learn_types()) {
+        look_again();
+        // The board refused the types of the rest.
+        landed_.clear();
+        const bool done = look();
+        merge();
+        if (done) return true;
+    }
+    // After the pause, as a step may list more than can be read in one.
     read_changes({});
     read_events({});
-    const bool nothing = !everything_ && everyone_.empty() && looked_ == looks_.size() && news_.keys.empty() && rest_.keys.empty() && landed_.keys.empty();
-    if (nothing && types_needed_ <= type_of_.size()) return true;
-    if (!board_.open()) {
-        if (steps_.turn.load() % 2) sleep_on(b_, bell, kForever);
-        return false;
-    }
-    if (steps_.changes.end.load() != changes_read_ || steps_.events.end.load() != events_read_) return false;
-    if (!learn_types()) return false;
-    look_again();
-    // The board refused the types of the rest.
-    landed_.clear();
-    const bool done = look();
-    merge();
-    return done;
+    if (steps_.turn.load() % 2) sleep_on(b_, bell, kForever);
+    return false;
 }
 
 // Reads the list of changes on from where it was left. True when there is news: a change someone else made, to this entity if one is named.
@@ -539,6 +538,8 @@ bool Copy::look() {
         if (!look_at({everyone_.back()}, true)) return false;
     for (; looked_ < looks_.size(); ++looked_)
         if (!look_at(looks_[looked_], whole_parts_ == 1)) return false;
+    read_changes({});
+    read_events({});
     for (Noted* since : {&news_, &rest_})
         for (; !since->keys.empty(); since->keys.pop_back())
             if (!look_at(since->keys.back(), whole_parts_ > 0)) return true;
