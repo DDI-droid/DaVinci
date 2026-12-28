@@ -391,6 +391,9 @@ uint64_t TreeSync::own_place(Id id) const {
     return found == own_.end() ? 0 : found->second.structure;
 }
 
+// Whether what arrives can go under it: what stood under something the machine just deleted is there until the step's observers delete it, and counts as gone.
+bool TreeSync::takes_children(Id id) const { return s_.alive(id) && (!own_place(id) || in_tree(*main_, id)); }
+
 uint64_t TreeSync::own_value(Id id, TypeId wire) const {
     const auto found = own_.find(id.v);
     if (found == own_.end()) return 0;
@@ -1111,7 +1114,7 @@ void TreeSync::take_element(Peer& p, Reader r, uint64_t step, uint64_t through, 
     show(id);
     if (!s_.alive(id) && !hidden_.count(id.v)) {
         if (mine) return;
-        if (parent && !s_.alive(parent)) hidden_[id.v].parent = parent;
+        if (parent && !takes_children(parent)) hidden_[id.v].parent = parent;
         else s_.create_with_id(id, parent);
     } else if (s_.alive(id)) {
         if (!mine) take_place(id, parent);
@@ -1167,7 +1170,7 @@ void TreeSync::take_element(Peer& p, Reader r, uint64_t step, uint64_t through, 
 // The main node's place for an element the machine did not move: one the tree does not hold hides it, and one that would close a loop with the machine's own pending moves waits beside until those are done.
 void TreeSync::take_place(Id id, Id parent) {
     if (!parent) return;
-    if (!s_.alive(parent)) hide(id, parent);
+    if (!takes_children(parent)) hide(id, parent);
     else if (!s_.set_parent(id, parent)) keep_place(id, parent, false);
 }
 
@@ -1236,7 +1239,7 @@ void TreeSync::apply_kept() {
                 hid->second.parent = *k.place;
                 show(id);
             } else if (s_.alive(id) && *k.place && s_.parent(id) != *k.place) {
-                if (!s_.alive(*k.place)) hide(id, *k.place);
+                if (!takes_children(*k.place)) hide(id, *k.place);
                 else if (!s_.set_parent(id, *k.place)) continue;
             }
             k.place.reset();
@@ -1321,7 +1324,7 @@ void TreeSync::keep_hidden(Id id, TypeId wire, const std::vector<std::byte>* val
 void TreeSync::show(Id id) {
     if (hidden_.empty()) return;
     if (const auto hid = hidden_.find(id.v); hid != hidden_.end()) {
-        if (s_.alive(id) || (hid->second.parent && !s_.alive(hid->second.parent))) return;
+        if (s_.alive(id) || (hid->second.parent && !takes_children(hid->second.parent))) return;
         Hidden h = std::move(hid->second);
         hidden_.erase(hid);
         if (s_.create_with_id(id, h.parent)) {
@@ -1344,7 +1347,7 @@ void TreeSync::show_hidden() {
     const std::unordered_set<uint64_t> above = above_own();
     std::vector<Id> ready, gone;
     for (const auto& [v, h] : hidden_) {
-        if (!h.parent || s_.alive(h.parent)) ready.push_back(Id(v));
+        if (!h.parent || takes_children(h.parent)) ready.push_back(Id(v));
         else if (!hidden_.count(h.parent.v) && !own_place(h.parent) && !waiting_.count(h.parent.v) && !above.count(v)) gone.push_back(Id(v));
     }
     for (Id id : ready) show(id);
