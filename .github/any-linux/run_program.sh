@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# The archive's node, started as the README says for programs, runs one whose exit code agents' code reads, and two with a window.
+# The archive's node, started as the README says for programs, runs one whose exit code agents' code reads, two with a window, and one under the Vulkan hook.
 set -euo pipefail
-programs=$(realpath "${1:?usage: run_program.sh UNPACKED_ARCHIVE TEST_CLIENTS}")
-clients=$(realpath "${2:?usage: run_program.sh UNPACKED_ARCHIVE TEST_CLIENTS}")
+programs=$(realpath "${1:?usage: run_program.sh UNPACKED_ARCHIVE BUILT_TESTS}")
+tests=$(realpath "${2:?usage: run_program.sh UNPACKED_ARCHIVE BUILT_TESTS}")
 here=$(dirname "$(realpath "$0")")
 cd "$(mktemp -d)"
 
-PATH="$clients:$PATH" systemd-run --user --scope -p Delegate=yes "$programs/davinci-node" --board board --all-interfaces > node.log 2>&1 &
+PATH="$tests/compositor:$tests/process:$PATH" systemd-run --user --scope -p Delegate=yes "$programs/davinci-node" --board board --all-interfaces > node.log 2>&1 &
 node=$!
 trap 'kill "$node" || true; wait "$node" || true; cat node.log' EXIT
 for _ in $(seq 90); do
@@ -37,3 +37,4 @@ says() {
 says "mapped 640x360" cat node.log
 says "configured 640x360" cat node.log
 says "the program ended with 0" "$programs/davinci-clang" --board board "$here/program_state.cpp"
+says '.*Insert instance layer "VK_LAYER_DAVINCI_hook".*' cat node.log

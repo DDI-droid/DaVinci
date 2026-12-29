@@ -40,13 +40,10 @@ target_compile_definitions(dv_compositor_tests PRIVATE
   DV_TEST_X11_CLIENT="$<TARGET_FILE:dv_test_x11_client>")
 add_dependencies(dv_compositor_tests davinci-compositor dv_test_wayland_client dv_test_x11_client davinci-launch dv_process_probe dv_preload_probe dv_driver_probe)
 
-# A Vulkan app presenting through the compositor under the hook layer, where the node built the layer.
-if(TARGET VkLayer_davinci_hook)
-  find_package(Vulkan REQUIRED) # imported targets are seen only in the directory that found them
-  add_executable(dv_vk_wayland_probe vk_wayland_probe.cpp)
-  target_link_libraries(dv_vk_wayland_probe PRIVATE dv_test_xdg_shell Vulkan::Vulkan dv_warnings)
-  target_compile_definitions(dv_compositor_tests PRIVATE
-    DV_VK_WAYLAND_PROBE="$<TARGET_FILE:dv_vk_wayland_probe>"
-    DV_VKHOOK_MANIFEST="$<TARGET_FILE_DIR:VkLayer_davinci_hook>/VkLayer_davinci_hook.json")
-  add_dependencies(dv_compositor_tests dv_vk_wayland_probe VkLayer_davinci_hook)
-endif()
+# A Vulkan app presenting through the compositor under the hook layer.
+add_executable(dv_vk_wayland_probe vk_wayland_probe.cpp)
+target_link_libraries(dv_vk_wayland_probe PRIVATE dv_test_xdg_shell dv_volk dv_warnings)
+target_compile_definitions(dv_compositor_tests PRIVATE
+  DV_VK_WAYLAND_PROBE="$<TARGET_FILE:dv_vk_wayland_probe>"
+  DV_VKHOOK_MANIFEST="$<TARGET_FILE_DIR:VkLayer_davinci_hook>/VkLayer_davinci_hook.json")
+add_dependencies(dv_compositor_tests dv_vk_wayland_probe VkLayer_davinci_hook)

@@ -622,7 +622,6 @@ TEST_CASE("compositor: a resize out of range is ignored and one in range changes
     CHECK(r.sup->state(r.h) == State::Running);
 }
 
-#if defined(DV_VK_WAYLAND_PROBE) && defined(DV_VKHOOK_MANIFEST)
 namespace {
 
 constexpr const char* kVulkanFrames = "90";
@@ -705,4 +704,3 @@ TEST_CASE("compositor: a Vulkan app presents through the compositor while the ho
         last = got.frame.sequence;
     }
 }
-#endif

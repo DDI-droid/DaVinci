@@ -64,8 +64,9 @@ if(TARGET dv_stream)
   if(TARGET davinci-compositor)
     target_sources(dv_code_process_tests PRIVATE program_pictures_test.cpp)
     target_compile_definitions(dv_code_process_tests PRIVATE DV_PROCESS_LAUNCHER="$<TARGET_FILE:davinci-launch>" DV_COMPOSITOR="$<TARGET_FILE:davinci-compositor>"
-                                                      DV_TEST_CLIENT="$<TARGET_FILE:dv_test_wayland_client>")
-    add_dependencies(dv_code_process_tests davinci-launch davinci-compositor dv_test_wayland_client)
+                                                      DV_TEST_CLIENT="$<TARGET_FILE:dv_test_wayland_client>" DV_VK_PRESENT_PROBE="$<TARGET_FILE:dv_vk_present_probe>"
+                                                      DV_VKHOOK_MANIFEST="$<TARGET_FILE_DIR:VkLayer_davinci_hook>/VkLayer_davinci_hook.json")
+    add_dependencies(dv_code_process_tests davinci-launch davinci-compositor dv_test_wayland_client dv_vk_present_probe VkLayer_davinci_hook)
   endif()
 endif()
 target_compile_definitions(dv_code_process_tests PRIVATE DV_TEST_CODE_PROCESS="$<TARGET_FILE:dv_agent_test_code_process>" DV_AGENT_PROCESS_BIN="$<TARGET_FILE:davinci-agent-process>" DV_TEST_ASYNC_SYSTEM="$<TARGET_FILE:dv_agent_test_async_system>"

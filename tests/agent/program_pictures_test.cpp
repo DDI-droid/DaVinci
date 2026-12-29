@@ -17,6 +17,7 @@
 #include "davinci/lib/board.hpp"
 #include "davinci/lib/process.hpp"
 #include "davinci/net/streams.hpp"
+#include "davinci/process/hook.hpp"
 #include "davinci/process/processes.hpp"
 #include "davinci/render/description.hpp"
 #include "process/vk_frames.hpp"
@@ -232,6 +233,40 @@ TEST_CASE("program pictures: two iPads that show one stream cost one picture for
     CHECK(r.pad(0).shown() > one + 10);
     CHECK(r.pad(1).shown() > other + 10);
     CHECK(r.pictures.taken() - taken <= r.pictures.came() - came + 1);
+}
+
+TEST_CASE("program pictures: another entity that comes to show a stream changes nothing of its picture") {
+    Rig r(2);
+    const Id stream = r.stream_of(r.start(r.window(kAnimate)));
+    const Id other = r.show(r.pad(1)), first = r.show(r.pad(0), stream);
+    REQUIRE(other.v < first.v);
+    r.w.set(other, dv::Bounds{{0, 0, 0}, {2.0f * kWidth, 2.0f * kHeight, 0}});
+    REQUIRE_MESSAGE(r.until([&] { return r.pad(0).shown() > 0; }), r.why(first));
+    const uint32_t before = r.pad(0).pixels.shown.back().head.surface.number;
+
+    r.w.set(other, dv::StreamSink{stream});
+    REQUIRE_MESSAGE(r.until([&] { return r.pad(1).shown() > 10; }), r.why(other));
+    const surface::Surface& s = r.pad(0).pixels.shown.back().head.surface;
+    CHECK(s.number == before);
+    CHECK((s.max.x == kWidth && s.max.y == kHeight));
+}
+
+TEST_CASE("program pictures: what the Vulkan hook takes is shown once the launch spec has it, and until then the entity says that it hasn't") {
+    if (!process::test::can_export()) return;
+    Rig r;
+    process::LaunchSpec spec = r.window("exec " DV_VK_PRESENT_PROBE " 6000 16 336699");
+    spec.display = {};
+    const Id without = r.stream_of(r.start(spec));
+    process::hook::add(spec, DV_VKHOOK_MANIFEST);
+    const Id with = r.stream_of(r.start(spec));
+    const Id window = r.show(r.pad(), without);
+    r.w.set(window, dv::RenderOn{dv::RenderMethod::VulkanHook});
+    r.says(window, "has no Vulkan hook");
+
+    r.w.set(window, dv::StreamSink{with});
+    REQUIRE_MESSAGE(r.until([&] { return r.pad().shown() > 0; }), r.why(window));
+    CHECK(colour(r.pad().pixels.shown.back()) == kColour);
+    CHECK(r.told(window) == "");
 }
 
 TEST_CASE("program pictures: a program that ends, is killed or never had a window says so on the entity that shows it") {
