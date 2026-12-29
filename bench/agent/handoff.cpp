@@ -193,7 +193,7 @@ template <bool kFirst> void take_turn(World& w) {
     l->spent_ns += now_ns() - begin;
 }
 
-// A step's systems on several threads: those that take the World, those that take queries, and A long, B short and C long after B, or with B first.
+// A step's systems on several threads: those that take the World, those that take queries, and A long, B short and C long after B, or with B first; two of them are A and B.
 enum Kind : int { kWorld, kQueries, kChain, kShortFirst };
 
 void take_world(World& w) {
@@ -401,6 +401,8 @@ void measure_threads(const std::string& agent_program) {
                              {"1 short, takes queries", kQueries, 1, 0},
                              {"100 short, take the World", kWorld, 100, 0},
                              {"100 short, take queries", kQueries, 100, 0},
+                             {"1 short and 1 of 0.1 ms, take queries", kShortFirst, 2, 100},
+                             {"1 of 0.1 ms and 1 short, take queries", kChain, 2, 100},
                              {"2 of 0.1 ms, take queries", kQueries, 2, 100},
                              {"4 of 0.1 ms, take queries", kQueries, 4, 100},
                              {"2 of 5 ms, take queries", kQueries, 2, 5000},
@@ -460,7 +462,8 @@ extern "C" void bench_add_kind(int kind, int n) {
         if (kind == kShortFirst) system(name_of(0), short_one);
         system(name_of(1), take_queries<0>);
         if (kind == kChain) system(name_of(0), short_one);
-        return system(name_of(2), after_the_short_one);
+        if (n > 2) system(name_of(2), after_the_short_one);
+        return;
     }
     for (int i = 0; i < n; ++i) {
         if (kind == kWorld) system(name_of(i), take_world);
