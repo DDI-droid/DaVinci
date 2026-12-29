@@ -498,7 +498,9 @@ int QuicStack::Impl::on_prepare(Link& link, std::uint64_t stream_id, void* conte
     const bool more = take < stream.pending;
     const bool fin = stream.fin && !more;
     if (take == 0 && !fin) {
-        stream.active = false;
+        // A packet can have room for the frame's header alone; a stream with bytes staged keeps its turn.
+        stream.active = stream.pending > 0;
+        picoquic_provide_stream_data_buffer(context, 0, 0, stream.active);
         return 0;
     }
     std::uint8_t* out = picoquic_provide_stream_data_buffer(context, take, fin ? 1 : 0, more ? 1 : 0);
