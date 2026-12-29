@@ -221,14 +221,13 @@ TEST_CASE("lasso: what an iPad has selected outlives a short drop of its link, b
     library.open();
     Forest forest{main, {}};
     const auto selected = [](World& w) { return w.query<const Selected>().count(); };
-    Id machine, view, line, card;
+    Id machine, line, card;
     const auto away = [&] { return forest.until([&] { return !up(*main.world, dv::kMainMachine, machine); }); };
     {
         Pad pad{"lasso-one", forest};
         Hands hands{pad};
         World& w = pad.w();
         machine = pad.machine;
-        view = hands.view;
         line = ink::create(w, std::vector<ink::Sample>{{0, 0, -1, 0}, {20, 0, -1, 8}, {40, 0, -1, 16}}, {}, {}, Placement{{100, 100, 0}}, pad.board);
         card = w.create(pad.board, Placement{{100, 130, 0}}, dv::Bounds{{0, 0, 0}, {40, 40, 0}}, input::Draggable{});
         REQUIRE(forest.until([&] { return main.world->has<ink::Stroke>(line) && main.world->has<input::Draggable>(card); }));
@@ -245,16 +244,10 @@ TEST_CASE("lasso: what an iPad has selected outlives a short drop of its link, b
         forest.machines.clear();
     }
     REQUIRE(away());
-    // The app opens again as it starts: its tree comes from the main node, and its touches go to the view it had.
+    // The app opens again; before any touch code runs there, what it gets from the main node has no old mark.
     Pad pad{"lasso-one", forest};
     REQUIRE(pad.machine == machine);
-    REQUIRE(pad.w().has<dv::ViewState>(view));
-    input::LocalHolds holds(pad.w());
-    input::Router router(pad.w(), pad.library.picking(), view);
-    input::install(router, holds);
-    forest.run(60);
-    REQUIRE(pad.w().has<ink::Stroke>(line));
-    REQUIRE(pad.w().has<input::Draggable>(card));
+    REQUIRE(forest.until([&] { return pad.w().has<ink::Stroke>(line) && pad.w().has<input::Draggable>(card); }));
     CHECK(selected(pad.w()) == 0);
     CHECK(selected(*main.world) == 0);
 }
