@@ -1,5 +1,7 @@
 # DaVinci v1 — build plan
 
+**History. Don't build from this file.** It is the plan of early December, and much of it was decided differently since. [`status.md`](status.md) says what holds today.
+
 Source of truth for the design: the Claude Doc "DaVinci & DaVinci iOS — Design v1 (consolidated)".
 This file turns it into milestones. Each milestone ends with its tests passing, a code review, and a push to `main`.
 
@@ -835,7 +837,7 @@ adopted into the doc (rev 151); the sync rebuild builds them.
     supervisor makes each slot a uhid device before the app starts. Kinds are data (report descriptor, ids,
     encoder); the first is a plain HID gamepad. Every tree gets its own /dev/input and /run/udev holding only its
     pads, marked as joysticks as Wolf marks them, so libudev and SDL list exactly the tree's pads. Tested on CI with
-    real uhid. The node machine needs a udev rule for /dev/uhid and the pads' input nodes (docs/status.md).
+    real uhid. The node machine needs a udev rule for /dev/uhid and the pads' input nodes (the README).
   - The Vulkan hook layer, rewritten (survey section 10; readiness and connections provisional): `node/vkhook`,
     added to a launch spec by `hook::add`. Dispatch kept; vkCreateDevice is looked up with the owning instance.
     Each present of the process's current swapchain is copied (or blitted to BGRA8) behind the app's semaphores
