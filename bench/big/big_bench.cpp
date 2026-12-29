@@ -362,8 +362,8 @@ int run_main(const Words& args) {
                 const auto link = stack.link_stats(network.link_of(dv::machines::end_to(w, dv::kMainMachine, ipad)));
                 sent += link ? link->bytes_sent : 0;
             });
-            print("{\"case\":\"main\",\"during\":\"%s\",\"step\":%s,\"cores\":%.3f,\"memory_mb\":%.0f,\"peak_mb\":%.0f,\"sent_mb\":%.3f,\"repairs\":%llu}", command->at(1).c_str(),
-                  steps.json().c_str(), (cpu_seconds() - cpu) * 1000 / ms_since(since), memory_mb(), memory.take(), double(sent) / 1e6, (unsigned long long)tree_sync.repairs());
+            print("{\"case\":\"main\",\"during\":\"%s\",\"step\":%s,\"cores\":%.3f,\"memory_mb\":%.0f,\"peak_mb\":%.0f,\"sent_mb\":%.3f,\"sync\":\"%s\"}", command->at(1).c_str(),
+                  steps.json().c_str(), (cpu_seconds() - cpu) * 1000 / ms_since(since), memory_mb(), memory.take(), double(sent) / 1e6, tree_sync.describe().c_str());
             steps.clear();
             cpu = cpu_seconds();
             since = Clock::now();
