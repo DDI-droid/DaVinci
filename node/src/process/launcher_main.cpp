@@ -381,14 +381,21 @@ void restore_loader_variables() {
 
 int main(int argc, char** argv) {
     if (argc > 1 && std::strcmp(argv[1], kInputDeviceHelperMode) == 0) return input_device_helper(argc, argv);
+    const bool only_isolates = argc > 1 && std::strcmp(argv[1], kIsolateMode) == 0;
+    const bool only_runs = argc > 1 && std::strcmp(argv[1], kRunMode) == 0;
+    if (only_isolates || only_runs) {
+        --argc;
+        ++argv;
+    }
     if (argc <= kFirstProgramArg) {
-        std::fprintf(stderr, "usage: davinci-launch REPORT_FD PROGRAM [ARGS...]\n");
+        std::fprintf(stderr, "usage: davinci-launch [--isolate|--run] REPORT_FD PROGRAM [ARGS...]\n");
         return kLaunchFailedExit;
     }
     int report = std::atoi(argv[1]);
-    if (::fcntl(report, F_SETFD, FD_CLOEXEC) != 0) return kLaunchFailedExit;
-    isolate(report);
-    restore_loader_variables();
+    if (!only_isolates && ::fcntl(report, F_SETFD, FD_CLOEXEC) != 0) return kLaunchFailedExit;
+    if (only_runs && ::write(report, kDisplayUp, 1) != 1) return kLaunchFailedExit;
+    if (!only_runs) isolate(report);
+    if (!only_isolates) restore_loader_variables();
     ::execvp(argv[kFirstProgramArg], argv + kFirstProgramArg);
     fail(report, std::string("cannot run ") + argv[kFirstProgramArg]);
 }

@@ -40,6 +40,8 @@ Hash128 store(World& w, const LaunchSpec& spec) {
     out.put(spec.limits.cpus);
     out.u32(spec.limits.cpu_weight);
     out.u32(spec.limits.pids_max);
+    out.u32(spec.display.width);
+    out.u32(spec.display.height);
     out.u8(spec.outlives_main);
     out.u32(spec.stop_grace_ms);
     return w.payloads().put(out.buf().data(), out.size(), w.step_number());
@@ -72,6 +74,8 @@ std::optional<LaunchSpec> launch_spec(std::span<const std::byte> payload) {
     spec.limits.cpus = in.get<double>();
     spec.limits.cpu_weight = in.u32();
     spec.limits.pids_max = in.u32();
+    spec.display.width = in.u32();
+    spec.display.height = in.u32();
     spec.outlives_main = in.u8() != 0;
     spec.stop_grace_ms = in.u32();
     if (in.failed() || !in.done()) return std::nullopt;
