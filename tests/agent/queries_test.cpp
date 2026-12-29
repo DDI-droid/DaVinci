@@ -229,6 +229,45 @@ TEST_CASE("agent system: a short one shares the turn of a long one when no other
     CHECK(b.step_until([&] { return b.b() >= shared + 10; }));
 }
 
+TEST_CASE("agent system: long ones that wait for each other stay with a short one on the first thread") {
+    QueryBoard b;
+    compile_as(b, 7, kMeet + R"cpp(
+std::atomic<std::thread::id> ran_on;
+bool same() { return ran_on.load() == std::this_thread::get_id(); }
+system("short", [](Query<StepRate> q) { ran_on = std::this_thread::get_id(); q.each([](Id, StepRate& r) { r.hz += 1; }); });
+system("long", [](Query<SyncRate> q) { work(1); q.each([](Id, SyncRate& s) { s.hz += same(); }); });
+system("after it", [](Query<const SyncRate, Placement> q) { work(1); q.each([](Id, const SyncRate&, Placement& p) { p.pos.x += same(); }); });
+)cpp");
+    // Each has its first turn alone.
+    steps(b, 3);
+    const float first = b.b();
+    const double second = b.c();
+    CHECK(b.step_until([&] { return b.b() >= first + 10; }));
+    CHECK(b.step_until([&] { return b.c() >= second + 10; }));
+}
+
+TEST_CASE("agent system: each long one has the whole deadline of a turn, on one thread and where one waits for another") {
+    std::string also;
+    uint32_t threads = 2;
+    SUBCASE("on one thread") { threads = 1; }
+    SUBCASE("where each waits for the one before it") { also = ", Placement"; }
+    QueryBoard b(threads);
+    compile_as(b, 7, kMeet + R"cpp(
+system("one", [](Query<StepRate)cpp" + also + R"cpp(> q) { work(400); q.each([](Id, StepRate& r, auto&...) { r.hz += 1; }); });
+system("two", [](Query<SyncRate)cpp" + also + R"cpp(> q) { work(400); q.each([](Id, SyncRate& s, auto&...) { s.hz += 1; }); });
+system("three", [](Query<Placement> q) { work(400); q.each([](Id, Placement& p) { p.pos.x += 1; }); });
+)cpp");
+    // Each has its first turn alone.
+    b.step();
+    const float one = b.a(), two = b.b();
+    const double three = b.c();
+    steps(b, 4);
+    CHECK(b.a() == one + 4);
+    CHECK(b.b() == two + 4);
+    CHECK(b.c() == three + 4);
+    CHECK(b.notices("past its deadline") == 0);
+}
+
 TEST_CASE("agent system: one that first used a component on another thread, in the turn before that got another field, never asks for the old ones again") {
     QueryBoard b;
     compile_as(b, 7, kMeet + R"cpp(
