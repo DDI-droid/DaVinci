@@ -194,9 +194,15 @@ TEST_CASE("sync: an app that starts again is sent nothing that waited for the on
         b.xw().step();
         return b.main.stack->link_stats(link)->inbound_bytes > 0;
     };
-    b.main.world->system("test.meanwhile", [&](World&) { REQUIRE(wait_until(asked, kJoinMs)); }, dv::once());
+    const auto held = [&] { return b.main.stack->link_stats(link)->held_records; };
+    uint64_t before = 0;
+    b.main.world->system("test.meanwhile", [&](World&) {
+        REQUIRE(wait_until(asked, kJoinMs));
+        before = held();
+    }, dv::once());
     b.main.world->step();
     REQUIRE(b.main.network->epoch(link) == 0);
+    CHECK(held() <= before);
     REQUIRE(b.until([&] { return b.x.sync->joined(); }));
     CHECK(b.x.sync->payload_records() < 3);
 }
