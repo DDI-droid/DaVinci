@@ -698,7 +698,8 @@ adopted into the doc (rev 151); the sync rebuild builds them.
     component that was there before: it hears the next write.
   - `w.try_write<T>(id)` gives nothing to write when the entity or the component is gone, where `w.write<T>(id)` ends the
     process; `w.single<T>()` is the one entity with a `T`, none if there are none or several; `w.step_seconds()` is the
-    measured time since the machine's last step; `dv::describe(w, id)` is an entity's components and values as text.
+    measured time since the machine's last step, and 0 in an iPad's first step after its app was in the background;
+    `dv::describe(w, id)` is an entity's components and values as text.
   - `dv::order::to_front(w, id)`, `to_back` and `place_above` need no index in agent code: they go to the board process
     as commands, which finds the key among that one parent's children. `dv::order::children(w, parent, f)` gives them in
     their order.

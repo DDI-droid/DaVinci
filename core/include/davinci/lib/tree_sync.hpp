@@ -89,7 +89,7 @@ public:
     // A machine: its steps the main node has not saved yet, kept to send again.
     size_t outbox() const { return outbox_.size(); }
     // A machine: whether the main node has saved all that this world changed through this step of its own.
-    bool saved_through(uint64_t) const { return outbox_.empty(); }
+    bool saved_through(uint64_t step) const { return w_.step_number() > step && (outbox_.empty() || outbox_.front().made > step); }
     // Elements whose changes wait for the pushed payloads they name.
     size_t held() const { return waiting_.size(); }
     // Payloads this side goes on asking for.
