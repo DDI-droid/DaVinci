@@ -13,10 +13,9 @@ namespace dv::render {
 
 // Draws a model through `shader` (model.slang): solid parts, then see-through ones, with a depth texture of its own.
 Description model_description(Hash128 shader);
-// The library's description for a model whose file has been read, as the iPads' board entities name it; empty for any other entity.
-Hash128 model_look(World& w, Id id);
+// The library's description for models, as the iPads' board entities name it.
+Hash128 models_look(World& w);
 
-// A mesh is bound as it is, as bytes are, but copied beside the frames, as it may be large.
 constexpr const char* kModelMeshView = "dv.model.mesh";
 constexpr const char* kModelPicturesView = "dv.model.pictures";
 
@@ -29,9 +28,10 @@ struct ModelPicture {
     uint32_t x = 0, y = 0, width = 0, height = 0;
 };
 
-// Finds each a place, all of them smaller where they are too large together, and gives the payload that holds them; one that isn't a picture gets no width.
+// Finds each a place, all of them smaller where they are too large together, and gives the payload that holds them; what isn't a picture gets no width.
 std::vector<std::byte> pack_model_pictures(std::span<ModelPicture> pictures);
-// The payload view: the pictures decoded onto one texture.
+// The payload views: a mesh as it is, once it is seen to be whole, and the pictures decoded onto one texture, where one that can't be is white.
+bool model_mesh_view(std::span<const std::byte> payload, GpuData& out, std::string& error);
 bool model_pictures_view(std::span<const std::byte> payload, GpuData& out, std::string& error);
 
 } // namespace dv::render

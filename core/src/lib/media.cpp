@@ -54,22 +54,35 @@ bool begins_like_gltf(std::string_view file) {
     return file.starts_with("glTF") || (at != file.npos && file[at] == '{');
 }
 
-// The models that show the file and that this machine made, and so reads it for, as long as they aren't drawn yet.
-std::vector<Id> unmade(World& w, Hash128 file) {
+// The models that wait for what this file makes, on the machine that made them and so reads it for them.
+std::vector<Id> waiting_for(World& w, Hash128 file) {
     std::vector<Id> out;
     w.query<const Model>().each([&](Id id, const Model& m) {
-        if (m.file == file && !m.mesh && id.device() == w.device()) out.push_back(id);
+        if (m.file == file && m.made_of != file && id.device() == w.device()) out.push_back(id);
     });
     return out;
 }
 
-// Why they can't be, said on each of them and once in the log.
+// How each reason here begins, which tells it from what others say of the same model.
+constexpr const char* kItsFile = "its file ";
+
+// Why they can't be drawn by it, said on each of them and once in the log.
 void tell(World& w, Hash128 file, const std::string& problem) {
-    const std::vector<Id> ids = unmade(w, file);
-    if (!ids.empty()) w.report("model: file %016llx%016llx can't be drawn: %s", (unsigned long long)file.hi, (unsigned long long)file.lo, problem.c_str());
+    const std::vector<Id> ids = waiting_for(w, file);
+    const std::string why = kItsFile + problem;
+    if (!ids.empty()) w.report("model: file %016llx%016llx can't be drawn: %s", (unsigned long long)file.hi, (unsigned long long)file.lo, why.c_str());
     RenderFailure failure;
-    std::strncpy(failure.why, problem.c_str(), sizeof(failure.why) - 1);
+    std::strncpy(failure.why, why.c_str(), sizeof(failure.why) - 1);
     for (const Id id : ids) w.set(id, failure);
+}
+
+// Gives them the mesh, and takes the reason away that an earlier file gave.
+void show(World& w, Hash128 file, const Model& made) {
+    for (const Id id : waiting_for(w, file)) {
+        w.set(id, made);
+        const RenderFailure* told = w.get<RenderFailure>(id);
+        if (told && std::string_view(told->why).starts_with(kItsFile)) w.remove<RenderFailure>(id);
+    }
 }
 
 // The step only takes memory for what was made and a thread fills it, so none copies a big mesh.
@@ -81,18 +94,33 @@ void keep(World& w, Id id, Hash128 file, const std::shared_ptr<Made>& made) {
     const auto memory = std::make_shared<Memory>();
     memory->mesh = w.payloads().new_bytes(made->mesh.size());
     memory->pictures = w.payloads().new_bytes(made->pictures.size());
-    if (!memory->mesh || !memory->pictures) return tell(w, file, "there is no memory for it");
-    w.payloads().loader->compute(made->model.mesh, id, [made, memory, file]() -> Loader::Done {
+    if (!memory->mesh || !memory->pictures) return tell(w, file, "takes more memory than there is");
+    w.payloads().loader->compute(file, id, [made, memory, file]() -> Loader::Done {
         const std::vector<std::byte> mesh = std::move(made->mesh), pictures = std::move(made->pictures);
         std::memcpy(memory->mesh->data(), mesh.data(), mesh.size());
         std::memcpy(memory->pictures->data(), pictures.data(), pictures.size());
         const auto finish = [made, memory, file](World& w) {
             w.payloads().put(made->model.mesh, std::move(memory->mesh), w.step_number());
             w.payloads().put(made->model.pictures, std::move(memory->pictures), w.step_number());
-            made->model.file = file;
-            for (const Id id : unmade(w, file)) w.set(id, made->model);
+            made->model.file = made->model.made_of = file;
+            show(w, file, made->model);
         };
         return {finish, 0};
+    });
+}
+
+void read(World& w, Id id, Hash128 file) {
+    Payloads& payloads = w.payloads();
+    if (!payloads.loader || !payloads.fetch(file, w.step_number())) return;
+    payloads.loader->compute(file, id, [file, id, bytes = payloads.share(file)]() -> Loader::Done {
+        const auto made = std::make_shared<Made>();
+        const auto run = [&] {
+            *made = make({bytes->data(), bytes->size()});
+            return true;
+        };
+        std::string error;
+        if (!Loader::worked(run, error)) made->problem = "can't be read: " + error;
+        return {[made, id, file](World& w) { keep(w, id, file, made); }, 0};
     });
 }
 
@@ -108,22 +136,9 @@ Id create(World& w, const void* data, size_t n, const Placement& at, Id parent) 
 bool bounds(World& w, Id id, Bounds& out) {
     const Model* m = w.get<Model>(id);
     if (!m) return false;
-    if (m->mesh) {
-        out = Bounds{m->bmin, m->bmax};
-        return true;
-    }
-    Payloads& payloads = w.payloads();
-    if (id.device() != w.device() || !payloads.loader || !payloads.fetch(m->file, w.step_number())) return false;
-    payloads.loader->compute(m->file, id, [file = m->file, id, bytes = payloads.share(m->file)]() -> Loader::Done {
-        const auto made = std::make_shared<Made>();
-        const auto run = [&] {
-            *made = make({bytes->data(), bytes->size()});
-            return true;
-        };
-        Loader::worked(run, made->problem);
-        return {[made, id, file](World& w) { keep(w, id, file, made); }, 0};
-    });
-    return false;
+    if (m->made_of != m->file && id.device() == w.device()) read(w, id, m->file);
+    out = Bounds{m->bmin, m->bmax};
+    return bool(m->mesh);
 }
 
 } // namespace dv::model

@@ -147,6 +147,8 @@ private:
     std::vector<StageCode> stages(const ShaderEntry& s, const Pipeline& pl) const;
     bool prepare(Id id, Hash128 with, Prepared& p, uint32_t width, uint32_t height, std::string& error);
     void tell_failure(Id id, const std::string& why);
+    // How the library draws a model whose file has been read; empty for any other entity.
+    Hash128 library_look(Id id) const;
     bool prepare_scene(Hash128 with, Id alone, Prepared& p, uint32_t width, uint32_t height, std::vector<Refusal>& refused, std::string& error);
     bool find_shaders(Prepared& p, std::string& error);
     void compile_scene();
@@ -200,6 +202,8 @@ private:
     // What the views have made that is not on the device yet, or could not make.
     std::map<PayloadKey, std::shared_ptr<Made>> made_;
     std::unordered_map<uint64_t, Shown> shown_;
+    // The library's description for models, as this frame found it.
+    Hash128 models_look_;
     Shown scene_shown_;
     // Whether what is being prepared lacks something that is still to come, and whether that is being read, decoded or compiled here.
     bool to_come_ = false, loading_ = false;

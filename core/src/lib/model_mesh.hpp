@@ -7,7 +7,7 @@
 
 namespace dv::model {
 
-// What drawing a model takes, made of its file: the bytes of its two payloads, or why it can't be drawn.
+// What drawing a model takes, made of its file: the bytes of its two payloads, or what is wrong with the file.
 struct Made {
     Model model;
     std::vector<std::byte> mesh, pictures;
@@ -16,5 +16,7 @@ struct Made {
 
 // Runs on the loader's threads.
 Made make(std::span<const std::byte> file);
+// Whether a mesh is laid out as make() does it, so a GPU that draws it reads nothing else.
+bool whole(std::span<const std::byte> mesh);
 
 } // namespace dv::model

@@ -214,8 +214,8 @@ struct SceneShaders {
     Hash128 msl[kSceneEntries];
 };
 
-// Names them on every iPad's board entity, now and when pairing makes one, and keeps their payloads; for the main node. Without `model` no model is drawn. The problem, or empty.
-std::string share_scene(World& w, Hash128 cull, Hash128 draw, Hash128 video, Hash128 model = {});
+// Names them on every iPad's board entity, now and when pairing makes one, and keeps their payloads; for the main node. The problem, or empty.
+std::string share_scene(World& w, Hash128 cull, Hash128 draw, Hash128 video, Hash128 model);
 
 } // namespace dv::render
 

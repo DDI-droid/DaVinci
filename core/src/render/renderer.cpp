@@ -202,7 +202,13 @@ Renderer::~Renderer() {
     if (upload_buffer_) d_.destroy(upload_buffer_);
 }
 
+Hash128 Renderer::library_look(Id id) const {
+    const model::Model* m = w_.get<model::Model>(id);
+    return m && m->mesh ? models_look_ : Hash128{};
+}
+
 std::vector<Id> Renderer::visible(const ViewParams& view, const RenderOptions& options) {
+    models_look_ = models_look(w_);
     std::vector<DrawKey> found;
     const auto look_at = [&](Id id, bool draws_it) {
         const WorldPlacement* at = scene_->drawn_at(id);
@@ -218,7 +224,7 @@ std::vector<Id> Renderer::visible(const ViewParams& view, const RenderOptions& o
     w_.query<const RenderDescription>().each([&](Id id, const RenderDescription&) { look_at(id, false); });
     // A model without one has the library's, also here while no picture of it is on its way from a node.
     w_.query<const model::Model>().without<RenderDescription>().each([&](Id id, const model::Model&) {
-        if (model_look(w_, id)) look_at(id, !w_.has<StreamSink>(id) || w_.has<RenderFailure>(id));
+        if (library_look(id)) look_at(id, !w_.has<StreamSink>(id) || w_.has<RenderFailure>(id));
     });
     std::sort(found.begin(), found.end(), drawn_before);
     std::vector<Id> out;
@@ -1071,7 +1077,7 @@ RenderResult Renderer::render(const ViewParams& view, DeviceHandle target, uint3
         std::string error;
         to_come_ = loading_ = false;
         const RenderDescription* own = w_.get<RenderDescription>(id);
-        const Hash128 library = model_look(w_, id);
+        const Hash128 library = library_look(id);
         bool prepared = prepare(id, own ? own->description : library, p, width, height, error);
         const bool failed = !prepared && !to_come_;
         result.to_come |= to_come_;
