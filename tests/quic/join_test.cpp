@@ -136,7 +136,8 @@ struct BusyBeside {
             while (*busy) std::this_thread::sleep_for(std::chrono::milliseconds(1));
             return false;
         };
-        for (uint64_t i = 1; i <= 32; ++i) w.payloads().held(dv::Hash128{i, i}, w.step_number());
+        static uint64_t file = 0;
+        for (int i = 0; i < 32; ++i, ++file) w.payloads().held(dv::Hash128{file + 1, 1}, w.step_number());
     }
     ~BusyBeside() { end(); }
     void end() { *busy = false; }
@@ -482,6 +483,18 @@ TEST_CASE("sync: a big payload is checked beside the steps; until it is, nobody 
     REQUIRE(t.xw().get<Shape>(shape));
     CHECK(t.xw().get<Shape>(shape)->outline == latest);
     CHECK(t.x.sync->payload_bytes() - before == sent);
+
+    // A few bytes more are hashed with all the others, so beside the steps too.
+    BusyBeside again(t.xw());
+    t.forest.run(2);
+    photo.insert(photo.end(), 20, std::byte(9));
+    const uint64_t came = t.x.sync->payload_records();
+    latest = show();
+    REQUIRE(t.forest.until([&] { return t.x.sync->payload_records() == came + 1; }));
+    CHECK(!t.xw().payloads().get(latest));
+    again.end();
+    CHECK(t.forest.until([&] { return t.xw().payloads().get(latest) != nullptr; }));
+    CHECK(t.x.sync->payload_bytes() - before == sent + 20);
 }
 
 TEST_CASE("sync: a big payload whose bytes aren't the ones its hash names is reported, and never here") {
