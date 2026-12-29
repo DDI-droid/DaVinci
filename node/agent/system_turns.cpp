@@ -353,25 +353,34 @@ void SystemTurns::start(uint32_t thread, std::span<const SystemToRun> systems) {
     host_.start(thread, kRunSystem, systems.size_bytes());
 }
 
-// A thread without a turn gets the first system that is ready. One that is worth a turn has it alone; to a shorter one come others that are ready, or need only those in it, until together they are worth one.
+// A thread without a turn gets the first system that is ready. One that is worth a turn has it alone; to a shorter one come others that are ready, or need only those in it, until together they are worth one. With one thread, all share a turn.
 void SystemTurns::run(std::span<QuerySystem* const> group, const Needs& needs) {
     if (!host_.attached()) return;
     const auto system = [&](uint32_t i) { return static_cast<Known*>(group[i]); };
     // Where each is: with none of these, in the turn of that thread.
     constexpr uint32_t kWaits = ~0u, kDone = kWaits - 1;
     std::vector<uint32_t> at(group.size(), kWaits);
-    // One that has other code since the step planned this group waits for the next.
-    for (uint32_t i = 0; i < group.size(); ++i)
-        if (!group[i] || systems_.at(system(i)->name).known.get() != system(i)) at[i] = kDone;
-    std::vector<std::vector<uint32_t>> turns(host_.threads());
+    uint64_t all = 0, longest = 0;
+    for (uint32_t i = 0; i < group.size(); ++i) {
+        // One that has other code since the step planned this group waits for the next.
+        if (!group[i] || systems_.at(system(i)->name).known.get() != system(i)) {
+            at[i] = kDone;
+            continue;
+        }
+        all += system(i)->took;
+        longest = std::max(longest, system(i)->took);
+    }
+    // Another thread for each turn's worth of work beside the longest system, as nothing ends sooner than that one.
+    std::vector<std::vector<uint32_t>> turns(std::min(uint64_t(host_.threads()), 1 + (all - longest) / kWorthTurn));
+    const uint64_t most = turns.size() > 1 ? kWorthTurn : ~uint64_t(0);
 
     const auto fill = [&](uint32_t thread) {
         const auto ready = [&](uint32_t before) { return at[before] == kDone || at[before] == thread; };
         std::vector<SystemToRun> systems;
         uint64_t took = 0;
-        for (uint32_t i = 0; i < group.size() && took < kWorthTurn; ++i) {
+        for (uint32_t i = 0; i < group.size() && took < most; ++i) {
             if (at[i] != kWaits || !std::ranges::all_of(needs[i], ready)) continue;
-            if (!systems.empty() && system(i)->took >= kWorthTurn) continue;
+            if (!systems.empty() && system(i)->took >= most) continue;
             at[i] = thread;
             turns[thread].push_back(i);
             took += system(i)->took;

@@ -671,9 +671,9 @@ adopted into the doc (rev 151); the sync rebuild builds them.
     that loads the session. On the main node each is a system of the board's world, last in Systems, that runs in a turn
     of the code process: alone in it if it takes the `World`, while short ones that take queries share one. One that
     throws is told once, and so is one that takes longer than a whole step.
-  - A turn is given the `World`, with the same calls, names and results as in DaVinci's own C++: `system`,
+  - Code that takes the `World` has the same calls, names and results as in DaVinci's own C++: `system`,
     `system_before`, `system_after`, `replace_system`, `set_how_often`, `enable_system`, `remove_system`,
-    `enable_author`, `on`, `on_add`, `on_set`, `on_remove` and `remove_observer` too, by the rules below. When the turn is
+    `enable_author`, `on`, `on_add`, `on_set`, `on_remove` and `remove_observer` too, by the rules below. When its turn is
     over the board does what it asked of the systems and observers and what else it left, in the order it was written, and
     tells the author what it refused: with the snippet's answer if that waits for the turn, else as a notice.
   - Agent code for an iPad: the same calls with the machine first, `system(dv::Machine{ipad}, name, fn, how_often)`,
@@ -725,7 +725,8 @@ adopted into the doc (rev 151); the sync rebuild builds them.
     `query.par_each(f)` splits one big loop. The main node gives its systems the cores that the two pools beside the steps
     leave, and wakes another thread only for 50 us of work; an iPad keeps to one thread. A system starts as soon as those
     it needs are done. Agents' systems that take queries have turns at the same time, on threads of the code process, but
-    not beside DaVinci's own: a system of 50 us or more has a turn of its own, and shorter ones share one up to that.
+    not beside DaVinci's own: on one thread, and on another for each 50 us of work beside the longest system. With several,
+    a system of 50 us or more has a turn of its own, and shorter ones share one up to that; with one, all share a turn.
   - A name belongs to one system. `system` with a taken name is refused, and its author is told who has it.
     `replace_system(name, fn)` gives a system new code, which runs from the next time it is due: it keeps its place, how
     often it runs and whether it is on, and its author is the new code's. Agent code can replace one of DaVinci's own
