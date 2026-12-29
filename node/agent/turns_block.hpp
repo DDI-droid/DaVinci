@@ -30,14 +30,13 @@ struct Turns::Block {
     std::atomic<uint64_t> running{0}, loading{0};
     std::atomic<uint32_t> faulted{0}, begun{0};
     std::atomic<uint64_t> resident{0};
-    // In the first block, for them all: how many were answered, so that every turn sees what those before it wrote, whichever thread had them. The board process, which watches answered, doesn't read this line meanwhile.
-    std::atomic<uint32_t> all_answered{0};
     uint32_t kind = 0;
     uint32_t continues = 0;
     uint64_t bytes = 0;
 
     static size_t header() { return align_up(sizeof(Block), kLine); }
     static size_t whole(size_t capacity) { return header() + align_up(capacity, kLine); }
+    static Block* of(std::byte* memory, uint32_t thread, size_t capacity) { return reinterpret_cast<Block*>(memory + thread * whole(capacity)); }
     std::byte* data() { return reinterpret_cast<std::byte*>(this) + header(); }
 };
 
