@@ -7,6 +7,7 @@
 #include <memory>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include "assets.hpp"
@@ -31,6 +32,7 @@ using Names = std::vector<std::string>;
 
 constexpr const char* kClock = "dv.video.clock";
 constexpr const char* kShape = "dv.ink.shape";
+constexpr const char* kNeeded = "a machine needs it before its list can arrive";
 
 Names names_in(World& w, Id machine) {
     Names out;
@@ -70,6 +72,14 @@ struct Main {
         w->step();
         return machines::find(*w, std::span<const uint8_t, 32>(a.key));
     }
+    // Whether this is all that was reported since.
+    bool told(const std::string& why) {
+        const Names said = std::exchange(reports, {});
+        if (said.size() == 1 && said.front().find(why) != std::string::npos) return true;
+        const std::string first = said.empty() ? "nothing was reported" : std::to_string(said.size()) + " reported, first: " + said.front();
+        MESSAGE((first + ", and not: " + why));
+        return false;
+    }
 };
 
 } // namespace
@@ -91,22 +101,19 @@ TEST_CASE("tree systems: a machine that joins a board for the first time gets Da
     CHECK(m.reports.empty());
 }
 
-TEST_CASE("tree systems: code that takes DaVinci's on_join_ipad away and adds its own says what a new iPad runs, also from a turn; an iPad there before keeps its own") {
+TEST_CASE("tree systems: code that takes DaVinci's on_join_ipad away and adds its own says what a new iPad runs, beside the two that every machine runs; an iPad there before keeps its own") {
     Main m;
     const Id before = m.join(1, MachineKind::IPad);
     m.w->stop_observer("on_join_ipad");
     const Id bare = m.join(2, MachineKind::IPad);
-    CHECK(names_in(*m.w, bare).empty());
+    CHECK(names_in(*m.w, bare) == Names{"dv.text.changed", "dv.derive"});
     m.w->on_add<IPad>("test.join", [](World& w, Id ipad) {
-        w.set_deferred(true);
         w.system(Machine{ipad}, kClock);
         w.system(Machine{ipad}, kShape);
         w.enable_system(Machine{ipad}, kShape, false);
-        w.set_deferred(false);
-        CHECK(w.take_structure().empty());
     });
     const Id other = m.join(3, MachineKind::IPad);
-    CHECK(names_in(*m.w, other) == Names{kClock, kShape});
+    CHECK(names_in(*m.w, other) == Names{kShape, kClock, "dv.text.changed", "dv.derive"});
     CHECK_FALSE(info(*m.w, other, kShape).on);
     CHECK(names_in(*m.w, before) == davincis(MachineKind::IPad));
 }
@@ -124,7 +131,6 @@ TEST_CASE("tree systems: a system of a machine's tree is switched off and on, to
     w.enable_system(Machine{ipad}, kClock, true);
     CHECK(info(w, ipad, kClock).on);
 
-    CHECK_FALSE(w.system(Machine{ipad}, kClock));
     w.remove_system(Machine{ipad}, kClock);
     CHECK_FALSE(contains(names_in(w, ipad), kClock));
     CHECK(contains(names_in(w, other), kClock));
@@ -139,27 +145,94 @@ TEST_CASE("tree systems: a system of a machine's tree is switched off and on, to
     for (const World::SystemInfo& s : w.systems()) CHECK(s.on == (s.name != "dv.connection_ends"));
 }
 
-TEST_CASE("tree systems: whoever names a system that isn't there, or an entity that is no machine, is told") {
+TEST_CASE("tree systems: whoever names a system that isn't there or is there already, or an entity that is no machine, is told") {
     Main m;
     World& w = *m.w;
     const Id ipad = m.join(1, MachineKind::IPad);
-    const auto told = [&](const std::string& why) {
-        const bool said = m.reports.size() == 1 && m.reports.front().find(why) != std::string::npos;
-        if (!said) MESSAGE((m.reports.empty() ? std::string("nothing was reported") : m.reports.front()));
-        m.reports.clear();
-        return said;
-    };
     CHECK_FALSE(w.system(Machine{ipad}, "dv.nothing"));
-    CHECK(told("DaVinci's library has no system or observer named dv.nothing"));
-    CHECK_FALSE(w.system(Machine{ipad}, "dv.sync"));
-    CHECK(told("dv.sync"));
+    CHECK(m.told("DaVinci has no system or observer named dv.nothing"));
     w.remove_system(Machine{ipad}, "dv.nothing");
-    CHECK(told("there is no system named dv.nothing"));
+    CHECK(m.told("there is no system named dv.nothing"));
     w.set_how_often(Machine{ipad}, kClock, once());
-    CHECK(told("can't be told to run once"));
+    CHECK(m.told("can't be told to run once"));
     w.enable_system(Machine{machines::board_of(w, ipad)}, kClock, false);
-    CHECK(told("is no machine"));
+    CHECK(m.told("is no machine"));
+
+    CHECK_FALSE(w.system(Machine{ipad}, kClock));
+    CHECK(m.told("dv.video.clock is already in the tree"));
+    w.enable_system(Machine{ipad}, kClock, false);
+    CHECK_FALSE(w.system(Machine{ipad}, kClock));
+    CHECK(m.told("it is DaVinci's own"));
+    CHECK_FALSE(info(w, ipad, kClock).on);
     CHECK(names_in(w, ipad) == davincis(MachineKind::IPad));
+}
+
+TEST_CASE("tree systems: what agents' code can't change on the main node it can't change for another machine, nor what that machine needs before its list is there; its author is told why") {
+    constexpr const char* kSees = "it has to see every step";
+    constexpr const char* kRuns = "it runs agents' code";
+    const std::pair<const char*, const char*> fixed[] = {
+        {"dv.derive", kSees},        {"dv.text.changed", kSees}, {"dv.save", kSees},     {"dv.code_process", kRuns}, {"dv.code_process.observers", kRuns}, //
+        {"dv.network", kNeeded},     {"dv.sync", kNeeded},       {"dv.sync.send", kNeeded}, {"dv.payloads", kNeeded},   {"dv.load", kNeeded},
+        {"dv.running", kNeeded},
+    };
+    Main m;
+    World& w = *m.w;
+    for (const MachineKind kind : {MachineKind::IPad, MachineKind::Node}) {
+        const Id machine = m.join(kind == MachineKind::IPad ? 1 : 2, kind);
+        for (const auto& [name, why] : fixed) {
+            const std::string refused = std::string("agents' code can't change system ") + name + ": " + why;
+            w.enable_system(Machine{machine}, name, false);
+            CHECK(m.told(refused));
+            w.set_how_often(Machine{machine}, name, every(5));
+            CHECK(m.told(refused));
+            w.remove_system(Machine{machine}, name);
+            CHECK(m.told(refused));
+        }
+        CHECK_FALSE(w.system(Machine{machine}, "dv.sync"));
+        CHECK(m.told(kNeeded));
+        CHECK_FALSE(w.system(Machine{machine}, "dv.save"));
+        CHECK(m.told(kSees));
+        CHECK(names_in(w, machine) == davincis(kind));
+        CHECK(info(w, machine, "dv.derive").on);
+        CHECK(info(w, machine, "dv.derive").how_often == HowOften{});
+        CHECK(contains(davincis(kind), "dv.receive_events"));
+        CHECK(contains(davincis(kind), "dv.send_events"));
+    }
+}
+
+TEST_CASE("tree systems: another node may be given what only iPads get when they join, such as the scene, in the order a step runs them") {
+    Main m;
+    const Id node = m.join(1, MachineKind::Node);
+    for (const char* name : {"dv.render", "dv.scene"}) CHECK(m.w->system(Machine{node}, name));
+    Names all = davincis(MachineKind::Node);
+    all.insert(all.end(), {"dv.scene", "dv.render"});
+    CHECK(names_in(*m.w, node) == all);
+    CHECK(m.reports.empty());
+}
+
+TEST_CASE("tree systems: a turn asks for what it changes in a machine's list, so one that crashes leaves the list as it was") {
+    using Kind = World::SystemAsk::Kind;
+    Main m;
+    World& w = *m.w;
+    const Id ipad = m.join(1, MachineKind::IPad);
+    const Hash128 before = w.get<TreeSystems>(ipad)->list;
+    w.set_deferred(true);
+    w.system(Machine{ipad}, kClock);
+    w.enable_system(Machine{ipad}, kShape, false);
+    w.set_how_often(Machine{ipad}, kClock, every(5));
+    w.remove_system(Machine{ipad}, kClock);
+    w.set_deferred(false);
+    CHECK(w.get<TreeSystems>(ipad)->list == before);
+    const std::vector<World::SystemAsk> asked = w.take_asks();
+    REQUIRE(asked.size() == 4);
+    const Kind kinds[] = {Kind::Start, Kind::Enable, Kind::SetHowOften, Kind::Remove};
+    for (size_t i = 0; i < asked.size(); ++i) {
+        CHECK(asked[i].kind == kinds[i]);
+        CHECK(asked[i].machine == ipad);
+        CHECK(asked[i].name == (i == 1 ? kShape : kClock));
+    }
+    CHECK_FALSE(asked[1].on);
+    CHECK(asked[2].how_often == every(5));
 }
 
 TEST_CASE("tree systems: a machine's list is saved with the board and read as the board opens again, before anything asks for it") {

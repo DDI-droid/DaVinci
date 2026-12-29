@@ -73,7 +73,7 @@ Names on_an_ipad() {
 }
 
 // What runs on it before the main node has put the rest into its tree.
-const Names kFromTheStart = {"dv.network", "dv.sync", "dv.receive_events", "dv.load", "dv.running", "dv.payloads", "dv.sync.send", "dv.send_events"};
+const Names kFromTheStart = {"dv.network", "dv.sync", "dv.load", "dv.running", "dv.payloads", "dv.sync.send"};
 
 // Prints DaVinci's library, a line each.
 const std::string kPrintLibrary = R"cpp(
