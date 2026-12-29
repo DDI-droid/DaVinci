@@ -1,5 +1,6 @@
 #pragma once
 #include <map>
+#include <vector>
 
 #include "davinci/process/display.hpp"
 #include "pointer.hpp"
@@ -26,7 +27,7 @@ private:
     void cancel(int32_t id);
     void mouse_down(const process::display::Touch& t);
     void mouse_change(const process::display::Touch& t);
-    void press(uint32_t time_ms);
+    void press();
 
     Server* server_ = nullptr;
     Pointer* pointer_ = nullptr;
@@ -34,6 +35,7 @@ private:
     std::map<int32_t, Point> fingers_; // where those are that are the mouse
     Mouse mouse_ = Mouse::Free;
     uint32_t came_ms_ = 0;
+    std::vector<process::display::Touch> early_; // the finger's moves since, while the button waits
     wl_event_source* second_finger_ = nullptr;
 };
 
