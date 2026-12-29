@@ -288,17 +288,15 @@ void World::run_beside(const Group& group) {
         for (size_t i = 0; i < running_.size(); ++i) due.push_back(running_[i] ? group.code[i].get() : nullptr);
         return elsewhere->run(due, group.needs);
     }
-    const bool may_share = running_.size() > 1 && most_threads_ > 1;
-    double all = 0, longest = 0;
+    double all = 0;
     bool timed = false;
-    if (may_share)
+    if (running_.size() > 1 && most_threads_ > 1)
         for (const System* s : running_) {
             if (!s) continue;
             all += s->took;
-            longest = std::max(longest, s->took);
             timed |= step_number() >= s->timed_next;
         }
-    uint32_t more = may_share ? helpers(all - longest, running_.size() - 1) : 0;
+    uint32_t more = helpers(all, running_.size() - 1);
     if (more) more = helpers(all - longest_chain(group), running_.size() - 1);
     if (!more && !timed) {
         for (size_t i = 0; i < running_.size(); ++i)

@@ -668,8 +668,9 @@ adopted into the doc (rev 151); the sync rebuild builds them.
     gives a component other fields: code that has its own idea of them writes nothing to it, and its author is told.
   - Systems of agent code: a snippet's top level adds one with `dv::code_process::system(name, fn, how_often)`;
     it is kept only if the snippet compiled and started. Its behavior is its name in its snippet's text, the same in every process
-    that loads the session. On the main node each is a system of the board's world whose run is one turn of the code
-    process, last in Systems. One that throws is told once, and so is a turn that takes longer than a whole step.
+    that loads the session. On the main node each is a system of the board's world, last in Systems, that runs in a turn
+    of the code process: alone in it if it takes the `World`, while short ones that take queries share one. One that
+    throws is told once, and so is one that takes longer than a whole step.
   - A turn is given the `World`, with the same calls, names and results as in DaVinci's own C++: `system`,
     `system_before`, `system_after`, `replace_system`, `set_how_often`, `enable_system`, `remove_system`,
     `enable_author`, `on`, `on_add`, `on_set`, `on_remove` and `remove_observer` too, by the rules below. When the turn is
@@ -724,7 +725,7 @@ adopted into the doc (rev 151); the sync rebuild builds them.
     `query.par_each(f)` splits one big loop. The main node gives its systems the cores that the two pools beside the steps
     leave, and wakes another thread only for 50 us of work; an iPad keeps to one thread. A system starts as soon as those
     it needs are done. Agents' systems that take queries have turns at the same time, on threads of the code process, but
-    not beside DaVinci's own; short ones share a turn.
+    not beside DaVinci's own: a system of 50 us or more has a turn of its own, and shorter ones share one up to that.
   - A name belongs to one system. `system` with a taken name is refused, and its author is told who has it.
     `replace_system(name, fn)` gives a system new code, which runs from the next time it is due: it keeps its place, how
     often it runs and whether it is on, and its author is the new code's. Agent code can replace one of DaVinci's own
