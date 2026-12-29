@@ -1339,7 +1339,9 @@ void VulkanDevice::zero_buffer(DeviceHandle buffer) {
     m.mark(kFillStep);
 }
 
-void VulkanDevice::write_texture(DeviceHandle texture, std::span<const std::byte> pixels) {
+void VulkanDevice::copy_buffer(DeviceHandle, DeviceHandle, uint64_t, uint64_t) {}
+
+void VulkanDevice::write_rows(DeviceHandle texture, uint32_t, std::span<const std::byte> pixels) {
     Impl& m = *impl_;
     if (!m.usable(texture, ObjectKind::Texture)) return m.fail("a write to a texture that does not exist");
     Object& o = m.at(texture);

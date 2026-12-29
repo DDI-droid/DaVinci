@@ -64,7 +64,8 @@ public:
 
     void write_buffer(dv::render::DeviceHandle b, uint64_t offset, std::span<const std::byte> bytes) override { d_.write_buffer(b, offset, bytes); }
     void zero_buffer(dv::render::DeviceHandle b) override { d_.zero_buffer(b); }
-    void write_texture(dv::render::DeviceHandle t, std::span<const std::byte> pixels) override { d_.write_texture(t, pixels); }
+    void copy_buffer(dv::render::DeviceHandle from, dv::render::DeviceHandle to, uint64_t offset, uint64_t bytes) override { d_.copy_buffer(from, to, offset, bytes); }
+    void write_rows(dv::render::DeviceHandle t, uint32_t first, std::span<const std::byte> pixels) override { d_.write_rows(t, first, pixels); }
 
     void begin_render_pass(const dv::render::RenderPassInfo& info) override { d_.begin_render_pass(info); }
     void end_render_pass() override { d_.end_render_pass(); }

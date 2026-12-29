@@ -132,6 +132,25 @@ TEST_CASE("device: a write that starts and ends inside a word changes only its b
     check_clean();
 }
 
+TEST_CASE("device: a range of a buffer is copied into another, after what was written before it and before what is written after") {
+    Device* d = gpu::device();
+    if (!d) return;
+    DeviceHandle from = d->create_buffer({kBufferBytes, kUseStorage}), to = d->create_buffer({kBufferBytes, kUseStorage});
+    REQUIRE((from && to));
+    const std::vector<std::byte> old = counting(kBufferBytes, 1), bytes = counting(kBufferBytes, 100), last = counting(4, 200);
+    d->write_buffer(to, 0, old);
+    d->write_buffer(from, 0, bytes);
+    d->copy_buffer(from, to, 16, 32);
+    d->write_buffer(from, 0, old);
+    d->write_buffer(to, 20, last);
+    std::vector<std::byte> want = old;
+    std::copy(bytes.begin() + 16, bytes.begin() + 48, want.begin() + 16);
+    std::copy(last.begin(), last.end(), want.begin() + 20);
+    CHECK(read_all(*d, to, kBufferBytes) == want);
+    for (DeviceHandle b : {from, to}) d->destroy(b);
+    check_clean();
+}
+
 TEST_CASE("device: a range of a buffer reads back alone, and a range past its end is refused") {
     Device* d = gpu::device();
     if (!d) return;
@@ -155,6 +174,24 @@ TEST_CASE("device: every texture format reads back the pixels written to it") {
         REQUIRE(t);
         std::vector<std::byte> want = pixels(f, kOddWidth * kOddHeight);
         d->write_texture(t, want);
+        CHECK(read_texture(*d, t) == want);
+        d->destroy(t);
+    }
+    check_clean();
+}
+
+TEST_CASE("device: a texture written a few rows at a time holds all of them, with a submit between two") {
+    Device* d = gpu::device();
+    if (!d) return;
+    for (Format f : {Format::RGBA8Unorm, kWorkingFormat}) {
+        INFO("format " << int(f));
+        const DeviceHandle t = d->create_texture({kOddWidth, kOddHeight, f, kUseSampled});
+        REQUIRE(t);
+        const std::vector<std::byte> want = pixels(f, kOddWidth * kOddHeight);
+        const size_t row = want.size() / kOddHeight;
+        d->write_rows(t, 0, std::span(want).first(row));
+        CHECK(d->submit(nullptr));
+        d->write_rows(t, 1, std::span(want).subspan(row));
         CHECK(read_texture(*d, t) == want);
         d->destroy(t);
     }

@@ -116,26 +116,27 @@ std::vector<unsigned char> picture(int number) {
     return out;
 }
 
-std::vector<unsigned char> picture_of_width(int width) {
-    const std::vector<unsigned char> pixels(size_t(width) * 4, 200);
+std::vector<unsigned char> picture_of_width(int width, int height = 1) {
+    const std::vector<unsigned char> pixels(size_t(width) * size_t(height) * 4, 200);
     std::vector<unsigned char> out;
     stbi_write_png_to_func(
         [](void* to, void* data, int n) {
             const auto* from = static_cast<const unsigned char*>(data);
             static_cast<std::vector<unsigned char>*>(to)->insert(static_cast<std::vector<unsigned char>*>(to)->end(), from, from + n);
         },
-        &out, width, 1, 4, pixels.data(), width * 4);
+        &out, width, height, 4, pixels.data(), width * 4);
     return out;
 }
 
-// Keeps the size of every picture it was given, can take long to compile, and draws nothing.
+// Keeps the size of every picture it was given, can take long to compile and to take in pixels, and draws nothing.
 struct PictureDevice : render::Device {
     const render::Code runs;
     using Handle = render::DeviceHandle;
     Handle next = 1;
     std::map<Handle, uint32_t> widths;
     std::vector<uint32_t> written;
-    milliseconds compiling{0};
+    size_t bytes_written = 0;
+    milliseconds compiling{0}, each_megabyte{0};
     std::atomic<int> compiled{0};
 
     explicit PictureDevice(render::Code code = render::Code::Spirv) : runs(code) {}
@@ -165,7 +166,12 @@ struct PictureDevice : render::Device {
     void destroy(Handle) override {}
     void write_buffer(Handle, uint64_t, std::span<const std::byte>) override {}
     void zero_buffer(Handle) override {}
-    void write_texture(Handle texture, std::span<const std::byte>) override { written.push_back(widths[texture]); }
+    void copy_buffer(Handle, Handle, uint64_t, uint64_t) override {}
+    void write_rows(Handle texture, uint32_t first, std::span<const std::byte> pixels) override {
+        if (first == 0) written.push_back(widths[texture]);
+        bytes_written += pixels.size();
+        std::this_thread::sleep_for(each_megabyte * double(pixels.size()) / double(1 << 20));
+    }
     void begin_render_pass(const render::RenderPassInfo&) override {}
     void end_render_pass() override {}
     void execute(const render::Call&) override {}
@@ -197,9 +203,9 @@ struct Screened {
         REQUIRE(render::validate(scene) == "");
         renderer.set_scene(render::put(*b.w, scene));
     }
-    render::RenderResult draw() {
+    render::RenderResult draw(const render::RenderOptions& options = {}) {
         render::RenderResult out;
-        drawing.of([&] { out = renderer.render({{0, 0, 0}, 1, {64, 64}, 1}, target, 64, 64); });
+        drawing.of([&] { out = renderer.render({{0, 0, 0}, 1, {64, 64}, 1}, target, 64, 64, options); });
         return out;
     }
     size_t pictures(uint32_t width) const { return size_t(std::count(device.written.begin(), device.written.end(), width)); }
@@ -381,6 +387,52 @@ TEST_CASE("loading: an image that changes twice while its pictures load keeps th
     }));
     CHECK(missing == 0);
     CHECK(screen.pictures(6) == 0);
+    b.check_no_step_waited();
+}
+
+TEST_CASE("loading: a big picture goes to the device in what time a display's frames have for it, and the one before is shown until all of it is there") {
+    constexpr int kWidth = 2000, kHeight = 1500;
+    constexpr size_t kPixels = size_t(kWidth) * kHeight * 8;
+    Id shown;
+    Reopened b([&](World& w, Id root) {
+        const auto small = picture_of_width(5), big = picture_of_width(kWidth, kHeight);
+        shown = image::create(w, small.data(), small.size(), Placement{}, root);
+        w.set(w.create(root), Album{w.payloads().put(big.data(), big.size(), w.step_number()), {}});
+    });
+    Hash128 big;
+    b.w->query<const Album>().each([&](Id, const Album& a) { big = a.second; });
+    Screened screen(b);
+    int frames = 0;
+    const auto frame = [&] {
+        render::RenderOptions options;
+        options.shown_at = double(++frames) / 120;
+        return screen.draw(options);
+    };
+    REQUIRE(b.until([&] {
+        frame();
+        return screen.pictures(5) == 1;
+    }));
+
+    screen.device.each_megabyte = milliseconds(1);
+    screen.device.bytes_written = 0;
+    b.w->set(shown, image::Image{big, kWidth, kHeight, 4, 0});
+    size_t missing = 0, most = 0;
+    CHECK(b.until([&] {
+        const size_t before = screen.device.bytes_written;
+        const render::RenderResult drawn = frame();
+        most = std::max(most, screen.device.bytes_written - before);
+        missing += drawn.scene_items != 1 || !drawn.refused.empty();
+        return screen.device.bytes_written >= kPixels;
+    }));
+    MESSAGE("at most " << most << " of " << kPixels << " bytes in a frame");
+    CHECK(missing == 0);
+    CHECK(most < kPixels / 3);
+    for (int i = 0; i < 3; ++i) {
+        b.step();
+        CHECK(frame().scene_items == 1);
+    }
+    CHECK(screen.device.bytes_written == kPixels);
+    CHECK(screen.pictures(kWidth) == 1);
     b.check_no_step_waited();
 }
 

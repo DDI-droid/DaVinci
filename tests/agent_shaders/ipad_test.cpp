@@ -41,7 +41,8 @@ public:
     void destroy(render::DeviceHandle) override {}
     void write_buffer(render::DeviceHandle, uint64_t, std::span<const std::byte>) override {}
     void zero_buffer(render::DeviceHandle) override {}
-    void write_texture(render::DeviceHandle, std::span<const std::byte>) override {}
+    void copy_buffer(render::DeviceHandle, render::DeviceHandle, uint64_t, uint64_t) override {}
+    void write_rows(render::DeviceHandle, uint32_t, std::span<const std::byte>) override {}
     void begin_render_pass(const render::RenderPassInfo&) override {}
     void end_render_pass() override {}
     void execute(const render::Call&) override {}
