@@ -19,6 +19,7 @@
 
 #include "davinci/lib/board.hpp"
 #include "davinci/lib/lasso.hpp"
+#include "davinci/lib/loader.hpp"
 #include "davinci/lib/machines.hpp"
 #include "davinci/lib/share.hpp"
 #include "davinci/lib/tree_systems.hpp"
@@ -39,6 +40,8 @@ constexpr size_t kPayloadHeader = 5 * sizeof(uint64_t);
 constexpr size_t kReadAhead = 64;
 // Small payloads an iPad takes in a step, or one record that holds more.
 constexpr size_t kTakenInAStep = 64;
+// More bytes than this are put together and checked beside the steps; so many take a step about 0.2 ms.
+constexpr size_t kCheckedInStep = size_t(256) << 10;
 // Steps not yet handed to the link are merged once this many wait.
 constexpr size_t kUnsentMerge = 64;
 // Step numbers a machine reserves in its session file at a time; it reserves the next block once half is used.
@@ -47,6 +50,8 @@ constexpr size_t kMainSlots = sizeof(MainChanges::types) / sizeof(MainChanges::t
 constexpr size_t kHeldRanges = sizeof(SyncCursor::held_first) / sizeof(SyncCursor::held_first[0]);
 
 bool is_change(Msg k) { return k == Msg::Create || k == Msg::Destroy || k == Msg::Parent || k == Msg::Set || k == Msg::Remove; }
+
+bool holds_several(net::ChannelId channel) { return channel == kBoardPayloads || channel == kNewPayloads; }
 
 uint64_t random64() {
     std::random_device rd;
@@ -531,7 +536,8 @@ void TreeSync::ask_for_late() {
         Want& want = entry.second;
         // It isn't late while others still come from there, unless they were named after it.
         const auto late = [&](const Peer* p) {
-            const uint64_t since = want.at < p->passed ? want.at : std::max(want.at, p->heard);
+            const Came& came = want.board ? p->came_board : p->came_new;
+            const uint64_t since = want.at < came.passed ? want.at : std::max(want.at, came.last);
             return !want.at || now - since >= want.wait;
         };
         if (w_.payloads().get(h)) return true;
@@ -619,10 +625,10 @@ void TreeSync::join_main() {
     p.in = {};
     p.unsent.clear();
     p.payloads.clear();
-    p.asked_for = 0;
     p.asks.w.clear();
-    p.heard = p.passed = 0;
-    p.to_take.clear();
+    p.came_new = p.came_board = {};
+    p.new_to_take.clear();
+    p.board_to_take.clear();
     p.offered.clear();
     p.has.clear();
     p.chains.clear();
@@ -658,8 +664,8 @@ TreeSync::Peer* TreeSync::peer_by_machine(uint64_t machine) {
 void TreeSync::arrive(Peer& p, net::Arrival& a) {
     if (a.channel & kPayloadChannels) {
         ++payload_records_;
-        if (a.channel != kSmallPayloads && (p.to_take.empty() || !lacks_base(a.bytes))) return on_payload(p, a.bytes, false);
-        p.to_take.push_back(std::move(a));
+        if (!holds_several(a.channel) && !lacking_base(a)) on_payload(p, a, a.bytes);
+        else (a.channel == kBoardPayloads ? p.board_to_take : p.new_to_take).push_back(std::move(a));
         return;
     }
     const std::vector<std::byte>& b = a.bytes;
@@ -749,7 +755,7 @@ void TreeSync::frame(Peer& p, Msg kind, Reader& r, std::span<const std::byte> wh
         const Hash128 base{r.u64(), r.u64()};
         if (r.failed() || !h) break;
         if (base) p.has.try_emplace(base);
-        if (p.has[h].expired()) push(p, h, base, true);
+        if (p.has[h].expired()) push(p, h, base, Turn::Asked);
         break;
     }
     case Msg::PayloadGone: {
@@ -774,11 +780,11 @@ void TreeSync::on_join(Peer& p, Reader& r) {
     p.in = {};
     p.unsent.clear();
     p.payloads.clear();
-    p.asked_for = 0;
     p.asks.w.clear();
     p.buckets.clear();
-    p.heard = p.passed = 0;
-    p.to_take.clear();
+    p.came_new = p.came_board = {};
+    p.new_to_take.clear();
+    p.board_to_take.clear();
     p.offered.clear();
     p.has.clear();
     p.chains.clear();
@@ -835,7 +841,7 @@ void TreeSync::on_join(Peer& p, Reader& r) {
     write_state(p, f);
     // The list of what runs there goes ahead of everything that its tree names.
     const TreeSystems* systems = s_.alive(p.machine) ? w_.get<TreeSystems>(p.machine) : nullptr;
-    if (systems && systems->list && p.has.try_emplace(systems->list).second) p.offered.push_back(systems->list);
+    if (systems && systems->list && p.has.try_emplace(systems->list).second) p.offered.emplace_back(systems->list, Turn::Board);
     if (catching_up) catch_up(p, f, since);
     else snapshot(p, f);
     f.begin(Msg::End);
@@ -890,7 +896,7 @@ void TreeSync::snapshot(Peer& p, FrameWriter& f) {
     }
     std::stable_sort(payloads.begin(), payloads.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
     for (const auto& [away, h] : payloads)
-        if (p.has.try_emplace(h).second) p.offered.push_back(h);
+        if (p.has.try_emplace(h).second) p.offered.emplace_back(h, Turn::Board);
 }
 
 void TreeSync::catch_up(Peer& p, FrameWriter& f, uint64_t since) {
@@ -2064,7 +2070,7 @@ void TreeSync::hold(Waiting& wt, uint64_t step, uint64_t applied, bool state, st
     count_missing(wt);
     // A payload comes with what names it, unless the other side sent it before and this one has freed it.
     const Peer* from = peer_by_machine(wt.peer);
-    for (Hash128 h : wt.missing) wanted_.try_emplace(h, Want{from && from->has.count(h) ? 0 : w_.step_number(), config_.timing.pull_wait});
+    for (Hash128 h : wt.missing) wanted_.try_emplace(h, Want{from && from->has.count(h) ? 0 : w_.step_number(), config_.timing.pull_wait, false, snapshot_ != nullptr});
 }
 
 // What a hold lacks: the pushed payloads each component's latest held value names; a value a later frame replaced never shows.
@@ -2188,7 +2194,7 @@ void TreeSync::release_waiting() {
 
 void TreeSync::on_summary(Peer& p, Reader& r) {
     // What waits to be taken in would only be sent again.
-    if (!p.to_take.empty()) return;
+    if (!p.new_to_take.empty() || !p.board_to_take.empty()) return;
     p.summary_at = w_.step_number();
     p.sums.refresh([&](uint32_t b) { return bucket_hash(index_, w_, b, scratch_, [&](Id id) { return in_tree(p, id); }); });
     answer_summary(r, p.sums, p.check);
@@ -2264,79 +2270,95 @@ void TreeSync::on_bucket_data(Peer& p, Reader& r) {
     delete_kept();
 }
 
-bool TreeSync::lacks_base(std::span<const std::byte> payload) {
-    Reader r(payload);
+// The version this payload extends, when that isn't here.
+Hash128 TreeSync::lacking_base(const net::Arrival& a) {
+    Reader r(a.bytes);
     r.u64();
     r.u64();
     const Hash128 base{r.u64(), r.u64()};
-    return base && !w_.payloads().get(base);
+    return base && !w_.payloads().get(base) ? base : Hash128{};
 }
 
 // The main node takes in all that came; an iPad only so many, as the frame after the step has to prepare them.
 void TreeSync::take_in(Peer& p) {
-    for (size_t taken = 0; !p.to_take.empty() && (config_.main || taken < kTakenInAStep);) {
-        const net::Arrival a = std::move(p.to_take.front());
-        p.to_take.pop_front();
-        if (a.channel == kSmallPayloads) {
-            taken += on_small_payloads(p, a.bytes);
+    for (size_t taken = 0; config_.main || taken < kTakenInAStep;) {
+        std::deque<net::Arrival>& from = p.new_to_take.empty() ? p.board_to_take : p.new_to_take;
+        if (from.empty()) return;
+        const Hash128 base = holds_several(from.front().channel) ? Hash128{} : lacking_base(from.front());
+        // It is still being checked.
+        if (base && w_.payloads().being_read(base)) return;
+        net::Arrival a = std::move(from.front());
+        from.pop_front();
+        if (holds_several(a.channel)) {
+            taken += on_small_payloads(p, a);
+        } else if (base && &from == &p.new_to_take && !p.board_to_take.empty()) {
+            // The board may bring it.
+            p.board_to_take.push_back(std::move(a));
         } else {
-            on_payload(p, a.bytes, false);
+            on_payload(p, a, a.bytes);
             ++taken;
         }
     }
 }
 
 // How many the record holds.
-size_t TreeSync::on_small_payloads(Peer& p, std::span<const std::byte> bytes) {
+size_t TreeSync::on_small_payloads(Peer& p, net::Arrival& a) {
     size_t count = 0;
-    for (Reader r(bytes); !r.done(); ++count) {
+    for (Reader r(a.bytes); !r.done(); ++count) {
         const auto [payload, size] = r.bytes();
         if (r.failed()) {
             refuse(p, "a damaged record");
             break;
         }
-        on_payload(p, {payload, size}, true);
+        on_payload(p, a, {payload, size});
     }
     return count;
 }
 
-// A payload: the bytes past the base this side holds, checked against their hash once whole.
-void TreeSync::on_payload(Peer& p, std::span<const std::byte> bytes, bool with_others) {
+// A payload: the bytes past the base this side holds, checked against their hash once whole, and a big one beside the steps.
+void TreeSync::on_payload(Peer& p, net::Arrival& a, std::span<const std::byte> bytes) {
     Reader r(bytes);
     const Hash128 h{r.u64(), r.u64()};
     const Hash128 base{r.u64(), r.u64()};
     const uint64_t from = r.u64();
     if (r.failed() || !h) return refuse(p, "a damaged record");
     p.has.try_emplace(h);
-    if (w_.payloads().get(h)) return;
-    const std::byte* tail = bytes.data() + kPayloadHeader;
-    const size_t n = bytes.size() - kPayloadHeader;
-    std::vector<std::byte> data;
-    if (from) {
-        const PayloadBytes* held = base ? w_.payloads().get(base) : nullptr;
-        if (!held || held->size() < from) {
-            ask(p, h, {});
-            return;
-        }
-        data.reserve(size_t(from) + n);
-        data.assign(held->begin(), held->begin() + from);
-    }
-    data.insert(data.end(), tail, tail + n);
-    payload_bytes_ += n;
-    if (over_limit(h, data.size())) return;
-    if (w_.payloads().put(data.data(), data.size(), w_.step_number()) != h) {
-        w_.report("sync: payload %016llx%016llx arrived damaged; dropped", (unsigned long long)h.hi, (unsigned long long)h.lo);
+    Payloads& payloads = w_.payloads();
+    if (payloads.get(h)) return;
+    const std::shared_ptr<const PayloadBytes> held = base ? payloads.share(base) : nullptr;
+    if (from && (!held || held->size() < from)) {
+        ask(p, h, {});
         return;
     }
-    const auto found = wanted_.find(h);
-    if (found == wanted_.end()) return;
-    const Want want = found->second;
-    wanted_.erase(found);
+    const std::span<const std::byte> tail = bytes.subspan(kPayloadHeader);
+    payload_bytes_ += tail.size();
+    if (over_limit(h, size_t(from) + tail.size())) return;
     // What code here fetches says nothing of what comes unasked.
-    if (want.read) return;
-    p.heard = w_.step_number();
-    // Only these come in the order they were named: one on a channel of its own overtakes them.
-    if (with_others && want.wait == config_.timing.pull_wait) p.passed = std::max(p.passed, want.at);
+    if (const auto found = wanted_.find(h); found != wanted_.end() && !found->second.read) {
+        const Want& want = found->second;
+        Came& came = want.board ? p.came_board : p.came_new;
+        came.last = w_.step_number();
+        // Only these come in the order they were named: one on a channel of its own overtakes them.
+        if (holds_several(a.channel) && want.wait == config_.timing.pull_wait) came.passed = std::max(came.passed, want.at);
+    }
+    const auto whole = std::make_shared<Payloads::NewBytes>(payloads.new_bytes(size_t(from) + tail.size()));
+    if (!*whole) {
+        w_.report("sync: there is no memory for payload %016llx%016llx; dropped", (unsigned long long)h.hi, (unsigned long long)h.lo);
+        return;
+    }
+    const auto check = [h, whole, held, from = size_t(from), tail]() -> Loader::Done {
+        std::byte* const to = (*whole)->data();
+        if (from) std::memcpy(to, held->data(), from);
+        if (!tail.empty()) std::memcpy(to + from, tail.data(), tail.size());
+        const bool sound = content_hash(to, (*whole)->size()) == h;
+        return {[h, whole, sound](World& w) {
+                    if (sound) w.payloads().put(h, std::move(*whole), w.step_number());
+                    else w.report("sync: payload %016llx%016llx arrived damaged; dropped", (unsigned long long)h.hi, (unsigned long long)h.lo);
+                },
+                0};
+    };
+    if (tail.size() <= kCheckedInStep || !payloads.loader) check().finish(w_);
+    else payloads.loader->check(h, [check, record = std::make_shared<const std::vector<std::byte>>(std::move(a.bytes))] { return check(); });
 }
 
 void TreeSync::ask(Peer& p, Hash128 h, Hash128 base) {
@@ -2757,15 +2779,14 @@ void TreeSync::write_values(Peer& p, Id id, const std::vector<TypeId>& types, Fr
 // Payloads go with the step naming them: the main node pushes the pushed fields, a machine every payload it names.
 void TreeSync::offer(Peer& p, const TypeInfo& t, const void* value) {
     for_each_payload(t, value, [&](Hash128 h, Delivery d) {
-        if ((!config_.main || d == Delivery::Pushed) && p.has.try_emplace(h).second) p.offered.push_back(h);
+        if ((!config_.main || d == Delivery::Pushed) && p.has.try_emplace(h).second) p.offered.emplace_back(h, Turn::New);
     });
 }
 
-void TreeSync::push(Peer& p, Hash128 h, Hash128 base, bool asked_for) {
+void TreeSync::push(Peer& p, Hash128 h, Hash128 base, Turn turn) {
     auto leaving = std::make_shared<const char>();
     p.has[h] = leaving;
-    // What is asked for goes ahead of what goes unasked.
-    p.payloads.insert(asked_for ? p.payloads.begin() + std::ptrdiff_t(p.asked_for++) : p.payloads.end(), PayloadOut{h, base, std::move(leaving)});
+    p.payloads.insert(std::ranges::upper_bound(p.payloads, turn, {}, &PayloadOut::turn), PayloadOut{h, base, turn, std::move(leaving)});
 }
 
 // What is due goes together, once what went before has left. What has no room stays due, and goes with its newest value.
@@ -2852,19 +2873,16 @@ bool TreeSync::over_limit(Hash128 h, size_t size) {
 
 void TreeSync::send_payloads(Peer& p) {
     // The version a payload extends is known once the world's step has published, so it is looked up as the payload goes.
-    for (Hash128 h : p.offered) push(p, h, w_.payloads().previous(h), false);
+    for (const auto& [h, turn] : p.offered) push(p, h, w_.payloads().previous(h), turn);
     p.offered.clear();
     Writer record;
     std::vector<PayloadOut> small;
     // Those behind one that is still being read from the files go ahead of it, and are read meanwhile.
     for (size_t at = 0; at < std::min(p.payloads.size(), kReadAhead);) {
-        // The nearest go beside the board itself, the rest once it is there.
-        if (at >= p.asked_for && small.empty() && !p.board_sent.expired() && !p.chains.empty()) break;
         const PayloadOut out = p.payloads[at];
-        const auto taken = [&] {
-            p.payloads.erase(p.payloads.begin() + std::ptrdiff_t(at));
-            p.asked_for -= at < p.asked_for;
-        };
+        // The nearest go beside the board itself, the rest once it is there.
+        if (out.turn == Turn::Board && small.empty() && !p.board_sent.expired() && !p.chains.empty()) break;
+        const auto taken = [&] { p.payloads.erase(p.payloads.begin() + std::ptrdiff_t(at)); };
         Payloads& pl = w_.payloads();
         std::shared_ptr<const PayloadBytes> data = pl.share(out.hash);
         // Bytes this side lacks too are not asked for in turn: the other side asks again.
@@ -2884,7 +2902,7 @@ void TreeSync::send_payloads(Peer& p) {
         net::ChannelId channel = kPayloadChannels | (out.hash.lo >> 1);
         const bool version = out.base && p.has.count(out.base);
         const auto chain = version ? p.chains.find(out.base) : p.chains.end();
-        const bool behind = chain != p.chains.end() && chain->second != kSmallPayloads;
+        const bool behind = chain != p.chains.end() && !holds_several(chain->second);
         if (behind) channel = chain->second;
         size_t from = 0;
         Hash128 base;
@@ -2897,8 +2915,8 @@ void TreeSync::send_payloads(Peer& p) {
         const uint64_t fields[5] = {out.hash.lo, out.hash.hi, base.lo, base.hi, uint64_t(from)};
         std::memcpy(header.data(), fields, sizeof(fields));
         const size_t size = kPayloadHeader + data->size();
-        if (at >= p.asked_for && !version && size <= config_.timing.record_bytes) {
-            if (!small.empty() && record.size() + size > config_.timing.record_bytes) {
+        if (out.turn != Turn::Asked && !version && size <= config_.timing.record_bytes) {
+            if (!small.empty() && (small.front().turn != out.turn || record.size() + size > config_.timing.record_bytes)) {
                 if (!send_small(p, record, small)) return;
                 continue;
             }
@@ -2920,23 +2938,25 @@ void TreeSync::send_payloads(Peer& p) {
     send_small(p, record, small);
 }
 
-// Together in one record; without room they wait for the next step. All on one channel, so the steps beside them keep most of the line.
+// Together in one record; without room they wait for the next step. All on two channels, so the steps beside them keep most of the line.
 bool TreeSync::send_small(Peer& p, Writer& record, std::vector<PayloadOut>& small) {
     if (small.empty()) return true;
+    const Turn turn = small.front().turn;
+    const net::ChannelId channel = turn == Turn::Board ? kBoardPayloads : kNewPayloads;
     struct Together {
         std::vector<std::byte> bytes;
         std::vector<PayloadOut> payloads;
     };
     const auto together = std::make_shared<const Together>(Together{std::exchange(record.buf(), {}), std::exchange(small, {})});
     const std::shared_ptr<const std::vector<std::byte>> bytes(together, &together->bytes);
-    const Sent r = send_record(p, kSmallPayloads, net::DeliveryRule::Ordered, 0, kPayloadWeight, resident(bytes));
+    const Sent r = send_record(p, channel, net::DeliveryRule::Ordered, 0, kPayloadWeight, resident(bytes));
     if (r == Sent::Wait) {
-        p.payloads.insert(p.payloads.begin() + std::ptrdiff_t(p.asked_for), together->payloads.begin(), together->payloads.end());
+        p.payloads.insert(std::ranges::lower_bound(p.payloads, turn, {}, &PayloadOut::turn), together->payloads.begin(), together->payloads.end());
         return false;
     }
     for (const PayloadOut& out : together->payloads) {
         if (r == Sent::Refused) p.has.erase(out.hash);
-        else p.chains[out.hash] = kSmallPayloads;
+        else p.chains[out.hash] = channel;
     }
     p.small_sent.push_back(bytes);
     return true;
