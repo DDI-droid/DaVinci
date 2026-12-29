@@ -42,8 +42,18 @@ std::vector<std::pair<std::string, PlainCode>> functions_of(const Loader& loader
     return all;
 }
 
-Brought brought(uint32_t snippet, const Registered& registered) {
-    Brought b{snippet, {}, registered.functions};
+// By the behaviors that the functions have here, which commit() gave them.
+OnIPads on_ipads(const Loader& loader, const compiler::Code& code) {
+    OnIPads all;
+    for (const compiler::IPadSystem& s : code.ipad.systems) {
+        const uint64_t behavior = s.symbol.empty() ? 0 : Behaviors::get().behavior(loader.symbol(s.symbol));
+        if (behavior || s.symbol.empty()) all.emplace_back(s.name, behavior);
+    }
+    return all;
+}
+
+Brought brought(uint32_t snippet, const Registered& registered, OnIPads there) {
+    Brought b{snippet, {}, registered.functions, std::move(there)};
     for (const SystemEntry& s : registered.systems)
         if (s.behavior) b.behaviors.push_back(s.behavior);
     for (const ObserverEntry& o : registered.observers) b.behaviors.push_back(o.behavior);
@@ -67,7 +77,7 @@ Loader::Started start(Loader& loader, std::span<const std::byte> bytes, Register
     keep_shaders(std::move(code.shaders));
     keep_shaders(std::move(code.used_shaders));
     Registered now = Behaviors::get().commit(functions_of(loader, code));
-    registered.snippets.push_back(brought(code.id, now));
+    registered.snippets.push_back(brought(code.id, now, on_ipads(loader, code)));
     for (SystemEntry& s : now.systems) registered.systems.push_back(std::move(s));
     for (ObserverEntry& o : now.observers) registered.observers.push_back(std::move(o));
     registered.functions.insert(registered.functions.end(), now.functions.begin(), now.functions.end());

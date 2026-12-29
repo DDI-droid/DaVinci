@@ -17,7 +17,6 @@ thread_local bool t_active = false;
 constexpr std::string_view kObserverMark = "observer:";
 constexpr std::string_view kOnceMark = "once:";
 constexpr std::string_view kFunctionMark = "function:";
-constexpr std::string_view kMachineMark = "machine:";
 
 void require_scope(const char* what) {
     if (!t_active) throw std::logic_error(std::string(what) + " registers from a snippet's top-level code only");
@@ -33,9 +32,6 @@ Id other(Machine machine) {
     if (!machine.id) throw std::invalid_argument("entity 0 is no machine whose tree has systems");
     return machine.id == kMainMachine ? Id{} : machine.id;
 }
-
-// A name can stand for other code in another machine's tree.
-std::string in_tree(Id machine, const std::string& name) { return machine ? std::string(kMachineMark) + std::to_string(machine.v) + ":" + name : name; }
 
 PlainCode function(PlainCode code) {
     if (!code.at) throw std::invalid_argument("the code of a system or an observer is a plain function, not a lambda that captures");
@@ -73,21 +69,21 @@ Behaviors::Scope::~Scope() {
 }
 
 void Behaviors::stage(SystemEntry entry, PlainCode code) {
-    const bool taken = entry.ask == SystemEntry::Ask::Add && std::any_of(staged_systems_.begin(), staged_systems_.end(),
-                                                                          [&](const StagedSystem& s) { return s.code.at && s.entry.behavior == entry.behavior; });
+    const auto same = [&](const StagedSystem& s) { return s.code.at && s.entry.behavior == entry.behavior && s.entry.machine == entry.machine; };
+    const bool taken = entry.ask == SystemEntry::Ask::Add && std::any_of(staged_systems_.begin(), staged_systems_.end(), same);
     if (entry.awaited()) OnceQueue::get().add();
     staged_systems_.push_back({std::move(entry), taken ? PlainCode{} : code});
 }
 
 void Behaviors::add_system(std::string name, PlainCode code, HowOften how_often, Id entity, Id machine) {
     require_scope("dv::code_process::system");
-    const uint64_t behavior = behavior_of(t_snippet, in_tree(machine, name));
+    const uint64_t behavior = behavior_of(t_snippet, name);
     stage({.name = named(std::move(name)), .behavior = behavior, .how_often = how_often, .entity = entity, .machine = machine}, function(code));
 }
 
 void Behaviors::add_system(std::string name, PlainCode code, Asynchronous, Id machine) {
     require_scope("dv::code_process::system");
-    const uint64_t behavior = behavior_of(t_snippet, in_tree(machine, name));
+    const uint64_t behavior = behavior_of(t_snippet, name);
     stage({.name = named(std::move(name)), .behavior = behavior, .asynchronous = true, .machine = machine}, function(code));
 }
 
@@ -99,7 +95,7 @@ void Behaviors::add_once(PlainCode code) {
 
 void Behaviors::replace_system(std::string name, PlainCode code, Id machine) {
     require_scope("dv::code_process::replace_system");
-    const uint64_t behavior = behavior_of(t_snippet, in_tree(machine, name));
+    const uint64_t behavior = behavior_of(t_snippet, name);
     stage({.name = named(std::move(name)), .behavior = behavior, .ask = SystemEntry::Ask::Replace, .machine = machine}, function(code));
 }
 
@@ -115,7 +111,7 @@ void Behaviors::enable_author(uint16_t agent, bool on) {
 
 void Behaviors::add_observer(ObserverEntry entry, TypeDesc (*describe)(), PlainCode code) {
     require_scope("dv::code_process::on");
-    entry.behavior = observer_behavior_of(t_snippet, in_tree(entry.machine, entry.name));
+    entry.behavior = observer_behavior_of(t_snippet, entry.name);
     staged_observers_.push_back({std::move(entry), describe, function(code)});
 }
 
@@ -127,12 +123,15 @@ Registered Behaviors::commit(const std::vector<std::pair<std::string, PlainCode>
         kept_[behavior] = code;
         out.functions.push_back(behavior);
     }
+    // In another machine's tree code goes by its function, as in a turn, and never runs here.
     for (StagedSystem& s : staged_systems_) {
-        if (s.code.at) kept_[s.entry.behavior] = s.code;
+        if (s.entry.machine) s.entry.behavior = of(s.code.at);
+        else if (s.code.at) kept_[s.entry.behavior] = s.code;
         out.systems.push_back(std::move(s.entry));
     }
     for (StagedObserver& o : staged_observers_) {
-        kept_[o.entry.behavior] = o.code;
+        if (o.entry.machine) o.entry.behavior = of(o.code.at);
+        else kept_[o.entry.behavior] = o.code;
         o.entry.type = o.describe();
         out.observers.push_back(std::move(o.entry));
     }
@@ -159,6 +158,10 @@ void Behaviors::forget_kept() {
 
 uint64_t Behaviors::behavior(void* function) {
     std::lock_guard lock(mu_);
+    return of(function);
+}
+
+uint64_t Behaviors::of(void* function) const {
     const auto at = functions_.find(function);
     return at == functions_.end() ? 0 : at->second;
 }

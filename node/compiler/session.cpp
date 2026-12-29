@@ -361,7 +361,7 @@ bool Session::parse(Code& code, const Outside& outside, Modules* parts) {
     if (parts) look_over(code, snippet, body != nullptr);
     if (!body) return false;
     if (parts) shaders_ = shaders_in(ci.getASTContext(), body);
-    if (parts) ipad_calls_ = ipad_calls_in(ci.getASTContext(), body);
+    if (parts) ipad_calls_ = ipad_calls_in(ci.getASTContext(), body, code.number);
     const std::vector<StatementSpan> statements = top_level_statements(ci, body, head.size(), split_.body);
     if (!statements.empty() && !input(head + statements_as_initializers(split_.body, statements) + "\n}\n", parts)) return false;
     taken_[code.number] = snippet;

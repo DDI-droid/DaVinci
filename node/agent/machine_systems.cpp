@@ -60,18 +60,19 @@ void MachineSystems::put(const SystemEntry& s, uint16_t agent) {
     if (!s.awaited() || !host_.once_ran(s.behavior, all + "\n")) w_.report("%s", all.c_str());
 }
 
-// An observer that its own agent hands in again is replaced, as on the main node.
+// A name there is one system or one observer. An observer that its own agent hands in again is replaced, as on the main node.
 std::string MachineSystems::put(const New& n, uint16_t agent) {
     if (!w_.alive(n.machine) || !w_.has<IPad>(n.machine)) return "agents' code runs on the main node and on iPads so far, and this is no iPad";
     std::optional<List> list = tree_systems::list(w_, n.machine);
     if (!list) return "the list of its systems is still being read; send this again";
     auto s = std::find_if(list->begin(), list->end(), [&](const Listed& each) { return each.name == n.name; });
-    const bool there = s != list->end(), replaces = n.replaces || (there && n.observer && s->code && s->author.agent == agent);
+    const bool there = s != list->end(), hears = there && s->phase == World::Phase::Observers;
+    const bool replaces = n.replaces || (hears && n.observer && s->code && s->author.agent == agent);
     if (const char* why = tree_systems::fixed_there(n.name)) return std::string("agents' code can't change it: ") + why;
     if (const std::string why = tree_systems::not_in_tree(n.name); !there && !why.empty() && is_davincis(w_, n.name)) return why;
     if (replaces && !there) return "there is none of that name to replace";
-    if (replaces && !s->code && s->phase == World::Phase::Observers) return "there is no system named " + n.name + " there to replace: it is one of DaVinci's observers";
-    if (there && !replaces) return "the name is taken there by " + whose(*s, agent) + "; give this one another name, or change that one with replace_system";
+    if (n.replaces && hears) return "there is no system named " + n.name + " there to replace: it is " + (s->code ? "an observer" : "one of DaVinci's observers");
+    if (there && !replaces) return "the name is taken there by " + whose(*s, agent) + "; give this one another name" + (hears ? "" : ", or change that one with replace_system");
     const auto code = compiled(n);
     if (!code) return "it was not compiled for an iPad: its code is a function or a lambda of a snippet, named where the call stands";
     const Hash128 stored = store(code->second);
@@ -80,6 +81,7 @@ std::string MachineSystems::put(const New& n, uint16_t agent) {
         s = list->insert(list->end(), Listed{});
         s->name = n.name;
         s->how_often = n.how_often;
+        s->phase = n.observer ? World::Phase::Observers : World::Phase::Systems;
     }
     s->code = stored;
     s->snippet = code->first;
@@ -91,19 +93,18 @@ std::string MachineSystems::put(const New& n, uint16_t agent) {
     return {};
 }
 
-// The newest snippet that puts this code into a tree by this name: the one that defines it, or one that uses that.
+// The newest snippet that has this function by this name. A lambda has no name of its own, and only the snippet it stands in can have handed it in.
 std::optional<std::pair<uint32_t, compiler::IPadCode>> MachineSystems::compiled(const New& n) const {
     const std::vector<KeptSnippet>& all = host_.session().snippets;
-    uint32_t defines = 0;
-    for (const KeptSnippet& s : all)
-        if (contains(s.behaviors, n.behavior) || contains(s.functions, n.behavior)) defines = s.id;
-    for (auto s = all.rbegin(); defines && s != all.rend(); ++s) {
-        compiler::Code code;
-        if (!contains(s->on_ipads, n.name) || !compiler::decode(s->code, code)) continue;
-        const bool uses = std::any_of(code.uses.begin(), code.uses.end(), [&](const compiler::Use& u) { return u.id == defines; });
-        if (uses || s->id == defines) return std::pair(s->id, std::move(code.ipad));
-    }
-    return std::nullopt;
+    const auto newest = [&](uint64_t behavior, auto&& also) {
+        return std::find_if(all.rbegin(), all.rend(), [&](const KeptSnippet& s) { return !s.code.empty() && contains(s.on_ipads, std::pair(n.name, behavior)) && also(s); });
+    };
+    if (!n.behavior) return std::nullopt;
+    auto from = newest(n.behavior, [](const KeptSnippet&) { return true; });
+    if (from == all.rend()) from = newest(0, [&](const KeptSnippet& s) { return contains(s.functions, n.behavior); });
+    compiler::Code code;
+    if (from == all.rend() || !compiler::decode(from->code, code)) return std::nullopt;
+    return std::pair(from->id, std::move(code.ipad));
 }
 
 Hash128 MachineSystems::store(const compiler::IPadCode& code) {
@@ -112,46 +113,54 @@ Hash128 MachineSystems::store(const compiler::IPadCode& code) {
     return w_.payloads().put(code.module.data(), code.module.size(), w_.step_number());
 }
 
-// What is refused replaces nothing, so a system goes only by replace_system.
+// What is refused replaces nothing, so a system goes only by replace_system. Until a list is here, all that a snippet puts into trees may be in it.
 std::set<uint32_t> MachineSystems::snippets(const Registered& asked, uint16_t agent) const {
     std::set<uint32_t> ids;
     w_.query<const TreeSystems>().each([&](Id machine, const TreeSystems& systems) {
         const auto replaced = [&](const Listed& s) {
             const auto by = [&](const SystemEntry& e) { return e.ask == SystemEntry::Ask::Replace && e.machine == machine && e.name == s.name; };
-            const auto heard_by = [&](const ObserverEntry& e) { return s.author.agent == agent && e.machine == machine && e.name == s.name; };
+            const auto heard_by = [&](const ObserverEntry& e) { return s.phase == World::Phase::Observers && s.author.agent == agent && e.machine == machine && e.name == s.name; };
             return std::any_of(asked.systems.begin(), asked.systems.end(), by) || std::any_of(asked.observers.begin(), asked.observers.end(), heard_by);
         };
-        for (const Listed& s : tree_systems::read(w_, systems.list).value_or(List{}))
+        const std::optional<List> list = tree_systems::read(w_, systems.list);
+        for (const KeptSnippet& s : host_.session().snippets)
+            if (!list && !s.on_ipads.empty()) ids.insert(s.id);
+        for (const Listed& s : list.value_or(List{}))
             if (s.code && !s.crashed && !replaced(s)) ids.insert(s.snippet);
     });
     return ids;
 }
 
-template <class Change> void MachineSystems::change_each(Change&& change) {
-    std::vector<std::pair<Id, List>> lists;
-    w_.query<const TreeSystems>().each([&](Id machine, const TreeSystems& systems) { lists.emplace_back(machine, tree_systems::read(w_, systems.list).value_or(List{})); });
-    for (const auto& [machine, had] : lists) {
-        List now = had;
-        for (Listed& s : now)
-            if (s.code) change(s);
-        if (now != had) tree_systems::set_list(w_, machine, now);
-    }
+void MachineSystems::all_behind() {
+    w_.query<const TreeSystems>().each([&](Id machine, const TreeSystems&) { behind_.insert(machine.v); });
 }
 
-void MachineSystems::follow_code() {
-    change_each([&](Listed& s) {
-        const std::vector<KeptSnippet>& all = host_.session().snippets;
+void MachineSystems::follow() {
+    if (authors_off_ != w_.authors_off()) {
+        authors_off_ = w_.authors_off();
+        all_behind();
+    }
+    std::erase_if(behind_, [&](uint64_t machine) { return follow(Id(machine)); });
+}
+
+// Each of agents' own gets the code that its snippet has now, and is off while its agent is. False while the list is on its way.
+bool MachineSystems::follow(Id machine) {
+    const TreeSystems* systems = w_.alive(machine) ? w_.get<TreeSystems>(machine) : nullptr;
+    if (!systems) return true;
+    const std::optional<List> had = tree_systems::read(w_, systems->list);
+    if (!had) return false;
+    const std::vector<KeptSnippet>& all = host_.session().snippets;
+    List now = *had;
+    for (Listed& s : now) {
+        if (!s.code) continue;
+        s.author_on = w_.author_enabled(s.author.agent);
         const auto from = std::find_if(all.begin(), all.end(), [&](const KeptSnippet& each) { return each.id == s.snippet; });
         compiler::Code code;
-        if (from == all.end() || !contains(from->on_ipads, s.name) || !compiler::decode(from->code, code)) return;
-        if (const Hash128 now = store(code.ipad)) s.code = now;
-    });
-}
-
-void MachineSystems::follow_authors() {
-    if (authors_off_ == w_.authors_off()) return;
-    authors_off_ = w_.authors_off();
-    change_each([&](Listed& s) { s.author_on = w_.author_enabled(s.author.agent); });
+        if (from == all.end() || !compiler::decode(from->code, code)) continue;
+        if (const Hash128 stored = store(code.ipad)) s.code = stored;
+    }
+    if (now != *had) tree_systems::set_list(w_, machine, now);
+    return true;
 }
 
 // What had ended before this board opened was told then.

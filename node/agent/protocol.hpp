@@ -121,10 +121,14 @@ struct ObserverEntry {
     bool operator==(const ObserverEntry&) const = default;
 };
 
+// What a snippet puts into the trees of iPads: the name there, and the behavior of its function; 0 for a lambda, which is one of its own.
+using OnIPads = std::vector<std::pair<std::string, uint64_t>>;
+
 // The behaviors of all that one snippet registered, and of the functions it defines.
 struct Brought {
     uint32_t snippet = 0;
     std::vector<uint64_t> behaviors, functions;
+    OnIPads on_ipads;
 };
 
 // What a snippet, or a whole session, asked for, in the order it did, and which snippet brought which code.
@@ -193,8 +197,7 @@ struct KeptSnippet {
     // The snippets its library needs, the behaviors it registered, and those of its functions, which a turn can hand in as code.
     std::vector<uint32_t> needs;
     std::vector<uint64_t> behaviors, functions;
-    // What it puts into the trees of iPads, by name.
-    std::vector<std::string> on_ipads;
+    OnIPads on_ipads;
     // It has finished and nothing uses it, so it has no library and isn't loaded.
     bool rests = false;
     bool operator==(const KeptSnippet&) const = default;
@@ -353,6 +356,8 @@ void put_place(Writer& w, const World::Place& p);
 World::Place get_place(Reader& r);
 void put_observer(Writer& w, const ObserverEntry& o);
 ObserverEntry get_observer(Reader& r);
+void put_on_ipads(Writer& w, const OnIPads& all);
+OnIPads get_on_ipads(Reader& r);
 void put_registered(Writer& w, const Registered& m);
 Registered get_registered(Reader& r);
 bool decode(std::span<const std::byte> b, Hello& m);

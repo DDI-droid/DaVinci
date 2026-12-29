@@ -73,6 +73,8 @@ private:
         PlainCode code;
     };
     void stage(SystemEntry entry, PlainCode code = {});
+    // The same as behavior(), for whoever has the lock.
+    uint64_t of(void* function) const;
 
     // Only the load thread stages; the turn thread runs what took over.
     std::vector<StagedSystem> staged_systems_;
