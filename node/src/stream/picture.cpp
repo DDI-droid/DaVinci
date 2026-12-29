@@ -253,7 +253,7 @@ void Picture::ask(Shot& shot) {
     for (uint32_t i : due) shot.asked[i] = kAlways;
 }
 
-bool Picture::take(DeviceHandle drawn, uint64_t step, const Sending& how, std::string* error) {
+bool Picture::take(DeviceHandle drawn, uint64_t step, const Sending& how, std::string* error, bool encoded) {
     Shot* shot = next_shot();
     if (!shot) return false;
     if (idle()) fit_video(surface_, how);
@@ -264,7 +264,9 @@ bool Picture::take(DeviceHandle drawn, uint64_t step, const Sending& how, std::s
     shot->video = how.encoder ? video_ : nullptr;
     shot->asked.assign(surface::square_count(surface_.width, surface_.height), kIfChanged);
     ask(*shot);
-    const bool sent = send_shot(*shot, layout_of(surface_, first_), drawn, error);
+    Layout layout = layout_of(surface_, first_);
+    layout.encoded = encoded;
+    const bool sent = send_shot(*shot, layout, drawn, error);
     if (sent) first_ = false;
     return sent;
 }

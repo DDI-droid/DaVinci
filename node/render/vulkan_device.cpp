@@ -1036,18 +1036,13 @@ uint32_t VulkanDevice::Impl::planes_of(VkFormat format, uint64_t modifier) const
     return at == each.end() ? 0 : at->drmFormatModifierPlaneCount;
 }
 
-// The image as the other process laid it out, if this GPU reads such a one; seen both plain and as sRGB, as wlroots imports it.
+// The image as the other process laid it out, if this GPU reads such a one.
 bool VulkanDevice::Impl::import_image(const DmaBuf& from, Object& o) {
-    const VkFormat formats[] = {from.blue_first ? VK_FORMAT_B8G8R8A8_UNORM : VK_FORMAT_R8G8B8A8_UNORM,
-                                from.blue_first ? VK_FORMAT_B8G8R8A8_SRGB : VK_FORMAT_R8G8B8A8_SRGB};
-    if (from.planes > DmaBuf::kPlanes || from.planes != planes_of(formats[0], from.modifier)) return false;
-    VkImageFormatListCreateInfo views{VK_STRUCTURE_TYPE_IMAGE_FORMAT_LIST_CREATE_INFO};
-    views.viewFormatCount = uint32_t(std::size(formats));
-    views.pViewFormats = formats;
+    const VkFormat format = from.blue_first ? VK_FORMAT_B8G8R8A8_UNORM : VK_FORMAT_R8G8B8A8_UNORM;
+    if (from.planes > DmaBuf::kPlanes || from.planes != planes_of(format, from.modifier)) return false;
     std::array<VkSubresourceLayout, DmaBuf::kPlanes> planes{};
     for (uint32_t i = 0; i < from.planes; ++i) planes[i] = {from.offsets[i], 0, from.strides[i], 0, 0};
     VkImageDrmFormatModifierExplicitCreateInfoEXT layout{VK_STRUCTURE_TYPE_IMAGE_DRM_FORMAT_MODIFIER_EXPLICIT_CREATE_INFO_EXT};
-    layout.pNext = &views;
     layout.drmFormatModifier = from.modifier;
     layout.drmFormatModifierPlaneCount = from.planes;
     layout.pPlaneLayouts = planes.data();
@@ -1056,9 +1051,8 @@ bool VulkanDevice::Impl::import_image(const DmaBuf& from, Object& o) {
     external.handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT;
     VkImageCreateInfo info{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
     info.pNext = &external;
-    info.flags = VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT;
     info.imageType = VK_IMAGE_TYPE_2D;
-    info.format = formats[0];
+    info.format = format;
     info.extent = {from.width, from.height, 1};
     info.mipLevels = 1;
     info.arrayLayers = 1;
@@ -1066,7 +1060,7 @@ bool VulkanDevice::Impl::import_image(const DmaBuf& from, Object& o) {
     info.tiling = VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT;
     info.usage = VK_IMAGE_USAGE_SAMPLED_BIT;
     if (vkCreateImage(device, &info, nullptr, &o.image) != VK_SUCCESS) return false;
-    return import_memory(from.fd, o) && make_view(o, formats[1], {{}, {}, {}, VK_COMPONENT_SWIZZLE_ONE});
+    return import_memory(from.fd, o) && make_view(o, format, {{}, {}, {}, VK_COMPONENT_SWIZZLE_ONE});
 }
 
 bool VulkanDevice::Impl::import_memory(int fd, Object& o) {
@@ -1097,7 +1091,7 @@ DeviceHandle VulkanDevice::import_texture(const DmaBuf& from) {
     Impl& m = *impl_;
     Object o;
     o.kind = ObjectKind::Texture;
-    o.texture = {from.width, from.height, Format::RGBA8Srgb, kUseSampled};
+    o.texture = {from.width, from.height, Format::RGBA8Unorm, kUseSampled};
     if (m.memory_of_fd && m.import_image(from, o)) return m.add(std::move(o));
     m.release(o);
     return kNoHandle;
