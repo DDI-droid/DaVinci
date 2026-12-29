@@ -1,12 +1,101 @@
 #include "node_render.hpp"
 
+#include <chrono>
+#include <cstring>
+#include <fstream>
+#include <iterator>
 #include <utility>
+
+#include "davinci/render/description.hpp"
+#include "nvenc.hpp"
 
 namespace dv::stream {
 
-NodeRender::NodeRender(World& w, const order::Index& order, streams::Streams& streams, std::string shaders, Hash128 scene_cull, Hash128 scene_draw)
-    : w_(w), order_(order), streams_(streams), shaders_(std::move(shaders)), scene_cull_(scene_cull), scene_draw_(scene_draw) {}
+namespace {
 
-NodeRender::~NodeRender() = default;
+constexpr const char* kSystem = "dv.render";
+
+// The way into one of this node's streams.
+class ToStream final : public Records {
+public:
+    explicit ToStream(streams::Producer to) : to_(std::move(to)) {}
+
+    bool put(std::vector<std::byte> record, uint64_t step, bool begins) override {
+        const auto bytes = std::make_shared<const std::vector<std::byte>>(std::move(record));
+        return to_.put({std::make_shared<const net::Buffer>(bytes, *bytes), step, begins, true});
+    }
+    bool ready() const override { return to_.ready(); }
+    bool beginning_wanted() const override { return to_.beginning_wanted(); }
+    // A reader that loses a record of an Ordered stream waits for a beginning, so none is missed for good.
+    std::vector<uint64_t> lost() override { return {}; }
+
+private:
+    streams::Producer to_;
+};
+
+RenderFailure failure(World& w, Id id, const char* why) {
+    const RenderDescription* drawn_by = w.get<RenderDescription>(id);
+    RenderFailure f{drawn_by ? drawn_by->description.lo : 0, {}};
+    std::strncpy(f.why, why, sizeof(f.why) - 1);
+    return f;
+}
+
+} // namespace
+
+NodeRender::NodeRender(World& w, const order::Index& order, streams::Streams& streams, std::string shaders, Hash128 scene_cull, Hash128 scene_draw)
+    : w_(w), order_(order), streams_(streams), shaders_(std::move(shaders)), scene_cull_(scene_cull), scene_draw_(scene_draw), missed_(w) {
+    library_system(w_, kSystem, [this](World&) { step(); });
+}
+
+NodeRender::~NodeRender() { w_.remove_system(kSystem); }
+
+NodeRender::Gpu NodeRender::open(const std::string& shaders) {
+    Gpu gpu;
+    gpu.device = render::VulkanDevice::open({}, &gpu.why);
+    if (!gpu.device) return gpu;
+    std::ifstream file(shaders + "/surface.slang");
+    const std::string source{std::istreambuf_iterator<char>(file), {}};
+    gpu.surface_shader = render::SlangCompiler({shaders}).compile("surface", source, &gpu.why);
+    std::string no_encoder;
+    gpu.encoders = open_nvenc(gpu.device->uuid(), &no_encoder);
+    return gpu;
+}
+
+void NodeRender::step() {
+    const std::vector<Id> here = drawn_on_node(w_);
+    if (!here.empty() && !std::exchange(asked_, true)) opening_ = std::async(std::launch::async, open, shaders_);
+    if (opening_.valid() && opening_.wait_for(std::chrono::seconds(0)) == std::future_status::ready) begin();
+    tell(here);
+    if (missed_(w_) && pictures_) pictures_->look_again();
+    if (pictures_) pictures_->render();
+}
+
+void NodeRender::begin() {
+    gpu_ = opening_.get();
+    if (gpu_->surface_shader) {
+        PicturesConfig config;
+        config.device = gpu_->device.get();
+        config.encoders = gpu_->encoders.get();
+        config.surface_shader = std::move(*gpu_->surface_shader);
+        config.scene_cull = scene_cull_;
+        config.scene_draw = scene_draw_;
+        config.open_stream = [this](World& w, Id id) { return std::make_unique<ToStream>(streams_.producer(w.get<StreamSink>(id)->stream)); };
+        pictures_ = Pictures::make(w_, order_, std::move(config), &gpu_->why);
+    }
+    if (!pictures_) w_.report("the main node draws nothing for the iPads: %s", gpu_->why.c_str());
+}
+
+// Why an entity isn't drawn here is said on it once, and taken off when that no longer holds.
+void NodeRender::tell(const std::vector<Id>& here) {
+    const char* no_gpu = gpu_ && !pictures_ ? gpu_->why.c_str() : nullptr;
+    std::unordered_map<uint64_t, const char*> now;
+    for (const Id id : here)
+        if (const char* why = no_gpu ? no_gpu : unwired(w_, id)) now[id.v] = why;
+    for (const auto& [id, why] : told_)
+        if (!now.contains(id) && w_.alive(Id(id))) w_.remove<RenderFailure>(Id(id));
+    for (const auto& [id, why] : now)
+        if (const auto told = told_.find(id); told == told_.end() || told->second != why) w_.set(Id(id), failure(w_, Id(id), why));
+    told_ = std::move(now);
+}
 
 } // namespace dv::stream

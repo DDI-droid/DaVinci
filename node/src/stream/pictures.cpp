@@ -3,8 +3,10 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <map>
 
 #include "davinci/lib/machines.hpp"
+#include "davinci/net/streams.hpp"
 #include "davinci/payloads.hpp"
 
 namespace dv::stream {
@@ -48,6 +50,12 @@ PictureStream settings_of(World& w, Id id) { return w.read<PictureStream>(id).va
 
 bool differ(double a, double b) { return std::abs(a - b) > kSameDensity * b; }
 
+// An iPad whose link is down shows nothing, though its last view is still in its tree.
+bool away(World& w, Id machine) {
+    const ConnectionState* link = w.get<ConnectionState>(machines::end_to(w, kMainMachine, machine));
+    return link && link->status != ConnectionStatus::Up;
+}
+
 Sending sending(const PictureStream& s, float steps_a_second, uint64_t counted) {
     const float rate = s.video_rate > 0 ? std::min(std::max(s.video_rate, kLeastRate), steps_a_second) : steps_a_second;
     return {s.encoder, rate, s.bits_per_second, s.video_side, {s.still_steps, s.few_squares}, counted};
@@ -60,7 +68,21 @@ uint32_t pixels(double units, double density) {
 
 } // namespace
 
-const char* unwired(World&, Id) { return nullptr; }
+std::vector<Id> drawn_on_node(World& w) {
+    std::vector<Id> out;
+    w.query<const RenderOn>().each([&](Id id, const RenderOn& on) {
+        if (on.method == RenderMethod::NodeEncode) out.push_back(id);
+    });
+    return out;
+}
+
+const char* unwired(World& w, Id id) {
+    const StreamSink* sink = w.get<StreamSink>(id);
+    if (!sink) return "it is drawn on the main node, but has no StreamSink, so its picture goes nowhere: create an entity with a StreamSource under the main node, and name it in a StreamSink here";
+    if (!w.has<StreamSource>(sink->stream)) return "it is drawn on the main node, but its StreamSink names no entity with a StreamSource, so its picture goes nowhere";
+    if (!machines::in_own_tree(w, sink->stream)) return "it is drawn on the main node, but the stream its StreamSink names is in another machine's tree: its StreamSource has to be under the main node, where the picture is made";
+    return nullptr;
+}
 
 Pictures::Pictures(World& w, const order::Index& order, PicturesConfig config)
     : w_(w), config_(std::move(config)), device_(*config_.device), renderer_(w, device_, order) {}
@@ -81,7 +103,8 @@ Pictures::~Pictures() {
 }
 
 const Picture* Pictures::picture(Id id) const {
-    const auto it = drawn_.find(id.v);
+    const StreamSink* sink = w_.get<StreamSink>(id);
+    const auto it = sink ? drawn_.find(sink->stream.v) : drawn_.end();
     return it == drawn_.end() ? nullptr : it->second.picture.get();
 }
 
@@ -97,12 +120,14 @@ void Pictures::fail(Id id, Drawn& d, const std::string& why) {
 // Any change to an entity but its place may change what it looks like, and so may a payload it waited for; drawing it shows whether it did.
 void Pictures::note_changes() {
     if (drawn_.empty()) return;
+    std::unordered_map<uint64_t, Drawn*> of;
+    for (auto& [stream, d] : drawn_) of[d.id.v] = &d;
     for (const Id id : w_.payloads().reached())
-        if (const auto it = drawn_.find(id.v); it != drawn_.end()) it->second.changed = true;
+        if (const auto it = of.find(id.v); it != of.end()) it->second->changed = true;
     const TypeId place = w_.type<Placement>(), placed = w_.type<WorldPlacement>();
     const auto changed = [&](Id id, TypeId type) {
         if (type == place || type == placed) return;
-        if (const auto it = drawn_.find(id.v); it != drawn_.end()) it->second.changed = true;
+        if (const auto it = of.find(id.v); it != of.end()) it->second->changed = true;
     };
     for (const Change& c : w_.step_changes()) changed(c.id, c.type);
     for (const LoggedOp& o : w_.step_ops())
@@ -115,7 +140,9 @@ std::vector<Pictures::View> Pictures::views() {
         const ViewState* v = w_.alive(shown.view) ? w_.get<ViewState>(shown.view) : nullptr;
         if (!v || !(v->zoom > 0) || !(screen.scale > 0)) return;
         const double half_width = screen.size.x / 2.0 / v->zoom, half_height = screen.size.y / 2.0 / v->zoom;
-        out.push_back({machines::machine_of(w_, part),
+        const Id machine = machines::machine_of(w_, part);
+        if (away(w_, machine)) return;
+        out.push_back({machine,
                        {v->camera.x - half_width, v->camera.y - half_height},
                        {v->camera.x + half_width, v->camera.y + half_height},
                        v->zoom,
@@ -124,49 +151,74 @@ std::vector<Pictures::View> Pictures::views() {
     return out;
 }
 
-// The closest look any view of its machine has at it, or null when none shows it.
-const Pictures::View* Pictures::seen_by(const std::vector<View>& all, Id id, const WorldPlacement& at) const {
-    const Id tree = machines::machine_of(w_, id);
-    const View* best = nullptr;
-    for (const View& v : all) {
-        if (v.tree != tree || !overlap({at.bmin.x, at.bmin.y}, {at.bmax.x, at.bmax.y}, v.min, v.max)) continue;
-        if (!best || v.density() > best->density()) best = &v;
+// All that views show of it, wherever it is shown, seen from where the drawn one is, and as close as the closest of them; nothing when none shows it.
+std::optional<Pictures::View> Pictures::seen_by(const std::vector<View>& all, const std::vector<Id>& shown, const WorldPlacement& at) const {
+    std::optional<View> seen;
+    for (const Id id : shown) {
+        const WorldPlacement* there = w_.get<WorldPlacement>(id);
+        const Id tree = machines::machine_of(w_, id);
+        for (const View& v : all) {
+            if (!there || v.tree != tree || !overlap({there->bmin.x, there->bmin.y}, {there->bmax.x, there->bmax.y}, v.min, v.max)) continue;
+            const Vec2d by{at.pos.x - there->pos.x, at.pos.y - there->pos.y};
+            const Vec2d min{v.min.x + by.x, v.min.y + by.y}, max{v.max.x + by.x, v.max.y + by.y};
+            if (!seen) {
+                seen = View{tree, min, max, v.zoom, v.scale};
+                continue;
+            }
+            seen->min = {std::min(seen->min.x, min.x), std::min(seen->min.y, min.y)};
+            seen->max = {std::max(seen->max.x, max.x), std::max(seen->max.y, max.y)};
+            if (v.density() <= seen->density()) continue;
+            seen->zoom = v.zoom;
+            seen->scale = v.scale;
+        }
     }
-    return best;
+    return seen;
+}
+
+void Pictures::look_again() {
+    for (auto& [stream, d] : drawn_) d.changed = true;
 }
 
 void Pictures::render() {
     if (stopped_) return;
-    std::vector<Id> here;
-    w_.query<const RenderOn>().each([&](Id id, const RenderOn& on) {
-        if (on.method == RenderMethod::NodeEncode) here.push_back(id);
-    });
-    std::sort(here.begin(), here.end(), [](Id a, Id b) { return a.v < b.v; });
+    // What shows each stream, by the stream.
+    std::map<uint64_t, std::vector<Id>> here;
+    for (const Id id : drawn_on_node(w_))
+        if (!unwired(w_, id)) here[w_.get<StreamSink>(id)->stream.v].push_back(id);
     note_changes();
-    std::erase_if(drawn_, [&](const auto& d) {
-        return !std::binary_search(here.begin(), here.end(), Id(d.first), [](Id a, Id b) { return a.v < b.v; });
-    });
+    std::erase_if(drawn_, [&](const auto& d) { return !here.contains(d.first); });
     if (here.empty()) return;
     const std::vector<View> all = views();
-    for (Id id : here)
-        if (const WorldPlacement* at = w_.get<WorldPlacement>(id)) consider(id, *at, all);
+    for (const auto& [stream, shown] : here) consider(stream, shown, all);
 }
 
-void Pictures::let_go(Id id, float rate) {
-    const auto it = drawn_.find(id.v);
+// The one drawn so far, so that another that comes to show its stream changes nothing.
+Id Pictures::drawn_of(uint64_t stream, const std::vector<Id>& shown) const {
+    const auto it = drawn_.find(stream);
+    if (it != drawn_.end() && std::find(shown.begin(), shown.end(), it->second.id) != shown.end()) return it->second.id;
+    return *std::min_element(shown.begin(), shown.end(), [](Id a, Id b) { return a.v < b.v; });
+}
+
+void Pictures::let_go(uint64_t stream, float rate) {
+    const auto it = drawn_.find(stream);
     if (it == drawn_.end() || !it->second.picture->pixels()) return;
     if (double(w_.step_number() - it->second.seen) > kKeepUnseenSeconds * rate && it->second.picture->idle()) it->second.picture->drop();
 }
 
-void Pictures::consider(Id id, const WorldPlacement& at, const std::vector<View>& all) {
+void Pictures::consider(uint64_t stream, const std::vector<Id>& shown, const std::vector<View>& all) {
+    const Id id = drawn_of(stream, shown);
+    const WorldPlacement* placed = w_.get<WorldPlacement>(id);
+    if (!placed) return;
+    const WorldPlacement& at = *placed;
     if (stopped_ || !(at.bmax.x > at.bmin.x) || !(at.bmax.y > at.bmin.y) || !(at.scale.x > 0) || !(at.scale.y > 0)) return;
     const float rate = steps_per_second(w_);
     const PictureStream settings = settings_of(w_, id);
-    const View* seen = seen_by(all, id, at);
-    if (!seen && (!settings.unseen || all.empty())) return let_go(id, rate);
+    const std::optional<View> seen = seen_by(all, shown, at);
+    if (!seen && (!settings.unseen || all.empty())) return let_go(stream, rate);
     const View& view = seen ? *seen : all.front();
     const uint64_t step = w_.step_number();
-    Drawn& d = drawn_[id.v];
+    Drawn& d = drawn_[stream];
+    d.changed |= std::exchange(d.id, id) != id;
     d.seen = step;
     if (d.failed && double(step - d.failed_at) < kTryAgainSeconds * rate) return;
     if (!d.picture) d.picture = std::make_unique<Picture>(device_, *passes_, config_.encoders, config_.open_stream(w_, id));
@@ -176,7 +228,7 @@ void Pictures::consider(Id id, const WorldPlacement& at, const std::vector<View>
     const Sending how = sending(settings, rate, step - d.waited);
     const Bounds* bounds = w_.get<Bounds>(id);
     const Look look{at.rot, at.scale, bounds ? *bounds : Bounds{}};
-    if (needs_surface(d, look, at, view, seen, how) && (!d.picture->idle() || !begin_surface(id, d, look, at, view, how))) {
+    if (needs_surface(d, look, at, view, seen.has_value(), how) && (!d.picture->idle() || !begin_surface(id, d, look, at, view, how))) {
         d.waited += d.changed || d.animated;
         return;
     }
@@ -201,11 +253,11 @@ Pictures::Part Pictures::part_for(const WorldPlacement& at, const View& view) co
     return shows ? Part{part.min, part.max} : Part{whole.min, whole.max};
 }
 
-// The view's; while something moves, no more than code allows and its video has room for, so that a zoom needs no new video.
+// The view's, as far as a surface has room for the part; while something moves, no more than code allows and its video has room for, so that a zoom needs no new video.
 double Pictures::density_for(const Drawn& d, const Part& part, const View& view, const Sending& how) const {
-    const double full = view.density();
-    if (!d.picture->moves(how)) return full;
     const double width = part.max.x - part.min.x, height = part.max.y - part.min.y;
+    const double full = std::min(double(view.density()), surface::kMaxSide / std::max(width, height));
+    if (!d.picture->moves(how)) return full;
     const double most = how.video_side ? std::min(full, how.video_side / std::max(width, height)) : full;
     const VideoFormat* video = d.picture->plays(how) ? d.picture->video() : nullptr;
     const double room = video ? std::min(video->width / width, video->height / height) : most;
@@ -222,7 +274,7 @@ bool Pictures::needs_surface(Drawn& d, const Look& look, const WorldPlacement& a
     }
     const surface::Surface& s = d.picture->surface();
     const bool moves = d.picture->moves(how), too_large = how.video_side && std::max(s.width, s.height) > how.video_side;
-    if (moves ? too_large : differ(d.density, d.view.density())) return true;
+    if (moves ? too_large : differ(d.density, density_for(d, d.part, d.view, how))) return true;
     if (differ(d.wanted, d.view.density()) && step - d.wanted_since >= kRestSteps) {
         if (differ(density_for(d, part_for(at, view), view, how), d.density)) return true;
         d.view = view;

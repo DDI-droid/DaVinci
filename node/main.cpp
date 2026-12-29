@@ -45,6 +45,7 @@
 
 #include "davinci/render/gpu_scene.hpp"
 #include "render/slang_compiler.hpp"
+#include "stream/node_render.hpp"
 #endif
 
 namespace {
@@ -285,16 +286,21 @@ std::optional<dv::Hash128> scene_shader(dv::World& w, dv::render::SlangCompiler&
     return dv::render::store(w, *compiled);
 }
 
-// Compiles what every iPad draws with, from the shaders beside this program, and names it on their board entities.
-bool share_scene(dv::World& w, std::string* why) {
+// The scene everything on a board is drawn with, by the iPads and by this node: its shader records.
+struct Scene {
+    dv::Hash128 cull, draw;
+};
+
+// Compiles what every iPad draws with, from the shaders beside this program, and names it on their board entities; nothing, and why, on failure.
+std::optional<Scene> share_scene(dv::World& w, std::string* why) {
     const std::string dir = beside("shaders");
     dv::render::SlangCompiler compiler({dir});
     const std::optional<dv::Hash128> cull = scene_shader(w, compiler, dir, "scene_cull", why);
     const std::optional<dv::Hash128> draw = cull ? scene_shader(w, compiler, dir, "scene", why) : std::nullopt;
     const std::optional<dv::Hash128> video = draw ? scene_shader(w, compiler, dir, "video", why) : std::nullopt;
-    if (!video) return false;
+    if (!video) return std::nullopt;
     *why = dv::render::share_scene(w, *cull, *draw, *video);
-    return why->empty();
+    return why->empty() ? std::optional(Scene{*cull, *draw}) : std::nullopt;
 }
 #endif
 
@@ -392,10 +398,12 @@ int run_board(const Args& args, const dv::node_process::Tell& tell) {
     streams::Streams record_streams(*world, network);
 #if DV_SHADER_COMPILER
     std::string shader_error;
-    if (!share_scene(*world, &shader_error)) {
+    const std::optional<Scene> scene = share_scene(*world, &shader_error);
+    if (!scene) {
         std::fprintf(stderr, "cannot compile the scene the iPads draw with: %s\n", shader_error.c_str());
         return 1;
     }
+    stream::NodeRender node_render(*world, library.order(), record_streams, beside("shaders"), scene->cull, scene->draw);
 #else
     std::fprintf(stderr, "this davinci-node is built without Slang, so iPads get no scene and draw nothing\n");
 #endif
