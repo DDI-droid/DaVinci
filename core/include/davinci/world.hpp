@@ -159,10 +159,11 @@ struct CopyStart;
 // Makes an asynchronous system run (copy.hpp); none while it can't, and then it is asked again in the next step.
 using AsyncStart = std::function<std::unique_ptr<AsyncRun>(const CopyStart&)>;
 
-// The plain function that is the code of a system or an observer, and how many it takes of a world, an entity and a value.
+// The plain function that is the code of a system or an observer, and how many it takes of a world, an entity and a value; or what makes the system, if it takes queries.
 struct PlainCode {
     void* at = nullptr;
     uint8_t takes = 0;
+    std::shared_ptr<QuerySystem> (*queries)(void* at) = nullptr;
 };
 
 // The plain function that `fn` is, if it is one.
@@ -170,7 +171,7 @@ template <class... Given, class F> PlainCode plain_function(const F& fn) {
     using Plain = void (*)(Given...);
     constexpr bool kPlain = std::is_convertible_v<const F&, Plain>;
 #ifdef DV_AGENT_CODE
-    static_assert(kPlain, "the code of a system or an observer is a plain function that returns nothing and takes (World&), (World&, Id) or (World&, Id, const T&). It can't capture anything: keep the value in a component, or find the entity in the function with single<T>() or a query");
+    static_assert(kPlain, "the code of a system or an observer is a plain function that returns nothing and takes queries, (World&), (World&, Id) or (World&, Id, const T&). It can't capture anything: keep the value in a component, or find the entity in the function with single<T>() or a query");
 #endif
     if constexpr (kPlain) return {reinterpret_cast<void*>(static_cast<Plain>(fn)), sizeof...(Given)};
     else return {};
@@ -196,26 +197,35 @@ using SystemFn = Function<World&>;
 using EntityFn = Function<World&, Id>;
 using ObserverFn = Function<World&, Id, const void*>;
 
+namespace detail {
+// Whose code this is compiled for: agents' has templates of its own, by whose names a process that starts again finds them.
+#ifdef DV_AGENT_CODE
+using CodeOf = struct Agents;
+#else
+using CodeOf = struct DaVinci;
+#endif
+} // namespace detail
+
 // The code of a system: a function of the World, or of its queries, as [](Query<Pos, const Vel> moving, Commands& c). Others run beside that one, so it must not capture the World or state it shares with another system.
 struct SystemCode {
-    template <class F>
+    template <class F, class By = detail::CodeOf>
         requires(!std::is_same_v<std::remove_cvref_t<F>, SystemCode>)
     SystemCode(F&& fn) {
         using Code = std::decay_t<F>;
         if constexpr (std::is_invocable_v<Code&, World&>) {
             alone = std::make_shared<const SystemFn>(std::forward<F>(fn));
         } else {
-#ifdef DV_AGENT_CODE
-            plain_function<World&>(fn);
-#endif
             static_assert(detail::Params<Code>::kTaken, "a system takes World&, or queries by value and at most one Commands&");
+            with_queries = detail::Params<Code>::template plain<By>(fn);
             queries = [fn = Code(std::forward<F>(fn))] { return detail::Params<Code>::system(fn); };
         }
     }
-    PlainCode plain() const { return alone ? alone->plain() : PlainCode{}; }
+    SystemCode(std::shared_ptr<QuerySystem> made) : queries([made = std::move(made)] { return made; }) {}
+    PlainCode plain() const { return alone ? alone->plain() : with_queries; }
     // One of the two: the function of the World, or what makes a system of the other, with its queries.
     std::shared_ptr<const SystemFn> alone;
     std::function<std::shared_ptr<QuerySystem>()> queries;
+    PlainCode with_queries;
 };
 
 namespace detail {
@@ -610,9 +620,9 @@ public:
     void remove_system(Machine machine, const std::string& name);
     std::vector<SystemInfo> systems(Machine machine);
     // Agents' code only: a system or an observer of its own for the tree of a machine, compiled for that machine.
-    void system(Machine machine, std::string name, SystemFn fn, HowOften how_often = {});
+    void system(Machine machine, std::string name, SystemCode fn, HowOften how_often = {});
     void system(Machine machine, std::string name, SystemFn fn, Asynchronous);
-    void replace_system(Machine machine, const std::string& name, SystemFn fn);
+    void replace_system(Machine machine, const std::string& name, SystemCode fn);
     template <class E, class F> void on(Machine machine, std::string name, F&& fn) {
         observe(machine, type<E>(), std::move(name), detail::with_value<E>(std::forward<F>(fn)));
     }
@@ -688,7 +698,7 @@ public:
         Kind kind = Kind::Add;
         std::string name;
         // The plain function handed in.
-        void* code = nullptr;
+        PlainCode code;
         Place place;
         HowOften how_often;
         // Add: it runs beside the steps.
@@ -723,6 +733,8 @@ public:
 
     // Runs the four phases; what a system changes in Publish goes out with the next step.
     void step();
+    // Runs one system now, alone in this world: agents' code in its deferred one, where all that its Commands do is queued.
+    void run(QuerySystem& system);
     void dispatch() { dispatch_observers(); }
     void collect(Author author);
     // This step's changes and structural ops so far, pending ones collected first; in Publish the step's final lists.
@@ -785,10 +797,18 @@ private:
         virtual AsyncStart on_thread(SystemFn fn) const = 0;
     };
     using SystemList = std::vector<std::shared_ptr<System>>;
-    // The systems that take queries, from one place in the list to the next system that takes the World, in the groups that may run at the same time.
+    // Systems that take queries and follow each other: each starts when those it needs are done, and the next group when all of this one are.
+    struct Group {
+        std::vector<System*> systems;
+        // As planned, also for a system that gets other code while the group runs.
+        std::vector<std::shared_ptr<QuerySystem>> code;
+        Needs needs;
+        bool takes(const System& next) const;
+    };
+    // The systems that take queries, from one place in the list to the next system that takes the World.
     struct Stretch {
         size_t first = 0, end = 0;
-        std::vector<std::vector<System*>> groups;
+        std::vector<Group> groups;
     };
     // Those met so far; for another list or other code they are made anew.
     struct Plan {
@@ -859,8 +879,8 @@ private:
     // Whether an observer is the board's to remove: a copy's own are those of events.
     bool asks_to_remove(const std::string& observer) const { return deferred_ || (copy_ && !has_observer(observer)); }
     SystemAsk& ask(SystemAsk::Kind kind, const std::string& name);
-    void ask_add(std::string name, void* code, HowOften how_often, Place place, Id entity = {});
-    void ask_observe(Hears what, TypeId t, const std::string& name, void* code, const ObserverSettings& settings);
+    void ask_add(std::string name, PlainCode code, HowOften how_often, Place place, Id entity = {});
+    void ask_observe(Hears what, TypeId t, const std::string& name, PlainCode code, const ObserverSettings& settings);
     // The same for the tree of another machine: what a turn that crashed asked is never done.
     SystemAsk& ask(Machine machine, SystemAsk::Kind kind, const std::string& name);
     // With an agent's code; null, with a report, in a world that has nobody to ask.
@@ -906,16 +926,18 @@ private:
     // Runs the systems from there to the next one that takes the World, and gives that one's place.
     size_t run_stretch(const std::shared_ptr<const SystemList>& systems, size_t first, double& rate);
     Stretch& planned(const std::shared_ptr<const SystemList>& systems, size_t first);
-    // These of a group.
-    void run_group(const std::vector<System*>& systems);
-    void run_beside(const std::vector<System*>& systems);
+    // Those of it that are in running_.
+    void run_group(const Group& group);
+    void run_beside(const Group& group);
+    double longest_chain(const Group& group) const;
+    void share(const Needs& needs, uint32_t more, const std::function<void(size_t)>& run);
     // How many other threads are worth waking for that many seconds of work in so many pieces.
     uint32_t helpers(double seconds, size_t pieces) const;
     Threads& threads();
     // Calls f(from, to) for runs of rows that together are all of them, on several threads if that pays.
     void split(size_t rows, Commands* commands, const std::function<void(size_t, size_t)>& f);
-    // The marks of one system's own writes, as its author's changes.
-    void collect_writes(const System& s);
+    // The marks of what one system wrote, as its author's changes.
+    void collect_writes(Author by, const SystemAccess& access);
     void write_as(Author author);
     void dispatch_observers();
     void keep_for_publish(std::vector<std::byte>& heard);
@@ -974,6 +996,7 @@ private:
     // Goes up when a system gets new code or a C++ type another number.
     uint64_t code_version_ = 0;
     Plan plan_;
+    // Of the group that runs, null for one that isn't due.
     std::vector<System*> running_;
     uint32_t most_threads_ = 1;
     double worth_waking_ = kWorthWaking;
@@ -1013,6 +1036,8 @@ private:
     std::vector<Cmd> cmds_;
     std::vector<std::byte> cmd_data_;
     bool deferred_ = false;
+    // Also a value for a component that is there, as others may be reading it.
+    bool queues_all_ = false;
     Kept kept_{s_};
     std::vector<StructChange> structure_;
     // The components that structure_ removes.
@@ -1363,6 +1388,18 @@ private:
 
 template <class R, class... Ps> template <class F> std::shared_ptr<QuerySystem> Params<R (*)(Ps...)>::system(const F& fn) {
     return std::make_shared<QuerySystemOf<F, Ps...>>(fn);
+}
+
+// Makes a system of the plain function at an address.
+template <class By, class... Ps> std::shared_ptr<QuerySystem> query_system(void* at) {
+    using Code = void (*)(Ps...);
+    return std::make_shared<QuerySystemOf<Code, Ps...>>(reinterpret_cast<Code>(at));
+}
+
+template <class R, class... Ps> template <class By, class F> PlainCode Params<R (*)(Ps...)>::plain(const F& fn) {
+    PlainCode code = plain_function<Ps...>(fn);
+    if (code.at) code.queries = &query_system<By, Ps...>;
+    return code;
 }
 } // namespace detail
 

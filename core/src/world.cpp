@@ -385,7 +385,7 @@ bool World::add_raw(Handle h, TypeId t, const void* start) {
 
 // Agents' code: a value the entity has is written in place, if it is different; a new component is queued, also one that this turn removed.
 bool World::set_in_turn(Handle h, Store::Seat seat, TypeId t, const void* value, uint32_t size) {
-    if (const void* now = s_->get(seat, t); now && !removed_in_turn(h.id, t)) {
+    if (const void* now = s_->get(seat, t); now && !queues_all_ && !removed_in_turn(h.id, t)) {
         if (value && !same_value(s_->type(t), now, value)) s_->add(h, seat, t, value);
         return true;
     }
@@ -645,7 +645,7 @@ World::SystemAsk& World::ask(SystemAsk::Kind kind, const std::string& name) {
     return a;
 }
 
-void World::ask_add(std::string name, void* code, HowOften how_often, Place place, Id entity) {
+void World::ask_add(std::string name, PlainCode code, HowOften how_often, Place place, Id entity) {
     SystemAsk& a = ask(SystemAsk::Kind::Add, name);
     a.code = code;
     a.how_often = how_often;
@@ -705,12 +705,12 @@ void World::system(std::string name, SystemCode fn, HowOften how_often, Author a
 }
 
 void World::system(Phase phase, std::string name, SystemCode fn, HowOften how_often, Author author) {
-    if (asks()) return ask_add(std::move(name), fn.plain().at, how_often, {phase});
+    if (asks()) return ask_add(std::move(name), fn.plain(), how_often, {phase});
     add_last(with_code(own_system(std::move(name), how_often, author, phase), std::move(fn)));
 }
 
 void World::agent_system(std::string name, SystemCode fn, HowOften how_often, Author author, const Place& place, Id entity) {
-    if (asks()) return ask_add(std::move(name), fn.plain().at, how_often, place, entity);
+    if (asks()) return ask_add(std::move(name), fn.plain(), how_often, place, entity);
     System s = with_code({std::move(name), author, how_often, place.phase}, std::move(fn));
     s.entity = entity;
     if (place.beside.empty()) add_last(std::move(s));
@@ -718,19 +718,19 @@ void World::agent_system(std::string name, SystemCode fn, HowOften how_often, Au
 }
 
 void World::system(Id entity, std::string name, EntityFn fn, HowOften how_often, Author author) {
-    if (asks()) return ask_add(std::move(name), fn.plain().at, how_often, {}, entity);
+    if (asks()) return ask_add(std::move(name), fn.plain(), how_often, {}, entity);
     System s = with_code(own_system(std::move(name), how_often, author), [entity, fn = std::move(fn)](World& w) { fn(w, entity); });
     s.entity = entity;
     add_last(std::move(s));
 }
 
 void World::system_before(const std::string& before, std::string name, SystemCode fn, HowOften how_often, Author author) {
-    if (asks()) return ask_add(std::move(name), fn.plain().at, how_often, {Phase::Systems, before, true});
+    if (asks()) return ask_add(std::move(name), fn.plain(), how_often, {Phase::Systems, before, true});
     add_beside({Phase::Systems, before, true}, with_code(own_system(std::move(name), how_often, author), std::move(fn)));
 }
 
 void World::system_after(const std::string& after, std::string name, SystemCode fn, HowOften how_often, Author author) {
-    if (asks()) return ask_add(std::move(name), fn.plain().at, how_often, {Phase::Systems, after, false});
+    if (asks()) return ask_add(std::move(name), fn.plain(), how_often, {Phase::Systems, after, false});
     add_beside({Phase::Systems, after, false}, with_code(own_system(std::move(name), how_often, author), std::move(fn)));
 }
 
@@ -765,7 +765,7 @@ bool World::system(const std::string& name) {
 
 void World::replace_system(const std::string& name, SystemCode fn) {
     if (asks()) {
-        ask(SystemAsk::Kind::Replace, name).code = fn.plain().at;
+        ask(SystemAsk::Kind::Replace, name).code = fn.plain();
         return;
     }
     System& s = system_named(name);
@@ -937,7 +937,7 @@ void World::mirror_systems(Mirrored board) {
 
 // One of DaVinci's own whose name was stopped goes into the library stopped, in place of an earlier one.
 void World::observe(Hears what, TypeId t, std::string name, ObserverFn fn, ObserverSettings settings) {
-    if (deferred_ || (copy_ && what != Hears::Event)) return ask_observe(what, t, name, fn.plain().at, settings);
+    if (deferred_ || (copy_ && what != Hears::Event)) return ask_observe(what, t, name, fn.plain(), settings);
     // What was written so far came before it.
     if (what != Hears::Event) collect(author_);
     prepare(what, t);
@@ -950,7 +950,7 @@ void World::observe(Hears what, TypeId t, std::string name, ObserverFn fn, Obser
     ++systems_version_;
 }
 
-void World::ask_observe(Hears what, TypeId t, const std::string& name, void* code, const ObserverSettings& settings) {
+void World::ask_observe(Hears what, TypeId t, const std::string& name, PlainCode code, const ObserverSettings& settings) {
     SystemAsk& a = ask(SystemAsk::Kind::Observe, name);
     a.code = code;
     a.entity = settings.entity;
@@ -1074,13 +1074,24 @@ inline bool World::due(const System& s, double& rate) {
 
 size_t World::run_stretch(const std::shared_ptr<const SystemList>& systems, size_t first, double& rate) {
     Stretch& stretch = planned(systems, first);
-    for (const std::vector<System*>& group : stretch.groups) {
+    for (const Group& group : stretch.groups) {
+        bool any = false;
         running_.clear();
-        for (System* s : group)
-            if (s->enabled && !s->stopped && due(*s, rate) && may_run(*s)) running_.push_back(s);
-        if (!running_.empty()) run_group(running_);
+        for (System* s : group.systems) {
+            running_.push_back(s->enabled && !s->stopped && due(*s, rate) && may_run(*s) ? s : nullptr);
+            any |= running_.back() != nullptr;
+        }
+        if (any) run_group(group);
     }
     return stretch.end;
+}
+
+void World::run(QuerySystem& system) {
+    system.prepare(*this, code_version_);
+    system.run();
+    queues_all_ = deferred_;
+    const detail::AtEnd end([this] { queues_all_ = false; });
+    system.apply(*this);
 }
 
 // A system added meanwhile waits for the phase to run again; one removed or switched off is skipped.
