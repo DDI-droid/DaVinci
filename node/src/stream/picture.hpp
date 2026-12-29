@@ -48,6 +48,8 @@ public:
     void listen();
     // Whether a drawing made now would go out at once.
     bool free() const;
+    // Asks its thread to end, and says whether it has: then destroying the picture waits for nothing.
+    bool end();
     // Whether nothing is on its way out, so the surface can be another one.
     bool idle() const;
     // Starts a new surface; the iPad shows the old one until this one is whole. Only while idle.
@@ -148,7 +150,7 @@ private:
     // The square after the last one that went exactly.
     uint32_t turn_ = 0;
 
-    std::atomic<bool> refused_{false}, encoding_{false};
+    std::atomic<bool> refused_{false}, encoding_{false}, ended_{false};
 
     // Both threads'.
     mutable std::mutex mu_;

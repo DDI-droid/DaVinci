@@ -213,9 +213,9 @@ struct RenderDescription {
     Vec2 size;
 };
 
-// Why a machine can't draw an entity by its description, for the author; there it shows as if it had none. That machine writes it, once for each description.
+// Why a machine can't draw an entity by its description, so it shows there as if it had none, or why no picture of it comes from another machine; for its author, written once by the machine that finds out.
 struct RenderFailure {
-    // The low half of the description's hash.
+    // The low half of the description's hash; 0 when the description isn't why.
     uint64_t description = 0;
     char why[248] = {};
 };

@@ -27,6 +27,11 @@ uint16_t author_of(World& w, Hash128 description, const SessionState& session) {
 
 void DrawingFailures::tell_new(World& w, Host& host) {
     w.query<const RenderFailure>().each([&](Id id, const RenderFailure& failure) {
+        if (!failure.description) {
+            // No description says whose code it is.
+            if (without_picture_.emplace(id.v, failure.why).second) host.tell(0, "entity " + std::to_string(id.v) + " gets no picture: " + failure.why);
+            return;
+        }
         const RenderDescription* drawn_by = w.get<RenderDescription>(id);
         if (!drawn_by || failure.description != drawn_by->description.lo || told_.count(failure.description)) return;
         // Its author shows once the description has been read from the board's files.

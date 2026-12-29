@@ -675,6 +675,9 @@ jobs:
           cp assets/fonts/LICENSE-Inter.txt "$PROGRAMS/licenses"
           cp "$RUNNER_TEMP/slang/LICENSE" "$PROGRAMS/licenses/slang-LICENSE"
           cp build/_deps/volk-src/LICENSE.md "$PROGRAMS/licenses/volk-LICENSE.md"
+          cp build/_deps/vulkan_headers-src/LICENSE.md "$PROGRAMS/licenses/Vulkan-Headers-LICENSE.md"
+          cp build/_deps/vulkan_headers-src/LICENSES/MIT.txt "$PROGRAMS/licenses/Vulkan-Headers-MIT.txt"
+          sed '/\*\//q' build/_deps/nv_codec_headers-src/include/ffnvcodec/nvEncodeAPI.h > "$PROGRAMS/licenses/nv-codec-headers-LICENSE"
           cp "$RUNNER_TEMP"/base/licenses/* "$PROGRAMS/licenses"
           for f in third_party/*/LICENSE* third_party/*/COPYING*; do
             if [ -f "$f" ]; then cp "$f" "$PROGRAMS/licenses/$(basename "$(dirname "$f")")-$(basename "$f")"; fi
