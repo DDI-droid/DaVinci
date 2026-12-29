@@ -59,16 +59,25 @@ if(DV_CARRY_LIBRARIES)
   target_link_options(davinci-launch PRIVATE -static-libstdc++ -static-libgcc)
 endif()
 
+# The machine's own Vulkan is loaded by volk (MIT) when the node first draws, so the node also starts where there is none.
+include(FetchContent)
+set(DV_VULKAN_TAG "vulkan-sdk-1.4.363.0")
+FetchContent_Declare(vulkan_headers GIT_REPOSITORY https://github.com/KhronosGroup/Vulkan-Headers.git GIT_TAG ${DV_VULKAN_TAG} GIT_SHALLOW ON SOURCE_SUBDIR _none)
+FetchContent_Declare(volk GIT_REPOSITORY https://github.com/zeux/volk.git GIT_TAG ${DV_VULKAN_TAG} GIT_SHALLOW ON SOURCE_SUBDIR _none)
+FetchContent_MakeAvailable(vulkan_headers volk)
+add_library(dv_volk STATIC ${volk_SOURCE_DIR}/volk.c)
+target_include_directories(dv_volk SYSTEM PUBLIC ${vulkan_headers_SOURCE_DIR}/include ${volk_SOURCE_DIR})
+target_compile_definitions(dv_volk PUBLIC VK_NO_PROTOTYPES)
+target_link_libraries(dv_volk PRIVATE ${CMAKE_DL_LIBS})
+
 # The Vulkan hook layer (davinci/process/hook.hpp): needs only the Vulkan headers; its manifest sits beside it.
-find_package(Vulkan)
-if(Vulkan_FOUND)
-  add_library(VkLayer_davinci_hook MODULE vkhook/capture.cpp vkhook/connection.cpp vkhook/dispatch.cpp vkhook/layer.cpp)
-  target_include_directories(VkLayer_davinci_hook PRIVATE include)
-  target_link_libraries(VkLayer_davinci_hook PRIVATE Vulkan::Headers dv_warnings)
-  set_target_properties(VkLayer_davinci_hook PROPERTIES PREFIX lib CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)
-  file(GENERATE OUTPUT $<TARGET_FILE_DIR:VkLayer_davinci_hook>/VkLayer_davinci_hook.json
-       INPUT ${CMAKE_CURRENT_SOURCE_DIR}/vkhook/VkLayer_davinci_hook.json.in)
-endif()
+add_library(VkLayer_davinci_hook MODULE vkhook/capture.cpp vkhook/connection.cpp vkhook/dispatch.cpp vkhook/layer.cpp)
+target_include_directories(VkLayer_davinci_hook PRIVATE include)
+target_include_directories(VkLayer_davinci_hook SYSTEM PRIVATE ${vulkan_headers_SOURCE_DIR}/include)
+target_link_libraries(VkLayer_davinci_hook PRIVATE Threads::Threads dv_warnings)
+set_target_properties(VkLayer_davinci_hook PROPERTIES PREFIX lib CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)
+file(GENERATE OUTPUT $<TARGET_FILE_DIR:VkLayer_davinci_hook>/VkLayer_davinci_hook.json
+     INPUT ${CMAKE_CURRENT_SOURCE_DIR}/vkhook/VkLayer_davinci_hook.json.in)
 
 # One headless compositor per app, on wlroots 0.20 built here with meson.
 option(DV_BUILD_COMPOSITOR "Build davinci-compositor (needs meson; builds wlroots 0.20)" OFF)
@@ -116,7 +125,6 @@ if(slang_FOUND AND NOT slang_VERSION VERSION_EQUAL DV_SLANG_VERSION)
   message(FATAL_ERROR "Slang ${slang_VERSION} found; shader records are pinned to Slang ${DV_SLANG_VERSION}")
 endif()
 if(slang_FOUND)
-  include(FetchContent)
   FetchContent_Declare(spirv_cross
     GIT_REPOSITORY https://github.com/KhronosGroup/SPIRV-Cross.git
     GIT_TAG ${DV_SPIRV_CROSS_TAG}
@@ -164,16 +172,6 @@ if(slang_FOUND)
       VERBATIM)
     add_dependencies(davinci-node dv_node_shaders)
   endif()
-
-  # The machine's own Vulkan is loaded by volk (MIT) when the node first draws, so the node also starts where there is none.
-  set(DV_VULKAN_TAG "vulkan-sdk-1.4.363.0")
-  FetchContent_Declare(vulkan_headers GIT_REPOSITORY https://github.com/KhronosGroup/Vulkan-Headers.git GIT_TAG ${DV_VULKAN_TAG} GIT_SHALLOW ON SOURCE_SUBDIR _none)
-  FetchContent_Declare(volk GIT_REPOSITORY https://github.com/zeux/volk.git GIT_TAG ${DV_VULKAN_TAG} GIT_SHALLOW ON SOURCE_SUBDIR _none)
-  FetchContent_MakeAvailable(vulkan_headers volk)
-  add_library(dv_volk STATIC ${volk_SOURCE_DIR}/volk.c)
-  target_include_directories(dv_volk SYSTEM PUBLIC ${vulkan_headers_SOURCE_DIR}/include ${volk_SOURCE_DIR})
-  target_compile_definitions(dv_volk PUBLIC VK_NO_PROTOTYPES)
-  target_link_libraries(dv_volk PRIVATE ${CMAKE_DL_LIBS})
 
   # The node's renderer: Vulkan, headless.
   add_library(dv_render_node STATIC render/vulkan_device.cpp render/vulkan_sync.cpp)

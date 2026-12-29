@@ -41,16 +41,13 @@ if(TARGET dv_code_process)
   add_dependencies(dv_process_tests dv_process_test_code_process dv_process_test_agent_process)
 endif()
 
-# The Vulkan hook layer with a real Vulkan app, where the node built the layer.
-if(TARGET VkLayer_davinci_hook)
-  find_package(Vulkan REQUIRED) # imported targets are seen only in the directory that found them
-  add_executable(dv_vk_present_probe vk_present_probe.cpp)
-  target_link_libraries(dv_vk_present_probe PRIVATE Vulkan::Vulkan dv_warnings)
-  target_compile_definitions(dv_process_tests PRIVATE
-    DV_VK_PRESENT_PROBE="$<TARGET_FILE:dv_vk_present_probe>"
-    DV_VKHOOK_MANIFEST="$<TARGET_FILE_DIR:VkLayer_davinci_hook>/VkLayer_davinci_hook.json")
-  add_dependencies(dv_process_tests dv_vk_present_probe VkLayer_davinci_hook)
-endif()
+# The Vulkan hook layer with a real Vulkan app.
+add_executable(dv_vk_present_probe vk_present_probe.cpp)
+target_link_libraries(dv_vk_present_probe PRIVATE dv_volk dv_warnings)
+target_compile_definitions(dv_process_tests PRIVATE
+  DV_VK_PRESENT_PROBE="$<TARGET_FILE:dv_vk_present_probe>"
+  DV_VKHOOK_MANIFEST="$<TARGET_FILE_DIR:VkLayer_davinci_hook>/VkLayer_davinci_hook.json")
+add_dependencies(dv_process_tests dv_vk_present_probe VkLayer_davinci_hook)
 
 # Pads seen as games see them, through libudev and SDL; built where both are installed (the process CI job).
 find_package(PkgConfig)

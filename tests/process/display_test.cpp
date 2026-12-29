@@ -10,9 +10,11 @@
 #include <numbers>
 
 #include "davinci/process/display.hpp"
+#include "packets.hpp"
 
 using namespace dv::process;
 using namespace dv::process::display;
+using namespace dv::process::test;
 
 namespace {
 
@@ -57,29 +59,11 @@ Cursor image_cursor() {
     return c;
 }
 
-void send_raw(int fd, const void* data, size_t size, const std::vector<int>& fds) {
-    iovec iov{const_cast<void*>(data), size};
-    char control[CMSG_SPACE(sizeof(int) * kMaxPlanes)] = {};
-    msghdr msg{};
-    msg.msg_iov = &iov;
-    msg.msg_iovlen = 1;
-    if (!fds.empty()) {
-        msg.msg_control = control;
-        msg.msg_controllen = CMSG_SPACE(sizeof(int) * fds.size());
-        cmsghdr* c = CMSG_FIRSTHDR(&msg);
-        c->cmsg_level = SOL_SOCKET;
-        c->cmsg_type = SCM_RIGHTS;
-        c->cmsg_len = CMSG_LEN(sizeof(int) * fds.size());
-        std::memcpy(CMSG_DATA(c), fds.data(), sizeof(int) * fds.size());
-    }
-    REQUIRE(::sendmsg(fd, &msg, 0) == ssize_t(size));
-}
-
 template <class M>
 std::string rejection(M m, const std::vector<int>& fds, size_t size = sizeof(M)) {
     Pair p;
     m.header.size = uint32_t(size);
-    send_raw(p.compositor.get(), &m, size, fds);
+    send_packet(p.compositor.get(), &m, size, fds);
     std::string error;
     auto r = receive(p.node.get(), &error);
     CHECK_FALSE(r);
@@ -89,7 +73,7 @@ std::string rejection(M m, const std::vector<int>& fds, size_t size = sizeof(M))
 template <class M>
 std::optional<Message> round_trip(const M& m, const std::vector<int>& fds = {}) {
     Pair p;
-    send_raw(p.compositor.get(), &m, sizeof(m), fds);
+    send_packet(p.compositor.get(), &m, sizeof(m), fds);
     std::string error;
     auto r = receive(p.node.get(), &error);
     CHECK_MESSAGE(r, error);
@@ -102,7 +86,7 @@ TEST_CASE("display: a frame whose buffer holds it is accepted with its fd") {
     Pair p;
     Fd buffer = memory(size_t(kWidth) * kBytesPerPixel * kHeight);
     Frame f = good_frame();
-    send_raw(p.compositor.get(), &f, sizeof(f), {buffer.get()});
+    send_packet(p.compositor.get(), &f, sizeof(f), {buffer.get()});
     std::string error;
     auto r = receive(p.node.get(), &error);
     REQUIRE_MESSAGE(r, error);
@@ -155,6 +139,28 @@ TEST_CASE("display: forged frames are refused before anything maps them") {
     Frame unknown = good_frame();
     unknown.header.kind = Kind(99);
     CHECK(rejection(unknown, {}) == "unknown message kind");
+}
+
+TEST_CASE("display: every plane of a frame has to lie in the frame's one buffer") {
+    const Fd buffer = dmabuf(), other = dmabuf(), shared = memory(kDmabufBytes);
+    if (!buffer) return;
+    Frame f = good_frame();
+    f.shared_memory = 0;
+    f.planes = 2;
+    f.offsets[1] = f.strides[0] * kHeight;
+    f.strides[1] = kWidth;
+    CHECK(round_trip(f, {buffer.get(), buffer.get()}));
+    CHECK(rejection(f, {buffer.get(), other.get()}) == "frame planes are not in one buffer");
+    CHECK(rejection(f, {buffer.get(), shared.get()}) == "frame fd is not the buffer it claims");
+    Frame past = f;
+    past.offsets[1] = uint32_t(kDmabufBytes);
+    CHECK(rejection(past, {buffer.get(), buffer.get()}) == "frame buffer smaller than the frame");
+    Frame wide = f;
+    wide.strides[1] = uint32_t(kDmabufBytes);
+    CHECK(rejection(wide, {buffer.get(), buffer.get()}) == "frame buffer smaller than the frame");
+    Frame flat = f;
+    flat.strides[1] = 0;
+    CHECK(rejection(flat, {buffer.get(), buffer.get()}) == "frame stride too small");
 }
 
 TEST_CASE("display: cursors arrive hidden, named or as an image in shared memory") {

@@ -1,6 +1,6 @@
 #pragma once
 // A Vulkan app for the hook tests: presents frames of one colour to the surface it is given, then closes in order.
-#include <vulkan/vulkan.h>
+#include <volk.h>
 
 #include <algorithm>
 #include <cstdio>
@@ -55,6 +55,7 @@ struct VkApp {
     std::vector<VkSemaphore> drawn;
 
     void open(const SurfaceKind& kind, VkExtent2D extent) {
+        vk_check(volkInitialize(), "loading Vulkan");
         const char* extensions[] = {VK_KHR_SURFACE_EXTENSION_NAME, kind.extension};
         VkApplicationInfo app{VK_STRUCTURE_TYPE_APPLICATION_INFO};
         app.apiVersion = VK_API_VERSION_1_3;
@@ -63,6 +64,7 @@ struct VkApp {
         info.enabledExtensionCount = 2;
         info.ppEnabledExtensionNames = extensions;
         vk_check(vkCreateInstance(&info, nullptr, &instance), "vkCreateInstance");
+        volkLoadInstance(instance);
         uint32_t count = 1;
         VkResult listed = vkEnumeratePhysicalDevices(instance, &count, &physical);
         if ((listed != VK_SUCCESS && listed != VK_INCOMPLETE) || count == 0) vk_fail("no Vulkan device", listed);

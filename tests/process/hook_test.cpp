@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "davinci/process/hook.hpp"
+#include "packets.hpp"
 #include "rig.hpp"
 #include "vk_frames.hpp"
 
@@ -28,24 +29,6 @@ Fd pair_end(int type, Fd& other) {
     REQUIRE(::socketpair(AF_UNIX, type | SOCK_CLOEXEC, 0, fds) == 0);
     other = Fd(fds[1]);
     return Fd(fds[0]);
-}
-
-void send_packet(int socket, const void* data, size_t size, const std::vector<int>& fds) {
-    alignas(cmsghdr) char control[CMSG_SPACE(sizeof(int) * 2)] = {};
-    iovec iov{const_cast<void*>(data), size};
-    msghdr msg{};
-    msg.msg_iov = &iov;
-    msg.msg_iovlen = 1;
-    if (!fds.empty()) {
-        msg.msg_control = control;
-        msg.msg_controllen = CMSG_SPACE(sizeof(int) * fds.size());
-        cmsghdr* c = CMSG_FIRSTHDR(&msg);
-        c->cmsg_level = SOL_SOCKET;
-        c->cmsg_type = SCM_RIGHTS;
-        c->cmsg_len = CMSG_LEN(sizeof(int) * fds.size());
-        std::memcpy(CMSG_DATA(c), fds.data(), sizeof(int) * fds.size());
-    }
-    REQUIRE(::sendmsg(socket, &msg, MSG_NOSIGNAL) == ssize_t(size));
 }
 
 // Why accept refused what an app sent on the shared channel.
@@ -124,7 +107,6 @@ TEST_CASE("hook: add puts the layer and its channel in a launch spec, never repl
     CHECK(std::count(env.begin(), env.end(), "VK_LOADER_LAYERS_ENABLE=VK_LAYER_USER_overlay,VK_LAYER_DAVINCI_hook") == 1);
 }
 
-#if defined(DV_VK_PRESENT_PROBE) && defined(DV_VKHOOK_MANIFEST)
 namespace {
 
 constexpr int kFrames = 30;
@@ -295,4 +277,3 @@ TEST_CASE("hook: without its channel the layer only passes calls through") {
     INFO(slurp(s.log));
     CHECK(r.wait(h, Event::Kind::Ended).status == ExitStatus{});
 }
-#endif

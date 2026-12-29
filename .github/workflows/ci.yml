@@ -718,8 +718,8 @@ jobs:
           ls -l "$PROGRAMS" "$PROGRAMS.tar.gz"
       - name: Every file asks only for what a glibc 2.28 system has
         run: python3 .github/any-linux/check_archive.py "$PROGRAMS"
-      - name: The archive's node runs a Python program for agents' code, which reads its exit code, and programs with a window
-        run: XDG_RUNTIME_DIR="/run/user/$(id -u)" bash .github/any-linux/run_program.sh "$PROGRAMS" build/tests/compositor
+      - name: The archive's node runs a Python program for agents' code, which reads its exit code, programs with a window, and one under the Vulkan hook
+        run: XDG_RUNTIME_DIR="/run/user/$(id -u)" bash .github/any-linux/run_program.sh "$PROGRAMS" build/tests
       - name: The Python package loads in Python 3.9 on a system with glibc 2.28
         run: |
           docker run --rm -v "$PWD/$PROGRAMS/python:/python:ro" -e PYTHONPATH=/python almalinux:8 sh -c \

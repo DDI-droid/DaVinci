@@ -1,6 +1,6 @@
 // A Vulkan app under the compositor: presents frames of one colour, then exits 0. Args: frames, ms, RRGGBB.
 #include <wayland-client.h>
-#include <vulkan/vulkan.h>
+#include <volk.h>
 #include <vulkan/vulkan_wayland.h>
 
 #include <chrono>
@@ -76,7 +76,8 @@ SurfaceKind wayland_surface(const Window& w) {
                 info.display = w.display;
                 info.surface = w.surface;
                 VkSurfaceKHR surface = VK_NULL_HANDLE;
-                vk_check(vkCreateWaylandSurfaceKHR(instance, &info, nullptr, &surface), "vkCreateWaylandSurfaceKHR");
+                const auto create = reinterpret_cast<PFN_vkCreateWaylandSurfaceKHR>(vkGetInstanceProcAddr(instance, "vkCreateWaylandSurfaceKHR"));
+                vk_check(create(instance, &info, nullptr, &surface), "vkCreateWaylandSurfaceKHR");
                 return surface;
             }};
 }
