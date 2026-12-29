@@ -654,7 +654,9 @@ void MetalDevice::zero_buffer(DeviceHandle buffer) {
     [m.blitter() fillBuffer:o.buffer range:NSMakeRange(0, o.buffer.length) value:0];
 }
 
-void MetalDevice::write_texture(DeviceHandle texture, std::span<const std::byte> pixels) {
+void MetalDevice::copy_buffer(DeviceHandle, DeviceHandle, uint64_t, uint64_t) {}
+
+void MetalDevice::write_rows(DeviceHandle texture, uint32_t, std::span<const std::byte> pixels) {
     Impl& m = *impl_;
     Object& o = m.at(texture);
     uint64_t row = uint64_t(o.info.width) * bytes_per_pixel(o.info.format);

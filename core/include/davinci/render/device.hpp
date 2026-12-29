@@ -134,8 +134,12 @@ public:
     virtual void write_buffer(DeviceHandle buffer, uint64_t offset, std::span<const std::byte> bytes) = 0;
     // Zeros over the whole buffer, written by the GPU.
     virtual void zero_buffer(DeviceHandle buffer) = 0;
+    // The same range of one buffer into another, by the GPU.
+    virtual void copy_buffer(DeviceHandle from, DeviceHandle to, uint64_t offset, uint64_t bytes) = 0;
     // Tightly packed pixels for the whole texture.
-    virtual void write_texture(DeviceHandle texture, std::span<const std::byte> pixels) = 0;
+    void write_texture(DeviceHandle texture, std::span<const std::byte> pixels) { write_rows(texture, 0, pixels); }
+    // The same for some of its rows, from `first` on.
+    virtual void write_rows(DeviceHandle texture, uint32_t first, std::span<const std::byte> pixels) = 0;
 
     virtual void begin_render_pass(const RenderPassInfo& info) = 0;
     virtual void end_render_pass() = 0;
