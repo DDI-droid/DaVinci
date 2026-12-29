@@ -184,9 +184,7 @@ void print(const char* name, const std::vector<double>& ms) {
     std::printf("\"%s\":{\"heard\":%zu,\"p50_ms\":%.3f,\"p99_ms\":%.3f,\"max_ms\":%.3f},", name, ms.size(), s.p50, s.p99, s.max);
 }
 
-} // namespace
-
-int run_wires(const std::string& main_certificate, const std::string& main_key, const std::string& pad_certificate, const std::string& pad_key) {
+int run(const std::string& main_certificate, const std::string& main_key, const std::string& pad_certificate, const std::string& pad_key) {
     Machine main({main_certificate, main_key}, "");
     Machine pad({pad_certificate, pad_key}, main.stack.local_addresses().front() + "#" + main.stack.key());
     World& w = *main.world;
@@ -212,4 +210,14 @@ int run_wires(const std::string& main_certificate, const std::string& main_key, 
     print("burst_1000", burst);
     std::printf("\"step_without_wires\":{\"systems_off_ns\":%.0f,\"systems_on_ns\":%.0f}}\n", step[0], step[1]);
     return paced_120.size() == kTaps && paced_60.size() == kTaps && unpaced.size() == kTaps ? 0 : 1;
+}
+
+} // namespace
+
+int main(int argc, char** argv) {
+    if (argc != 5) {
+        std::fprintf(stderr, "bench_wires: a certificate and a key file for the main node and for the iPad\n");
+        return 2;
+    }
+    return run(argv[1], argv[2], argv[3], argv[4]);
 }

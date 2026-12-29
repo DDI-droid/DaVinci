@@ -75,7 +75,7 @@ jobs:
       - name: Configure
         run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DDV_BUILD_TESTS=ON -DDV_BUILD_BENCH=ON -DDV_BUILD_NODE=OFF -DDV_BUILD_CODE_PROCESS=OFF -DDV_BUILD_QUIC=ON
       - name: Build
-        run: cmake --build build --target dv_quic_tests quic_bench -- -k 0
+        run: cmake --build build --target dv_quic_tests quic_bench bench_streams bench_wires -- -k 0
       - name: The proofs with the server in one namespace and the client in the other, plain and behind delay, loss, reordering and a token bucket
         shell: bash
         run: |
