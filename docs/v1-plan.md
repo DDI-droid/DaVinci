@@ -683,7 +683,8 @@ adopted into the doc (rev 151); the sync rebuild builds them.
     component it uses gets other fields, it is compiled again with the main node's code, and the iPad knows the fields
     before the code. What crashes there or takes longer than 0.1 s is off until corrected code is handed in for it, and
     its author is told; what an agent wrote is off there too while the agent is switched off. An asynchronous system
-    stays on the main node.
+    stays on the main node. The main node's observer `on_join_ipad` puts DaVinci's own into a new iPad's tree; agent code
+    that takes its place must also name `dv.receive_events` and `dv.send_events`, or wires to that iPad carry nothing.
   - The code of a system or an observer is a plain function, or a lambda that captures nothing: a code process that
     starts again finds functions by name, but not what a lambda had captured. One that captures doesn't compile, and the
     message says what to do instead: keep the value in a component, or find the entity in the function.

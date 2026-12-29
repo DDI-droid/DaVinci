@@ -105,8 +105,7 @@ List decoded(std::span<const std::byte> bytes) {
 
 // Why not is reported.
 bool changeable(World& w, const std::string& name) {
-    const bool before = std::find(std::begin(kBeforeTheList), std::end(kBeforeTheList), name) != std::end(kBeforeTheList);
-    const char* why = before ? "a machine needs it before its list can arrive" : tree_systems::fixed(name);
+    const char* why = tree_systems::fixed_there(name);
     if (why) w.report("agents' code can't change system %s: %s", name.c_str(), why);
     return !why;
 }
@@ -151,6 +150,11 @@ std::vector<std::string> davincis(MachineKind kind) {
 const char* fixed(const std::string& name) {
     const auto* found = std::find_if(std::begin(kFixed), std::end(kFixed), [&](const auto& s) { return s.first == name; });
     return found == std::end(kFixed) ? nullptr : found->second;
+}
+
+const char* fixed_there(const std::string& name) {
+    const bool before = std::find(std::begin(kBeforeTheList), std::end(kBeforeTheList), name) != std::end(kBeforeTheList);
+    return before ? "a machine needs it before its list can arrive" : fixed(name);
 }
 
 std::string not_in_tree(const std::string& name) {
@@ -308,7 +312,8 @@ bool World::system(Machine machine, const std::string& name) {
     std::optional<List> list = tree_systems::list(*this, machine.id);
     if (!list) return false;
     if (const Listed* had = find(*list, name)) {
-        report("%s is already in the tree of machine %llx and %s: it is DaVinci's own", name.c_str(), (unsigned long long)machine.id.v, had->on ? "on" : "switched off");
+        const std::string whose = had->code ? "agent " + std::to_string(had->author.agent) + "'s" : "DaVinci's own";
+        report("%s is already in the tree of machine %llx and %s: it is %s", name.c_str(), (unsigned long long)machine.id.v, had->runs() ? "on" : "switched off", whose.c_str());
         return false;
     }
     if (!changeable(*this, name)) return false;
@@ -362,8 +367,9 @@ World::SystemAsk& World::ask(Machine machine, SystemAsk::Kind kind, const std::s
 }
 
 World::SystemAsk* World::ask_for(Machine machine, SystemAsk::Kind kind, const std::string& name, PlainCode code) {
-    if (!asks()) {
-        report("%s is not put into the tree of machine %llx: only code that an agent hands in is compiled for another machine", name.c_str(), (unsigned long long)machine.id.v);
+    if (!asks(machine)) {
+        const char* why = machine.id ? "only code that an agent hands in is compiled for another machine" : "that is no machine whose tree has systems";
+        report("%s is not put into the tree of machine %llx: %s", name.c_str(), (unsigned long long)machine.id.v, why);
         return nullptr;
     }
     SystemAsk& a = ask(machine, kind, name);

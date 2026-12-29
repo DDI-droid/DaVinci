@@ -29,7 +29,10 @@ std::string named(std::string name) {
 }
 
 // None for the main node, whose world this is.
-Id other(Machine machine) { return machine.id == kMainMachine ? Id{} : machine.id; }
+Id other(Machine machine) {
+    if (!machine.id) throw std::invalid_argument("entity 0 is no machine whose tree has systems");
+    return machine.id == kMainMachine ? Id{} : machine.id;
+}
 
 // A name can stand for other code in another machine's tree.
 std::string in_tree(Id machine, const std::string& name) { return machine ? std::string(kMachineMark) + std::to_string(machine.v) + ":" + name : name; }

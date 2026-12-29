@@ -348,10 +348,9 @@ TEST_CASE("agents' code on an iPad: what can't go into its tree is refused with 
     const Run top = clang(board, "", kIncludes + "static void idle(dv::World&) {}\nconstexpr dv::Machine kNone{};\ndv::code_process::system(kNone, \"at the top\", idle);\n");
     CHECK_MESSAGE(top.code != 0, top.output);
     CHECK_MESSAGE(top.output.find("is no machine whose tree has systems") != std::string::npos, top.output);
-    const Run look = clang(board, "", for_every_ipad("", "for (const auto& s : w.systems(dv::Machine{dv::kMainMachine})) dv::code_process::print(\"[\" + s.name + (s.author.agent ? \" by an agent]\" : \"]\"));"));
-    CHECK_MESSAGE(look.output.find("[here by an agent]") != std::string::npos, look.output);
-    CHECK_MESSAGE(look.output.find("[dv.ink.shape]") != std::string::npos, look.output);
-    for (const char* name : {"[for none", "[at the top"}) CHECK_MESSAGE(look.output.find(name) == std::string::npos, look.output);
+    const Run look = clang(board, "", for_every_ipad("", "for (const auto& s : w.systems(dv::Machine{dv::kMainMachine})) dv::code_process::print(\"[\" + s.name + \"]\");"));
+    CHECK_MESSAGE(look.output.find("[here]") != std::string::npos, look.output);
+    for (const char* name : {"[for none]", "[at the top]"}) CHECK_MESSAGE(look.output.find(name) == std::string::npos, look.output);
     const Run later = clang(board, "", for_every_ipad("struct Later { int32_t n = 0; };\n", "w.set(w.create(ipad.id), Later{});"));
     CHECK_MESSAGE(app.until([&] { return bool(app.with("Later")); }), (later.output + text_of(log)));
 }

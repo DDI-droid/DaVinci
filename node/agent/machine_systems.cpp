@@ -67,6 +67,7 @@ std::string MachineSystems::put(const New& n, uint16_t agent) {
     if (!list) return "the list of its systems is still being read; send this again";
     auto s = std::find_if(list->begin(), list->end(), [&](const Listed& each) { return each.name == n.name; });
     const bool there = s != list->end(), replaces = n.replaces || (there && n.observer && s->code && s->author.agent == agent);
+    if (const char* why = tree_systems::fixed_there(n.name)) return std::string("agents' code can't change it: ") + why;
     if (const std::string why = tree_systems::not_in_tree(n.name); !there && !why.empty() && is_davincis(w_, n.name)) return why;
     if (replaces && !there) return "there is none of that name to replace";
     if (replaces && !s->code && s->phase == World::Phase::Observers) return "there is no system named " + n.name + " there to replace: it is one of DaVinci's observers";
