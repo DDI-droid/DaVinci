@@ -27,7 +27,7 @@ bool bounds(World& w, Id id, Bounds& out);
 
 namespace dv::model {
 
-// All but the file is empty until the machine that made the model has read it, beside its steps; the others get what it made of it, and never the file.
+// All but the file is empty until the machine that made the model has read it, beside its steps; the others get what it made of it, and never the file. Another file is set with the rest empty.
 struct Model {
     Hash128 file;
     // Its triangles and materials, and their pictures, as shaders/model.slang reads them.

@@ -163,7 +163,7 @@ private:
     bool bind_payload(Id entity, const Resource& r, uint32_t usage, Bound& b, std::string& error);
     void bind_segment_payloads(Prepared& p, std::vector<Refusal>& refused);
     DeviceHandle placeholder_texture();
-    PayloadGpu upload_payload(const GpuData& gpu, uint32_t usage);
+    PayloadGpu upload_payload(GpuData& gpu, uint32_t usage);
     bool fits(const Prepared& p, uint32_t index, uint64_t& total, std::string& error) const;
     bool check_commands(const Prepared& p, uint32_t width, uint32_t height, std::string& error) const;
     bool make_pipelines(Prepared& p, std::string& error);

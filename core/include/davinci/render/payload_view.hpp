@@ -24,7 +24,7 @@ struct GpuData {
 // Runs on the loader's threads, so it uses only what it is given.
 using PayloadView = std::function<bool(std::span<const std::byte> payload, GpuData& out, std::string& error)>;
 
-// "bytes" binds a payload as it is; "dv.image.rgba" decodes an image into a working-space texture, P3 tags honoured.
+// "bytes" binds a payload as it is; "dv.image.rgba" decodes an image into a working-space texture, P3 tags honoured; "dv.model.mesh" and "dv.model.pictures" are a model's.
 class PayloadViews {
 public:
     PayloadViews();

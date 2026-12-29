@@ -9,6 +9,7 @@
 #include "davinci/render/colour.hpp"
 #include "davinci/render/cover.hpp"
 #include "davinci/render/gpu_scene.hpp"
+#include "davinci/render/model_look.hpp"
 #include "davinci/render/payload_view.hpp"
 #include "davinci/render/shader.hpp"
 
@@ -172,11 +173,13 @@ Description scene_description(Hash128 cull, Hash128 draw, std::vector<std::strin
     return d;
 }
 
-std::string share_scene(World& w, Hash128 cull, Hash128 draw, Hash128 video, Hash128) {
-    SceneShaders scene{cull, draw, video, {}, {}};
+std::string share_scene(World& w, Hash128 cull, Hash128 draw, Hash128 video, Hash128 model) {
+    SceneShaders scene{cull, draw, video, model ? put(w, model_description(model)) : Hash128{}, {}};
+    if (model) w.payloads().pin(scene.models, true);
     uint32_t named = 0;
     // No entity may name them yet, so their payloads are pinned here.
-    for (const Hash128 record : {cull, draw, video}) {
+    for (const Hash128 record : {cull, draw, video, model}) {
+        if (!record) continue;
         std::string error;
         const std::optional<Shader> shader = get_shader(w, record, &error);
         if (!shader) return "a scene shader cannot be read: " + error;

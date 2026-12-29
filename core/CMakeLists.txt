@@ -64,6 +64,7 @@ add_library(dv_core STATIC
   src/lib/loader.cpp
   src/lib/machines.cpp
   src/lib/media.cpp
+  src/lib/model_mesh.cpp
   src/lib/order.cpp
   src/lib/picking.cpp
   src/lib/process.cpp
