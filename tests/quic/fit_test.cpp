@@ -982,19 +982,25 @@ TEST_CASE("quic fit: the newest value of a latest-only key survives a lost datag
     pair.dial_address = relay.address();
     pair.connect();
     pair.wait([] { return false; }, 300);
-    relay.drop_next(UdpRelay::From::Client, 150, 600);
-    SendResult sent;
-    REQUIRE(send_one(*pair.client, Pair::kLink, latest_record(3, 9, 200), &sent));
     Sink& sink = pair.server_side->sink;
-    const bool arrived = pair.wait([&] { return sink.standalone >= 1; }, 10000);
-    const auto stats = pair.client->link_stats(Pair::kLink);
-    std::printf("FIT lost_datagram [%s] dropped=%d lost_by_transport=%llu arrived=%d\n", profile().tag.c_str(), relay.dropped(),
-                static_cast<unsigned long long>(stats->datagrams_lost), int(arrived));
-    CHECK(relay.dropped() == 1);
-    CHECK(stats->datagrams_lost >= 1);
+    const auto lost = [&] { return pair.client->link_stats(Pair::kLink)->datagrams_lost; };
+    // On a link that loses packets itself the one dropped can be another of this size, such as one sent again, and then the next value tries it.
+    std::uint64_t sent = 0;
+    bool arrived = true;
+    while (arrived && lost() == 0 && sent < 5) {
+        relay.drop_next(UdpRelay::From::Client, 150, 600);
+        SendResult result;
+        REQUIRE(send_one(*pair.client, Pair::kLink, latest_record(3, 9 + sent, 200), &result));
+        ++sent;
+        arrived = pair.wait([&] { return sink.standalone >= sent; }, 10000);
+    }
+    std::printf("FIT lost_datagram [%s] sent=%llu dropped=%d lost_by_transport=%llu arrived=%d\n", profile().tag.c_str(), static_cast<unsigned long long>(sent),
+                relay.dropped(), static_cast<unsigned long long>(lost()), int(arrived));
+    CHECK(relay.dropped() >= 1);
+    CHECK(lost() >= 1);
     CHECK(arrived);
     CHECK(pair.wait([&] { return pair.client->link_stats(Pair::kLink)->held_records == 0; }, 5000));
-    CHECK(sink.standalone == 1);
+    CHECK(sink.standalone == sent);
 }
 
 TEST_CASE("quic fit: a latest-only value that arrived is not lost when the connection ends before it was read") {
