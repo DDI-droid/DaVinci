@@ -193,6 +193,8 @@ private:
         uint64_t passed_new = 0, passed_board = 0;
         // Records of small payloads that came and wait to be taken in, in order, with the versions of what is in them: first what is new, then a full board's.
         std::deque<net::Arrival> new_to_take, board_to_take;
+        // Versions whose base is still being checked.
+        std::vector<net::Arrival> growing;
         // The channel each payload went on: a growing payload's versions share one, so each finds its base.
         std::unordered_map<Hash128, net::ChannelId, Hash128Hash> chains;
         // What the other side hasn't taken yet: the records of small payloads, and the last one of the board it joined.
@@ -233,7 +235,16 @@ private:
     struct Waiting {
         uint64_t peer = 0, since = 0;
         std::vector<HeldFrame> frames;
+        // What the first `go` of them lack, which then go together.
         std::vector<Hash128> missing;
+        size_t go = 0;
+    };
+    // A payload that is checked against its hash beside the steps.
+    struct Check {
+        Hash128 payload;
+        Payloads::NewBytes bytes;
+        bool sound = false;
+        std::atomic<bool> done{false};
     };
     // A machine's own changes the main node has not decided: the step of its place in the tree and of each component, by wire type.
     struct Own {
@@ -284,6 +295,8 @@ private:
     void forget_waits(std::span<const LoggedOp> ops);
     void missing_in(Msg kind, Reader r, std::vector<Hash128>& missing, const std::vector<TypeId>* replaced = nullptr);
     void count_missing(Waiting& wt);
+    bool in_check(Hash128 h) const;
+    bool in_check(const HeldFrame& f);
     bool names(Msg kind, Reader r, Hash128 h);
     void hold(Waiting& wt, uint64_t step, uint64_t applied, bool state, std::span<const std::byte> whole);
     void release_waiting();
@@ -299,8 +312,11 @@ private:
     void on_bucket_data(Peer& p, Reader& r);
     Hash128 lacking_base(const net::Arrival& a);
     void take_in(Peer& p, size_t at_most);
+    bool waits_for(Peer& p, Hash128 base, net::Arrival& a);
     size_t on_small_payloads(Peer& p, net::Arrival& a);
     void on_payload(Peer& p, net::Arrival& a, std::span<const std::byte> bytes);
+    void put(Check& c);
+    void put_checked();
     bool lacks(Hash128 h, Delivery d);
     void ask(Peer& p, Hash128 h, Hash128 base);
     void ask_for_late();
@@ -423,6 +439,7 @@ private:
     std::unordered_map<uint64_t, Hidden> hidden_;
     std::unordered_map<Hash128, uint32_t, Hash128Hash> pins_;
     std::unordered_map<uint64_t, Waiting> waiting_;
+    std::vector<std::shared_ptr<Check>> checks_;
     std::unordered_map<Hash128, Want, Hash128Hash> wanted_;
     std::vector<Hash128> wants_;
     uint64_t arrivals_seen_ = 0;
