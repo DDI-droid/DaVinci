@@ -210,8 +210,8 @@ dv::net::QuicIdentity identity_of(const std::string& name) {
 
 // The node process on the network, which answers each ask with an empty list unless it is to stay silent, and the devices that dial it.
 struct Front {
-    explicit Front(Paired& paired, bool answers = true)
-        : cluster(identity_of("paired-main"), "127.0.0.1:0", paired, [this, answers](dv::net::LinkId from, const dv::net::Ask& ask) {
+    explicit Front(Paired& paired, bool answers = true, const std::string& listen = "127.0.0.1:0")
+        : cluster(identity_of("paired-main"), listen, paired, [this, answers](dv::net::LinkId from, const dv::net::Ask& ask) {
               asked.push_back(ask);
               if (answers) cluster.answer(from, {.number = ask.number});
           }) {}
@@ -536,6 +536,25 @@ TEST_CASE("cluster link: what the node process heard but didn't answer is asked 
         return answer && answer->number == ask;
     }));
     CHECK(device->board_endpoint(7) == "127.0.0.1:7#" + again.cluster.stack().key());
+}
+
+TEST_CASE("cluster link: with an address where nothing answers it still finds the node process where it last reached it") {
+    Cluster cluster;
+    Paired paired = cluster.list();
+    auto front = std::make_unique<Front>(paired);
+    const auto device = front->device("paired-a", paired.new_code());
+    REQUIRE(front->lets_in(*device));
+    const std::string reached = front->cluster.stack().local_addresses().front();
+    device->set_address("127.0.0.1:9");
+    front.reset();
+    Front again(paired, true, reached);
+    REQUIRE_MESSAGE(again.cluster.stack().error().empty(), again.cluster.stack().error());
+    const std::uint32_t ask = device->list();
+    std::optional<dv::net::Answer> answer;
+    CHECK(again.until([&] {
+        answer = device->poll();
+        return answer && answer->number == ask;
+    }));
 }
 
 TEST_CASE("cluster link: a message that goes on past the size it named is refused, and takes no memory past that") {
