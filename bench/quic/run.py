@@ -676,6 +676,11 @@ def worlds_row(binary: str, certs: dict, out: pathlib.Path, results: list, label
     return entry
 
 
+def bulk_arrived(server: dict, client: dict) -> bool:
+    """Whether the first bulk arrived whole; the client divides its CPU time by all of it, so a cut transfer would read as a cheap one."""
+    return bool(client.get("first_done")) and bool(server.get("first_done"))
+
+
 def event_metrics(entry: dict | None) -> dict:
     """The figures of one events-behind-bulk run that the budgets name; empty when the run failed."""
     if not entry:
@@ -685,11 +690,13 @@ def event_metrics(entry: dict | None) -> dict:
         return {}
     link = client.get("link", {})
     neck = entry.get("bottleneck", {})
+    arrived = bulk_arrived(server, client)
     return {"steady_p50_added_ms": added_ms(entry, "steady", 50), "steady_p99_added_ms": added_ms(entry, "steady", 99),
             "steady_p99_abs_ms": server.get("steady_p99_us", -1) / 1000.0, "first_p99_added_ms": added_ms(entry, "loaded", 99),
             "second_p99_added_ms": added_ms(entry, "second", 99), "bulk_mbit": server.get("bulk_mbit"), "connect_errors": client.get("connect_errors"),
             "data_ahead_bytes": link.get("data_ahead_of_event_max"),
-            "client_cpu_us_per_kib": client.get("cpu_us_per_kib"), "stack_cpu_us_per_kib": client.get("stack_cpu_us_per_kib"), "corrupt": server.get("corrupt"),
+            "client_cpu_us_per_kib": client.get("cpu_us_per_kib") if arrived else None,
+            "stack_cpu_us_per_kib": client.get("stack_cpu_us_per_kib") if arrived else None, "corrupt": server.get("corrupt"),
             "tbf_queue_ms_p50": neck.get("tbf_queue_ms_p50"), "tbf_queue_ms_p99": neck.get("tbf_queue_ms_p99")}
 
 
@@ -836,7 +843,7 @@ def summarize(path: str, controller: str, repeat: int, server: dict, client: dic
     summary["baseline_p50_ms"] = server.get("baseline_p50_us", -1) / 1000.0
     summary["baseline_p99_ms"] = server.get("baseline_p99_us", -1) / 1000.0
     summary["steady_p99_abs_ms"] = server.get("steady_p99_us", -1) / 1000.0
-    summary["first_done"] = bool(client.get("first_done")) and bool(server.get("first_done"))
+    summary["first_done"] = bulk_arrived(server, client)
     summary["bulk_mbit"] = server.get("first_record_mbit", 0.0)
     window = max(100, rtt)
     summary["t90_first_ms"] = time_to_rate(server.get("first_bins_10ms", []), RATE_90_MBIT, window)
