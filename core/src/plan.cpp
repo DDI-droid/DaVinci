@@ -329,28 +329,23 @@ double World::longest_chain(const Group& group) const {
 
 // Each thread takes the first system whose needs are done, until none is left.
 void World::share(const Needs& needs, uint32_t more, const std::function<void(size_t)>& run) {
-    std::mutex m;
-    std::vector<bool> begun(needs.size()), done(needs.size());
-    // All before this one have begun.
-    size_t first = 0;
+    const size_t n = needs.size();
+    std::vector<std::atomic<bool>> begun(n), done(n);
     std::atomic<uint32_t> ended{0};
     threads().run(more + 1, more, [&](uint32_t) {
-        std::unique_lock<std::mutex> lock(m);
+        // All before this one have begun.
+        size_t first = 0;
         for (;;) {
-            while (first < needs.size() && begun[first]) ++first;
-            if (first == needs.size()) return;
-            size_t i = first;
-            while (i < needs.size() && (begun[i] || !std::ranges::all_of(needs[i], [&](uint32_t before) { return bool(done[before]); }))) ++i;
             const uint32_t seen = ended;
-            if (i < needs.size()) begun[i] = true;
-            lock.unlock();
-            if (i == needs.size()) {
+            while (first < n && begun[first]) ++first;
+            if (first == n) return;
+            size_t i = first;
+            while (i < n && (begun[i] || !std::ranges::all_of(needs[i], [&](uint32_t before) { return done[before].load(); }) || begun[i].exchange(true))) ++i;
+            if (i == n) {
                 wait_beyond(ended, seen);
-                lock.lock();
                 continue;
             }
             const detail::AtEnd end([&] {
-                lock.lock();
                 done[i] = true;
                 ++ended;
                 ended.notify_all();
