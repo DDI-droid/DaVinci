@@ -344,7 +344,8 @@ int run_main(const Words& args) {
             snapshot_began = Clock::now();
         }
         if (!snapshot_told && w.step_number() > snapshot_at && w.step_number() % 30 == 0 && newest_snapshot(dir) != snapshot) {
-            print("{\"case\":\"snapshot\",\"ms\":%.0f,\"step\":%s,\"peak_mb\":%.0f}", ms_since(snapshot_began), steps.json().c_str(), memory.take());
+            print("{\"case\":\"snapshot\",\"ms\":%.0f,\"step\":%s,\"peak_mb\":%.0f,\"snapshot_mb\":%.1f}", ms_since(snapshot_began), steps.json().c_str(), memory.take(),
+                  double(std::filesystem::file_size(dir + "/" + newest_snapshot(dir))) / 1e6);
             steps.clear();
             snapshot_told = true;
         }
@@ -415,10 +416,9 @@ public:
         return ms_since(began) - drawing_ms_;
     }
 
-    void stats(const std::string& during, const dv::sync::TreeSync* sync) {
-        print("{\"case\":\"ipad\",\"during\":\"%s\",\"step\":%s,\"frame_cpu\":%s,\"frame_gpu\":%s,\"memory_mb\":%.0f,\"peak_mb\":%.0f,\"gpu_mb\":%.0f,\"held\":%zu,\"wanted\":%zu}",
-              during.c_str(), steps_.json().c_str(), frames_.json().c_str(), gpu_.json().c_str(), memory_mb(), memory_.take(), show_->gpu_mb(), sync ? sync->held() : 0,
-              sync ? sync->wanted() : 0);
+    void stats(const std::string& during, const std::string& network = {}) {
+        print("{\"case\":\"ipad\",\"during\":\"%s\",\"step\":%s,\"frame_cpu\":%s,\"frame_gpu\":%s,\"memory_mb\":%.0f,\"peak_mb\":%.0f,\"gpu_mb\":%.0f%s}", during.c_str(),
+              steps_.json().c_str(), frames_.json().c_str(), gpu_.json().c_str(), memory_mb(), memory_.take(), show_->gpu_mb(), network.c_str());
         steps_.clear();
         frames_.clear();
         gpu_.clear();
@@ -590,7 +590,9 @@ int run_ipad(const Words& args) {
         const std::string& what = command->front();
         if (what == "quit") return 0;
         if (what == "stats") {
-            ipad.stats(command->at(1), &tree_sync);
+            const auto link = stack.link_stats(network.main_link());
+            ipad.stats(command->at(1), ",\"held\":" + std::to_string(tree_sync.held()) + ",\"wanted\":" + std::to_string(tree_sync.wanted()) +
+                                           ",\"sent_mb\":" + std::to_string(link ? double(link->bytes_sent) / 1e6 : 0));
         } else if (what == "drop") {
             stack.pause();
         } else if (what == "back") {
@@ -620,14 +622,14 @@ int run_alone(const Words& args) {
         if (w.payloads().loader->idle()) break;
     }
     ipad.step();
-    ipad.stats("loading", nullptr);
+    ipad.stats("loading");
     Commands commands;
     for (Pace pace(kIPadHz);; pace.wait()) {
         ipad.step();
         const std::optional<Words> command = commands.next();
         if (!command || command->empty()) continue;
         if (command->front() == "quit") return 0;
-        if (command->front() == "stats") ipad.stats(command->at(1), nullptr);
+        if (command->front() == "stats") ipad.stats(command->at(1));
         else ipad.does(*command);
     }
 }
