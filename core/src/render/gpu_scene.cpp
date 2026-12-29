@@ -109,7 +109,9 @@ bool GpuScene::belongs_here(Id id, uint32_t methods) const { return (methods & (
 
 bool GpuScene::draws(Id id, uint32_t methods) const {
     if (belongs_here(id, methods)) return true;
-    return (methods & (1u << uint32_t(RenderMethod::IPadNative))) != 0 && method_of(id) != RenderMethod::None && !picture(id);
+    const auto from_node = pictures_.find(id.v);
+    const bool stays = from_node != pictures_.end() && !from_node->second.leaving;
+    return (methods & (1u << uint32_t(RenderMethod::IPadNative))) != 0 && method_of(id) != RenderMethod::None && !stays;
 }
 
 RenderMethod GpuScene::method_of(Id id) const {
@@ -118,20 +120,23 @@ RenderMethod GpuScene::method_of(Id id) const {
 }
 
 void GpuScene::show_picture(Id id, const NodePicture& picture) {
-    pictures_[id.v] = picture;
+    pictures_[id.v] = {picture};
     to_make_.insert(id.v);
 }
 
 const NodePicture* GpuScene::picture(Id id) const {
     const auto it = pictures_.find(id.v);
-    return it == pictures_.end() ? nullptr : &it->second;
+    return it == pictures_.end() ? nullptr : &it->second.picture;
 }
 
 void GpuScene::drop_picture(Id id) {
     if (pictures_.erase(id.v)) to_make_.insert(id.v);
 }
 
-void GpuScene::let_picture_go(Id id) { drop_picture(id); }
+void GpuScene::let_picture_go(Id id) {
+    const auto it = pictures_.find(id.v);
+    if (it != pictures_.end() && !std::exchange(it->second.leaving, true)) to_make_.insert(id.v);
+}
 
 void GpuScene::show_at(double seconds) {
     if (!smoothing_) smoothing_ = std::make_unique<Smoothing>(w_, system_ + ".smooth");
@@ -177,10 +182,12 @@ bool GpuScene::make(Id id, ItemBuilder& out) {
     if (!w_.alive(id) || method_of(id) == RenderMethod::None) pictures_.erase(id.v);
     if (!w_.alive(id) || !w_.get<WorldPlacement>(id)) return false;
     const Payloads::For look(w_.payloads(), id);
-    const ItemMaker* maker = drawn_here(id) ? maker_for(id) : nullptr;
+    const bool here = drawn_here(id);
+    const ItemMaker* maker = here ? maker_for(id) : nullptr;
     if (maker) (*maker)(w_, id, out);
     if (out.has_image && image_here && !image_here(id)) out.wait();
-    if (maker && !out.waiting()) pictures_.erase(id.v);
+    const auto shown = pictures_.find(id.v);
+    if (shown != pictures_.end() && here && (maker ? !out.waiting() : shown->second.leaving)) pictures_.erase(shown);
     const NodePicture* from_node = picture(id);
     if (!from_node) return maker != nullptr;
     out.items.clear();

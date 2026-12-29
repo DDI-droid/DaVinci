@@ -109,7 +109,7 @@ public:
     void let_picture_go(Id id);
     // Whether RenderOn says that this device draws the entity.
     bool belongs_here(Id id, uint32_t methods) const;
-    // Whether it does: also one that a node draws, as long as there is no picture of it.
+    // Whether it does: also one that a node draws, as long as there is no picture of it, or that one is to go.
     bool draws(Id id, uint32_t methods) const;
 
     // Brings items, element records and draw order up to date for the elements drawn by `methods`, one bit per RenderMethod.
@@ -153,6 +153,10 @@ private:
         ItemMaker make;
         std::vector<std::string> also;
     };
+    struct FromNode {
+        NodePicture picture;
+        bool leaving = false;
+    };
     struct Pools;
 
     void observe(std::span<const Change> changes, std::span<const LoggedOp> ops);
@@ -174,7 +178,7 @@ private:
     std::map<std::string, Maker> makers_;
     std::unordered_set<TypeId> watched_;
     std::unordered_map<uint64_t, Member> members_;
-    std::unordered_map<uint64_t, NodePicture> pictures_;
+    std::unordered_map<uint64_t, FromNode> pictures_;
     std::unordered_set<uint64_t> to_make_, to_refresh_, moved_, waiting_;
     std::unordered_set<uint64_t> plain_;
     std::vector<Item> items_;
