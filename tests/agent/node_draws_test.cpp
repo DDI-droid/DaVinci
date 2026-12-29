@@ -171,9 +171,9 @@ bool has_ink(const MemoryPicture::Shown& shown) {
 
 std::string id_of(Id id) { return "dv::Id(" + std::to_string(id.v) + "ull)"; }
 
-// Agents' code that does this once, as a snippet of the Clang CLI.
-Run agent(const std::string& board, const std::string& body) {
-    const Run r = clang(board, "", "#include <string>\n#include \"agent/api.hpp\"\n#include \"davinci/framework.hpp\"\n#include \"davinci/lib/ink.hpp\"\n"
+// Agents' code that does this once, as a snippet of the Clang CLI; from the agent with this number, if any.
+Run agent(const std::string& board, const std::string& body, int number = 0) {
+    const Run r = clang(board, number ? "--agent " + std::to_string(number) : "", "#include <string>\n#include \"agent/api.hpp\"\n#include \"davinci/framework.hpp\"\n#include \"davinci/lib/ink.hpp\"\n"
                                    "#include \"davinci/lib/surface_stream.hpp\"\n#include \"davinci/net/streams.hpp\"\n#include \"davinci/payloads.hpp\"\n#include \"davinci/render/description.hpp\"\n"
                                    "dv::code_process::once([](dv::World& w) {\n" + body + "\n});\n");
     REQUIRE_MESSAGE(r.code == 0, r.output);
@@ -337,22 +337,52 @@ TEST_CASE("node draws: agents hear once of each entity without a wire, and once 
     CHECK(v.told(line).find(no_wire) == std::string::npos);
 }
 
-TEST_CASE("node draws: an entity whose stream is gone says so, one with a program's picture too, until code wires it again") {
+TEST_CASE("node draws: the agent that put an entity on the node hears why it gets no picture, and no other does") {
     if (!device()) return;
     Board b;
     Viewer v(b.log, "draws-pad");
-    const Id line = v.pad.draw(), program = v.pad.draw();
-    b.run(draw_on(line, "NodeEncode") + wire(line) + draw_on(program, "Process") + wire(program));
-    Viewer::Shown& shown = v.show(line);
-    REQUIRE_MESSAGE(v.until([&] { return !shown.pixels.shown.empty() && v.w().has<dv::StreamSink>(program); }), text_of(b.log));
+    const Id first = v.pad.draw(), second = v.pad.draw();
+    v.run(60);
+    agent(b.board, draw_on(first, "NodeEncode"), 7);
+    agent(b.board, draw_on(second, "NodeEncode"), 8);
+    std::string heard;
+    const auto told = [&](Id id, int number) { return times(heard, "for agent " + std::to_string(number) + ": entity " + std::to_string(id.v) + " gets no picture"); };
+    CHECK(v.until([&] {
+        heard += clang(b.board, "--status").output;
+        return times(heard, "gets no picture") >= 2;
+    }));
     v.run(100);
-    CHECK(v.told(line) + v.told(program) == "");
+    heard += clang(b.board, "--status").output;
+    CHECK_MESSAGE((told(first, 7) == 1 && told(second, 8) == 1 && times(heard, "gets no picture") == 2), heard);
+
+    // One that takes it over hears it too.
+    heard.clear();
+    agent(b.board, draw_on(first, "VulkanHook"), 8);
+    agent(b.board, draw_on(first, "NodeEncode"), 8);
+    CHECK_MESSAGE(v.until([&] {
+        heard += clang(b.board, "--status").output;
+        return told(first, 8) == 1;
+    }), heard);
+    CHECK_MESSAGE(times(heard, "gets no picture") == 1, heard);
+}
+
+TEST_CASE("node draws: an entity whose stream is gone says so, one with a program's or a hook's picture too, until code wires it again") {
+    if (!device()) return;
+    Board b;
+    Viewer v(b.log, "draws-pad");
+    const Id line = v.pad.draw(), program = v.pad.draw(), hook = v.pad.draw();
+    b.run(draw_on(line, "NodeEncode") + wire(line) + draw_on(program, "Process") + wire(program) + draw_on(hook, "VulkanHook") + wire(hook));
+    Viewer::Shown& shown = v.show(line);
+    REQUIRE_MESSAGE(v.until([&] { return !shown.pixels.shown.empty() && v.w().has<dv::StreamSink>(hook); }), text_of(b.log));
+    v.run(100);
+    const auto told = [&] { return v.told(line) + v.told(program) + v.told(hook); };
+    CHECK(told() == "");
     const auto stream_of = [](Id id) { return "w.get<dv::StreamSink>(" + id_of(id) + ")->stream"; };
-    b.run("w.remove<dv::StreamSource>(" + stream_of(line) + "); w.destroy(" + stream_of(program) + ");");
-    for (const Id id : {line, program})
+    b.run("w.remove<dv::StreamSource>(" + stream_of(line) + "); w.destroy(" + stream_of(program) + "); w.remove<dv::StreamSource>(" + stream_of(hook) + ");");
+    for (const Id id : {line, program, hook})
         CHECK_MESSAGE(v.until([&] { return v.told(id).find("names no entity with a StreamSource") != std::string::npos; }), v.told(id));
-    b.run(wire(line) + wire(program));
-    CHECK_MESSAGE(v.until([&] { return v.told(line).empty() && v.told(program).empty(); }), (v.told(line) + v.told(program)));
+    b.run(wire(line) + wire(program) + wire(hook));
+    CHECK_MESSAGE(v.until([&] { return told().empty(); }), told());
 }
 
 TEST_CASE("node draws: an entity the GPU has no memory for says so, until it is smaller") {
@@ -490,19 +520,21 @@ TEST_CASE("node draws: after the board process starts again the picture goes on 
     CHECK(same(shown.pixels.shown.back(), drawn_here(v, line)));
 }
 
-TEST_CASE("node draws: a node without Vulkan says why, once and on the entity; the reason goes when the iPad draws it again") {
+TEST_CASE("node draws: a node without Vulkan says why, once to all agents and on each entity; the reason goes when the iPad draws it again") {
     const Variable nothing("VK_DRIVER_FILES", "/nonexistent.json");
     Board b;
     Viewer v(b.log, "draws-pad");
     const Id line = v.pad.draw(), second = v.pad.draw();
     v.run(60);
-    b.run(draw_on(line, "NodeEncode") + draw_on(second, "NodeEncode") + wire(line) + wire(second));
+    agent(b.board, draw_on(line, "NodeEncode") + draw_on(second, "NodeEncode") + wire(line) + wire(second), 7);
     REQUIRE_MESSAGE(v.until([&] { return v.w().has<dv::RenderFailure>(line) && v.w().has<dv::RenderFailure>(second); }), text_of(b.log));
     const std::string why = v.w().get<dv::RenderFailure>(line)->why;
     CHECK_MESSAGE(why.find("no driver for Vulkan") != std::string::npos, why);
     v.run(100);
     const std::string log = text_of(b.log);
     CHECK_MESSAGE((log.find(why) != std::string::npos && log.find(why) == log.rfind(why)), log);
+    const std::string heard = clang(b.board, "--status").output;
+    CHECK_MESSAGE((times(heard, "no driver for Vulkan") == 1 && times(heard, "gets no picture") == 0), heard);
 
     b.run(draw_on(line, "IPadNative"));
     CHECK_MESSAGE(v.until([&] { return !v.w().has<dv::RenderFailure>(line); }), text_of(b.log));
