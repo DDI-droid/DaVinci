@@ -622,7 +622,7 @@ jobs:
         run: |
           sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
           sudo apt-get update -qq -o Acquire::Retries=3
-          sudo apt-get install -y -qq ninja-build avahi-daemon avahi-utils zbar-tools
+          sudo apt-get install -y -qq ninja-build avahi-daemon avahi-utils zbar-tools mesa-vulkan-drivers
       - name: Slang
         run: |
           curl -sSL -o slang.tar.gz "https://github.com/shader-slang/slang/releases/download/v${SLANG_VERSION}/slang-${SLANG_VERSION}-linux-${{ matrix.slang }}-glibc-2.28.tar.gz"
@@ -653,10 +653,10 @@ jobs:
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           sudo loginctl enable-linger "$USER"
           timeout 30 bash -c 'until test -S "/run/user/$(id -u)/systemd/private"; do sleep 0.2; done'
-      # On the archive's own LLVM, headers and C++ library, with the scene, and in a cgroup of its own, where programs have to start.
+      # On the archive's own LLVM, headers and C++ library, with the scene, drawing on lavapipe, and in a cgroup of its own, where programs have to start.
       - name: Agent code, programs, and an iPad's first use
         run: >
-          DV_REQUIRE_PROGRAMS=1 XDG_RUNTIME_DIR="/run/user/$(id -u)"
+          DV_REQUIRE_PROGRAMS=1 DV_REQUIRE_GPU=1 XDG_RUNTIME_DIR="/run/user/$(id -u)"
           systemd-run --user --scope --quiet -p Delegate=yes timeout 900 stdbuf -oL ./build/tests/agent/dv_code_process_tests --duration=true
       - name: Agents' shaders
         run: timeout 600 stdbuf -oL ./build/tests/agent_shaders/dv_agent_shader_tests --duration=true
@@ -674,6 +674,7 @@ jobs:
           cp assets/fonts/InterVariable*.ttf "$PROGRAMS/fonts"
           cp assets/fonts/LICENSE-Inter.txt "$PROGRAMS/licenses"
           cp "$RUNNER_TEMP/slang/LICENSE" "$PROGRAMS/licenses/slang-LICENSE"
+          cp build/_deps/volk-src/LICENSE.md "$PROGRAMS/licenses/volk-LICENSE.md"
           cp "$RUNNER_TEMP"/base/licenses/* "$PROGRAMS/licenses"
           for f in third_party/*/LICENSE* third_party/*/COPYING*; do
             if [ -f "$f" ]; then cp "$f" "$PROGRAMS/licenses/$(basename "$(dirname "$f")")-$(basename "$f")"; fi
