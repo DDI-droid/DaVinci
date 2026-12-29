@@ -2,11 +2,13 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <cstring>
 #include <memory>
 #include <numbers>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "davinci/lib/board.hpp"
@@ -24,6 +26,13 @@
 #include "test_world.hpp"
 
 // Models as every backend draws them: Vulkan on lavapipe, and Metal on the macOS runner, whose pictures must match lavapipe's.
+namespace modelstest {
+struct Paint {
+    dv::Hash128 rgba;
+};
+} // namespace modelstest
+
+DV_FIELDS(modelstest::Paint, rgba)
 
 using namespace dv;
 using namespace dv::render;
@@ -58,6 +67,7 @@ struct Board {
     Device& device;
     DeviceHandle target = device.create_texture({kSide, kSide, kWorkingFormat, kUseAttachment | kUseSampled});
     std::unique_ptr<Renderer> renderer;
+    const ViewParams view{{kSide / 2, kSide / 2, 0}, 1, {kSide, kSide}, 1};
 
     explicit Board(Device& d) : device(d) {
         lib.open();
@@ -79,6 +89,18 @@ struct Board {
         load_all(*w);
         return id;
     }
+    // Until its mesh is made, and nothing of that is on the device yet.
+    void show_instead(Id id, const std::vector<std::byte>& file) {
+        model::Model m = *w->get<model::Model>(id);
+        const Hash128 before = m.mesh;
+        m.file = w->payloads().put(file.data(), file.size(), w->step_number());
+        w->set(id, m);
+        for (int i = 0; i < 10000 && w->get<model::Model>(id)->mesh == before; ++i) {
+            w->step();
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        REQUIRE(w->get<model::Model>(id)->mesh != before);
+    }
     void turn(Id id, Vec3 axis, float degrees) {
         const float half = degrees * std::numbers::pi_v<float> / 360, s = std::sin(half);
         Placement p = *w->get<Placement>(id);
@@ -86,7 +108,9 @@ struct Board {
         w->set(id, p);
         w->step();
     }
-    RenderResult render(const RenderOptions& options = {}) { return render_whole(*w, *renderer, {{kSide / 2, kSide / 2, 0}, 1, {kSide, kSide}, 1}, target, kSide, kSide, options); }
+    RenderResult render(const RenderOptions& options = {}) { return render_whole(*w, *renderer, view, target, kSide, kSide, options); }
+    // One frame, with what is here by then.
+    RenderResult frame() { return renderer->render(view, target, kSide, kSide); }
     // Its pixels, which the exchange compares under this name; none compares nothing.
     Picture draw(const std::string& name = {}) {
         for (const Refusal& r : render().refused) FAIL_CHECK("refused: " << r.reason);
@@ -106,19 +130,30 @@ struct Board {
     }
 };
 
-// Four squares of one colour each, as a PNG of 8 by 8.
-std::vector<unsigned char> quarters(std::array<std::array<uint8_t, 4>, 4> colours) {
+// Four squares of one colour each, as a PNG of `side` pixels each way.
+std::vector<unsigned char> quarters(std::array<std::array<uint8_t, 4>, 4> colours, int side = 8) {
     std::vector<uint8_t> rgba;
-    for (int y = 0; y < 8; ++y)
-        for (int x = 0; x < 8; ++x) rgba.insert(rgba.end(), colours[size_t(y / 4 * 2 + x / 4)].begin(), colours[size_t(y / 4 * 2 + x / 4)].end());
+    const int half = side / 2;
+    for (int y = 0; y < side; ++y)
+        for (int x = 0; x < side; ++x) rgba.insert(rgba.end(), colours[size_t(y / half * 2 + x / half)].begin(), colours[size_t(y / half * 2 + x / half)].end());
     std::vector<unsigned char> out;
     const auto take = [](void* to, void* data, int n) {
         const auto* from = static_cast<const unsigned char*>(data);
         static_cast<std::vector<unsigned char>*>(to)->insert(static_cast<std::vector<unsigned char>*>(to)->end(), from, from + n);
     };
-    stbi_write_png_to_func(take, &out, 8, 8, 4, rgba.data(), 32);
+    stbi_write_png_to_func(take, &out, side, side, 4, rgba.data(), side * 4);
     return out;
 }
+
+constexpr std::array<uint8_t, 4> kRedTexel{255, 0, 0, 255}, kBlueTexel{0, 0, 255, 255};
+
+// A card 24 wide whose left side is at `left`, with a picture of one colour.
+std::vector<std::byte> card(float left, std::array<uint8_t, 4> colour, int side) {
+    const std::string picture = R"({"pbrMetallicRoughness":{"metallicFactor":0,"baseColorTexture":{"index":0}}})";
+    return gltf::glb({gltf::rectangle({left, -16}, {left + 24, 16}, 0, picture)}, {quarters({colour, colour, colour, colour}, side)});
+}
+// Large enough that its mesh is ready some frames before it is decoded.
+constexpr int kLargePicture = 2048;
 
 // A box around the origin, each side a colour of its own: red in front, green to the right, blue on top.
 std::vector<std::byte> box(float half) {
@@ -336,6 +371,94 @@ TEST_CASE("model scene: one that a node is to draw is left to it while its pictu
     b.w->remove<StreamSink>(id);
     b.w->step();
     CHECK(b.render(ipad).drawn == 1);
+}
+
+TEST_CASE("model scene: one that gets a much smaller file is drawn as before until the new mesh is on the device") {
+    Device* d = scene_device();
+    if (!d) return;
+    Board b(*d);
+    const Id id = b.show(box(20));
+    CHECK(colour_at(b.draw(), 48, 32) == 'r');
+    b.show_instead(id, box(5));
+    b.w->step();
+    REQUIRE(b.w->get<Bounds>(id)->max.x == 5);
+    CHECK(b.frame().to_come);
+    const Picture before = b.read();
+    CHECK(colour_at(before, 32, 32) == 'r');
+    CHECK(colour_at(before, 48, 32) == 'r');
+    const Picture after = b.draw();
+    CHECK(colour_at(after, 32, 32) == 'r');
+    CHECK(colour_at(after, 48, 32) == '.');
+}
+
+TEST_CASE("model scene: no frame shows a new file's shape in the pictures of the one before") {
+    Device* d = scene_device();
+    if (!d) return;
+    Board b(*d);
+    const Id id = b.show(card(-28, kRedTexel, 8));
+    b.draw();
+    b.show_instead(id, card(4, kBlueTexel, kLargePicture));
+    int frames = 0;
+    for (std::string seen; seen != ".b" && frames < 10000; ++frames) {
+        b.frame();
+        const Picture p = b.read();
+        seen = {colour_at(p, 16, 32), colour_at(p, 48, 32)};
+        INFO("frame " << frames << " shows " << seen);
+        REQUIRE((seen == "r." || seen == ".b"));
+        b.w->step();
+    }
+    CHECK(frames > 1);
+    CHECK(colour_at(b.draw(), 48, 32) == 'b');
+}
+
+TEST_CASE("model scene: an agent's look that reads other bytes in each step doesn't wait for the model's next pictures") {
+    Device* d = scene_device();
+    if (!d) return;
+    Board b(*d);
+    const Id id = b.show(card(-12, kRedTexel, 8));
+    Description look = *get(*b.w, agents_look(*b.w));
+    const auto from = [](Resource& r, const char* name, Kind kind, const char* type, const char* field, const char* view) {
+        r = {};
+        r.name = name;
+        r.kind = kind;
+        r.origin = Origin::World;
+        r.world.source = Source::Payload;
+        r.world.type = type;
+        r.world.field = field;
+        r.world.view = view;
+    };
+    from(look.resources[3], "color", Kind::Buffer, Reflect<modelstest::Paint>::name, "rgba", kBytesView);
+    from(look.resources.emplace_back(), "pictures", Kind::Texture, Reflect<model::Model>::name, "pictures", kModelPicturesView);
+    const auto paint = [&](Vec4 colour) {
+        b.w->set(id, modelstest::Paint{b.w->payloads().put(&colour, sizeof(colour), b.w->step_number())});
+        b.w->step();
+    };
+    b.w->set(id, RenderDescription{put(*b.w, look)});
+    paint({1, 0, 0, 1});
+    CHECK(colour_at(b.draw(), 32, 32) == 'r');
+    b.show_instead(id, card(-12, kBlueTexel, kLargePicture));
+    paint({0, 1, 0, 1});
+    CHECK(b.frame().to_come);
+    CHECK(colour_at(b.read(), 32, 32) == 'g');
+}
+
+TEST_CASE("model scene: one whose mesh can't be read says that its file can't be drawn, until it gets another") {
+    Device* d = scene_device();
+    if (!d) return;
+    Board b(*d);
+    const Id id = b.show(card(-12, kRedTexel, 8));
+    b.draw();
+    const char nonsense[] = "no mesh";
+    model::Model m = *b.w->get<model::Model>(id);
+    m.mesh = b.w->payloads().put(nonsense, sizeof(nonsense), b.w->step_number());
+    b.w->set(id, m);
+    b.w->step();
+    b.render();
+    REQUIRE(b.w->has<RenderFailure>(id));
+    CHECK(std::string(b.w->get<RenderFailure>(id)->why).starts_with("its file can't be drawn here: "));
+    b.show_instead(id, card(-12, kBlueTexel, 8));
+    CHECK_FALSE(b.w->has<RenderFailure>(id));
+    CHECK(colour_at(b.draw(), 32, 32) == 'b');
 }
 
 TEST_CASE("model scene: one draws over and under the others by its place in the order, and all share one depth texture") {
