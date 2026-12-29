@@ -26,7 +26,8 @@ struct NullDevice : dv::render::Device {
     void destroy(Handle) override {}
     void write_buffer(Handle, uint64_t, std::span<const std::byte>) override {}
     void zero_buffer(Handle) override {}
-    void write_texture(Handle, std::span<const std::byte>) override {}
+    void copy_buffer(Handle, Handle, uint64_t, uint64_t) override {}
+    void write_rows(Handle, uint32_t, std::span<const std::byte>) override {}
     void begin_render_pass(const dv::render::RenderPassInfo&) override {}
     void end_render_pass() override {}
     void execute(const dv::render::Call&) override {}
