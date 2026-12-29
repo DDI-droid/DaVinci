@@ -1,0 +1,48 @@
+name: probe
+
+on:
+  push:
+    branches: ["probe/python-threads"]
+
+jobs:
+  python:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: Every comment is one line
+        run: python3 .github/one_line_comments.py
+      - name: Toolchain
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
+          sudo apt-get update -qq -o Acquire::Retries=3
+          sudo apt-get install -y -qq ninja-build pkg-config libssl-dev llvm-18-dev libclang-18-dev libclang-cpp18-dev libclang-common-18-dev liblld-18-dev zlib1g-dev libzstd-dev
+      - uses: actions/setup-python@v5
+        with:
+          python-version: |
+            3.9
+            3.x
+      - name: Configure
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DDV_WERROR=ON -DDV_BUILD_BENCH=OFF -DDV_BUILD_CODE_PROCESS=ON -DDV_BUILD_QUIC=ON
+      - name: Build
+        run: cmake --build build --target dv_python_tests
+      - name: Prepare the runner
+        if: always()
+        run: |
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          sudo loginctl enable-linger "$USER"
+          timeout 30 bash -c 'until test -S "/run/user/$(id -u)/systemd/private"; do sleep 0.2; done'
+          python3 -m pip install -q numpy
+          python3 -c 'import sys, numpy; print(sys.version, numpy.__version__)'
+      - name: Test with the oldest Python, which has no NumPy, and with the newest
+        if: always()
+        run: |
+          failed=0
+          for python in python3.9 python3; do
+            echo "== $($python --version)"
+            DV_PYTHON=$(command -v $python) XDG_RUNTIME_DIR="/run/user/$(id -u)" \
+              systemd-run --user --scope --quiet -p Delegate=yes timeout 600 stdbuf -oL ./build/tests/python/dv_python_tests --duration=true || failed=1
+          done
+          exit $failed
