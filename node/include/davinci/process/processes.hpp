@@ -16,6 +16,8 @@ class SharedWorld;
 
 namespace dv::process {
 
+class WindowInput;
+
 // dv.processes: has the keeper make each program match what its entity asks for, and writes beside it what the program is doing.
 class Processes {
 public:
@@ -44,6 +46,7 @@ private:
 
     World& w_;
     Keeper keeper_;
+    std::unique_ptr<WindowInput> window_input_;
     // What each program's entity asked for last.
     std::map<Id, Wish> asked_;
     uint64_t askings_ = 0;

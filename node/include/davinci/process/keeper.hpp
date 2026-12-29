@@ -48,8 +48,8 @@ struct RunNews {
 struct News {
     std::vector<RunNews> runs;
     std::vector<std::pair<Id, std::weak_ptr<UhidDevice>>> plugged;
-    // On which the processes of a program that was started ask to connect to the board.
-    std::vector<std::pair<Id, Fd>> channels;
+    // On which the processes of a program that was started ask to connect to the board, and on which its display takes input.
+    std::vector<std::pair<Id, Fd>> channels, displays;
     // Input devices that could not be plugged into a running program, or taken from it.
     std::vector<std::string> problems;
 };
@@ -71,7 +71,7 @@ struct Windows {
 class Keeper {
 public:
     // Whether the programs can connect to the board, and who takes their frames; without one a display has nobody to send them to.
-    Keeper(SupervisorSettings settings, bool connects, TakeFrames frames);
+    Keeper(SupervisorSettings settings, bool connects, const Windows& windows);
     // Stops every program.
     ~Keeper();
     Keeper(const Keeper&) = delete;
@@ -90,7 +90,7 @@ private:
     struct Run {
         Wish wish;
         Handle handle; // none while the program doesn't run
-        Hash128 launched;
+        LaunchSpec launched;
         bool used_up = false;
         std::map<Id, Plugged> devices;
     };
@@ -102,6 +102,7 @@ private:
     void follow(Id program, Run& run);
     void start(Id program, Run& run);
     std::optional<std::string> launch(Run& run);
+    void add_display(LaunchSpec& spec);
     void match_devices(Run& run);
     std::shared_ptr<UhidDevice> plug(Handle handle, Id device, const DeviceWish& wish);
     void tell(Id program, const Run& run, const ProcessState& state);
@@ -113,6 +114,7 @@ private:
     SupervisorSettings settings_;
     bool connects_;
     TakeFrames frames_;
+    std::function<std::string()> find_gpu_;
     Fd wake_;
     std::mutex mutex_; // For the three below, which both threads touch.
     std::vector<std::pair<Id, Wish>> wishes_;
@@ -120,6 +122,7 @@ private:
     bool closing_ = false;
     // Only the keeper's own thread touches these.
     std::unique_ptr<Supervisor> supervisor_;
+    std::optional<std::string> gpu_;
     std::map<Id, Run> runs_;
     std::thread thread_;
 };

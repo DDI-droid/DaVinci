@@ -11,6 +11,7 @@
 #include "davinci/payloads.hpp"
 #include "python/handover.hpp"
 #include "python/program_run.hpp"
+#include "window_input.hpp"
 
 namespace dv::process {
 
@@ -33,11 +34,15 @@ SupervisorSettings with_python(SupervisorSettings settings) {
 } // namespace
 
 Processes::Processes(World& w, SupervisorSettings settings, const code_process::SharedWorld* shared, Windows windows)
-    : w_(w), keeper_(with_python(std::move(settings)), shared != nullptr, std::move(windows.frames)), shared_(shared) {
+    : w_(w), keeper_(with_python(std::move(settings)), shared != nullptr, windows), window_input_(std::make_unique<WindowInput>(w, std::move(windows))), shared_(shared) {
     register_types(w);
+    w.type<TouchMode>();
     for (Id program : programs()) reset(program);
     library_system(w, kSystem, [this](World&) { step(); });
-    w.on<input::Input>(kInput, [this](World&, Id device, const input::Input& in) { move_control(device, in); });
+    w.on<input::Input>(kInput, [this](World&, Id on, const input::Input& in) {
+        move_control(on, in);
+        window_input_->take(on, in);
+    });
     w.on_set<DaVinciProcess>(kAsked, [this](World&, Id program, const DaVinciProcess&) {
         if (runs_here(program)) askers_[program] = asker(program);
     });
@@ -79,6 +84,7 @@ void Processes::step() {
     std::erase_if(asked_, [&](const auto& asked) {
         if (runs_here(asked.first)) return false;
         keeper_.ask(asked.first, {});
+        window_input_->close(asked.first);
         w_.remove<ProcessState>(asked.first);
         askers_.erase(asked.first);
         return true;
@@ -87,8 +93,11 @@ void Processes::step() {
     for (const RunNews& run : news.runs) take(run);
     for (const auto& [device, plugged] : news.plugged) plugged_[device] = plugged;
     for (auto& [program, channel] : news.channels) channels_[program] = std::move(channel);
+    for (auto& [program, display] : news.displays) window_input_->open(program, std::move(display));
     for (const std::string& problem : news.problems) w_.report("%s", problem.c_str());
     for (Id program : programs()) ask(program);
+    for (const auto& [program, wish] : asked_) window_input_->resize(program, wish.spec.display);
+    window_input_->step();
     read_devices();
     connect_programs();
 }
@@ -97,6 +106,7 @@ void Processes::take(const RunNews& run) {
     const auto asked = asked_.find(run.program);
     if (asked == asked_.end()) return;
     w_.set(run.program, run.state);
+    if (run.state.doing == Doing::Ended) window_input_->close(run.program);
     // Only code starts it again, unless it asked for something else in the meantime.
     const bool latest = run.asking == asked->second.asking && *w_.get<DaVinciProcess>(run.program) == asked->second.program;
     if (run.used_up && latest) want(run.program, Wanted::Stopped);
@@ -111,7 +121,7 @@ void Processes::ask(Id program) {
     if (!anew && last->second.devices == devices) return;
 
     Wish wish = anew ? Wish{wanted, ++askings_, {}, {}} : last->second;
-    if (anew && wanted.wanted == Wanted::Running && wanted.launch) {
+    if (anew && wanted.wanted != Wanted::Stopped && wanted.launch) {
         const PayloadBytes* launch = w_.payloads().held(wanted.launch, w_.step_number());
         if (!launch) return;
         wish.spec = launch_spec(*launch).value_or(LaunchSpec{});
