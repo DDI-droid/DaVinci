@@ -37,8 +37,6 @@ constexpr uint8_t kStepWeight = 4, kLiveWeight = 2, kPayloadWeight = 1;
 constexpr size_t kPayloadHeader = 5 * sizeof(uint64_t);
 // Payloads to send that are read from the files at the same time.
 constexpr size_t kReadAhead = 64;
-// Records of small payloads on the way at once: as much as an iPad takes in within a few frames.
-constexpr size_t kSmallOnTheWay = 4;
 // Steps not yet handed to the link are merged once this many wait.
 constexpr size_t kUnsentMerge = 64;
 // Step numbers a machine reserves in its session file at a time; it reserves the next block once half is used.
@@ -504,6 +502,7 @@ void TreeSync::step() {
         types_changed_ = false;
         w_.rebind_types();
     }
+    for (Peer* p : joined_peers()) take_in(*p);
     release_waiting();
     if (systems_) systems_->follow(main_->machine);
     for (Hash128 h : wants_) wanted_.try_emplace(h, Want{0, config_.timing.pull_wait}).first->second.read = true;
@@ -619,6 +618,7 @@ void TreeSync::join_main() {
     p.asked_for = 0;
     p.asks.w.clear();
     p.heard = p.passed = 0;
+    p.to_take.clear();
     p.offered.clear();
     p.has.clear();
     p.chains.clear();
@@ -651,10 +651,12 @@ TreeSync::Peer* TreeSync::peer_by_machine(uint64_t machine) {
     return found == peers_.end() ? nullptr : found->second.get();
 }
 
-void TreeSync::arrive(Peer& p, const net::Arrival& a) {
+void TreeSync::arrive(Peer& p, net::Arrival& a) {
     if (a.channel & kPayloadChannels) {
         ++payload_records_;
-        return a.channel == kSmallPayloads ? on_small_payloads(p, a.bytes) : on_payload(p, a.bytes, false);
+        if (a.channel != kSmallPayloads && (p.to_take.empty() || !lacks_base(a.bytes))) return on_payload(p, a.bytes, false);
+        p.to_take.push_back(std::move(a));
+        return;
     }
     const std::vector<std::byte>& b = a.bytes;
     size_t off = 0;
@@ -772,6 +774,7 @@ void TreeSync::on_join(Peer& p, Reader& r) {
     p.asks.w.clear();
     p.buckets.clear();
     p.heard = p.passed = 0;
+    p.to_take.clear();
     p.offered.clear();
     p.has.clear();
     p.chains.clear();
@@ -2180,6 +2183,8 @@ void TreeSync::release_waiting() {
 }
 
 void TreeSync::on_summary(Peer& p, Reader& r) {
+    // What waits to be taken in would only be sent again.
+    if (!p.to_take.empty()) return;
     p.summary_at = w_.step_number();
     p.sums.refresh([&](uint32_t b) { return bucket_hash(index_, w_, b, scratch_, [&](Id id) { return in_tree(p, id); }); });
     answer_summary(r, p.sums, p.check);
@@ -2253,6 +2258,23 @@ void TreeSync::on_bucket_data(Peer& p, Reader& r) {
             ++repairs_;
         }
     delete_kept();
+}
+
+bool TreeSync::lacks_base(std::span<const std::byte> payload) {
+    Reader r(payload);
+    r.u64();
+    r.u64();
+    const Hash128 base{r.u64(), r.u64()};
+    return base && !w_.payloads().get(base);
+}
+
+// One a step, as the frame after it has to prepare all that came in it.
+void TreeSync::take_in(Peer& p) {
+    if (p.to_take.empty()) return;
+    const net::Arrival a = std::move(p.to_take.front());
+    p.to_take.pop_front();
+    if (a.channel == kSmallPayloads) on_small_payloads(p, a.bytes);
+    else on_payload(p, a.bytes, false);
 }
 
 void TreeSync::on_small_payloads(Peer& p, std::span<const std::byte> bytes) {
@@ -2345,7 +2367,7 @@ void TreeSync::publish() {
             note(*p, changes, ops);
             send(*p);
             // What still waits to go differs there, and would only be sent twice.
-            if (!p->unsent.empty() || !p->payloads.empty() || !p->structure.empty() || !p->values.idle() || !p->answers.empty() || small_on_the_way(*p)) continue;
+            if (!p->unsent.empty() || !p->payloads.empty() || !p->structure.empty() || !p->values.idle() || !p->answers.empty() || small_on_the_way(*p) > 1) continue;
             send_buckets(*p);
             if (now - p->summary_at >= config_.timing.summary_every) send_summary(*p);
         }
@@ -2819,13 +2841,10 @@ void TreeSync::send_payloads(Peer& p) {
     p.offered.clear();
     Writer record;
     std::vector<PayloadOut> small;
-    // The nearest go beside the board itself, the rest once it is there, as fast as the other side takes them.
-    const auto rest_waits = [&] {
-        return (!p.board_sent.expired() && !p.chains.empty()) || small_on_the_way(p) > (kSmallOnTheWay - 1) * config_.timing.record_bytes;
-    };
     // Those behind one that is still being read from the files go ahead of it, and are read meanwhile.
     for (size_t at = 0; at < std::min(p.payloads.size(), kReadAhead);) {
-        if (at >= p.asked_for && small.empty() && rest_waits()) break;
+        // The nearest go beside the board itself, the rest once it is there.
+        if (at >= p.asked_for && small.empty() && !p.board_sent.expired() && !p.chains.empty()) break;
         const PayloadOut out = p.payloads[at];
         const auto taken = [&] {
             p.payloads.erase(p.payloads.begin() + std::ptrdiff_t(at));
@@ -2889,14 +2908,18 @@ void TreeSync::send_payloads(Peer& p) {
 // Together in one record; without room they wait for the next step. All on one channel, so the steps beside them keep most of the line.
 bool TreeSync::send_small(Peer& p, Writer& record, std::vector<PayloadOut>& small) {
     if (small.empty()) return true;
-    const auto together = std::make_shared<const std::vector<PayloadOut>>(std::exchange(small, {}));
-    const auto bytes = std::make_shared<const std::vector<std::byte>>(std::exchange(record.buf(), {}));
-    const Sent r = send_record(p, kSmallPayloads, net::DeliveryRule::Ordered, 0, kPayloadWeight, std::make_shared<LeavingSource>(resident(bytes), together));
+    struct Together {
+        std::vector<std::byte> bytes;
+        std::vector<PayloadOut> payloads;
+    };
+    const auto together = std::make_shared<const Together>(Together{std::exchange(record.buf(), {}), std::exchange(small, {})});
+    const std::shared_ptr<const std::vector<std::byte>> bytes(together, &together->bytes);
+    const Sent r = send_record(p, kSmallPayloads, net::DeliveryRule::Ordered, 0, kPayloadWeight, resident(bytes));
     if (r == Sent::Wait) {
-        p.payloads.insert(p.payloads.begin() + std::ptrdiff_t(p.asked_for), together->begin(), together->end());
+        p.payloads.insert(p.payloads.begin() + std::ptrdiff_t(p.asked_for), together->payloads.begin(), together->payloads.end());
         return false;
     }
-    for (const PayloadOut& out : *together) {
+    for (const PayloadOut& out : together->payloads) {
         if (r == Sent::Refused) p.has.erase(out.hash);
         else p.chains[out.hash] = kSmallPayloads;
     }
@@ -2904,15 +2927,10 @@ bool TreeSync::send_small(Peer& p, Writer& record, std::vector<PayloadOut>& smal
     return true;
 }
 
-// The bytes of small payloads that the other side hasn't taken yet.
+// The records of small payloads that the other side hasn't taken yet.
 size_t TreeSync::small_on_the_way(Peer& p) const {
-    size_t bytes = 0;
-    std::erase_if(p.small_sent, [&](const auto& sent) {
-        const auto record = sent.lock();
-        if (record) bytes += record->size();
-        return !record;
-    });
-    return bytes;
+    std::erase_if(p.small_sent, [](const auto& sent) { return sent.expired(); });
+    return p.small_sent.size();
 }
 
 void TreeSync::say_gone(Peer& p, Hash128 h) {

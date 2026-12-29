@@ -25,11 +25,11 @@ class Follower;
 // Each machine's tree and the main node's copy kept the same over the star connection: the copy is the truth, a machine's tree that copy with its own changes not yet done.
 namespace dv::sync {
 
-// The step channel carries steps, joining, hash checks and payload requests in order; live values and each payload have their own.
+// The step channel carries steps, joining, hash checks and payload requests in order; live values have their own, and so has a payload that is big, was asked for or extends another.
 constexpr net::ChannelId kStepChannel = 1;
 constexpr net::ChannelId kLiveChannel = 2;
 constexpr net::ChannelId kPayloadChannels = net::ChannelId(1) << 63;
-// Of those, the one for small payloads nobody asked for: its records hold several, each after its length.
+// All other payloads go on this one: its records hold several, each after its length.
 constexpr net::ChannelId kSmallPayloads = kPayloadChannels;
 // Changes sync applies carry the other side's device and this agent number, so they never go back.
 constexpr uint16_t kSyncAgent = 0xFFFF;
@@ -129,7 +129,7 @@ private:
     // A payload to send, and the version it extends.
     struct PayloadOut {
         Hash128 hash, base;
-        // Lives until its last byte has left.
+        // Lives until its last byte has left; until the other side has it when it goes with others, as what follows on another channel could overtake it.
         std::shared_ptr<const void> leaving;
     };
     // A step on its way in: its sender's step, how far the sender had applied this side's steps, and how far that was saved.
@@ -188,6 +188,8 @@ private:
         uint64_t heard = 0;
         // The last step that named one that came with others; what was named before it and isn't here was passed over.
         uint64_t passed = 0;
+        // Records of small payloads that came and wait to be taken in, in order, with the versions of what is in them.
+        std::deque<net::Arrival> to_take;
         // The channel each payload went on: a growing payload's versions share one, so each finds its base.
         std::unordered_map<Hash128, net::ChannelId, Hash128Hash> chains;
         // What the other side hasn't taken yet: the records of small payloads, and the last one of the board it joined.
@@ -258,7 +260,7 @@ private:
     void join_main();
     Peer* peer_of(net::LinkId link);
     Peer* peer_by_machine(uint64_t machine);
-    void arrive(Peer& p, const net::Arrival& a);
+    void arrive(Peer& p, net::Arrival& a);
     void frame(Peer& p, Msg kind, Reader& r, std::span<const std::byte> whole);
     void refuse(const Peer& p, const std::string& what);
 
@@ -290,6 +292,8 @@ private:
     void on_want_buckets(Peer& p, Reader& r);
     void send_buckets(Peer& p);
     void on_bucket_data(Peer& p, Reader& r);
+    bool lacks_base(std::span<const std::byte> payload);
+    void take_in(Peer& p);
     void on_small_payloads(Peer& p, std::span<const std::byte> bytes);
     void on_payload(Peer& p, std::span<const std::byte> bytes, bool with_others);
     bool lacks(Hash128 h, Delivery d);
