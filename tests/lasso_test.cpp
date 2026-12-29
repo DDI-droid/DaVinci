@@ -306,6 +306,32 @@ TEST_CASE("lasso: a thing keeps its limits when all move, one another iPad's fin
     CHECK(near(b.raised<Drag>().back().second.translation, {30, 40}));
 }
 
+TEST_CASE("lasso: what is deleted or taken by another iPad's finger leaves the drag, and a cancelled touch lets the rest go where it is") {
+    Board b;
+    const Id gone = b.card(100, 100), taken = b.card(160, 100), kept = b.card(220, 100);
+    b.settle();
+    b.circle(around({80, 80}, {280, 160}));
+    REQUIRE(b.selected() == ids({gone, taken, kept}));
+    const PointerId finger = b.down({120, 120});
+    b.move(finger, {150, 120});
+    b.settle();
+    REQUIRE(near(b.local(kept), {250, 100}));
+    REQUIRE(b.w->has<Held>(taken));
+    b.w->destroy(gone);
+    b.w->set(taken, Held{b.other_machine()});
+    b.move(finger, {150, 160});
+    b.settle();
+    CHECK(near(b.local(kept), {250, 140}));
+    CHECK(near(b.local(taken), {190, 100}));
+    b.feed(pointer(finger, Phase::Cancel, 150, 160));
+    b.settle();
+    CHECK(near(b.local(kept), {250, 140}));
+    CHECK_FALSE(b.w->has<Held>(kept));
+    REQUIRE(b.w->has<Held>(taken));
+    CHECK(b.w->get<Held>(taken)->viewer == b.other_machine());
+    CHECK_FALSE(b.w->has<SelectionDrag>(b.viewer));
+}
+
 TEST_CASE("lasso: a tap beside the frame, the next loop and another tool end the selection; moving the board, two fingers, a tap inside and the lasso again don't") {
     struct Case {
         const char* what;
@@ -331,6 +357,20 @@ TEST_CASE("lasso: a tap beside the frame, the next loop and another tool end the
              const PointerId one = b.down({500, 400}), two = b.down({600, 400});
              b.up(one, {500, 400});
              b.up(two, {600, 400});
+         },
+         false},
+        {"a hand that rests beside it while the Pencil moves it",
+         [](Board& b) {
+             const PointerId hand = b.down({500, 400});
+             b.drag({120, 100}, {160, 100}, Source::Pencil);
+             b.up(hand, {500, 400});
+         },
+         false},
+        {"a hand that taps beside it while the Pencil is down",
+         [](Board& b) {
+             const PointerId pencil = b.down({120, 100}, Source::Pencil);
+             b.tap({500, 400});
+             b.up(pencil, {120, 100}, Source::Pencil);
          },
          false},
         {"a tap inside", [](Board& b) { b.tap({120, 100}); }, false},
@@ -409,6 +449,70 @@ TEST_CASE("lasso: code replaces what a loop picks and how the selection moves by
     b.drag({120, 140}, {160, 140});
     CHECK(near(b.local(card), {180, 120}));
     CHECK(near(b.local(line), {100, 100}));
+}
+
+TEST_CASE("lasso: touches do without dv.lasso and dv.selection while they are switched off, also from the middle of a loop or a drag, and nothing of it is left once they are back") {
+    Board b;
+    const Id first = b.card(100, 100), second = b.card(160, 100);
+    b.settle();
+    const std::vector<Vec2d> both = around({80, 80}, {220, 160});
+    const auto line = [&] { return b.w->has<LassoLoop>(b.viewer); };
+    const auto begin_loop = [&] {
+        const PointerId pencil = b.down(both.front(), Source::Pencil);
+        for (size_t i = 1; i < 40; ++i) b.move(pencil, both[i], Source::Pencil);
+        b.settle();
+        REQUIRE(line());
+        return pencil;
+    };
+
+    const PointerId halfway = begin_loop();
+    b.w->stop_system("dv.lasso");
+    b.move(halfway, both[40], Source::Pencil);
+    CHECK_FALSE(line());
+    b.up(halfway, both[41], Source::Pencil);
+    b.circle(both);
+    b.w->set(first, Selected{b.viewer});
+    b.tap({500, 400});
+    CHECK_FALSE(line());
+    CHECK(b.selected() == ids({first}));
+    b.w->remove<Selected>(first);
+    b.w->system("dv.lasso");
+    b.settle();
+    CHECK(b.selected().empty());
+
+    // It lifts in the very step that switches it off.
+    const PointerId last = begin_loop();
+    b.feed(pointer(last, Phase::Up, both[40].x, both[40].y, Source::Pencil));
+    b.w->stop_system("dv.lasso");
+    b.settle();
+    b.tap({500, 400});
+    CHECK_FALSE(line());
+    b.w->system("dv.lasso");
+    b.circle(both);
+    REQUIRE(b.selected() == ids({first, second}));
+
+    const PointerId finger = b.down({120, 120});
+    b.move(finger, {150, 120});
+    b.settle();
+    REQUIRE(b.w->has<Held>(first));
+    REQUIRE(near(b.local(first), {130, 100}));
+    b.w->stop_system("dv.selection");
+    b.move(finger, {180, 120});
+    b.settle();
+    CHECK_FALSE(b.w->has<SelectionDrag>(b.viewer));
+    for (Id card : {first, second}) CHECK_FALSE(b.w->has<Held>(card));
+    b.up(finger, {180, 120});
+    CHECK(near(b.local(first), {130, 100}));
+    b.drag({150, 120}, {190, 120});
+    CHECK(near(b.local(first), {170, 100}));
+    CHECK(near(b.local(second), {190, 100}));
+    b.w->system("dv.selection");
+    b.settle();
+    CHECK(near(b.local(first), {170, 100}));
+    CHECK(near(b.local(second), {190, 100}));
+    b.drag({200, 120}, {200, 160});
+    CHECK(near(b.local(first), {170, 140}));
+    CHECK(near(b.local(second), {190, 140}));
 }
 
 TEST_CASE("lasso: Selected syncs, and is neither copied with its entity nor saved; the line and the drag never leave the iPad") {

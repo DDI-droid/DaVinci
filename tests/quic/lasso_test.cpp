@@ -222,9 +222,12 @@ TEST_CASE("lasso: an iPad's lasso picks nothing while the main node has dv.lasso
     REQUIRE(t.forest.until([&] { return !t.one.w().has_system("dv.lasso"); }));
     CHECK(t.one.w().has_system("dv.selection"));
     t.hands.circle({120, 130}, 80);
+    CHECK(t.one.w().query<const input::LassoLoop>().count() == 0);
+    t.w().enable_system(ipad, "dv.lasso", true);
+    REQUIRE(t.forest.until([&] { return t.one.w().has_system("dv.lasso"); }));
     t.forest.run(20);
     CHECK(t.one.w().query<const Selected>().count() == 0);
-    t.w().enable_system(ipad, "dv.lasso", true);
+    t.hands.circle({120, 130}, 80);
     CHECK(t.forest.until([&] { return t.w().query<const Selected>().count() == 3; }));
 }
 
