@@ -125,14 +125,15 @@ void Pictures::tell(Id id, const std::string& why) { w_.report("entity %llu is n
 void Pictures::fail(Id id, Drawn& d, const std::string& why) {
     if (std::exchange(d.failed, why).empty()) tell(id, why);
     d.failed_at = w_.step_number();
-    if (device_.lost()) stopped_ = "the main node's GPU is gone: " + why;
+    if (device_.lost()) stopped_ = std::string(kDrawsNothing) + "its GPU is gone: " + why;
 }
 
 // Any change to an entity may change what it looks like, but for its place and what the machines write of its picture; so may a payload it waited for.
 void Pictures::note_changes() {
     if (drawn_.empty()) return;
     std::unordered_map<uint64_t, Drawn*> of;
-    for (auto& [stream, d] : drawn_) of[d.id.v] = &d;
+    for (auto& [stream, d] : drawn_)
+        if (!d.leaving) of[d.id.v] = &d;
     for (const Id id : w_.payloads().reached())
         if (const auto it = of.find(id.v); it != of.end()) it->second->changed = true;
     const std::array beside{w_.type<Placement>(), w_.type<WorldPlacement>(), w_.type<StreamState>(), w_.type<StreamEnd>(), w_.type<PictureState>(), w_.type<RenderFailure>()};

@@ -2,6 +2,8 @@
 
 #include <algorithm>
 
+#include "davinci/framework.hpp"
+#include "davinci/lib/tree_sync.hpp"
 #include "davinci/payloads.hpp"
 #include "davinci/render/shader.hpp"
 
@@ -28,8 +30,11 @@ uint16_t author_of(World& w, Hash128 description, const SessionState& session) {
 void DrawingFailures::tell_new(World& w, Host& host) {
     w.query<const RenderFailure>().each([&](Id id, const RenderFailure& failure) {
         if (!failure.description) {
-            // No description says whose code it is.
-            if (without_picture_.emplace(id.v, failure.why).second) host.tell(0, "entity " + std::to_string(id.v) + " gets no picture: " + failure.why);
+            const std::string why = failure.why;
+            const bool all = why.starts_with(kDrawsNothing);
+            const auto asker = askers_.find(id.v);
+            const uint16_t to = all || asker == askers_.end() ? 0 : asker->second;
+            if (without_picture_.emplace(all ? 0 : id.v, to, why).second) host.tell(to, all ? why : "entity " + std::to_string(id.v) + " gets no picture: " + why);
             return;
         }
         const RenderDescription* drawn_by = w.get<RenderDescription>(id);
@@ -40,6 +45,18 @@ void DrawingFailures::tell_new(World& w, Host& host) {
         host.tell(author_of(w, drawn_by->description, host.session()),
                   "entity " + std::to_string(id.v) + " can't be drawn by its description on a machine, so it shows its plain look there: " + failure.why);
     });
+}
+
+void DrawingFailures::note_askers(World& w) {
+    const TypeId type = w.type<RenderOn>();
+    const auto note = [&](Id id, Author who) {
+        if (w.has<RenderOn>(id)) askers_[id.v] = who.agent == sync::kSyncAgent ? 0 : who.agent;
+        else askers_.erase(id.v);
+    };
+    for (const LoggedOp& o : w.step_ops())
+        if (o.op.op == Op::Create || o.op.op == Op::Destroy || o.op.type == type) note(o.op.id, o.author);
+    for (const Change& c : w.step_changes())
+        if (c.type == type) note(c.id, c.author);
 }
 
 } // namespace dv::code_process
