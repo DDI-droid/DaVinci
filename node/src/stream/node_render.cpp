@@ -47,6 +47,17 @@ bool seen(World& w, const std::vector<View>& all, Id id, Vec2 window) {
     return std::any_of(all.begin(), all.end(), [&](const View& v) { return v.shows(machines::machine_of(w, id), covers); });
 }
 
+// The most pictures a second that an iPad with one of the entities can show, or as many as any while none is connected.
+float shown_rate(World& w, const std::vector<View>& all, const std::vector<Id>& by) {
+    float most = 0;
+    w.query<const Screen>().each([&](Id part, const Screen& screen) {
+        const Id iPad = machines::machine_of(w, part);
+        const bool connected = std::any_of(all.begin(), all.end(), [&](const View& v) { return v.tree == iPad; });
+        if (connected && std::any_of(by.begin(), by.end(), [&](Id id) { return machines::machine_of(w, id) == iPad; })) most = std::max(most, screen.refresh_hz);
+    });
+    return most > 0 ? most : ProgramPictures::Show{}.rate;
+}
+
 std::string ended(const process::ProcessState& state) {
     if (state.why[0]) return "its program doesn't run: " + std::string(state.why);
     if (state.signal) return "its program was ended by signal " + std::to_string(state.signal);
@@ -117,6 +128,7 @@ NodeRender::Reasons NodeRender::follow_programs() {
             show.min = {b->min.x, b->min.y};
             show.max = {b->max.x, b->max.y};
         }
+        show.rate = shown_rate(w_, all, by);
         const Vec2 window = programs_.size(show.from).value_or(Vec2{});
         show.seen = show.settings.unseen ? !all.empty() : std::any_of(by.begin(), by.end(), [&](Id id) { return seen(w_, all, id, window); });
     }
