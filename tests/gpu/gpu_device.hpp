@@ -1,5 +1,6 @@
 #pragma once
 #include <cstdlib>
+#include <functional>
 #include <optional>
 #include <span>
 #include <string>
@@ -25,6 +26,11 @@ inline bool env_on(const char* name) {
 dv::render::Device* device();
 // What the backend reported wrong since the device opened, such as validation errors; empty when nothing.
 std::string problems();
+
+// Has the GPU draw what this records and doesn't wait for it, as the app and the main node draw; false when it couldn't.
+bool draw_and_go_on(const std::function<void()>& record);
+// Whether the time a frame takes tells anything: Metal's checking layer waits when a pipeline is first used.
+bool frames_are_timed();
 
 // GPU time per step of a submit, where the backend measures it (Vulkan); Metal reports no steps.
 struct Step {

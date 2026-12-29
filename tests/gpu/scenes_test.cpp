@@ -10,6 +10,7 @@
 #include <chrono>
 #include <cmath>
 #include <fstream>
+#include <functional>
 #include <iterator>
 #include <limits>
 #include <map>
@@ -1013,6 +1014,8 @@ namespace {
 // How long the slow device compiles, and the longest a frame may take beside that.
 constexpr std::chrono::milliseconds kCompiling{200};
 constexpr double kLongFrame = 100;
+// How often a case is run at most, while one of its frames is over that.
+constexpr int kRounds = 3;
 // How many frames are drawn while it is held at a compile, and how long any wait may take before the test gives up.
 constexpr int kFramesBeside = 20;
 constexpr std::chrono::seconds kEnough{20};
@@ -1033,12 +1036,12 @@ public:
     }
     // One step and the frame after it, with what is there by then.
     Image frame(ViewParams view = unit_view()) {
-        const double waited = waited_ms();
-        const double took = Longest{}.of([&] {
+        bool sent = false;
+        longest.of([&] {
             s_.w->step();
-            result = r_.render(view, target_, kSize, kSize);
+            sent = gpu::draw_and_go_on([&] { result = r_.render(view, target_, kSize, kSize); });
         });
-        longest_ms = std::max(longest_ms, took - (waited_ms() - waited));
+        CHECK(sent);
         return read_image(d_, target_);
     }
     // Frames while the device is held at a compile, each with this look, and then it is let go: one that waited for it would never have ended.
@@ -1063,19 +1066,31 @@ public:
     }
     void use_scene(Hash128 draw) { r_.set_scene(put(*s_.w, scene_description(s_.scene_cull, draw, r_.scene().kinds()))); }
     RenderResult result;
-    // A frame's time without the wait for the GPU that a submit has here, as the app sends its frames and waits for none.
-    double longest_ms = 0;
+    // Of whole frames, the driver's part too.
+    Longest longest;
 
 private:
-    double waited_ms() const {
-        const auto* timed = dynamic_cast<const gputest::FaultyDevice*>(&d_);
-        return timed ? timed->waited_ms : 0;
-    }
     Scene& s_;
     Device& d_;
     DeviceHandle target_;
     Renderer r_;
 };
+
+// Runs a case that returns its longest frame, again if that was over the limit: a compile holds a frame up every time, a paused machine doesn't.
+void check_no_long_frame(const std::function<double(Device&)>& run) {
+    Device* d = scene_device();
+    if (!d) return;
+    double longest = kLongFrame;
+    for (int round = 1; round <= kRounds && longest >= kLongFrame; ++round) {
+        longest = run(*d);
+        if (!gpu::frames_are_timed()) {
+            MESSAGE("no frame is timed: Metal's checking layer is on");
+            return;
+        }
+        MESSAGE("round " << round << ": the longest frame took " << longest << " ms");
+    }
+    CHECK(longest < kLongFrame);
+}
 
 // A colour that a description brings itself.
 Resource own_colour(Vec4 rgba) {
@@ -1142,106 +1157,105 @@ TEST_CASE("scene: a pipeline the device can't make is asked for once, and its en
     check_clean();
 }
 
-TEST_CASE("scene: a new shader is compiled beside the frames, and its entity keeps its look until then") {
-    Device* d = scene_device();
-    if (!d) return;
-    gputest::FaultyDevice slow(*d);
-    const Vec4 green{0, 1, 0, 1};
-    Scene s;
-    const Id id = s.square({16, 16, 0}, 8, kBlue);
-    Watched watched(s, slow);
-    check_pixel(watched.look("beside-old"), 16, 16, kBlue);
-    slow.hold_compiling();
-    s.w->set(id, RenderDescription{put(*s.w, fill(s.shader, own_colour(green), Cull::Front))});
-    watched.frames_beside_compiling(slow, 16, 16, kBlue);
-    watched.frames_until(16, 16, kBlue, green);
-    MESSAGE("longest frame " << watched.longest_ms << " ms");
-    CHECK(watched.longest_ms < kLongFrame);
-    CHECK(slow.pipelines_asked == 2);
-    CHECK_FALSE(s.w->has<RenderFailure>(id));
-    check_clean();
+TEST_CASE("scene: a new shader is compiled beside the frames, and its entity keeps its look until then" * doctest::test_suite("frame time")) {
+    check_no_long_frame([](Device& d) {
+        gputest::FaultyDevice slow(d);
+        const Vec4 green{0, 1, 0, 1};
+        Scene s;
+        const Id id = s.square({16, 16, 0}, 8, kBlue);
+        Watched watched(s, slow);
+        check_pixel(watched.look("beside-old"), 16, 16, kBlue);
+        slow.hold_compiling();
+        s.w->set(id, RenderDescription{put(*s.w, fill(s.shader, own_colour(green), Cull::Front))});
+        watched.frames_beside_compiling(slow, 16, 16, kBlue);
+        watched.frames_until(16, 16, kBlue, green);
+        CHECK(slow.pipelines_asked == 2);
+        CHECK_FALSE(s.w->has<RenderFailure>(id));
+        check_clean();
+        return watched.longest.ms;
+    });
 }
 
-TEST_CASE("scene: an entity whose first shader is still being compiled shows its plain look, then its own, and that at once when it comes back into view") {
-    Device* d = scene_device();
-    if (!d) return;
-    gputest::FaultyDevice slow(*d);
-    Scene s;
-    s.use_gpu_scene();
-    const Id line = stroke(s, {{8, 30}, {56, 30}}, 6, {1, 0, 0, 1});
-    s.w->set(line, gputest::Tint{kBlue});
-    const Vec4 plain = working_colour({1, 0, 0, 1});
-    Watched watched(s, slow);
-    check_pixel(watched.look("beside-plain"), 32, 30, plain);
-    slow.hold_compiling();
-    s.w->set(line, RenderDescription{s.tinted});
-    watched.frames_beside_compiling(slow, 32, 30, plain);
-    watched.frames_until(32, 30, plain, kBlue);
+TEST_CASE("scene: an entity whose first shader is still being compiled shows its plain look, then its own, and that at once when it comes back into view" * doctest::test_suite("frame time")) {
+    check_no_long_frame([](Device& d) {
+        gputest::FaultyDevice slow(d);
+        Scene s;
+        s.use_gpu_scene();
+        const Id line = stroke(s, {{8, 30}, {56, 30}}, 6, {1, 0, 0, 1});
+        s.w->set(line, gputest::Tint{kBlue});
+        const Vec4 plain = working_colour({1, 0, 0, 1});
+        Watched watched(s, slow);
+        check_pixel(watched.look("beside-plain"), 32, 30, plain);
+        slow.hold_compiling();
+        s.w->set(line, RenderDescription{s.tinted});
+        watched.frames_beside_compiling(slow, 32, 30, plain);
+        watched.frames_until(32, 30, plain, kBlue);
 
-    const int asked = slow.pipelines_asked;
-    ViewParams away = unit_view();
-    away.camera = {1e6, 1e6, 0};
-    for (uint64_t i = 0; i <= kKeepRenderings + 1; ++i) watched.frame(away);
-    check_pixel(watched.frame(), 32, 30, kBlue);
-    CHECK(slow.pipelines_asked == asked);
-    CHECK(watched.longest_ms < kLongFrame);
-    check_clean();
+        const int asked = slow.pipelines_asked;
+        ViewParams away = unit_view();
+        away.camera = {1e6, 1e6, 0};
+        for (uint64_t i = 0; i <= kKeepRenderings + 1; ++i) watched.frame(away);
+        check_pixel(watched.frame(), 32, 30, kBlue);
+        CHECK(slow.pipelines_asked == asked);
+        check_clean();
+        return watched.longest.ms;
+    });
 }
 
-TEST_CASE("scene: a shader that takes long and doesn't compile is told once, asked for once, and leaves the entity its plain look") {
-    Device* d = scene_device();
-    if (!d) return;
-    gputest::FaultyDevice slow(*d);
-    Scene s;
-    s.use_gpu_scene();
-    const Id line = stroke(s, {{8, 30}, {56, 30}}, 6, {1, 0, 0, 1});
-    const Vec4 plain = working_colour({1, 0, 0, 1});
-    Watched watched(s, slow);
-    check_pixel(watched.look("beside-plain"), 32, 30, plain);
-    const int asked = slow.pipelines_asked;
-    slow.hold_compiling();
-    slow.refuse_pipelines = "its code doesn't compile here";
-    s.w->set(line, gputest::Tint{kBlue});
-    s.w->set(line, RenderDescription{s.tinted});
-    watched.frames_beside_compiling(slow, 32, 30, plain);
-    CHECK_FALSE(s.w->has<RenderFailure>(line));
-    int told = 0;
-    for (int frame = 0; frame < 2 * int(kKeepRenderings) || !nothing_loads(*s.w); ++frame) {
-        check_pixel(watched.frame(), 32, 30, plain);
-        for (const Change& c : s.w->step_changes()) told += c.type == s.w->type<RenderFailure>();
-        std::this_thread::sleep_for(std::chrono::milliseconds(1));
-    }
-    CHECK(told == 1);
-    REQUIRE(s.w->has<RenderFailure>(line));
-    CHECK(std::string(s.w->get<RenderFailure>(line)->why) == "pipeline: its code doesn't compile here");
-    CHECK(slow.pipelines_asked == asked + 1);
-    CHECK(watched.longest_ms < kLongFrame);
-    check_clean();
+TEST_CASE("scene: a shader that takes long and doesn't compile is told once, asked for once, and leaves the entity its plain look" * doctest::test_suite("frame time")) {
+    check_no_long_frame([](Device& d) {
+        gputest::FaultyDevice slow(d);
+        Scene s;
+        s.use_gpu_scene();
+        const Id line = stroke(s, {{8, 30}, {56, 30}}, 6, {1, 0, 0, 1});
+        const Vec4 plain = working_colour({1, 0, 0, 1});
+        Watched watched(s, slow);
+        check_pixel(watched.look("beside-plain"), 32, 30, plain);
+        const int asked = slow.pipelines_asked;
+        slow.hold_compiling();
+        slow.refuse_pipelines = "its code doesn't compile here";
+        s.w->set(line, gputest::Tint{kBlue});
+        s.w->set(line, RenderDescription{s.tinted});
+        watched.frames_beside_compiling(slow, 32, 30, plain);
+        CHECK_FALSE(s.w->has<RenderFailure>(line));
+        int told = 0;
+        for (int frame = 0; frame < 2 * int(kKeepRenderings) || !nothing_loads(*s.w); ++frame) {
+            check_pixel(watched.frame(), 32, 30, plain);
+            for (const Change& c : s.w->step_changes()) told += c.type == s.w->type<RenderFailure>();
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        CHECK(told == 1);
+        REQUIRE(s.w->has<RenderFailure>(line));
+        CHECK(std::string(s.w->get<RenderFailure>(line)->why) == "pipeline: its code doesn't compile here");
+        CHECK(slow.pipelines_asked == asked + 1);
+        check_clean();
+        return watched.longest.ms;
+    });
 }
 
-TEST_CASE("scene: its own shaders are compiled beside the frames before there is anything to draw, and a new version takes over once it is compiled") {
-    Device* d = scene_device();
-    if (!d) return;
-    gputest::FaultyDevice slow(*d);
-    Scene s;
-    s.use_gpu_scene();
-    Watched watched(s, slow);
-    watched.frame();
-    load_all(*s.w);
-    for (uint64_t i = 0; i <= kKeepRenderings + 1; ++i) watched.frame();
-    const int asked = slow.pipelines_asked;
-    stroke(s, {{8, 30}, {56, 30}}, 6, {1, 0, 0, 1});
-    const Vec4 red = working_colour({1, 0, 0, 1});
-    check_pixel(watched.frame(), 32, 30, red);
-    CHECK(slow.pipelines_asked == asked);
+TEST_CASE("scene: its own shaders are compiled beside the frames before there is anything to draw, and a new version takes over once it is compiled" * doctest::test_suite("frame time")) {
+    check_no_long_frame([](Device& d) {
+        gputest::FaultyDevice slow(d);
+        Scene s;
+        s.use_gpu_scene();
+        Watched watched(s, slow);
+        watched.frame();
+        load_all(*s.w);
+        for (uint64_t i = 0; i <= kKeepRenderings + 1; ++i) watched.frame();
+        const int asked = slow.pipelines_asked;
+        stroke(s, {{8, 30}, {56, 30}}, 6, {1, 0, 0, 1});
+        const Vec4 red = working_colour({1, 0, 0, 1});
+        check_pixel(watched.frame(), 32, 30, red);
+        CHECK(slow.pipelines_asked == asked);
 
-    slow.hold_compiling();
-    watched.use_scene(gpu::shader(*s.w, "scene_whole"));
-    watched.frames_beside_compiling(slow, 32, 30, red);
-    while (!nothing_loads(*s.w)) check_pixel(watched.frame(), 32, 30, red);
-    check_pixel(watched.frame(), 32, 30, red);
-    CHECK(watched.longest_ms < kLongFrame);
-    check_clean();
+        slow.hold_compiling();
+        watched.use_scene(gpu::shader(*s.w, "scene_whole"));
+        watched.frames_beside_compiling(slow, 32, 30, red);
+        while (!nothing_loads(*s.w)) check_pixel(watched.frame(), 32, 30, red);
+        check_pixel(watched.frame(), 32, 30, red);
+        check_clean();
+        return watched.longest.ms;
+    });
 }
 
 TEST_CASE("scene: a renderer that goes while its shaders are being compiled leaves nothing behind") {

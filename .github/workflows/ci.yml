@@ -390,6 +390,12 @@ jobs:
           DV_GPU_IMPORT: ${{ github.workspace }}/lavapipe
           MTL_DEBUG_LAYER: "1"
         run: ./build/tests/dv_metal_tests
+      # Without Metal's checking layer, which waits when a pipeline is first used.
+      - name: No frame waits for a shader to compile
+        env:
+          DV_REQUIRE_GPU: "1"
+          DV_GPU_IMPORT: ${{ github.workspace }}/lavapipe
+        run: ./build/tests/dv_metal_tests --test-suite="frame time"
       - name: The R3 gate, frame time of thousands of strokes on the Mac's GPU
         env:
           DV_REQUIRE_GPU: "1"

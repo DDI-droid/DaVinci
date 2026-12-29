@@ -32,6 +32,15 @@ std::string problems() {
     return std::to_string(d->errors()) + " command buffers failed, the first: " + d->first_error();
 }
 
+bool draw_and_go_on(const std::function<void()>& record) {
+    metal()->hold(true);
+    record();
+    metal()->hold(false);
+    return metal()->send(nullptr);
+}
+
+bool frames_are_timed() { return !env_on("MTL_DEBUG_LAYER"); }
+
 void time_steps(bool) {}
 
 std::vector<Step> step_times() { return {}; }
