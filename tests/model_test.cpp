@@ -183,7 +183,8 @@ TEST_CASE("model: one that is given another file shows the file before until the
     load_all(*b.w);
     const Model before = *b.w->get<Model>(id);
     REQUIRE(before.mesh);
-    b.show_instead(id, gltf::glb({gltf::rectangle({-50, -50}, {50, 50}, 0)}));
+    const std::vector<std::byte> wide = gltf::glb({gltf::rectangle({-50, -50}, {50, 50}, 0)});
+    b.show_instead(id, wide);
     b.w->step();
     CHECK(b.w->get<Model>(id)->mesh == before.mesh);
     CHECK(b.w->get<Bounds>(id)->max.x == 30);
@@ -196,6 +197,11 @@ TEST_CASE("model: one that is given another file shows the file before until the
     load_all(*b.w);
     CHECK(b.w->get<Bounds>(id)->max.x == 50);
     CHECK(b.why(id) != "");
+    // Nothing is wrong once the last good one is back, which needs no reading.
+    b.show_instead(id, wide);
+    load_all(*b.w);
+    CHECK(b.w->get<Bounds>(id)->max.x == 50);
+    CHECK(b.why(id) == "");
 }
 
 TEST_CASE("model: one that gets a file that can be read no longer says that it is broken, and keeps what others say of it") {
@@ -221,6 +227,12 @@ TEST_CASE("model: a file that keeps its buffers or pictures in other files says 
     load_all(*b.w);
     CHECK(b.why(shape).find("in other files") != std::string::npos);
     CHECK(b.why(wood).find("in other files") != std::string::npos);
+    // A picture that the look doesn't use may be anywhere.
+    const std::string bumpy = R"({"normalTexture":{"index":0}})";
+    const Id bumps = b.show(gltf::glb({gltf::rectangle({0, 0}, {8, 8}, 0, bumpy)}, {}, R"(,"images":[{"uri":"bumps.png"}],"textures":[{"source":0}])"));
+    load_all(*b.w);
+    CHECK(b.why(bumps) == "");
+    CHECK(b.w->get<Model>(bumps)->mesh);
 }
 
 TEST_CASE("model: a file that counts more values than it has bytes is refused as one that can't be read") {
@@ -265,7 +277,7 @@ TEST_CASE("model: a mesh whose bytes aren't as the maker writes them is refused 
         CHECK_FALSE(reads(with(at, 0xFFFFFFFF)));
     }
     // An index past its four vertices, and a vertex with a material past its two.
-    CHECK_FALSE(reads(with(12, 4)));
+    CHECK_FALSE(reads(with(words[2], 4)));
     CHECK_FALSE(reads(with(words[11] + 6, 2)));
 }
 
