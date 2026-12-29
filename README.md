@@ -19,7 +19,7 @@ The design lives in the doc "DaVinci & DaVinci iOS — Design v1"; the build pla
 ## Build (Linux)
 
 ```
-sudo apt install libssl-dev llvm-18-dev libclang-18-dev libclang-cpp18-dev libclang-common-18-dev liblld-18-dev zlib1g-dev libzstd-dev
+sudo apt install libssl-dev llvm-18-dev libclang-18-dev libclang-cpp18-dev libclang-common-18-dev liblld-18-dev zlib1g-dev libzstd-dev libc++-18-dev-wasm32 libclang-rt-18-dev-wasm32 wasi-libc
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DDV_BUILD_QUIC=ON
 cmake --build build
 ./build/tests/dv_tests

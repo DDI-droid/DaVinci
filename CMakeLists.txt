@@ -24,7 +24,7 @@ option(DV_BUILD_NODE "Build the node (Linux only)" ${DV_IS_NODE})
 option(DV_BUILD_TESTS "Build tests" ${DV_IS_NODE})
 option(DV_BUILD_BENCH "Build benchmarks" ${DV_IS_NODE})
 # Agents' code needs LLVM, Clang and lld 18; without them the node builds and runs without it.
-set(DV_COMPILER_PACKAGES "llvm-18-dev libclang-18-dev libclang-cpp18-dev libclang-common-18-dev liblld-18-dev zlib1g-dev libzstd-dev")
+set(DV_COMPILER_PACKAGES "llvm-18-dev libclang-18-dev libclang-cpp18-dev libclang-common-18-dev liblld-18-dev zlib1g-dev libzstd-dev libc++-18-dev-wasm32 libclang-rt-18-dev-wasm32 wasi-libc")
 find_program(DV_LLVM_CONFIG NAMES llvm-config-18 llvm-config PATHS /usr/lib/llvm-18/bin)
 set(DV_CODE_PROCESS_DEFAULT OFF)
 if(DV_IS_NODE AND DV_LLVM_CONFIG)
