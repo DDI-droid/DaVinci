@@ -302,6 +302,16 @@ TEST_CASE("render scene: the lasso's lines come after everything, are written on
     draw();
     CHECK(s.order().size() == 3);
     CHECK(s.segments({}).size() == 1);
+    // The line is there while the Pencil draws it and gone once it lifts, whatever becomes of the loop.
+    input::LassoLoop loop;
+    loop.count = 2;
+    loop.points[1] = {100, 0};
+    f.w->set(view, loop);
+    draw();
+    CHECK(s.order().size() > 3);
+    f.w->write<input::LassoLoop>(view)->closed = 1;
+    draw();
+    CHECK(s.order().size() == 3);
 }
 
 TEST_CASE("renderer keeps changed order after an earlier scene buffer allocation fails") {
