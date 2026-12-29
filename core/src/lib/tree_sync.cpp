@@ -37,6 +37,8 @@ constexpr uint8_t kStepWeight = 4, kLiveWeight = 2, kPayloadWeight = 1;
 constexpr size_t kPayloadHeader = 5 * sizeof(uint64_t);
 // Payloads to send that are read from the files at the same time.
 constexpr size_t kReadAhead = 64;
+// Small payloads an iPad takes in a step, or one record that holds more.
+constexpr size_t kTakenInAStep = 64;
 // Steps not yet handed to the link are merged once this many wait.
 constexpr size_t kUnsentMerge = 64;
 // Step numbers a machine reserves in its session file at a time; it reserves the next block once half is used.
@@ -2270,21 +2272,32 @@ bool TreeSync::lacks_base(std::span<const std::byte> payload) {
     return base && !w_.payloads().get(base);
 }
 
-// One a step, as the frame after it has to prepare all that came in it.
+// The main node takes in all that came; an iPad only so many, as the frame after the step has to prepare them.
 void TreeSync::take_in(Peer& p) {
-    if (p.to_take.empty()) return;
-    const net::Arrival a = std::move(p.to_take.front());
-    p.to_take.pop_front();
-    if (a.channel == kSmallPayloads) on_small_payloads(p, a.bytes);
-    else on_payload(p, a.bytes, false);
+    for (size_t taken = 0; !p.to_take.empty() && (config_.main || taken < kTakenInAStep);) {
+        const net::Arrival a = std::move(p.to_take.front());
+        p.to_take.pop_front();
+        if (a.channel == kSmallPayloads) {
+            taken += on_small_payloads(p, a.bytes);
+        } else {
+            on_payload(p, a.bytes, false);
+            ++taken;
+        }
+    }
 }
 
-void TreeSync::on_small_payloads(Peer& p, std::span<const std::byte> bytes) {
-    for (Reader r(bytes); !r.done();) {
+// How many the record holds.
+size_t TreeSync::on_small_payloads(Peer& p, std::span<const std::byte> bytes) {
+    size_t count = 0;
+    for (Reader r(bytes); !r.done(); ++count) {
         const auto [payload, size] = r.bytes();
-        if (r.failed()) return refuse(p, "a damaged record");
+        if (r.failed()) {
+            refuse(p, "a damaged record");
+            break;
+        }
         on_payload(p, {payload, size}, true);
     }
+    return count;
 }
 
 // A payload: the bytes past the base this side holds, checked against their hash once whole.
