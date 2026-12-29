@@ -13,7 +13,7 @@
 #include "davinci/render/colour.hpp"
 #include "davinci/render/renderer.hpp"
 #include "gpu/gpu_device.hpp"
-#include "slow_files.hpp"
+#include "gpu/render_whole.hpp"
 #include "test_world.hpp"
 
 // What a node drew of an entity, drawn between everything else on the board: alike on every backend.
@@ -61,6 +61,7 @@ struct Board : OpenBoard {
     explicit Board(Device& device) : d(device), r(*w, device, lib.order()) {
         r.set_scene(put(*w, scene_description(gpu::library_shader(*w, "scene_cull"), gpu::library_shader(*w, "scene"), r.scene().kinds())));
         target = d.create_texture({kSize, kSize, kWorkingFormat, kUseAttachment | kUseSampled});
+        draw_whole();
     }
     ~Board() {
         for (DeviceHandle h : {target, texture}) d.destroy(h);
@@ -124,6 +125,12 @@ struct Board : OpenBoard {
             std::memcpy(&half, bytes.data() + i * 2, 2);
             pixels[i] = from_half(half);
         }
+    }
+    // The frame once all that it draws with is there.
+    void draw_whole() {
+        draw();
+        load_all(*w);
+        draw();
     }
     void check(uint32_t x, uint32_t y, Vec4 want) const {
         const float* got = &pixels[(size_t(y) * kSize + x) * 4];
@@ -229,7 +236,7 @@ TEST_CASE("node picture: an entity with a description of its own goes to a node 
     b.w->set(id, Bounds{{-8, -8, 0}, {8, 8, 0}});
     b.w->set(id, gputest::Ground{kBlue});
     b.w->set(id, RenderDescription{drawn});
-    b.draw();
+    b.draw_whole();
     b.check(32, 32, kBlue);
     b.w->set(id, kOnNode);
     b.w->set(id, gputest::Ground{kGreen});
@@ -278,10 +285,16 @@ TEST_CASE("node picture: one with a description that this device never drew show
     b.r.scene().let_picture_go(id);
     b.draw();
     b.check(32, 32, red);
+    // It comes to this device from a picture, which stays while its shader is compiled.
+    b.show(id, [](uint32_t, uint32_t) { return kWhite; });
+    b.draw();
     b.w->set(id, kOnIpad);
     b.draw();
+    b.check(8, 8, working(kWhite));
+    b.draw_whole();
     CHECK(b.result.drawn == 1);
     b.check(32, 32, kBlue);
+    CHECK_FALSE(b.r.scene().picture(id));
 }
 
 TEST_CASE("node picture: one that is let go after many frames stays until the entity's image is decoded again") {
@@ -293,9 +306,7 @@ TEST_CASE("node picture: one that is let go after many frames stays until the en
     at.scale = {8, 8, 1};
     const Id id = image::create(*b.w, kRedPng, sizeof(kRedPng), at, b.lib.root());
     b.w->set(id, kOnNode);
-    b.draw();
-    load_all(*b.w);
-    b.draw();
+    b.draw_whole();
     const Vec4 red = working_colour({1, 0, 0, 1});
     b.check(32, 32, red);
     b.show(id, [](uint32_t, uint32_t) { return kWhite; });

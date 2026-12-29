@@ -27,6 +27,10 @@ Varyings spot_vertex(uint vertex : SV_VertexID) {
     return o;
 }
 
+// Another look for the same entity: its ground without the pattern.
+[shader("fragment")]
+float4 flat_fragment(Varyings i) : SV_Target { return spot[0].ground; }
+
 [shader("fragment")]
 float4 spot_fragment(Varyings i) : SV_Target {
     Spot s = spot[0];

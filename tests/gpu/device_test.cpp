@@ -7,6 +7,7 @@
 #include "davinci/render/colour.hpp"
 #include "davinci/render/renderer.hpp"
 #include "gpu/gpu_device.hpp"
+#include "gpu/render_whole.hpp"
 #include "test_world.hpp"
 
 // What every backend's device does alike without shaders: resources, CPU writes in order, clears and readbacks.
@@ -266,7 +267,7 @@ TEST_CASE("device: an element's persistent buffer and texture start zeroed") {
     DeviceHandle target = d->create_texture({kSide, kSide, kWorkingFormat, kUseAttachment});
     Renderer r(*w, *d, lib.order());
     ViewParams view{{kSide / 2.0, kSide / 2.0, 0}, 1, {float(kSide), float(kSide)}, 1};
-    CHECK(r.render(view, target, kSide, kSide).drawn == 1);
+    CHECK(render_whole(*w, r, view, target, kSide, kSide).drawn == 1);
     DeviceHandle buffer = r.persistent(id, h, "counter"), texture = r.persistent(id, h, "field");
     REQUIRE((buffer && texture));
     CHECK(read_all(*d, buffer, counter.bytes) == std::vector<std::byte>(counter.bytes));

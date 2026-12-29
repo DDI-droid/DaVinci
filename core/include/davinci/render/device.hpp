@@ -1,4 +1,5 @@
 #pragma once
+#include <functional>
 #include <span>
 #include <string>
 #include <vector>
@@ -121,7 +122,12 @@ public:
     virtual DeviceHandle create_buffer(const BufferInfo& info) = 0;
     virtual DeviceHandle create_texture(const TextureInfo& info) = 0;
     virtual DeviceHandle create_sampler(const SamplerInfo& info) = 0;
-    virtual DeviceHandle create_pipeline(const PipelineInfo& info, std::string* error) = 0;
+    DeviceHandle create_pipeline(const PipelineInfo& info, std::string* error) {
+        const std::function<DeviceHandle()> take_in = compile_pipeline(info, error);
+        return take_in ? take_in() : kNoHandle;
+    }
+    // The slow part of that, for any thread; what it returns takes the pipeline in on the thread that draws, and is empty when the device can't make it.
+    virtual std::function<DeviceHandle()> compile_pipeline(const PipelineInfo& info, std::string* error) = 0;
     virtual void destroy(DeviceHandle h) = 0;
 
     // CPU writes, made outside passes; they reach the GPU in the order they are made, before what is recorded after them.

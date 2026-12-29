@@ -1,7 +1,13 @@
 #pragma once
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <mutex>
+#include <thread>
+
 #include "davinci/render/device.hpp"
 
-// A device that forwards to a real one but can report smaller limits, fail to make buffers of one size or any pipeline, or fail a submit.
+// A device that forwards to a real one but can report smaller limits, fail to make buffers of one size or any pipeline, take long to compile one or be held at it, or fail a submit.
 namespace gputest {
 
 class FaultyDevice final : public dv::render::Device {
@@ -15,7 +21,27 @@ public:
     bool fail_next_submit = false;
     // Why it makes no pipeline, unless empty, and how often it was asked for one.
     std::string refuse_pipelines;
-    int pipelines_asked = 0;
+    std::atomic<int> pipelines_asked = 0;
+    // How long it takes to compile one, on whichever thread asks.
+    std::chrono::milliseconds compiling_takes{0};
+    // How long its submits have waited for the GPU.
+    double waited_ms = 0;
+
+    // From here on a compile waits until it is let go, or a few seconds at most, which `held_too_long` tells.
+    void hold_compiling() {
+        const std::lock_guard<std::mutex> g(m_);
+        held_ = true;
+        compiles_held = 0;
+    }
+    void let_go() {
+        {
+            const std::lock_guard<std::mutex> g(m_);
+            held_ = false;
+        }
+        let_go_.notify_all();
+    }
+    std::atomic<int> compiles_held = 0;
+    std::atomic<bool> held_too_long = false;
 
     uint32_t features() const override { return d_.features(); }
     dv::render::Limits limits() const override { return limits_; }
@@ -28,11 +54,13 @@ public:
     }
     dv::render::DeviceHandle create_texture(const dv::render::TextureInfo& info) override { return d_.create_texture(info); }
     dv::render::DeviceHandle create_sampler(const dv::render::SamplerInfo& info) override { return d_.create_sampler(info); }
-    dv::render::DeviceHandle create_pipeline(const dv::render::PipelineInfo& info, std::string* error) override {
+    std::function<dv::render::DeviceHandle()> compile_pipeline(const dv::render::PipelineInfo& info, std::string* error) override {
         ++pipelines_asked;
-        if (refuse_pipelines.empty()) return d_.create_pipeline(info, error);
+        std::this_thread::sleep_for(compiling_takes);
+        wait_while_held();
+        if (refuse_pipelines.empty()) return d_.compile_pipeline(info, error);
         if (error) *error = refuse_pipelines;
-        return dv::render::kNoHandle;
+        return nullptr;
     }
     void destroy(dv::render::DeviceHandle h) override { d_.destroy(h); }
 
@@ -45,7 +73,9 @@ public:
     void execute(const dv::render::Call& call) override { d_.execute(call); }
 
     bool submit(std::string* error) override {
+        const auto from = std::chrono::steady_clock::now();
         bool ok = d_.submit(error);
+        waited_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - from).count();
         if (!std::exchange(fail_next_submit, false)) return ok;
         if (error) *error = "the device was lost (simulated)";
         return false;
@@ -54,6 +84,21 @@ public:
     bool read_buffer(dv::render::DeviceHandle b, uint64_t offset, uint64_t size, std::vector<std::byte>& out) override {
         return d_.read_buffer(b, offset, size, out);
     }
+
+private:
+    static constexpr std::chrono::seconds kHeldAtMost{5};
+    void wait_while_held() {
+        std::unique_lock<std::mutex> g(m_);
+        if (!held_) return;
+        ++compiles_held;
+        if (let_go_.wait_for(g, kHeldAtMost, [&] { return !held_; })) return;
+        held_ = false;
+        held_too_long = true;
+    }
+
+    std::mutex m_;
+    std::condition_variable let_go_;
+    bool held_ = false;
 };
 
 } // namespace gputest

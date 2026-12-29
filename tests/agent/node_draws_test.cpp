@@ -10,6 +10,7 @@
 #include "davinci/net/streams.hpp"
 #include "davinci/render/description.hpp"
 #include "pad.hpp"
+#include "slow_files.hpp"
 #include "src/stream/node_render.hpp"
 #include "src/stream/nvenc.hpp"
 #include "stream/memory_picture.hpp"
@@ -140,6 +141,11 @@ MemoryPicture::Shown drawn_here(Viewer& v, Id id) {
     const Id own = v.w().create(v.w().parent(v.pad.board()), dv::StreamSource{});
     v.w().set(id, dv::StreamSink{own});
     const bool drawn = within(kPatience, [&] {
+        // Its shaders are compiled beside the steps, and here are none.
+        if (!nothing_loads(v.w())) {
+            v.w().payloads().loader->step();
+            pictures->look_again();
+        }
         pictures->render();
         const stream::Picture* p = pictures->picture(id);
         return p && within(kPatience, [&] { return p->idle(); }) && !records.empty();

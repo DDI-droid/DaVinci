@@ -1,5 +1,6 @@
 #pragma once
 #include <chrono>
+#include <functional>
 #include <memory>
 #include <string>
 
@@ -50,7 +51,7 @@ public:
     DeviceHandle create_buffer(const BufferInfo& info) override;
     DeviceHandle create_texture(const TextureInfo& info) override;
     DeviceHandle create_sampler(const SamplerInfo& info) override;
-    DeviceHandle create_pipeline(const PipelineInfo& info, std::string* error) override;
+    std::function<DeviceHandle()> compile_pipeline(const PipelineInfo& info, std::string* error) override;
     void destroy(DeviceHandle h) override;
 
     void write_buffer(DeviceHandle buffer, uint64_t offset, std::span<const std::byte> bytes) override;

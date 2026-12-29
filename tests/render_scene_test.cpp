@@ -144,7 +144,9 @@ struct AllocationDevice : Device {
     }
     DeviceHandle create_texture(const TextureInfo&) override { return next_handle++; }
     DeviceHandle create_sampler(const SamplerInfo&) override { return next_handle++; }
-    DeviceHandle create_pipeline(const PipelineInfo&, std::string*) override { return next_handle++; }
+    std::function<DeviceHandle()> compile_pipeline(const PipelineInfo&, std::string*) override {
+        return [this] { return next_handle++; };
+    }
     void destroy(DeviceHandle handle) override { buffers.erase(handle); }
     void write_buffer(DeviceHandle handle, uint64_t offset, std::span<const std::byte> bytes) override {
         auto it = buffers.find(handle);

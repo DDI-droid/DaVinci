@@ -1092,7 +1092,7 @@ TEST_CASE("node picture: an image is drawn once it is decoded, and one that chan
     shows(0, 2);
 
     s.w->set(shown, image::Image{s.w->payloads().put(blue.data(), blue.size(), s.w->step_number()), kSide, kSide, 4, 0});
-    s.step();
+    s.w->step();
     shows(0, 2);
     load_all(*s.w);
     s.step(2);
@@ -1116,7 +1116,7 @@ TEST_CASE("node picture: a description that is still being read from the files i
     render::Description description = *render::get(*s.w, s.w->get<RenderDescription>(shown)->description);
     description.passes[0].name = "another";
     s.w->set(shown, RenderDescription{render::put(*elsewhere, description)});
-    s.step();
+    s.w->step();
     CHECK(s.pictures->drawings() == 0);
     CHECK(std::exchange(s.reports, {}).empty());
     load_all(*s.w);
@@ -1417,4 +1417,105 @@ TEST_CASE("node picture: from the change to its record, and what it weighs") {
     std::sort(took.begin(), took.end());
     MESSAGE("exact squares of 1280x720: " << took[took.size() / 2] << " ms from change to record (median), " << took[took.size() * 95 / 100] << " ms (95%), "
                                           << bytes / took.size() << " bytes a change");
+}
+
+namespace {
+
+// How long the GPU's driver compiles in these tests, and the longest a step may take beside that.
+constexpr int kCompilingMs = 200;
+constexpr double kLongStep = 100;
+
+struct SlowToCompile {
+    SlowToCompile() { device()->compiling_ms = kCompilingMs; }
+    ~SlowToCompile() { device()->compiling_ms = 0; }
+};
+
+// Another colour in every step.
+Spot playing(int step) { return {{0, 0, 0.5f + float(step % 50) / 100, 1}}; }
+
+// Whether the whole picture has one colour, as the flat look does.
+bool is_flat(const std::vector<uint8_t>& pixels) {
+    for (size_t i = surface::kPixelBytes; i < pixels.size(); ++i)
+        if (pixels[i] != pixels[i - surface::kPixelBytes]) return false;
+    return true;
+}
+
+} // namespace
+
+TEST_CASE("node picture: a new shader is compiled beside the steps, and until then the old picture stays and others go on") {
+    if (!device()) return;
+    Stage s;
+    const Id id = s.spot({-40, 0, 0}, {60, 60}), plays = s.spot({40, 0, 0}, {60, 60});
+    s.step(2 * kStill);
+    REQUIRE_FALSE(is_flat(s.pixels(id)));
+    s.records(plays);
+
+    const SlowToCompile slow;
+    const int asked = device()->asked;
+    s.w->set(id, RenderDescription{s.flat});
+    Longest steps;
+    const Clock::time_point from = Clock::now();
+    int before = 0;
+    for (; s.pictures->picture(id) && !is_flat(s.pixels(id)); ++before) {
+        REQUIRE(Clock::now() - from < std::chrono::seconds(20));
+        s.w->set(plays, playing(before));
+        steps.of([&] { s.w->step(); });
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    MESSAGE("longest step " << steps.ms << " ms beside " << kCompilingMs << " ms of compiling, and " << before << " steps until the new picture");
+    CHECK(s.pictures->picture(id));
+    CHECK(Clock::now() - from >= std::chrono::milliseconds(kCompilingMs));
+    CHECK(before > 1);
+    CHECK(steps.ms < kLongStep);
+    CHECK(device()->asked == asked + 1);
+    CHECK(s.records(plays).size() > 1);
+    s.step();
+}
+
+TEST_CASE("node picture: the first picture of an entity is never a stand-in for a shader that is still being compiled") {
+    if (!device()) return;
+    Stage s;
+    s.step();
+    const SlowToCompile slow;
+    std::vector<ink::Sample> path;
+    for (int i = 0; i <= 40; ++i) path.push_back({float(i) * 2, 0, 0.5f, float(i) * 8});
+    const Id line = ink::create(*s.w, path, ink::Brush{}, {}, Placement{}, s.lib.root());
+    s.w->set(line, Spot{});
+    s.w->set(line, RenderDescription{s.flat});
+    s.draw_on_node(line);
+    const Clock::time_point enough = Clock::now() + std::chrono::seconds(20);
+    while (!s.pictures->drawings() || !s.picture(line).idle()) {
+        REQUIRE(Clock::now() < enough);
+        if (!s.pictures->drawings()) s.w->step();
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    CHECK(is_flat(s.pixels(line)));
+    s.step();
+}
+
+TEST_CASE("node picture: one that changes every few seconds beside one that plays is compiled for once, and none of its changes makes a long step") {
+    if (!device()) return;
+    Stage s;
+    const Id now_and_then = s.spot({-40, 0, 0}, {60, 60}), plays = s.spot({40, 0, 0}, {60, 60});
+    s.w->set(now_and_then, RenderDescription{s.flat});
+    s.w->set(plays, PictureStream{.exact_rate = 60});
+    s.step();
+    const SlowToCompile slow;
+    const int asked = device()->asked;
+    Longest steps;
+    for (int change = 1; change <= 3; ++change) {
+        const uint64_t before = s.pictures->drawings();
+        const Clock::time_point enough = Clock::now() + std::chrono::seconds(20);
+        for (int i = 0; s.pictures->drawings() < before + render::kKeepRenderings + 2; ++i) {
+            REQUIRE(Clock::now() < enough);
+            s.w->set(plays, playing(i));
+            steps.of([&] { s.w->step(); });
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        s.w->set(now_and_then, Spot{{0, float(change) / 4, 0, 1}});
+        steps.of([&] { s.w->step(); });
+    }
+    s.step();
+    CHECK(device()->asked == asked);
+    CHECK_MESSAGE(steps.ms < kLongStep, steps.ms << " ms");
 }

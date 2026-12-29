@@ -1,5 +1,6 @@
 #pragma once
 #include <array>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
@@ -41,10 +42,11 @@ struct Shared {
     uint64_t allocated = 0;
 };
 
-class VulkanDevice final : public Device {
+class VulkanDevice : public Device {
 public:
     // Opens a device, or returns nothing and says why.
     static std::unique_ptr<VulkanDevice> open(const VulkanOptions& options, std::string* error);
+    VulkanDevice(VulkanDevice&&) noexcept;
     ~VulkanDevice() override;
 
     // The GPU's name and the driver's name and version, for logs and test output.
@@ -88,7 +90,7 @@ public:
     DeviceHandle create_buffer(const BufferInfo& info) override;
     DeviceHandle create_texture(const TextureInfo& info) override;
     DeviceHandle create_sampler(const SamplerInfo& info) override;
-    DeviceHandle create_pipeline(const PipelineInfo& info, std::string* error) override;
+    std::function<DeviceHandle()> compile_pipeline(const PipelineInfo& info, std::string* error) override;
     void destroy(DeviceHandle h) override;
 
     void write_buffer(DeviceHandle buffer, uint64_t offset, std::span<const std::byte> bytes) override;

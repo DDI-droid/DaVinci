@@ -50,7 +50,7 @@ struct NoDevice : render::Device {
     render::DeviceHandle create_buffer(const render::BufferInfo&) override { return render::kNoHandle; }
     render::DeviceHandle create_texture(const render::TextureInfo&) override { return render::kNoHandle; }
     render::DeviceHandle create_sampler(const render::SamplerInfo&) override { return render::kNoHandle; }
-    render::DeviceHandle create_pipeline(const render::PipelineInfo&, std::string*) override { return render::kNoHandle; }
+    std::function<render::DeviceHandle()> compile_pipeline(const render::PipelineInfo&, std::string*) override { return nullptr; }
     void destroy(render::DeviceHandle) override {}
     void write_buffer(render::DeviceHandle, uint64_t, std::span<const std::byte>) override {}
     void zero_buffer(render::DeviceHandle) override {}

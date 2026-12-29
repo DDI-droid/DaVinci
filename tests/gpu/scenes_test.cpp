@@ -28,6 +28,7 @@
 #include "davinci/render/renderer.hpp"
 #include "gpu/faulty_device.hpp"
 #include "gpu/gpu_device.hpp"
+#include "gpu/render_whole.hpp"
 #include "slow_files.hpp"
 #include "test_world.hpp"
 
@@ -141,12 +142,7 @@ Image draw(Scene& s, Device& d, const ViewParams& view, const std::string& name,
     DeviceHandle target = d.create_texture({kSize, kSize, kWorkingFormat, kUseAttachment | kUseSampled});
     Renderer r(*s.w, d, s.lib.order());
     if (s.scene_draw) r.set_scene(put(*s.w, scene_description(s.scene_cull, s.scene_draw, r.scene().kinds())));
-    RenderResult res = r.render(view, target, kSize, kSize);
-    // Its pictures are decoded beside the steps, and drawn once they are.
-    if (!nothing_loads(*s.w)) {
-        load_all(*s.w);
-        res = r.render(view, target, kSize, kSize);
-    }
+    const RenderResult res = render_whole(*s.w, r, view, target, kSize, kSize);
     if (result) *result = res;
     else
         for (const Refusal& refused : res.refused) FAIL_CHECK("refused: " << refused.reason);
@@ -359,7 +355,7 @@ TEST_CASE("scene: a persistent buffer keeps what a compute pass wrote, from one 
 
     DeviceHandle target = d->create_texture({kSize, kSize, kWorkingFormat, kUseAttachment});
     Renderer r(*s.w, *d, s.lib.order());
-    for (int i = 0; i < 2; ++i) CHECK(r.render(unit_view(), target, kSize, kSize).drawn == 1);
+    for (int i = 0; i < 2; ++i) CHECK(render_whole(*s.w, r, unit_view(), target, kSize, kSize).drawn == 1);
     DeviceHandle buffer = r.persistent(c.id, c.description, "counter");
     REQUIRE(buffer != kNoHandle);
     std::vector<std::byte> out;
@@ -525,7 +521,7 @@ TEST_CASE("scene: shaders keep IEEE floats, NaN and infinity included, as with f
 
     DeviceHandle target = d->create_texture({kSize, kSize, kWorkingFormat, kUseAttachment});
     Renderer r(*s.w, *d, s.lib.order());
-    CHECK(r.render(unit_view(), target, kSize, kSize).drawn == 1);
+    CHECK(render_whole(*s.w, r, unit_view(), target, kSize, kSize).drawn == 1);
     std::vector<std::byte> bytes;
     REQUIRE(d->read_buffer(r.persistent(c.id, c.description, "results"), 0, sizeof(Vec4), bytes));
     Vec4 got;
@@ -609,6 +605,7 @@ TEST_CASE("scene: a rendering the device fails is reported, not fatal, and the n
     s.w->step();
     DeviceHandle target = d->create_texture({kSize, kSize, kWorkingFormat, kUseAttachment | kUseSampled});
     Renderer r(*s.w, faulty, s.lib.order());
+    render_whole(*s.w, r, unit_view(), target, kSize, kSize);
     faulty.fail_next_submit = true;
     RenderResult failed = r.render(unit_view(), target, kSize, kSize);
     CHECK(failed.failed == "the device was lost (simulated)");
@@ -749,7 +746,7 @@ TEST_CASE("scene: transients and cached descriptions unused for a while are free
     DeviceHandle full = d->create_texture({kSize, kSize, kWorkingFormat, kUseAttachment});
     DeviceHandle half = d->create_texture({kHalf, kHalf, kWorkingFormat, kUseAttachment});
     Renderer r(*s.w, *d, s.lib.order());
-    for (int i = 0; i < 3; ++i) r.render(unit_view(), full, kSize, kSize);
+    for (int i = 0; i < 3; ++i) render_whole(*s.w, r, unit_view(), full, kSize, kSize);
     CHECK(r.stats().pooled == 1);
     for (uint64_t i = 0; i <= kKeepRenderings + 1; ++i) r.render(unit_view(), half, kHalf, kHalf);
     CHECK(r.stats().pooled == 1);
@@ -776,7 +773,7 @@ TEST_CASE("scene: persistent state lives as long as its element carries the desc
     Renderer r(*s.w, *d, s.lib.order());
     ViewParams away = unit_view();
     away.camera = {1e6, 1e6, 0};
-    for (int i = 0; i < 2; ++i) r.render(unit_view(), target, kSize, kSize);
+    for (int i = 0; i < 2; ++i) render_whole(*s.w, r, unit_view(), target, kSize, kSize);
     for (uint64_t i = 0; i <= kKeepRenderings + 1; ++i) r.render(away, target, kSize, kSize);
     r.render(unit_view(), target, kSize, kSize);
     CHECK(counted(*d, r, id, h) == 3 * kSize);
@@ -977,6 +974,7 @@ TEST_CASE("scene: what another machine moves is drawn on its way, alike by a des
     r.set_scene(put(*s.w, scene_description(s.scene_cull, s.scene_draw, r.scene().kinds())));
     DeviceHandle target = d->create_texture({kSize, kSize, kWorkingFormat, kUseAttachment | kUseSampled});
     s.w->step();
+    render_whole(*s.w, r, unit_view(), target, kSize, kSize);
     s.w->follow_registry(true);
     // A frame at this time, in steps of the main node, shows both at x; the step it shows.
     const auto shows = [&](double time, uint32_t x) {
@@ -1012,6 +1010,13 @@ TEST_CASE("scene: what another machine moves is drawn on its way, alike by a des
 
 namespace {
 
+// How long the slow device compiles, and the longest a frame may take beside that.
+constexpr std::chrono::milliseconds kCompiling{200};
+constexpr double kLongFrame = 100;
+// How many frames are drawn while it is held at a compile, and how long any wait may take before the test gives up.
+constexpr int kFramesBeside = 20;
+constexpr std::chrono::seconds kEnough{20};
+
 // One Renderer over a scene that changes; each picture goes to the exchange under a name.
 class Watched {
 public:
@@ -1021,19 +1026,66 @@ public:
     ~Watched() { d_.destroy(target_); }
     Image look(const std::string& name) {
         s_.w->step();
-        result = r_.render(unit_view(), target_, kSize, kSize);
+        result = render_whole(*s_.w, r_, unit_view(), target_, kSize, kSize);
         const Image img = read_image(d_, target_);
         gpu::exchange_image(name, img.rgba, img.width);
         return img;
     }
+    // One step and the frame after it, with what is there by then.
+    Image frame(ViewParams view = unit_view()) {
+        const double waited = waited_ms();
+        const double took = Longest{}.of([&] {
+            s_.w->step();
+            result = r_.render(view, target_, kSize, kSize);
+        });
+        longest_ms = std::max(longest_ms, took - (waited_ms() - waited));
+        return read_image(d_, target_);
+    }
+    // Frames while the device is held at a compile, each with this look, and then it is let go: one that waited for it would never have ended.
+    void frames_beside_compiling(gputest::FaultyDevice& slow, uint32_t x, uint32_t y, Vec4 look) {
+        const auto enough = std::chrono::steady_clock::now() + kEnough;
+        for (int beside = 0; beside < kFramesBeside; beside += slow.compiles_held > 0) {
+            const Image img = frame();
+            if (slow.held_too_long) break;
+            check_pixel(img, x, y, look);
+            REQUIRE(std::chrono::steady_clock::now() < enough);
+        }
+        slow.let_go();
+        CHECK_MESSAGE(!slow.held_too_long, "a frame waited for a shader to compile");
+    }
+    // Frames until the pixel is `last`, and `until_then` in each one before.
+    void frames_until(uint32_t x, uint32_t y, Vec4 until_then, Vec4 last) {
+        const auto enough = std::chrono::steady_clock::now() + kEnough;
+        for (Image img = frame(); !same_pixel(img, x, y, last); img = frame()) {
+            check_pixel(img, x, y, until_then);
+            REQUIRE(std::chrono::steady_clock::now() < enough);
+        }
+    }
+    void use_scene(Hash128 draw) { r_.set_scene(put(*s_.w, scene_description(s_.scene_cull, draw, r_.scene().kinds()))); }
     RenderResult result;
+    // A frame's time without the wait for the GPU that a submit has here, as the app sends its frames and waits for none.
+    double longest_ms = 0;
 
 private:
+    double waited_ms() const {
+        const auto* timed = dynamic_cast<const gputest::FaultyDevice*>(&d_);
+        return timed ? timed->waited_ms : 0;
+    }
     Scene& s_;
     Device& d_;
     DeviceHandle target_;
     Renderer r_;
 };
+
+// A colour that a description brings itself.
+Resource own_colour(Vec4 rgba) {
+    Resource r;
+    r.name = "color";
+    r.origin = Origin::Constant;
+    r.data.resize(sizeof(rgba));
+    std::memcpy(r.data.data(), &rgba, sizeof(rgba));
+    return r;
+}
 
 // A description's or a shader's bytes, which come to the scene later than their hash.
 struct ToCome {
@@ -1054,12 +1106,7 @@ TEST_CASE("scene: an entity whose shader has a new version keeps its old look un
     shader->compilers = "a new version";
     const ToCome record{encode(*shader)};
     const Vec4 green{0, 1, 0, 1};
-    Resource colour;
-    colour.name = "color";
-    colour.origin = Origin::Constant;
-    colour.data.resize(sizeof(green));
-    std::memcpy(colour.data.data(), &green, sizeof(green));
-    const ToCome description{encode(fill(record.hash, colour))};
+    const ToCome description{encode(fill(record.hash, own_colour(green)))};
 
     Watched watched(s, *d);
     check_pixel(watched.look("version-old"), 16, 16, kBlue);
@@ -1085,13 +1132,133 @@ TEST_CASE("scene: a pipeline the device can't make is asked for once, and its en
     const DeviceHandle target = d->create_texture({kSize, kSize, kWorkingFormat, kUseAttachment | kUseSampled});
     for (int frame = 0; frame < 3; ++frame) {
         s.w->step();
-        const RenderResult result = r.render(unit_view(), target, kSize, kSize);
+        const RenderResult result = render_whole(*s.w, r, unit_view(), target, kSize, kSize);
         REQUIRE(result.refused.size() == 1);
         CHECK(result.refused[0].element == id);
         CHECK(result.refused[0].reason == "pipeline: its code doesn't compile here");
     }
     CHECK(faulty.pipelines_asked == 1);
     d->destroy(target);
+    check_clean();
+}
+
+TEST_CASE("scene: a new shader is compiled beside the frames, and its entity keeps its look until then") {
+    Device* d = scene_device();
+    if (!d) return;
+    gputest::FaultyDevice slow(*d);
+    const Vec4 green{0, 1, 0, 1};
+    Scene s;
+    const Id id = s.square({16, 16, 0}, 8, kBlue);
+    Watched watched(s, slow);
+    check_pixel(watched.look("beside-old"), 16, 16, kBlue);
+    slow.hold_compiling();
+    s.w->set(id, RenderDescription{put(*s.w, fill(s.shader, own_colour(green), Cull::Front))});
+    watched.frames_beside_compiling(slow, 16, 16, kBlue);
+    watched.frames_until(16, 16, kBlue, green);
+    MESSAGE("longest frame " << watched.longest_ms << " ms");
+    CHECK(watched.longest_ms < kLongFrame);
+    CHECK(slow.pipelines_asked == 2);
+    CHECK_FALSE(s.w->has<RenderFailure>(id));
+    check_clean();
+}
+
+TEST_CASE("scene: an entity whose first shader is still being compiled shows its plain look, then its own, and that at once when it comes back into view") {
+    Device* d = scene_device();
+    if (!d) return;
+    gputest::FaultyDevice slow(*d);
+    Scene s;
+    s.use_gpu_scene();
+    const Id line = stroke(s, {{8, 30}, {56, 30}}, 6, {1, 0, 0, 1});
+    s.w->set(line, gputest::Tint{kBlue});
+    const Vec4 plain = working_colour({1, 0, 0, 1});
+    Watched watched(s, slow);
+    check_pixel(watched.look("beside-plain"), 32, 30, plain);
+    slow.hold_compiling();
+    s.w->set(line, RenderDescription{s.tinted});
+    watched.frames_beside_compiling(slow, 32, 30, plain);
+    watched.frames_until(32, 30, plain, kBlue);
+
+    const int asked = slow.pipelines_asked;
+    ViewParams away = unit_view();
+    away.camera = {1e6, 1e6, 0};
+    for (uint64_t i = 0; i <= kKeepRenderings + 1; ++i) watched.frame(away);
+    check_pixel(watched.frame(), 32, 30, kBlue);
+    CHECK(slow.pipelines_asked == asked);
+    CHECK(watched.longest_ms < kLongFrame);
+    check_clean();
+}
+
+TEST_CASE("scene: a shader that takes long and doesn't compile is told once, asked for once, and leaves the entity its plain look") {
+    Device* d = scene_device();
+    if (!d) return;
+    gputest::FaultyDevice slow(*d);
+    Scene s;
+    s.use_gpu_scene();
+    const Id line = stroke(s, {{8, 30}, {56, 30}}, 6, {1, 0, 0, 1});
+    const Vec4 plain = working_colour({1, 0, 0, 1});
+    Watched watched(s, slow);
+    check_pixel(watched.look("beside-plain"), 32, 30, plain);
+    const int asked = slow.pipelines_asked;
+    slow.hold_compiling();
+    slow.refuse_pipelines = "its code doesn't compile here";
+    s.w->set(line, gputest::Tint{kBlue});
+    s.w->set(line, RenderDescription{s.tinted});
+    watched.frames_beside_compiling(slow, 32, 30, plain);
+    CHECK_FALSE(s.w->has<RenderFailure>(line));
+    int told = 0;
+    for (int frame = 0; frame < 2 * int(kKeepRenderings) || !nothing_loads(*s.w); ++frame) {
+        check_pixel(watched.frame(), 32, 30, plain);
+        for (const Change& c : s.w->step_changes()) told += c.type == s.w->type<RenderFailure>();
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    CHECK(told == 1);
+    REQUIRE(s.w->has<RenderFailure>(line));
+    CHECK(std::string(s.w->get<RenderFailure>(line)->why) == "pipeline: its code doesn't compile here");
+    CHECK(slow.pipelines_asked == asked + 1);
+    CHECK(watched.longest_ms < kLongFrame);
+    check_clean();
+}
+
+TEST_CASE("scene: its own shaders are compiled beside the frames before there is anything to draw, and a new version takes over once it is compiled") {
+    Device* d = scene_device();
+    if (!d) return;
+    gputest::FaultyDevice slow(*d);
+    Scene s;
+    s.use_gpu_scene();
+    Watched watched(s, slow);
+    watched.frame();
+    load_all(*s.w);
+    for (uint64_t i = 0; i <= kKeepRenderings + 1; ++i) watched.frame();
+    const int asked = slow.pipelines_asked;
+    stroke(s, {{8, 30}, {56, 30}}, 6, {1, 0, 0, 1});
+    const Vec4 red = working_colour({1, 0, 0, 1});
+    check_pixel(watched.frame(), 32, 30, red);
+    CHECK(slow.pipelines_asked == asked);
+
+    slow.hold_compiling();
+    watched.use_scene(gpu::shader(*s.w, "scene_whole"));
+    watched.frames_beside_compiling(slow, 32, 30, red);
+    while (!nothing_loads(*s.w)) check_pixel(watched.frame(), 32, 30, red);
+    check_pixel(watched.frame(), 32, 30, red);
+    CHECK(watched.longest_ms < kLongFrame);
+    check_clean();
+}
+
+TEST_CASE("scene: a renderer that goes while its shaders are being compiled leaves nothing behind") {
+    Device* d = scene_device();
+    if (!d) return;
+    gputest::FaultyDevice slow(*d);
+    slow.compiling_takes = kCompiling / 4;
+    Scene s;
+    s.use_gpu_scene();
+    s.square({16, 16, 0}, 8, kBlue);
+    for (int i = 0; i < 2; ++i) {
+        Watched watched(s, slow);
+        watched.frame();
+        watched.frame();
+        std::this_thread::sleep_for(i * kCompiling / 8);
+    }
+    load_all(*s.w);
     check_clean();
 }
 
@@ -1337,6 +1504,7 @@ std::optional<gpu::Invocations> invocations_drawing(Scene& s, Device& d, const V
     DeviceHandle target = d.create_texture({kSize, kSize, kWorkingFormat, kUseAttachment | kUseSampled});
     Renderer r(*s.w, d, s.lib.order());
     r.set_scene(put(*s.w, scene_description(s.scene_cull, s.scene_draw, r.scene().kinds())));
+    render_whole(*s.w, r, view, target, kSize, kSize);
     gpu::time_steps(true);
     r.render(view, target, kSize, kSize);
     std::optional<gpu::Invocations> n = gpu::invocations();
@@ -1404,12 +1572,12 @@ TEST_CASE("scene: an image that changes shows its old picture until the new one 
         return out;
     };
     const std::vector<unsigned char> red = encoded({255, 0, 0, 255}), blue = encoded({0, 0, 255, 255});
-    const Id shown = image::create(*s.w, red.data(), red.size(), Placement{}, s.lib.root());
-    s.w->step();
-
     DeviceHandle target = d->create_texture({kSize, kSize, kWorkingFormat, kUseAttachment | kUseSampled});
     Renderer r(*s.w, *d, s.lib.order());
     r.set_scene(put(*s.w, scene_description(s.scene_cull, s.scene_draw, r.scene().kinds())));
+    render_whole(*s.w, r, unit_view(), target, kSize, kSize);
+    const Id shown = image::create(*s.w, red.data(), red.size(), Placement{}, s.lib.root());
+    s.w->step();
     const auto drawn = [&](const std::string& name) {
         CHECK(r.render(unit_view(), target, kSize, kSize).refused.empty());
         const Image img = read_image(*d, target);
@@ -1471,7 +1639,7 @@ TEST_CASE("scene: an entity whose description is cleared isn't drawn any more") 
     s.w->step();
     DeviceHandle target = d->create_texture({kSize, kSize, kWorkingFormat, kUseAttachment | kUseSampled});
     Renderer r(*s.w, *d, s.lib.order());
-    CHECK(r.render(unit_view(), target, kSize, kSize).drawn == 1);
+    CHECK(render_whole(*s.w, r, unit_view(), target, kSize, kSize).drawn == 1);
     check_pixel(read_image(*d, target), 16, 16, kBlue);
     s.w->set(shown, RenderDescription{});
     s.w->step();
@@ -1524,7 +1692,7 @@ TEST_CASE("scene: one Renderer matches a fresh Renderer after incremental board 
     Renderer incremental(*s.w, *d, s.lib.order());
     Hash128 scene = put(*s.w, scene_description(s.scene_cull, s.scene_draw, incremental.scene().kinds()));
     incremental.set_scene(scene);
-    RenderResult first = incremental.render(unit_view(), incremental_target, kSize, kSize);
+    RenderResult first = render_whole(*s.w, incremental, unit_view(), incremental_target, kSize, kSize);
     CHECK(first.refused.empty());
     CHECK(first.scene_items > 0);
     CHECK(covered(read_image(*d, incremental_target)) > 0);
@@ -1555,7 +1723,7 @@ TEST_CASE("scene: one Renderer matches a fresh Renderer after incremental board 
     REQUIRE(fresh_target != kNoHandle);
     Renderer fresh(*s.w, *d, s.lib.order());
     fresh.set_scene(scene);
-    RenderResult reference = fresh.render(unit_view(), fresh_target, kSize, kSize);
+    RenderResult reference = render_whole(*s.w, fresh, unit_view(), fresh_target, kSize, kSize);
     CHECK(reference.refused.empty());
     CHECK(reference.scene_items == updated.scene_items);
     Image fresh_image = read_image(*d, fresh_target);
@@ -1591,7 +1759,7 @@ TEST_CASE("scene: GPU cull scan handles more than 65,536 mostly culled items") {
     REQUIRE(target != kNoHandle);
     Renderer renderer(*s.w, *d, s.lib.order());
     renderer.set_scene(put(*s.w, scene_description(s.scene_cull, s.scene_draw, renderer.scene().kinds())));
-    RenderResult result = renderer.render(unit_view(), target, kSize, kSize);
+    RenderResult result = render_whole(*s.w, renderer, unit_view(), target, kSize, kSize);
     REQUIRE(result.refused.empty());
     CHECK(result.scene_items == kOffscreenItems + 1);
     Image image = read_image(*d, target);
@@ -1755,7 +1923,7 @@ TEST_CASE("scene bench: frame time of thousands of see-through strokes, the R3 g
         ViewParams view{{kGateWidth / 2.0, kGateHeight / 2.0, 0}, 1, {float(kGateWidth), float(kGateHeight)}, 1};
         gpu::time_steps(true);
         auto start = std::chrono::steady_clock::now();
-        RenderResult first = r.render(view, target, kGateWidth, kGateHeight);
+        RenderResult first = render_whole(*s.w, r, view, target, kGateWidth, kGateHeight);
         double first_ms = ms_since(start);
         FrameSteps first_steps = frame_steps();
         gpu::time_steps(false);
@@ -1773,6 +1941,7 @@ TEST_CASE("scene bench: frame time of thousands of see-through strokes, the R3 g
                             << " ms, max " << ms.back() << " ms; atlas " << atlas_mb << " MB");
         MESSAGE("R3 gate steps by bands: " << n << " strokes: " << gate_steps(r, view, target));
         r.set_scene(put(*s.w, scene_description(s.scene_cull, gpu::shader(*s.w, "scene_whole"), r.scene().kinds())));
+        render_whole(*s.w, r, view, target, kGateWidth, kGateHeight);
         MESSAGE("R3 gate steps by whole boxes: " << n << " strokes: " << gate_steps(r, view, target));
         d->destroy(target);
     }
