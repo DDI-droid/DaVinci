@@ -1,6 +1,6 @@
 #pragma once
-#include <exception>
 #include <array>
+#include <exception>
 #include <functional>
 #include <memory>
 #include <string>
