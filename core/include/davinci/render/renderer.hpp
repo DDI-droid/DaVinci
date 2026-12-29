@@ -35,7 +35,7 @@ struct RenderOptions {
 struct Refusal {
     Id element;
     std::string reason;
-    // Only because a payload is still being read or decoded, so it is drawn soon.
+    // Only because a payload is still being read or decoded or a shader compiled, so it is drawn soon.
     bool loading = false;
 };
 
@@ -87,8 +87,6 @@ private:
     struct Kept {
         DeviceHandle handle = kNoHandle;
         uint64_t used = 0;
-        // Why the device can't make it.
-        std::string failed;
     };
     // A payload made into GPU data through a view, for a usage.
     struct PayloadKey {
@@ -119,10 +117,13 @@ private:
         bool operator<(const PersistentKey& o) const;
     };
     struct Made;
-    // What an entity was last drawn with, which it keeps until what it changed to is here.
+    struct Compiled;
+    using Pipelines = std::vector<std::shared_ptr<Compiled>>;
+    // What an entity was last drawn with, which it keeps until what it changed to is here; its pipelines also while it is out of view.
     struct Shown {
         Hash128 description;
         std::map<std::string, Hash128> payloads;
+        Pipelines pipelines;
     };
     struct CachedDescription {
         std::shared_ptr<const Description> d;
@@ -144,7 +145,9 @@ private:
     std::vector<StageCode> stages(const ShaderEntry& s, const Pipeline& pl) const;
     bool prepare(Id id, Hash128 with, Prepared& p, uint32_t width, uint32_t height, std::string& error);
     void tell_failure(Id id, const std::string& why);
-    bool prepare_scene(Prepared& p, uint32_t width, uint32_t height, std::vector<Refusal>& refused, std::string& error);
+    bool prepare_scene(Hash128 with, Id alone, Prepared& p, uint32_t width, uint32_t height, std::vector<Refusal>& refused, std::string& error);
+    bool find_shaders(Prepared& p, std::string& error);
+    void compile_scene();
     bool prepare_described(Prepared& p, uint32_t width, uint32_t height, std::string& error);
     bool sync_scene(std::string& error);
     bool sync_buffer(SceneBuffer& b, std::span<const std::byte> data, const std::vector<std::pair<uint32_t, uint32_t>>& written, uint32_t stride);
@@ -162,6 +165,7 @@ private:
     bool fits(const Prepared& p, uint32_t index, uint64_t& total, std::string& error) const;
     bool check_commands(const Prepared& p, uint32_t width, uint32_t height, std::string& error) const;
     bool make_pipelines(Prepared& p, std::string& error);
+    void compile(const std::shared_ptr<Compiled>& c, Id entity);
     Call call_of(const Prepared& p, const Command& c, uint32_t width, uint32_t height, uint32_t segment) const;
     void record_pass(const Prepared& p, const Pass& pass, uint32_t width, uint32_t height, uint32_t first, uint32_t end);
     void record(const Prepared& p, uint32_t width, uint32_t height);
@@ -171,6 +175,7 @@ private:
     DeviceHandle kept(std::map<std::string, Kept>& in, const std::string& key, const std::function<DeviceHandle()>& make);
     DeviceHandle persistent_resource(const Prepared& p, const std::string& name, const std::function<DeviceHandle()>& make);
     void sweep(std::map<std::string, Kept>& in);
+    void sweep_pipelines();
     void sweep_payloads();
     void sweep_pool();
     void sweep_sources();
@@ -186,13 +191,15 @@ private:
     uint64_t rendering_ = 0, rendered_at_ = 0;
     std::unordered_map<Hash128, CachedDescription, Hash128Hash> descriptions_;
     std::unordered_map<Hash128, ShaderEntry, Hash128Hash> shaders_;
-    std::map<std::string, Kept> pipelines_, samplers_, constants_;
+    std::map<std::string, std::shared_ptr<Compiled>> pipelines_;
+    std::map<std::string, Kept> samplers_, constants_;
     std::map<PersistentKey, DeviceHandle> persistent_;
     std::map<PayloadKey, PayloadGpu> payload_data_;
     // What the views have made that is not on the device yet, or could not make.
     std::map<PayloadKey, std::shared_ptr<Made>> made_;
     std::unordered_map<uint64_t, Shown> shown_;
-    // Whether what is being prepared lacks something that is still to come, and whether that is being read or decoded here.
+    Shown scene_shown_;
+    // Whether what is being prepared lacks something that is still to come, and whether that is being read, decoded or compiled here.
     bool to_come_ = false, loading_ = false;
     PayloadViews views_;
     std::vector<Pooled> pool_;

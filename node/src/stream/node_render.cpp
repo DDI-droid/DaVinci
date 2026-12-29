@@ -54,7 +54,8 @@ NodeRender::Gpu NodeRender::open(const std::string& shaders) {
     if (!gpu.device) return gpu;
     std::ifstream file(shaders + "/surface.slang");
     const std::string source{std::istreambuf_iterator<char>(file), {}};
-    gpu.surface_shader = render::SlangCompiler({shaders}).compile("surface", source, &gpu.why);
+    std::optional<render::Compiled> surface = render::SlangCompiler({shaders}).compile("surface", source, &gpu.why);
+    if (surface) gpu.passes = Passes::make(*gpu.device, std::move(*surface), &gpu.why);
     gpu.encoders = open_nvenc(gpu.device->uuid(), &gpu.no_video);
     return gpu;
 }
@@ -70,15 +71,15 @@ void NodeRender::step() {
 
 void NodeRender::begin() {
     gpu_ = opening_.get();
-    if (gpu_->surface_shader) {
+    if (gpu_->passes) {
         PicturesConfig config;
         config.device = gpu_->device.get();
         config.encoders = gpu_->encoders.get();
-        config.surface_shader = std::move(*gpu_->surface_shader);
+        config.passes = std::move(gpu_->passes);
         config.scene_cull = scene_cull_;
         config.scene_draw = scene_draw_;
         config.open_stream = [this](World& w, Id id) { return std::make_unique<ToStream>(streams_.producer(w.get<StreamSink>(id)->stream)); };
-        pictures_ = Pictures::make(w_, order_, std::move(config), &gpu_->why);
+        pictures_ = std::make_unique<Pictures>(w_, order_, std::move(config));
     }
     if (!pictures_) {
         gpu_->why.insert(0, kDrawsNothing);

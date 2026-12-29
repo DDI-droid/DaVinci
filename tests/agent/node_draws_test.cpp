@@ -129,13 +129,13 @@ MemoryPicture::Shown drawn_here(Viewer& v, Id id) {
     std::vector<std::vector<std::byte>> records;
     stream::PicturesConfig config;
     config.device = device();
-    config.surface_shader = compiled("surface");
+    std::string why;
+    config.passes = stream::Passes::make(*device(), compiled("surface"), &why);
+    REQUIRE_MESSAGE(config.passes, why);
     config.scene_cull = dv::render::store(v.w(), cull);
     config.scene_draw = dv::render::store(v.w(), draw);
     config.open_stream = [&](World&, Id) { return std::make_unique<Kept>(records); };
-    std::string why;
-    const auto pictures = stream::Pictures::make(v.w(), v.pad.library->order(), std::move(config), &why);
-    REQUIRE_MESSAGE(pictures, why);
+    const auto pictures = std::make_unique<stream::Pictures>(v.w(), v.pad.library->order(), std::move(config));
     // The main node's stream isn't in an iPad's world, so between two of its steps the entity names one of its own.
     const dv::StreamSink wired = *v.w().get<dv::StreamSink>(id);
     const Id own = v.w().create(v.w().parent(v.pad.board()), dv::StreamSource{});

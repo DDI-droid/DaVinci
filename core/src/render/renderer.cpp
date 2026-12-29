@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <mutex>
 #include <set>
 #include <tuple>
 
@@ -113,13 +114,15 @@ struct Renderer::Bound {
 
 // One description ready to record: an element's, or the scene's with its items and segments counted.
 struct Renderer::Prepared {
-    Id id;
+    // The entity it draws, and the one to be drawn again once what it lacks is here.
+    Id id, asks;
     Hash128 hash;
     std::shared_ptr<const Description> d;
     std::vector<Bound> bound;
     std::vector<uint32_t> usage;
     std::vector<const Shader*> shaders;
     std::vector<DeviceHandle> pipelines;
+    Pipelines compiled;
     WorldPlacement at;
     Bounds local;
     uint32_t instances = 0, segments = 0;
@@ -150,6 +153,25 @@ struct Renderer::Made {
     uint64_t used = 0;
 };
 
+// A pipeline, which the device compiles beside the steps where the world loads there, with all that takes.
+struct Renderer::Compiled {
+    ShaderEntry shader;
+    Pipeline state;
+    PipelineInfo from;
+    DeviceHandle handle = kNoHandle;
+    // Why the device can't make it.
+    std::string failed;
+    // Whether the device is done, and the entities to be drawn again then.
+    bool done = false;
+    std::set<uint64_t> waiting;
+    uint64_t used = 0;
+
+    // Held while the device compiles; without a renderer it is not to begin.
+    std::mutex at_work;
+    bool unwanted = false;
+    std::function<DeviceHandle()> take_in;
+};
+
 bool Renderer::PayloadKey::operator<(const PayloadKey& o) const {
     return std::tie(payload.hi, payload.lo, view, usage) < std::tie(o.payload.hi, o.payload.lo, o.view, o.usage);
 }
@@ -159,7 +181,13 @@ bool Renderer::PersistentKey::operator<(const PersistentKey& o) const {
 }
 
 Renderer::~Renderer() {
-    for (auto* m : {&pipelines_, &samplers_, &constants_})
+    for (auto& [key, c] : pipelines_) {
+        const std::lock_guard<std::mutex> g(c->at_work);
+        c->unwanted = true;
+        c->take_in = nullptr;
+        d_.destroy(c->handle);
+    }
+    for (auto* m : {&samplers_, &constants_})
         for (auto& [key, k] : *m) d_.destroy(k.handle);
     for (auto& [key, h] : persistent_) d_.destroy(h);
     for (auto& [key, g] : payload_data_) d_.destroy(g.kept.handle);
@@ -219,7 +247,7 @@ std::shared_ptr<const Description> Renderer::description(Hash128 h, std::string&
     return it->second.d;
 }
 
-// The shader record and the code this device runs: the SPIR-V module, or each entry point's Metal source.
+// The shader record and the code this device runs: the SPIR-V module, or each entry point's Metal source; all that isn't here is asked for at once.
 const Renderer::ShaderEntry* Renderer::shader(Hash128 h, std::string& error) {
     auto it = shaders_.find(h);
     if (it != shaders_.end()) {
@@ -237,12 +265,12 @@ const Renderer::ShaderEntry* Renderer::shader(Hash128 h, std::string& error) {
     else
         for (const EntryPoint& e : s->entries) wanted.push_back(e.msl);
     for (Hash128 code : wanted) {
-        if (!code || !w_.payloads().fetch(code, w_.step_number())) {
-            error = "the shader's code for this device is not here";
-            note_missing(code);
-            return nullptr;
-        }
-        entry.code.push_back(w_.payloads().share(code));
+        if (w_.payloads().fetch(code, w_.step_number())) entry.code.push_back(w_.payloads().share(code));
+        else note_missing(code);
+    }
+    if (entry.code.size() < wanted.size()) {
+        error = "the shader's code for this device is not here";
+        return nullptr;
     }
     entry.shader = std::move(*s);
     entry.used = rendering_;
@@ -293,6 +321,15 @@ DeviceHandle Renderer::kept(std::map<std::string, Kept>& in, const std::string& 
     }
     it->second.used = rendering_;
     return it->second.handle;
+}
+
+// One that an entity was last drawn with stays for when it is in view again.
+void Renderer::sweep_pipelines() {
+    std::erase_if(pipelines_, [&](const auto& e) {
+        const bool idle = e.second.use_count() == 1 && rendering_ - e.second->used > kKeepRenderings;
+        if (idle) d_.destroy(e.second->handle);
+        return idle;
+    });
 }
 
 void Renderer::sweep_payloads() {
@@ -774,9 +811,33 @@ bool Renderer::fits(const Prepared& p, uint32_t index, uint64_t& total, std::str
     return true;
 }
 
+// Has the device compile it, and reaches the entity once it has.
+void Renderer::compile(const std::shared_ptr<Compiled>& c, Id entity) {
+    if (c->done || !c->waiting.insert(entity.v).second) return;
+    const auto work = [c, &device = d_]() -> Loader::Done {
+        const std::lock_guard<std::mutex> g(c->at_work);
+        const auto make = [&] {
+            c->take_in = device.compile_pipeline(c->from, &c->failed);
+            return true;
+        };
+        if (!c->unwanted) Loader::worked(make, c->failed);
+        return {[c](World& w) {
+                    c->done = true;
+                    for (uint64_t v : std::exchange(c->waiting, {}))
+                        if (v) w.payloads().reach(Id(v));
+                },
+                0};
+    };
+    // Its address names it among what is under way, as another renderer may have the same compiled.
+    if (Payloads& payloads = w_.payloads(); payloads.loader) payloads.loader->compute({uint64_t(reinterpret_cast<uintptr_t>(c.get())), 0}, entity, work);
+    else work().finish(w_);
+}
+
+// Each that a pass draws with, all asked for at once; false while one is still being compiled or can't be.
 bool Renderer::make_pipelines(Prepared& p, std::string& error) {
     const Description& d = *p.d;
     p.pipelines.assign(d.pipelines.size(), kNoHandle);
+    bool still_compiling = false;
     for (const Pass& pass : d.passes) {
         std::vector<Format> colors;
         for (const Attachment& a : pass.color) colors.push_back(d.resources[a.resource].format);
@@ -789,46 +850,68 @@ bool Renderer::make_pipelines(Prepared& p, std::string& error) {
                               std::to_string(int(pl.blend)) + std::to_string(int(pl.cull)) + std::to_string(int(pl.depth)) + "/" +
                               std::to_string(depth);
             for (Format f : colors) key += "/" + std::to_string(int(f));
-            const auto [it, fresh] = pipelines_.try_emplace(std::move(key));
-            Kept& made = it->second;
-            // One that failed is kept too, as compiling it again in every frame would hold up the whole screen.
-            if (fresh) made.handle = d_.create_pipeline({&s->shader, stages(*s, pl), &pl, colors, depth}, &made.failed);
-            made.used = rendering_;
-            if (!made.handle) {
-                error = "pipeline: " + made.failed;
+            // One that failed is kept too, as it would fail again in every frame.
+            std::shared_ptr<Compiled>& made = pipelines_[key];
+            if (!made) {
+                made = std::make_shared<Compiled>();
+                made->shader = *s;
+                made->state = pl;
+                made->from = {&made->shader.shader, stages(made->shader, pl), &made->state, colors, depth};
+            }
+            made->used = rendering_;
+            compile(made, p.asks);
+            if (made->done && made->take_in) made->handle = std::exchange(made->take_in, nullptr)();
+            if (made->done && !made->handle) {
+                error = "pipeline: " + made->failed;
                 return false;
             }
-            p.pipelines[c.pipeline] = made.handle;
+            still_compiling |= !made->done;
+            p.pipelines[c.pipeline] = made->handle;
+            p.compiled.push_back(made);
         }
     }
-    return true;
+    if (still_compiling) {
+        to_come_ = loading_ = true;
+        error = "its shader is still being compiled";
+    }
+    return !still_compiling;
 }
 
-// What every description goes through once its own data is known: features, shaders, resources, counts, pipelines.
-bool Renderer::prepare_described(Prepared& p, uint32_t width, uint32_t height, std::string& error) {
+// The description's shaders, when this device can run them as it uses them; what isn't here of all of them is asked for at once.
+bool Renderer::find_shaders(Prepared& p, std::string& error) {
     if (std::string missing = missing_features(features(*p.d), d_.features()); !missing.empty()) {
         error = "this device lacks " + missing;
         return false;
     }
     p.shaders.assign(p.d->pipelines.size(), nullptr);
+    bool all = true;
     for (uint32_t i = 0; i < p.d->pipelines.size(); ++i) {
         const ShaderEntry* s = shader(p.d->pipelines[i].shader, error);
-        if (!s) return false;
+        if (!s) {
+            all = false;
+            continue;
+        }
         p.shaders[i] = &s->shader;
         if (std::string e = check_use(*p.d, i, *p.shaders[i]); !e.empty()) {
             error = e;
             return false;
         }
     }
+    if (!all) return false;
     if (std::string e = check_access(*p.d, p.shaders); !e.empty()) {
         error = e;
         return false;
     }
-    return bind_resources(p, width, height, error) && check_commands(p, width, height, error) && make_pipelines(p, error);
+    return true;
+}
+
+// What every description goes through once its own data is known: features, shaders, resources, counts, pipelines.
+bool Renderer::prepare_described(Prepared& p, uint32_t width, uint32_t height, std::string& error) {
+    return find_shaders(p, error) && bind_resources(p, width, height, error) && check_commands(p, width, height, error) && make_pipelines(p, error);
 }
 
 bool Renderer::prepare(Id id, Hash128 with, Prepared& p, uint32_t width, uint32_t height, std::string& error) {
-    p.id = id;
+    p.id = p.asks = id;
     p.hash = with;
     p.at = *scene_->drawn_at(id);
     if (const Bounds* b = w_.get<Bounds>(id)) p.local = *b;
@@ -849,8 +932,17 @@ void Renderer::tell_failure(Id id, const std::string& why) {
     w_.set(id, failure);
 }
 
-bool Renderer::prepare_scene(Prepared& p, uint32_t width, uint32_t height, std::vector<Refusal>& refused, std::string& error) {
-    p.hash = scene_description_;
+// With nothing to draw yet, the scene's shaders are compiled for when there is.
+void Renderer::compile_scene() {
+    Prepared p;
+    std::string error;
+    p.d = description(scene_description_, error);
+    if (p.d && find_shaders(p, error)) make_pipelines(p, error);
+}
+
+bool Renderer::prepare_scene(Hash128 with, Id alone, Prepared& p, uint32_t width, uint32_t height, std::vector<Refusal>& refused, std::string& error) {
+    p.asks = alone;
+    p.hash = with;
     p.d = description(p.hash, error);
     if (!p.d) return false;
     if (p.d->scope != Scope::Instances) {
@@ -971,21 +1063,21 @@ RenderResult Renderer::render(const ViewParams& view, DeviceHandle target, uint3
             scene_->set_plain(id, false);
             continue;
         }
-        Hash128& shown = shown_[id.v].description;
+        Shown& shown = shown_[id.v];
         // One whose new description isn't all here yet is drawn by the one before.
-        if (!prepared && to_come_ && shown && shown != p.hash) {
+        if (!prepared && to_come_ && shown.description && shown.description != p.hash) {
             p = {};
-            prepared = prepare(id, shown, p, width, height, error);
+            prepared = prepare(id, shown.description, p, width, height, error);
         }
         // Without any it shows its plain look.
         scene_->set_plain(id, !prepared);
         if (failed) tell_failure(id, error);
+        shown.description = prepared ? p.hash : Hash128{};
+        shown.pipelines = prepared ? std::move(p.compiled) : Pipelines{};
         if (!prepared) {
-            shown = {};
             result.refused.push_back({id, error, loading_});
             continue;
         }
-        shown = p.hash;
         bind_frame(p);
         scene_->drop_picture(id);
         keys.push_back(draw_key(p.at, p.id, order_));
@@ -999,11 +1091,24 @@ RenderResult Renderer::render(const ViewParams& view, DeviceHandle target, uint3
         if (!options.only) draw_lasso(w_, *scene_, view.zoom);
         scene_->atlas().sweep(rendering_);
         segments_ = options.only ? scene_->segments_of(options.only) : scene_->segments(keys);
-        std::string error;
-        if (!segments_.empty()) {
-            scene_ready = prepare_scene(scene, width, height, result.refused, error);
-            if (scene_ready) bind_frame(scene);
-            else result.refused.push_back({Id{}, "the GPU scene: " + error});
+        if (segments_.empty()) {
+            compile_scene();
+        } else {
+            std::string error;
+            to_come_ = loading_ = false;
+            scene_ready = prepare_scene(scene_description_, options.only, scene, width, height, result.refused, error);
+            // One whose new shaders aren't all here yet is drawn by those before.
+            if (!scene_ready && to_come_) {
+                result.to_come = true;
+                scene = {};
+                scene_ready = scene_shown_.description && prepare_scene(scene_shown_.description, options.only, scene, width, height, result.refused, error);
+            }
+            if (scene_ready) {
+                scene_shown_ = {scene.hash, {}, std::move(scene.compiled)};
+                bind_frame(scene);
+            } else {
+                result.refused.push_back({Id{}, "the GPU scene: " + error, loading_});
+            }
         }
     }
     if (!flush_uploads()) {
@@ -1030,7 +1135,8 @@ RenderResult Renderer::render(const ViewParams& view, DeviceHandle target, uint3
     result.scene_items = submitted && scene_ready ? scene.instances : 0;
 
     sweep_pool();
-    for (auto* m : {&pipelines_, &samplers_, &constants_}) sweep(*m);
+    for (auto* m : {&samplers_, &constants_}) sweep(*m);
+    sweep_pipelines();
     sweep_payloads();
     sweep_sources();
     sweep_persistent();

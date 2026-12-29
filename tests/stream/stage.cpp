@@ -294,7 +294,9 @@ Stage::Stage(stream::Encoders* encoders, Vec2 screen) : w(test_world(0, size_t(1
     stream::PicturesConfig config;
     config.device = device();
     config.encoders = encoders;
-    config.surface_shader = compiled(DV_SHADERS_DIR, "surface");
+    std::string why;
+    config.passes = stream::Passes::make(*device(), compiled(DV_SHADERS_DIR, "surface"), &why);
+    REQUIRE_MESSAGE(config.passes, why);
     config.scene_cull = store(*w, cull);
     config.scene_draw = store(*w, draw);
     config.open_stream = [this](World&, Id id) {
@@ -302,9 +304,7 @@ Stage::Stage(stream::Encoders* encoders, Vec2 screen) : w(test_world(0, size_t(1
         s = std::make_shared<Stream>();
         return std::make_unique<Port>(s);
     };
-    std::string why;
-    pictures = stream::Pictures::make(*w, lib.order(), std::move(config), &why);
-    REQUIRE_MESSAGE(pictures, why);
+    pictures = std::make_unique<stream::Pictures>(*w, lib.order(), std::move(config));
     library_system(*w, "dv.render", [this](World&) { pictures->render(); });
 }
 
