@@ -592,7 +592,8 @@ TEST_CASE("image and model: created from their files, sized from them") {
     CHECK(mm->meshes == 1);
     CHECK(mm->triangles == 1);
     CHECK(mm->bmin.x == 10);
-    CHECK(mm->bmax.y == 2);
+    // Up in the file is up on the board, whose y goes down.
+    CHECK(mm->bmin.y == -2);
     CHECK(b.w->get<Bounds>(m)->max.x == 11);
 }
 

@@ -27,18 +27,20 @@ bool bounds(World& w, Id id, Bounds& out);
 
 namespace dv::model {
 
-// The box and the counts are empty until the file has been read, some steps after the model is made.
+// All but the file is empty until the machine that made the model has read it, beside its steps; the others get what it made of it, and never the file.
 struct Model {
     Hash128 file;
+    // Its triangles and materials, and their pictures, as shaders/model.slang reads them.
+    Hash128 mesh, pictures;
     Vec3 bmin, bmax;
     uint32_t meshes = 0;
     uint32_t triangles = 0;
 };
 
 void register_types(World& w);
-// From a binary glTF (.glb) or a glTF with embedded buffers. Returns no entity if the bytes begin like neither.
+// From a binary glTF (.glb) or a glTF with embedded buffers, upright and with its front to the viewer; a unit of the file is one point. Returns no entity if the bytes begin like neither.
 Id create(World& w, const void* data, size_t n, const Placement& at = {}, Id parent = {});
-// The box around its meshes; false until the file has been read, which this asks for.
+// The box around its meshes; false until the file has been read, which this asks for on the machine that made the model.
 bool bounds(World& w, Id id, Bounds& out);
 
 } // namespace dv::model
@@ -86,7 +88,7 @@ void register_types(World& w);
 } // namespace dv::life
 
 DV_FIELDS(dv::image::Image, encoded, width, height, channels, pad)
-DV_FIELDS(dv::model::Model, file, bmin, bmax, meshes, triangles)
+DV_FIELDS(dv::model::Model, file, mesh, pictures, bmin, bmax, meshes, triangles)
 DV_FIELDS(dv::video::Video, source, width, height, duration, anchor_position, anchor_step, rate, playing, loop, anchor_hz)
 DV_FIELDS(dv::life::Lifetime, expires_step, action, pad)
 DV_SPARSE(dv::life::Lifetime)

@@ -1,5 +1,5 @@
 # A node's pictures, from an entity to what a reader of its stream shows: on lavapipe on CI, and with NVENC where there is one.
-add_executable(dv_stream_tests ../gpu/main.cpp nvenc_test.cpp pictures_test.cpp program_pictures_test.cpp reader_test.cpp squares_test.cpp stage.cpp)
+add_executable(dv_stream_tests ../gpu/main.cpp model_test.cpp nvenc_test.cpp pictures_test.cpp program_pictures_test.cpp reader_test.cpp squares_test.cpp stage.cpp)
 target_link_libraries(dv_stream_tests PRIVATE dv_stream dv_doctest dv_warnings)
 target_include_directories(dv_stream_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/..)
 target_include_directories(dv_stream_tests SYSTEM PRIVATE ${PROJECT_SOURCE_DIR}/third_party/stb)

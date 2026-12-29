@@ -202,20 +202,22 @@ void add_ready_made_makers(GpuScene& scene);
 // The instances description that culls through `cull` (scene_cull.slang) and draws through `draw` (scene.slang).
 Description scene_description(Hash128 cull, Hash128 draw, std::vector<std::string> kinds);
 
-// The entry points of scene_cull.slang, scene.slang and video.slang together, each with Metal code of its own.
-constexpr uint32_t kSceneEntries = 8;
+// The entry points of scene_cull.slang, scene.slang, video.slang and model.slang together, each with Metal code of its own.
+constexpr uint32_t kSceneEntries = 11;
 
 // The library's shader records, on each iPad's board entity: that iPad draws its scene with the first two, and makes a node's video into its picture with the third.
 struct SceneShaders {
     Hash128 cull, draw, video;
+    // The description of every model that has none of its own.
+    Hash128 models;
     // The Metal code those records name, so an iPad keeps it with its board.
     Hash128 msl[kSceneEntries];
 };
 
-// Names them on every iPad's board entity, now and when pairing makes one, and keeps their payloads; for the main node. The problem, or empty.
-std::string share_scene(World& w, Hash128 cull, Hash128 draw, Hash128 video);
+// Names them on every iPad's board entity, now and when pairing makes one, and keeps their payloads; for the main node. Without `model` no model is drawn. The problem, or empty.
+std::string share_scene(World& w, Hash128 cull, Hash128 draw, Hash128 video, Hash128 model = {});
 
 } // namespace dv::render
 
-DV_FIELDS(dv::render::SceneShaders, cull, draw, video, msl)
+DV_FIELDS(dv::render::SceneShaders, cull, draw, video, models, msl)
 DV_SPARSE(dv::render::SceneShaders)
