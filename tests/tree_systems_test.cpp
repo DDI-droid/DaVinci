@@ -313,6 +313,7 @@ TEST_CASE("tree systems: an agent's code that a machine's list names is saved wi
         save::Saver saver(*m.w, dir.path, 1);
         ipad = m.join(1, MachineKind::IPad);
         fall.name = "fall";
+        fall.phase = World::Phase::Observers;
         fall.code = m.w->payloads().put(text.data(), text.size(), m.w->step_number());
         fall.snippet = 4;
         fall.since = 9;
@@ -340,6 +341,7 @@ TEST_CASE("tree systems: an agent's code that a machine's list names is saved wi
     REQUIRE(here(list));
     const tree_systems::Listed back = tree_systems::read(w, list).value().back();
     CHECK(back.name == fall.name);
+    CHECK(back.phase == fall.phase);
     CHECK(back.snippet == fall.snippet);
     CHECK(back.since == fall.since);
     CHECK(back.author.agent == fall.author.agent);

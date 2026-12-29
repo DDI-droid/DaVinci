@@ -1,13 +1,20 @@
 // Agents' own code on an iPad, with the programs the user runs: davinci-node, its code process, its agent process and davinci-clang, and an iPad over QUIC that runs WebAssembly.
 #include <doctest/doctest.h>
 
+#include <algorithm>
 #include <array>
+#include <future>
+#include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
+#include "agent_board.hpp"
 #include "davinci/ipad_code/ipad_code.hpp"
 #include "davinci/lib/routing.hpp"
 #include "davinci/lib/tree_systems.hpp"
+#include "davinci/payloads.hpp"
+#include "davinci/save.hpp"
 #include "node_support.hpp"
 #include "pad.hpp"
 
@@ -60,6 +67,35 @@ dv::code_process::once([](dv::World& w) {
 // Code that puts the iPad's own at its top level.
 std::string with_ipad(Id ipad) { return kIncludes + "constexpr dv::Machine kIPad{dv::Id(" + std::to_string(ipad.v) + "ull)};\n"; }
 
+// What the list of that machine's tree says of one of its systems.
+Listed listed_in(dv::World& w, Id machine, const std::string& name) {
+    for (const Listed& s : dv::tree_systems::read(w, w.get<dv::TreeSystems>(machine)->list).value_or(std::vector<Listed>()))
+        if (s.name == name) return s;
+    return {};
+}
+
+// Whether the ball falls and bounces in a world of its own that runs this code, as an iPad does.
+bool bounces(const dv::PayloadBytes& code) {
+    const std::unique_ptr<dv::World> w = test_world(900);
+    dv::register_framework(*w);
+    const std::string why = dv::ipad_code::add(*w, "fall", {code.data(), code.size()});
+    REQUIRE_MESSAGE(why.empty(), why);
+    dv::Placement high;
+    high.pos.y = 100;
+    const Id ball = w->create({}, high);
+    // Its speed and its bounce, then what was added since.
+    const std::array<float, 8> falls = {0, 1};
+    w->set_raw(ball, w->store().find_type("Falls"), falls.data());
+    double lowest = high.pos.y;
+    for (int i = 0; i < 600; ++i) {
+        w->step();
+        const double y = w->get<dv::Placement>(ball)->pos.y;
+        lowest = std::min(lowest, y);
+        if (lowest < 5 && y > 50) return true;
+    }
+    return false;
+}
+
 // The app, which can run agents' code.
 struct App : Pad {
     explicit App(const Pairing& pairing, const std::string& name = "n7-app-pad") : Pad(pairing, {}, 0, name, &dv::ipad_code::add) {}
@@ -67,12 +103,7 @@ struct App : Pad {
     bool joined() {
         return until([&] { return machine.sync->joined() && board() && quic_test::has_systems(machine); });
     }
-    // What its tree's list says of one of the systems.
-    Listed listed(const std::string& name) {
-        for (const Listed& s : dv::tree_systems::read(w(), w().get<dv::TreeSystems>(ipad())->list).value_or(std::vector<Listed>()))
-            if (s.name == name) return s;
-        return {};
-    }
+    Listed listed(const std::string& name) { return listed_in(w(), ipad(), name); }
     // The entity right under it that has the component, and its value there.
     Id with(const std::string& component) {
         Id found;
@@ -201,6 +232,91 @@ dv::code_process::system("mark", [](dv::World& w) { w.query<MainRan>().each([&](
     CHECK(by("IPadHeard") == ipad);
 }
 
+TEST_CASE("agents' code on an iPad: each iPad runs the code that was handed in for it, also where other code has the same name on another iPad") {
+    ScratchDir dir;
+    const std::string board = dir.path + "/board", log = dir.path + "/node.log";
+    Node node(board, log, kCompileMs, kForIPads);
+    REQUIRE_MESSAGE(attached(board), text_of(log));
+    App first(pairing_in(log));
+    REQUIRE_MESSAGE(first.joined(), text_of(log));
+    // Which code ran there last, once it isn't what it was.
+    const auto after = [](App& app, int32_t was) {
+        app.until([&] { return app.value<int32_t>("Ran") != was; });
+        return app.value<int32_t>("Ran");
+    };
+    const Run each = clang(board, "", kIncludes + R"cpp(
+struct Ran { int32_t by = 0; };
+static void mark(dv::World& w, int32_t by) {
+    w.query<Ran>().each([&](dv::Id, Ran& ran) { ran.by = by; });
+}
+static void one(dv::World& w) { mark(w, 1); }
+static void two(dv::World& w) { mark(w, 2); }
+dv::code_process::on_add<dv::IPad>("one on each", [](dv::World& w, dv::Id id) {
+    w.set(w.create(id), Ran{});
+    w.system(dv::Machine{id}, "mark", one);
+}, dv::also_existing);
+)cpp");
+    REQUIRE_MESSAGE(after(first, 0) == 1, (each.output + text_of(log)));
+
+    const Run other = clang(board, "", with_ipad(first.ipad()) + "dv::code_process::replace_system(kIPad, \"mark\", [](dv::World& w) { mark(w, 3); });\n");
+    REQUIRE_MESSAGE(after(first, 1) == 3, (other.output + text_of(log)));
+    App second(pairing_in(log), "second-app-pad");
+    REQUIRE_MESSAGE(second.joined(), text_of(log));
+    CHECK_MESSAGE(after(second, 0) == 1, text_of(log));
+
+    const Run function = clang(board, "", with_ipad(first.ipad()) + "dv::code_process::replace_system(kIPad, \"mark\", two);\n");
+    CHECK_MESSAGE(after(first, 3) == 2, (function.output + text_of(log)));
+    App third(pairing_in(log), "third-app-pad");
+    REQUIRE_MESSAGE(third.joined(), text_of(log));
+    CHECK_MESSAGE(after(third, 0) == 1, text_of(log));
+    first.run(50);
+    CHECK(first.value<int32_t>("Ran") == 2);
+}
+
+TEST_CASE("agents' code on an iPad: a name there is one system or one observer; a second is refused with whose the first is, and whoever replaces it is its author") {
+    ScratchDir dir;
+    const std::string board = dir.path + "/board", log = dir.path + "/node.log";
+    Node node(board, log, kCompileMs, kForIPads);
+    REQUIRE_MESSAGE(attached(board), text_of(log));
+    App app(pairing_in(log));
+    REQUIRE_MESSAGE(app.joined(), text_of(log));
+    const auto of_agent = [&](int agent, const std::string& body, const std::string& defines = {}) {
+        return clang(board, "--agent " + std::to_string(agent), for_every_ipad(defines, body)).output;
+    };
+    const auto marks = [](const std::string& call, int by) {
+        return "w." + call + "(ipad, \"mark\", [](dv::World& w) { w.query<Ran>().each([](dv::Id, Ran& ran) { ran.by = " + std::to_string(by) + "; }); });\n";
+    };
+    const auto hears = [](const std::string& name) { return "w.on<dv::input::Tap>(ipad, \"" + name + "\", [](dv::World&, dv::Id, const dv::input::Tap&) {});\n"; };
+    const auto refused = [&](int agent, const std::string& body, const std::string& why) {
+        const std::string said = of_agent(agent, body);
+        CHECK_MESSAGE(said.find(why) != std::string::npos, said);
+    };
+    const std::string put = of_agent(7, "w.set(w.create(ipad.id), Ran{});\n" + marks("system", 7), "struct Ran { int32_t by = 0; };\n");
+    REQUIRE_MESSAGE(app.until([&] { return app.value<int32_t>("Ran") == 7; }), (put + text_of(log)));
+    const dv::Hash128 first = app.listed("mark").code;
+    refused(7, hears("mark"), "the name is taken there by one of yours");
+    refused(8, hears("mark"), "the name is taken there by one of agent 7's");
+    refused(8, marks("system", 8), "the name is taken there by one of agent 7's");
+    app.run(50);
+    CHECK(app.listed("mark").code == first);
+    CHECK(app.w().has_system("mark"));
+    CHECK(app.value<int32_t>("Ran") == 7);
+
+    const std::string replaced = of_agent(8, marks("replace_system", 8));
+    CHECK_MESSAGE(app.until([&] { return app.value<int32_t>("Ran") == 8; }), (replaced + text_of(log)));
+    clang(board, "", kIncludes + "dv::code_process::enable_author(7, false);\n");
+    app.run(50);
+    CHECK(app.w().has_system("mark"));
+    clang(board, "", kIncludes + "dv::code_process::enable_author(8, false);\n");
+    CHECK_MESSAGE(app.until([&] { return !app.w().has_system("mark"); }), text_of(log));
+
+    const std::string heard = of_agent(9, hears("hear"));
+    REQUIRE_MESSAGE(app.until([&] { return app.w().has_observer("hear"); }), (heard + text_of(log)));
+    refused(9, "w.replace_system(ipad, \"hear\", [](dv::World&) {});", "no system named hear there to replace: it is an observer");
+    app.run(50);
+    CHECK(app.w().has_observer("hear"));
+}
+
 TEST_CASE("agents' code on an iPad: a new version that is handed in while the iPad is away runs there once it is back") {
     ScratchDir dir;
     const std::string board = dir.path + "/board", log = dir.path + "/node.log";
@@ -277,6 +393,42 @@ TEST_CASE("agents' code on an iPad: when a component it uses gets another field,
     CHECK_MESSAGE(replaced.code == 0, replaced.output);
     CHECK(app.until([&] { return app.listed("fall").code && app.listed("fall").code != there; }));
     CHECK_MESSAGE(app.bounces(), (replaced.output + text_of(log)));
+}
+
+TEST_CASE("agents' code on an iPad: a component's new fields reach it also while the iPad's list is still being read after the main node started again, and a change that it doesn't fit is refused") {
+    ScratchDir disk;
+    agent_board::AgentBoard b;
+    auto saver = std::make_unique<dv::save::Saver>(*b.world, disk.path, 1);
+    REQUIRE(b.attach());
+    const Id ipad = b.world->create({}, dv::IPad{}, dv::TreeSystems{});
+    b.step();
+    const dv::code_process::CompileResult put = b.compile(for_every_ipad(kFalls, kPutBall));
+    REQUIRE_MESSAGE(put.ok, put.diagnostics);
+    const dv::Hash128 list = b.world->get<dv::TreeSystems>(ipad)->list, before = listed_in(*b.world, ipad, "fall").code;
+    REQUIRE_MESSAGE(before, put.output);
+
+    // The disk gives the list only once this is set.
+    std::promise<void> spins;
+    agent_board::restart_from_disk(b, saver, disk.path, [&] {
+        b.world->payloads().backing = [files = b.world->payloads().backing, list, ready = spins.get_future().share()](dv::Hash128 h, std::vector<std::byte>& out) {
+            if (h == list) ready.wait_for(kPatience);
+            return files(h, out);
+        };
+    });
+    REQUIRE(b.attach());
+    const dv::code_process::CompileResult changed = b.compile("struct Falls { float speed = 0; float bounce = 1; float spin = 4; };\n");
+    REQUIRE_MESSAGE(changed.ok, changed.diagnostics);
+    const dv::code_process::CompileResult unfit = b.compile("struct Falls { float spin = 4; };\n");
+    CHECK_FALSE(unfit.ok);
+    CHECK_MESSAGE(unfit.diagnostics.find("doesn't fit") != std::string::npos, unfit.diagnostics);
+    CHECK_FALSE(b.world->payloads().has(list));
+
+    spins.set_value();
+    dv::Hash128 now;
+    CHECK(b.step_until([&] { return (now = listed_in(*b.world, ipad, "fall").code) && now != before; }));
+    const dv::PayloadBytes* code = b.world->payloads().get(now);
+    REQUIRE(code);
+    CHECK(bounces(*code));
 }
 
 TEST_CASE("agents' code on an iPad: what never ends is off there, also when the iPad comes back; its author is told, and corrected code runs") {
