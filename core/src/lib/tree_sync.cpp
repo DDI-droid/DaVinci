@@ -17,6 +17,7 @@
 #include <random>
 #include <thread>
 
+#include "davinci/lib/lasso.hpp"
 #include "davinci/lib/machines.hpp"
 #include "davinci/lib/share.hpp"
 #include "davinci/lib/tree_systems.hpp"
@@ -750,8 +751,11 @@ void TreeSync::on_join(Peer& p, Reader& r) {
         p.applied_at.clear();
         drop_holds(p);
         std::vector<Id> tree{p.machine};
+        // The app that opened has nothing selected.
+        const TypeId selected = s_.find_type(Reflect<input::Selected>::name);
         for (size_t i = 0; i < tree.size(); ++i) {
             value_steps_.forget(tree[i]);
+            s_.remove(tree[i], selected);
             for (Handle kid : w_.kids(tree[i])) tree.push_back(kid.id);
         }
     }
