@@ -19,6 +19,7 @@ namespace {
 
 constexpr const char* kSystem = "dv.processes";
 constexpr const char* kInput = "dv.processes.input";
+constexpr const char* kArrived = "dv.processes.arrived";
 constexpr const char* kAsked = "dv.processes.asked";
 // Then the program's entity and a number for each of its processes that connected.
 constexpr const char* kConnected = "dv.program.";
@@ -43,6 +44,7 @@ Processes::Processes(World& w, SupervisorSettings settings, const code_process::
         move_control(on, in);
         window_input_->take(on, in);
     });
+    w.on<MachineArrived>(kArrived, [this](World&, Id, const MachineArrived& machine) { window_input_->arrived(machine); });
     w.on_set<DaVinciProcess>(kAsked, [this](World&, Id program, const DaVinciProcess&) {
         if (runs_here(program)) askers_[program] = asker(program);
     });
@@ -50,6 +52,7 @@ Processes::Processes(World& w, SupervisorSettings settings, const code_process::
 
 Processes::~Processes() {
     w_.remove_observer(kInput);
+    w_.remove_observer(kArrived);
     w_.remove_observer(kAsked);
     w_.remove_system(kSystem);
 }

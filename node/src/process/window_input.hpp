@@ -8,6 +8,7 @@
 #include <variant>
 #include <vector>
 
+#include "davinci/framework.hpp"
 #include "davinci/input.hpp"
 #include "davinci/lib/process.hpp"
 #include "davinci/process/display.hpp"
@@ -28,6 +29,8 @@ public:
     // How large code wants its display.
     void resize(Id program, DisplaySize size);
     void take(Id on, const input::Input& in);
+    // A machine is on a new connection: what it still held down is lifted, as the end of it may have gone with the last one.
+    void arrived(const MachineArrived& machine);
     // Once a step: what the programs left waiting, sizes and rates that changed, and the end of what nothing holds down any more.
     void step();
 
@@ -74,6 +77,7 @@ private:
     bool wired(Id on) const;
     bool stands(Id source, const Held& held) const;
     void lift(Held& held);
+    template <class Ended> void lift_if(Ended ended);
     void send(Id program, std::span<const char> packet);
     template <class M> void send_message(Id program, const M& message) { send(program, {reinterpret_cast<const char*>(&message), sizeof(message)}); }
 
