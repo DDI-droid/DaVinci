@@ -323,22 +323,35 @@ TEST_CASE("agents' code on an iPad: what can't go into its tree is refused with 
     const Run put = clang(board, "", for_every_ipad("static void idle(dv::World&) {}\n", R"cpp(
         w.system(ipad, "beside", idle, dv::asynchronous);
         w.system(ipad, "at once", idle, dv::once());
+        w.system(ipad, "dv.lifetime", idle);
         w.system(ipad, "dv.derive", idle);
+        w.replace_system(ipad, "dv.text.changed", idle);
         w.replace_system(ipad, "nobody", idle);
         w.system(ipad, "dv.sync", idle);
         w.replace_system(ipad, "dv.order", idle);
         w.system(dv::Machine{dv::root(w)}, "nowhere", idle);
         w.system(dv::Machine{dv::kMainMachine}, "here", idle);
+        dv::Machine none;
+        w.system(none, "for none", idle);
+        w.replace_system(none, "dv.ink.shape", idle);
     )cpp"));
     CHECK_MESSAGE(put.code == 0, put.output);
     for (const char* why : {"system beside is not put", "an asynchronous system has a process of its own", "system at once is not put", "none there runs once",
-                            "system dv.derive is not put", "taken there by DaVinci's own", "system nobody is not put", "none of that name to replace", "this is no iPad",
-                            "no system or observer named dv.sync for the tree of another machine", "no system named dv.order there to replace: it is one of DaVinci's observers"})
+                            "system dv.lifetime is not put", "taken there by DaVinci's own", "system dv.derive is not put", "system dv.text.changed is not put",
+                            "agents' code can't change it: it has to see every step", "system nobody is not put", "none of that name to replace", "this is no iPad", "system dv.sync is not put",
+                            "agents' code can't change it: a machine needs it before its list can arrive", "no system named dv.order there to replace: it is one of DaVinci's observers",
+                            "for none is not put into the tree of machine 0", "dv.ink.shape is not put into the tree of machine 0", "is no machine whose tree has systems"})
         CHECK_MESSAGE(put.output.find(why) != std::string::npos, (std::string(why) + " is missing in: " + put.output));
     app.run(50);
-    for (const char* name : {"beside", "at once", "nobody", "here"}) CHECK_MESSAGE(app.listed(name).name.empty(), name);
-    const Run look = clang(board, "", for_every_ipad("", "for (const auto& s : w.systems(dv::Machine{dv::kMainMachine})) if (s.name == \"here\") dv::code_process::print(\"it is here\");"));
-    CHECK_MESSAGE(look.output.find("it is here") != std::string::npos, look.output);
+    for (const char* name : {"beside", "at once", "nobody", "here", "for none"}) CHECK_MESSAGE(app.listed(name).name.empty(), name);
+    CHECK_FALSE(app.listed("dv.text.changed").code);
+    const Run top = clang(board, "", kIncludes + "static void idle(dv::World&) {}\nconstexpr dv::Machine kNone{};\ndv::code_process::system(kNone, \"at the top\", idle);\n");
+    CHECK_MESSAGE(top.code != 0, top.output);
+    CHECK_MESSAGE(top.output.find("is no machine whose tree has systems") != std::string::npos, top.output);
+    const Run look = clang(board, "", for_every_ipad("", "for (const auto& s : w.systems(dv::Machine{dv::kMainMachine})) dv::code_process::print(\"[\" + s.name + (s.author.agent ? \" by an agent]\" : \"]\"));"));
+    CHECK_MESSAGE(look.output.find("[here by an agent]") != std::string::npos, look.output);
+    CHECK_MESSAGE(look.output.find("[dv.ink.shape]") != std::string::npos, look.output);
+    for (const char* name : {"[for none", "[at the top"}) CHECK_MESSAGE(look.output.find(name) == std::string::npos, look.output);
     const Run later = clang(board, "", for_every_ipad("struct Later { int32_t n = 0; };\n", "w.set(w.create(ipad.id), Later{});"));
     CHECK_MESSAGE(app.until([&] { return bool(app.with("Later")); }), (later.output + text_of(log)));
 }
