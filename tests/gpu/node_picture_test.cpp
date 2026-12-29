@@ -10,8 +10,11 @@
 #include "davinci/lib/board.hpp"
 #include "davinci/lib/ink.hpp"
 #include "davinci/lib/media.hpp"
+#include "davinci/net/streams.hpp"
 #include "davinci/render/colour.hpp"
+#include "davinci/render/model_look.hpp"
 #include "davinci/render/renderer.hpp"
+#include "gltf.hpp"
 #include "gpu/gpu_device.hpp"
 #include "gpu/render_whole.hpp"
 #include "test_world.hpp"
@@ -319,6 +322,40 @@ TEST_CASE("node picture: one that is let go after many frames stays until the en
     b.draw();
     b.check(32, 32, red);
     CHECK_FALSE(b.r.scene().picture(id));
+}
+
+TEST_CASE("node picture: one of a model stays until this device can draw the model, so no frame shows what is behind it") {
+    Device* d = drawing_device();
+    if (!d) return;
+    Board b(*d);
+    SceneShaders shaders;
+    shaders.models = put(*b.w, model_description(gpu::library_shader(*b.w, "model")));
+    b.w->set(b.w->create(), shaders);
+    const std::vector<std::byte> file = gltf::glb({gltf::rectangle({-16, -16}, {16, 16}, 0, gltf::colour("1,0,0,1"))});
+    Placement at;
+    at.pos = {kSize / 2, kSize / 2, 0};
+    const Id id = model::create(*b.w, file.data(), file.size(), at, b.lib.root());
+    b.w->set(id, kOnNode);
+    b.w->set(id, StreamSink{b.w->create()});
+    load_all(*b.w);
+    b.draw();
+    b.show(id, [](uint32_t, uint32_t) { return kWhite; });
+    b.draw();
+    b.check(32, 32, working(kWhite));
+    b.w->set(id, kOnIpad);
+    b.r.scene().let_picture_go(id);
+    b.draw();
+    b.check(32, 32, working(kWhite));
+    CHECK(b.result.drawn == 0);
+    for (int i = 0; b.r.scene().picture(id) && i < 100; ++i) {
+        load_all(*b.w);
+        b.draw();
+        CHECK(b.pixels[(32 * kSize + 32) * 4 + 3] == doctest::Approx(1));
+    }
+    CHECK_FALSE(b.r.scene().picture(id));
+    CHECK(b.result.drawn == 1);
+    const float* shown = &b.pixels[(32 * kSize + 32) * 4];
+    CHECK(shown[0] > 3 * shown[1]);
 }
 
 TEST_CASE("node picture: a texture written again is what the next frame shows") {
