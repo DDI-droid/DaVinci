@@ -1,0 +1,39 @@
+#pragma once
+#include <functional>
+#include <string>
+#include <unordered_map>
+
+#include "davinci/net/cluster.hpp"
+#include "davinci/net/quic/quic_stack.hpp"
+#include "pairing.hpp"
+
+namespace dv::node_process {
+
+// The node process on the network, without a world: it hears the paired devices, and lets in the one that shows the code that waits.
+class Cluster {
+public:
+    // `asked` gets what paired devices ask; a device that has just paired asks for the list.
+    using Asked = std::function<void(net::LinkId from, const net::Ask& ask)>;
+    Cluster(const net::QuicIdentity& identity, const std::string& listen, pairing::Paired& paired, Asked asked);
+
+    // Hears what has come, and turns away who isn't paired, or no longer is.
+    void poll();
+    // Sends the answer; a device that is away asks again once it is back.
+    void answer(net::LinkId to, const net::Answer& answer) { net::send_message(stack_, to, net::bytes_of(answer)); }
+    const net::QuicStack& stack() const { return stack_; }
+
+private:
+    struct Device {
+        std::string key;
+        bool paired = false;
+        net::MessageReader reader;
+    };
+    bool hear(net::LinkId link, Device& device);
+
+    pairing::Paired& paired_;
+    Asked asked_;
+    net::QuicStack stack_;
+    std::unordered_map<net::LinkId, Device> devices_;
+};
+
+} // namespace dv::node_process

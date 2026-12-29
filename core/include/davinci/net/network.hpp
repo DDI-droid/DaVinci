@@ -4,7 +4,6 @@
 #include <cstdint>
 #include <deque>
 #include <memory>
-#include <optional>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -18,21 +17,16 @@
 // A machine's network system: it reaches the peer of every connection end in its own tree and writes how each is doing.
 namespace dv::net {
 
-// The secret in a pairing link, which a device shows the main node once.
-using PairingCode = std::array<std::uint8_t, 16>;
-
-enum class PairResult : uint8_t { Refused, Saving, Paired };
-
-// The devices a main node takes: those on its list, and one more while a code waits for it. has and expects_one answer from memory, also on the stack's key thread.
+// The devices a main node takes: those on its list, which its node process keeps.
 class PairedDevices {
 public:
     virtual ~PairedDevices() = default;
+    // Answers from memory, also on the stack's key thread.
     virtual bool has(const std::string& key) const = 0;
-    virtual bool expects_one() const = 0;
-    // Asked once a second: the list is read again beside the steps, and what another program changed counts from then on.
+    // Reads the list again; false, and it stays as it was, if that can't be done.
+    virtual bool read_now() = 0;
+    // The same beside the steps, asked once a second: what another program changed counts from then on.
     virtual void refresh() = 0;
-    // Puts the device on the list if it shows the code that waits. The list is saved beside the steps, so whoever asks goes on asking while that lasts.
-    virtual PairResult pair(const std::string& key, MachineKind kind, const PairingCode& code) = 0;
 };
 
 struct NetworkConfig {
@@ -40,12 +34,11 @@ struct NetworkConfig {
     MachineKind kind = MachineKind::Node; // What this machine says it is in its first message to the main node.
     std::string commit = build_commit();
     std::string main_endpoint; // "host:port#key": where a machine dials the main node while it has no connection end to it.
-    std::string code; // The code of the pairing link, in hex: a machine shows it to the main node until it is let in.
     PairedDevices* paired = nullptr; // Whom the main node lets in; without a list every machine, as tests and benches do.
 };
 
-// The first message a machine sends the main node on every connection to it: 'M', its kind, its commit, then its pairing code, zeros without one.
-inline constexpr std::size_t kFirstMessageBytes = 58;
+// The first message a machine sends the main node on every connection to it: 'M', its kind, then its commit.
+inline constexpr std::size_t kFirstMessageBytes = 42;
 
 class Network final : public Links {
 public:
@@ -71,12 +64,12 @@ public:
     bool set_main_endpoint(const std::string& endpoint);
     // Empty unless the network cannot run, such as a main node whose machine element is taken.
     const std::string& error() const { return error_; }
-    // The main node turned this machine away because it isn't paired, or no longer is: it needs a new code.
+    // The main node turned this machine away because it isn't paired, or no longer is: it needs a new code for its cluster.
     bool not_paired() const { return not_paired_; }
     // The key hook for a machine's stack: a main node without a list takes every key; another machine takes only the keys it reaches.
     static PeerKeyHook peer_hook(bool main);
-    // The key hook for a main node's stack: the keys on its list, and any other only while a code waits.
-    static PeerKeyHook peer_hook(const PairedDevices& paired);
+    // The key hook for a main node's stack: the keys on its list, which it reads again for one that isn't, as that may have been paired a moment ago.
+    static PeerKeyHook peer_hook(PairedDevices& paired);
 
 private:
     struct LinkView {
@@ -87,13 +80,6 @@ private:
         LinkEpoch epoch = 0;
         std::uint64_t connection = 0;
         std::chrono::steady_clock::time_point since = std::chrono::steady_clock::now();
-    };
-    // A device the main node hasn't let in: its link carries nothing but its first message, and what came with that waits.
-    struct Stranger {
-        std::string key;
-        std::optional<Arrival> first;
-        std::vector<Arrival> early;
-        bool refused = false;
     };
     struct EndLink {
         LinkId link = 0;
@@ -129,9 +115,7 @@ private:
     void receive();
     void read(LinkId link);
     void check_devices(World& w, std::chrono::steady_clock::time_point now);
-    void let_in(LinkId link);
     void turn_away(LinkId link);
-    void not_let_in(LinkId link);
     void arrived(Arrival&& arrival);
     void reconcile(World& w);
     void write_addresses(World& w, std::chrono::steady_clock::time_point now);
@@ -149,7 +133,6 @@ private:
     std::string error_;
     std::unordered_map<LinkId, LinkView> links_;
     std::uint64_t connections_ = 0;
-    std::unordered_map<LinkId, Stranger> strangers_;
     bool not_paired_ = false;
     std::unordered_map<LinkId, std::unique_ptr<Inbound>> inbound_;
     std::array<Handler, 3> handlers_;

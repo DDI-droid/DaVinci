@@ -83,16 +83,15 @@ struct Party {
 // The queues DaVinci's own machines have, in which a record of a megabyte fits.
 void shipped_limits(QuicConfig& config) { config.limits = default_limits(); }
 
-// The devices a main node lets in, beside a code that waits for one more, which none here shows.
+// The devices a main node lets in.
 class Listed final : public PairedDevices {
 public:
     bool has(const std::string& key) const override {
         const std::lock_guard<std::mutex> guard(lock_);
         return keys_.count(key) != 0;
     }
-    bool expects_one() const override { return true; }
+    bool read_now() override { return true; }
     void refresh() override {}
-    PairResult pair(const std::string&, dv::MachineKind, const PairingCode&) override { return PairResult::Refused; }
     void put(const std::string& key) {
         const std::lock_guard<std::mutex> guard(lock_);
         keys_.insert(key);
@@ -1134,12 +1133,12 @@ TEST_CASE("stream: the main node takes no record from a device it hasn't let in"
     Stranger stranger(r.main);
     REQUIRE(r.forest.until([&] {
         stranger.side.pump();
-        return stranger.side.ups == 1;
+        return stranger.side.last_error == LinkError::KeyProofFailed;
     }));
     for (DeliveryRule rule : {DeliveryRule::Ordered, DeliveryRule::LatestOnly}) {
         CAPTURE(int(rule));
         const Record sent = forged(stream, rule);
-        REQUIRE(stranger.stack.send(Stranger::kLink, std::span<const Record>(&sent, 1)).accepted_records == 1);
+        stranger.stack.send(Stranger::kLink, std::span<const Record>(&sent, 1));
         CHECK(!consumer.next(kQuiet));
     }
     REQUIRE(put(producer, record(1, 1000)));

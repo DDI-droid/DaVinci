@@ -433,18 +433,15 @@ TEST_CASE("phases: the parts of a node's step run in one order, whichever is ope
         n.open_sync();
         n.open_wires();
         n.open_code_process();
-        n.open_pairing();
     }
     SUBCASE("as the tests open them: sync, then the saver, then the library") {
         n.open_sync();
         n.open_saver(*n.main.world);
         n.open_library();
-        n.open_pairing();
         n.open_code_process();
         n.open_wires();
     }
     SUBCASE("the other way round") {
-        n.open_pairing();
         n.open_code_process();
         n.open_wires();
         n.open_sync();
@@ -460,7 +457,6 @@ TEST_CASE("phases: a saver opened before payloads are first used still runs afte
     n.open_sync();
     n.open_wires();
     n.open_code_process();
-    n.open_pairing();
     CHECK(joined(order_of(*n.main.world, kNodeOrder)) == joined(kNodeOrder));
 }
 

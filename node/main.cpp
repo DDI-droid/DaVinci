@@ -1,8 +1,10 @@
-// davinci-node: the node process, and the board process it starts, which saves the board continuously, keeps each machine's tree in sync over QUIC and runs its agent code.
+// davinci-node: the node process, and the board processes it starts, each of which saves its board continuously, keeps each machine's tree in sync over QUIC and runs its agent code.
 #include <fcntl.h>
 #include <openssl/evp.h>
 #include <openssl/pem.h>
 #include <openssl/x509.h>
+#include <signal.h>
+#include <sys/prctl.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -30,6 +32,7 @@
 #include "davinci/net/network.hpp"
 #include "davinci/net/quic/quic_stack.hpp"
 #include "davinci/net/streams.hpp"
+#include "davinci/process/cgroup.hpp"
 #include "davinci/process/processes.hpp"
 #include "davinci/save.hpp"
 #include "devices/devices.hpp"
@@ -55,7 +58,7 @@ volatile std::sig_atomic_t g_stop = 0;
 void on_signal(int) { g_stop = 1; }
 
 struct Args {
-    std::string board = "board";
+    std::string board;
     uint16_t port = 7700;
     float rate = 60;
     bool all_interfaces = false;
@@ -63,6 +66,9 @@ struct Args {
     std::string address;
     // The node's key and certificate as PEM files; by default the one pair this user has here for all their boards, made on first start.
     std::string key, cert;
+    // For a board process: the pipe it tells its node process its port through, and the cgroup it moves into, if it has one.
+    int tell = -1;
+    std::string cgroup;
 #if DV_CODE_PROCESS
     dv::code_process::HostSettings code_process;
     // Where the board's world is mapped, the same in the code process.
@@ -85,7 +91,7 @@ constexpr uint64_t kNsPerMs = 1000000, kBytesPerMb = uint64_t(1) << 20;
     std::exit(2);
 }
 
-[[maybe_unused]] uint64_t number(const std::string& v, int base = 10) {
+uint64_t number(const std::string& v, int base = 10) {
     std::string_view digits = v;
     if (base == 16 && digits.starts_with("0x")) digits.remove_prefix(2);
     uint64_t n = 0;
@@ -100,11 +106,13 @@ std::string link_address(const std::string& host) {
     std::exit(2);
 }
 
-// A file that came with this program, beside it.
-[[maybe_unused]] std::string beside(const std::string& name) {
+std::filesystem::path this_program() {
     std::error_code error;
-    return (std::filesystem::read_symlink("/proc/self/exe", error).parent_path() / name).string();
+    return std::filesystem::read_symlink("/proc/self/exe", error);
 }
+
+// A file that came with this program, beside it.
+[[maybe_unused]] std::string beside(const std::string& name) { return (this_program().parent_path() / name).string(); }
 
 Args parse(int argc, char** argv) {
     Args a;
@@ -133,6 +141,8 @@ Args parse(int argc, char** argv) {
         else if (k == "--address") a.address = link_address(next());
         else if (k == "--key") a.key = next();
         else if (k == "--cert") a.cert = next();
+        else if (k == "--tell") a.tell = int(number(next()));
+        else if (k == "--cgroup") a.cgroup = next();
 #if DV_CODE_PROCESS
         else if (k == "--code-process") a.code_process.program = next();
         else if (k == "--code-process-turn-ms") a.code_process.wait.deadline_ns = number(next()) * kNsPerMs;
@@ -211,36 +221,17 @@ bool find_key(Args& args) {
 // A file of the main node's own, beside its key.
 std::string beside_key(const Args& args, const std::string& name) { return (std::filesystem::path(args.key).parent_path() / name).string(); }
 
-// What a board process tells the node process: the port it listens on, and the link iPads find it by as it changes.
-constexpr std::string_view kPort = "port ", kLink = "link ";
-
-// The devices paired with every board that goes by this key, and the socket its running main node hands out new codes on.
-constexpr const char *kPaired = "paired", *kSocket = "node.sock";
-
-// Prints a link that pairs an iPad, and its QR code on a terminal.
-void show_code(const std::string& link) {
-    std::printf("pair an iPad with this main node, once for all its boards, within 15 minutes: %s\n", link.c_str());
-    if (isatty(STDOUT_FILENO)) std::fputs(dv::pairing::qr_code(link).c_str(), stdout);
-}
-
-void show_link(const std::string& link) {
-    if (link.empty()) std::puts("this machine has no network address, so no iPad can reach the board yet");
-    else if (link.find("&code=") != std::string::npos) show_code(link);
-    else std::printf("iPads that are paired with this main node find it at %s\nto pair another, once for all its boards: davinci-node pair\n", link.c_str());
-    std::fflush(stdout);
-}
-
 // Without its list, a main node would turn every paired iPad away, and a change would lose the others.
 bool can_read(dv::pairing::Paired& paired, const Args& args) {
     if (paired.read_now()) return true;
-    std::fprintf(stderr, "cannot read the list of paired devices %s: %s\n", beside_key(args, kPaired).c_str(), std::strerror(errno));
+    std::fprintf(stderr, "cannot read the list of paired devices %s: %s\n", beside_key(args, dv::node_process::kPaired).c_str(), std::strerror(errno));
     return false;
 }
 
 int pair(const Args& args) {
-    const std::optional<std::string> link = dv::pairing::ask_for_link(beside_key(args, kSocket));
+    const std::optional<std::string> link = dv::pairing::ask_for_link(beside_key(args, dv::node_process::kSocket));
     if (link && !link->empty()) {
-        show_code(*link);
+        dv::pairing::show_code(*link);
         return 0;
     }
     std::fputs(link ? "this machine has no network address, so no iPad can reach its main node yet\n"
@@ -249,7 +240,7 @@ int pair(const Args& args) {
 }
 
 int unpair(const Args& args, const std::string& device) {
-    dv::pairing::Paired paired(beside_key(args, kPaired));
+    dv::pairing::Paired paired(beside_key(args, dv::node_process::kPaired));
     if (!can_read(paired, args)) return 1;
     std::vector<dv::pairing::Device> found = paired.list();
     std::erase_if(found, [&](const dv::pairing::Device& d) { return !d.key.starts_with(device); });
@@ -263,7 +254,7 @@ int unpair(const Args& args, const std::string& device) {
         return 1;
     }
     if (!paired.remove(found.front().key)) {
-        std::fprintf(stderr, "cannot change the list of paired devices %s: %s\n", beside_key(args, kPaired).c_str(), std::strerror(errno));
+        std::fprintf(stderr, "cannot change the list of paired devices %s: %s\n", beside_key(args, dv::node_process::kPaired).c_str(), std::strerror(errno));
         return 1;
     }
     std::printf("%s %s is no longer paired; it needs a new code to come back\n", found.front().kind.c_str(), found.front().key.c_str());
@@ -305,8 +296,33 @@ std::optional<Scene> share_scene(dv::World& w, std::string* why) {
 }
 #endif
 
+// Makes this program a board process: it stops when it is asked to and when its node process is gone, as nobody would look after it.
+void become_board_process(const Args& args) {
+    if (!args.cgroup.empty()) {
+        const std::optional<dv::process::Cgroup> own = dv::process::Cgroup::open(args.cgroup);
+        if (!own || !own->move_in(getpid())) std::fprintf(stderr, "cannot move the board process into its cgroup %s: %s\n", args.cgroup.c_str(), std::strerror(errno));
+    }
+    fcntl(args.tell, F_SETFD, FD_CLOEXEC);
+    std::signal(SIGINT, on_signal);
+    std::signal(SIGTERM, on_signal);
+    // A closed terminal; nohup has it ignored before the start, and it stays so.
+    if (std::signal(SIGHUP, on_signal) == SIG_IGN) std::signal(SIGHUP, SIG_IGN);
+    prctl(PR_SET_PDEATHSIG, SIGTERM);
+    // The node process starts it with its stops held back, so none was lost until now.
+    sigset_t none;
+    sigemptyset(&none);
+    sigprocmask(SIG_SETMASK, &none, nullptr);
+}
+
+// Tells the node process the port of this address, or stops if that is gone.
+void tell_port(int node_process, const std::string& address) {
+    const std::string port = address.substr(address.rfind(':') + 1);
+    if (write(node_process, port.data(), port.size()) < 0) g_stop = 1;
+    close(node_process);
+}
+
 // The board process: it opens the board, which it owns until it is asked to stop.
-int run_board(const Args& args, const dv::node_process::Tell& tell) {
+int run_board(const Args& args) {
     using namespace dv;
     // Core dumps leave out shared memory: the world's terabyte of addresses would hold up the next start.
     std::ofstream("/proc/self/coredump_filter") << "0x31";
@@ -353,7 +369,7 @@ int run_board(const Args& args, const dv::node_process::Tell& tell) {
 
     std::error_code made;
     std::filesystem::create_directories(dir, made);
-    pairing::Paired paired(beside_key(args, kPaired));
+    pairing::Paired paired(beside_key(args, dv::node_process::kPaired));
     if (!can_read(paired, args)) return 1;
     net::QuicConfig quic;
     quic.limits = net::default_limits();
@@ -428,24 +444,7 @@ int run_board(const Args& args, const dv::node_process::Tell& tell) {
     std::printf("listening on %s#%s, %.0f steps a second, run %016llx\n", addresses.empty() ? "nowhere" : addresses.front().c_str(), stack.key().c_str(),
                 double(rate()), (unsigned long long)tree_sync.run());
     std::fflush(stdout);
-    const std::string port = addresses.empty() ? std::string() : addresses.front().substr(addresses.front().rfind(':') + 1);
-    if (!port.empty()) tell(std::string(kPort) + port);
-    std::unique_ptr<pairing::Invitation> invitation;
-    if (args.all_interfaces && !addresses.empty()) {
-        // A code goes to a terminal, never to a log.
-        const bool terminal = isatty(STDOUT_FILENO);
-        if (terminal && paired.list().empty()) paired.new_code();
-        const auto show = [&tell, &paired, &stack, terminal](const std::string& address) {
-            const std::string code = terminal ? paired.code() : std::string();
-            tell(std::string(kLink) + (address.empty() ? std::string() : pairing::link(address, stack.key(), code)));
-        };
-        invitation = std::make_unique<pairing::Invitation>(*world, paired, stack.key(), beside_key(args, kSocket),
-                                                           [&addresses] { return pairing::reachable(addresses.front()); }, show,
-                                                           args.address.empty() ? std::string() : args.address + ":" + port);
-    } else {
-        std::printf("only this machine reaches the board; to pair an iPad, start davinci-node with --all-interfaces\n");
-    }
-    std::fflush(stdout);
+    if (!addresses.empty()) tell_port(args.tell, addresses.front());
 
     // Steps begin on time also while agents' systems keep every core busy.
     dv::ask_for_short_slices();
@@ -473,20 +472,23 @@ int main(int argc, char** argv) {
         return *++argv;
     };
     const std::string command = word(), device = command == "unpair" ? word() : std::string();
-    if (!command.empty() && command != "pair" && command != "unpair") usage();
+    if (!command.empty() && command != "pair" && command != "unpair" && command != "board") usage();
     Args args = parse(argc, argv);
     if (!find_key(args)) return 1;
     if (command == "pair") return pair(args);
     if (command == "unpair") return unpair(args, device);
-    // For the board process, which starts with them.
-    std::signal(SIGINT, on_signal);
-    std::signal(SIGTERM, on_signal);
-    // A closed terminal; nohup has it ignored before the start, and it stays so.
-    if (std::signal(SIGHUP, on_signal) == SIG_IGN) std::signal(SIGHUP, SIG_IGN);
-    std::string shown;
-    return dv::node_process::run([&args](const dv::node_process::Tell& tell) { return run_board(args, tell); }, [&args, &shown](const std::string& told) {
-        // The next board process listens where this one did, and a link is shown once.
-        if (told.starts_with(kPort)) args.port = uint16_t(std::stoi(told.substr(kPort.size())));
-        else if (told != shown) show_link((shown = told).substr(kLink.size()));
-    });
+    if (command == "board") {
+        become_board_process(args);
+        return run_board(args);
+    }
+    // A board process has this one's options, and then its own.
+    std::vector<std::string> start_board{this_program().string(), "board"};
+    start_board.insert(start_board.end(), argv + 1, argv + argc);
+    return dv::node_process::run({.folder = std::filesystem::absolute(args.key).parent_path().string(),
+                                  .identity = {args.cert, args.key},
+                                  .port = args.port,
+                                  .all_interfaces = args.all_interfaces,
+                                  .address = args.address,
+                                  .board = args.board,
+                                  .command = std::move(start_board)});
 }

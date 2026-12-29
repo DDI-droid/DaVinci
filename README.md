@@ -46,9 +46,14 @@ They need:
 Ubuntu 20.04, Debian 11, Fedora, Arch, openSUSE Leap 15.3, RHEL 9 and its relatives, WSL 2, and anything newer have all three.
 RHEL 8 and its relatives, and Debian 10, do not: their own kernels, 4.18 and 4.19, have no `pidfd_open`.
 
-The node prints a link and its QR code: scan it with the iPad's camera to pair, once for all your boards. It takes UDP port 7700, and 5353 for Bonjour.
+The node prints a link and its QR code: scan it with the iPad's camera to pair, once for all your boards. It takes UDP port 7700, the ports after it,
+one for each board that is open, and 5353 for Bonjour.
 Its key is the same for every board you open: `node.key` and `node.crt` in `~/.local/share/davinci`, or in `$XDG_DATA_HOME/davinci` when that is set.
 `--key` and `--cert` name another pair.
+
+An iPad lists the main node's boards, makes new ones, names them and opens any of them. The list is the file `boards` beside the key, and a board made
+from an iPad is saved in a folder there, `board-` and its id. An open board runs until the node stops; after the next start it runs once it is opened again.
+`--board` puts a folder of your choice on the list and opens it at once; leave it out to start with the list alone.
 
 Only paired iPads get in. The link carries a code that pairs one iPad, within 15 minutes; it is kept in memory only, so starting the node again ends it.
 The node shows a code when it starts in a terminal and nothing is paired yet. For another iPad, or when the output goes to a log, ask the running node for one:
@@ -63,13 +68,13 @@ The list of paired devices is the file `paired` beside the key. This shows it, a
 ./davinci-node-linux-x64/davinci-node unpair
 ```
 
-A device that is taken off loses its connection within a second and needs a new code to come back.
+A device that is taken off loses its connections within about a second and needs a new code to come back.
 
-`davinci-node` runs as two processes: the node process, and the board process it starts, which holds the board. If the board process crashes, the node
-process starts it again from its save, and the iPad connects again by itself. Ctrl-C saves the board and stops both, and so does closing the terminal,
-unless you start `davinci-node` with `nohup`.
+`davinci-node` runs as a node process, which keeps the lists, and a board process for each board that is open. If a board process crashes, the node
+process starts it again from its save, and the iPad connects again by itself; the other boards go on. Ctrl-C saves every board and stops them all, and so
+does closing the terminal, unless you start `davinci-node` with `nohup`.
 
-For agents' code the board process starts two more: the agent process compiles it, and the code process runs it. If either crashes, the board goes on and a new one starts.
+For agents' code a board process starts two more: the agent process compiles it, and the code process runs it. If either crashes, the board goes on and a new one starts.
 
 The link carries the address this machine reaches the internet from. For an iPad that comes another way, `--address` names another IPv4 address of this machine.
 On Tailscale, which the iPad then needs too:
@@ -88,13 +93,13 @@ In WSL the iPad reaches the node over Tailscale running inside WSL, or with mirr
 in `%UserProfile%\.wslconfig`, then `wsl --shutdown`, and once, in an administrator PowerShell:
 
 ```
-New-NetFirewallHyperVRule -Name DaVinci -DisplayName DaVinci -Direction Inbound -VMCreatorId '{40E0AC32-46A5-438A-A0B2-2B479E8F2E90}' -Protocol UDP -LocalPorts 7700,5353
+New-NetFirewallHyperVRule -Name DaVinci -DisplayName DaVinci -Direction Inbound -VMCreatorId '{40E0AC32-46A5-438A-A0B2-2B479E8F2E90}' -Protocol UDP -LocalPorts 7700-7799,5353
 ```
 
-On RHEL 9 and its relatives, and on openSUSE, the firewall keeps the iPad out until you open both ports, once:
+On RHEL 9 and its relatives, and on openSUSE, the firewall keeps the iPad out until you open the ports, once:
 
 ```
-sudo firewall-cmd --permanent --add-port=7700/udp --add-port=5353/udp
+sudo firewall-cmd --permanent --add-port=7700-7799/udp --add-port=5353/udp
 sudo firewall-cmd --reload
 ```
 

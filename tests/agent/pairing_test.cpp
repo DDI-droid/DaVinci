@@ -26,7 +26,8 @@
 #include <utility>
 #include <vector>
 
-#include "davinci/lib/machines.hpp"
+#include "cluster.hpp"
+#include "davinci/net/cluster.hpp"
 #include "davinci/net/quic/udp.hpp"
 #include "quic/forest.hpp"
 #include "scratch_dir.hpp"
@@ -156,13 +157,6 @@ dv::net::PairingCode bytes_of_code(const std::string& hex) {
     return code;
 }
 
-// Asks until the list is saved, as the network does at each step.
-bool let_in(Paired& list, const std::string& key, dv::MachineKind kind, const dv::net::PairingCode& code) {
-    dv::net::PairResult result;
-    while ((result = list.pair(key, kind, code)) == dv::net::PairResult::Saving) std::this_thread::sleep_for(std::chrono::milliseconds(1));
-    return result == dv::net::PairResult::Paired;
-}
-
 // Another program that changes the list, on a disk that takes so long.
 class SlowChange {
 public:
@@ -189,7 +183,7 @@ private:
     std::thread thread_;
 };
 
-// Main nodes that share a list, each with a board of its own, and devices that dial them.
+// Processes of a main node that share a list, and a board of its own that devices dial.
 struct Cluster {
     ScratchDir dir;
     std::atomic<Paired::Clock::time_point> now{Paired::Clock::now()};
@@ -197,32 +191,53 @@ struct Cluster {
     Paired list() {
         return Paired(dir.path + "/paired", [this] { return now.load(); });
     }
-    static quic_test::Machine main(Paired& paired, uint64_t board = 1) {
+    static quic_test::Machine main(Paired& paired) {
         dv::net::NetworkConfig network;
         network.main = true;
         network.paired = &paired;
         quic_test::Start start;
-        start.sync.board = board;
         start.tune = [&paired](dv::net::QuicConfig& config) { config.accept_peer = dv::net::Network::peer_hook(paired); };
         return quic_test::start("paired-main", network, std::move(start));
     }
-    static quic_test::Machine device(const std::string& name, const std::string& code, const quic_test::Machine& main) {
-        dv::net::NetworkConfig network;
-        network.kind = dv::MachineKind::IPad;
-        network.main_endpoint = quic_test::address_of(*main.stack) + "#" + main.stack->key();
-        network.code = code;
-        return quic_test::start(name, network, quic_test::Start{});
-    }
 };
 
-// Whether the main node has made an entity for the device.
-bool known(const quic_test::Forest& forest, const quic_test::Machine& device) {
-    return bool(dv::machines::find(*forest.main.world, std::span<const uint8_t, 32>(quic_test::key_of(*device.stack))));
+dv::net::QuicIdentity identity_of(const std::string& name) {
+    const quic_test::Identity identity = quic_test::make_identity(name);
+    return {identity.certificate, identity.key};
 }
 
-bool turned_away(quic_test::Forest& forest, const quic_test::Machine& device) {
-    return forest.until([&] { return device.network->not_paired(); }) && !device.sync->joined() && !known(forest, device);
-}
+// The node process on the network, which answers each ask with an empty list, and the devices that dial it.
+struct Front {
+    explicit Front(Paired& paired)
+        : cluster(identity_of("paired-main"), "127.0.0.1:0", paired, [this](dv::net::LinkId from, const dv::net::Ask& ask) {
+              asked.push_back(ask);
+              cluster.answer(from, {.number = ask.number});
+          }) {}
+    // A device that shows this code, if any, and asks for the list.
+    std::unique_ptr<dv::net::ClusterLink> device(const std::string& name, const std::string& code = {}) {
+        auto link = std::make_unique<dv::net::ClusterLink>(identity_of(name), dv::MachineKind::IPad, address(), code);
+        link->list();
+        return link;
+    }
+    std::string address() const { return cluster.stack().local_addresses().front() + "#" + cluster.stack().key(); }
+    template <class Done> bool until(Done&& done) {
+        return quic_test::wait_until(
+            [&] {
+                cluster.poll();
+                return done();
+            },
+            quic_test::kJoinMs);
+    }
+    // Whether the device gets its answer before it is turned away.
+    bool lets_in(dv::net::ClusterLink& device) {
+        bool in = false;
+        CHECK(until([&] { return (in = device.poll().has_value()) || device.not_paired(); }));
+        return in;
+    }
+
+    std::vector<dv::net::Ask> asked;
+    dv::node_process::Cluster cluster;
+};
 
 } // namespace
 
@@ -231,25 +246,25 @@ TEST_CASE("pairing: a code is sixteen random bytes, good for one device and for 
     Paired paired = cluster.list();
     CHECK(paired.code().empty());
     CHECK_FALSE(paired.expects_one());
-    CHECK_FALSE(let_in(paired, kKey, dv::MachineKind::IPad, dv::net::PairingCode{}));
+    CHECK_FALSE(paired.pair(kKey, dv::MachineKind::IPad, dv::net::PairingCode{}));
 
     const std::string first = paired.new_code(), second = paired.new_code();
     CHECK(first.size() == 32);
     CHECK(second != first);
     CHECK(paired.code() == second);
-    CHECK_FALSE(let_in(paired, kKey, dv::MachineKind::IPad, bytes_of_code(first)));
+    CHECK_FALSE(paired.pair(kKey, dv::MachineKind::IPad, bytes_of_code(first)));
     cluster.now = cluster.now.load() + std::chrono::minutes(15);
     CHECK(paired.code().empty());
     CHECK_FALSE(paired.expects_one());
-    CHECK_FALSE(let_in(paired, kKey, dv::MachineKind::IPad, bytes_of_code(second)));
+    CHECK_FALSE(paired.pair(kKey, dv::MachineKind::IPad, bytes_of_code(second)));
     CHECK(paired.list().empty());
 
     const std::string third = paired.new_code();
     cluster.now = cluster.now.load() + std::chrono::minutes(15) - std::chrono::seconds(1);
-    CHECK(let_in(paired, kKey, dv::MachineKind::IPad, bytes_of_code(third)));
+    CHECK(paired.pair(kKey, dv::MachineKind::IPad, bytes_of_code(third)));
     CHECK(paired.has(kKey));
     CHECK(paired.code().empty());
-    CHECK_FALSE(let_in(paired, std::string(64, 'a'), dv::MachineKind::IPad, bytes_of_code(third)));
+    CHECK_FALSE(paired.pair(std::string(64, 'a'), dv::MachineKind::IPad, bytes_of_code(third)));
 }
 
 TEST_CASE("pairing: when a code's fifteen minutes are over the node says so, once; of a code that was used it says nothing more") {
@@ -266,7 +281,7 @@ TEST_CASE("pairing: when a code's fifteen minutes are over the node says so, onc
     CHECK(std::count(said.begin(), said.end(), '\n') == 1);
     CHECK(second_later().empty());
 
-    REQUIRE(let_in(paired, kKey, dv::MachineKind::IPad, bytes_of_code(paired.new_code())));
+    REQUIRE(paired.pair(kKey, dv::MachineKind::IPad, bytes_of_code(paired.new_code())));
     cluster.now = cluster.now.load() + std::chrono::minutes(15);
     CHECK(second_later().empty());
 }
@@ -275,12 +290,12 @@ TEST_CASE("pairing: the list is a file with a device a line: its key, its kind a
     Cluster cluster;
     Paired paired = cluster.list(), other = cluster.list();
     const std::string code = paired.new_code(), node = std::string(64, 'b');
-    REQUIRE(let_in(paired, kKey, dv::MachineKind::IPad, bytes_of_code(code)));
+    REQUIRE(paired.pair(kKey, dv::MachineKind::IPad, bytes_of_code(code)));
     // It answers from memory, as handshakes wait for the answer.
     CHECK_FALSE(other.has(kKey));
     CHECK(other.read_now());
     CHECK(other.has(kKey));
-    REQUIRE(let_in(other, node, dv::MachineKind::Node, bytes_of_code(other.new_code())));
+    REQUIRE(other.pair(node, dv::MachineKind::Node, bytes_of_code(other.new_code())));
     CHECK(paired.read_now());
     const std::vector<Device> devices = paired.list();
     REQUIRE(devices.size() == 2);
@@ -297,11 +312,11 @@ TEST_CASE("pairing: the list is a file with a device a line: its key, its kind a
     CHECK(paired.has(node));
 }
 
-TEST_CASE("pairing: a device that pairs again keeps one line in the list, also when another board paired it a moment ago") {
+TEST_CASE("pairing: a device that pairs again keeps one line in the list, also when another main node with the same key paired it a moment ago") {
     Cluster cluster;
     Paired paired = cluster.list(), other = cluster.list();
-    REQUIRE(let_in(paired, kKey, dv::MachineKind::Node, bytes_of_code(paired.new_code())));
-    REQUIRE(let_in(other, kKey, dv::MachineKind::IPad, bytes_of_code(other.new_code())));
+    REQUIRE(paired.pair(kKey, dv::MachineKind::Node, bytes_of_code(paired.new_code())));
+    REQUIRE(other.pair(kKey, dv::MachineKind::IPad, bytes_of_code(other.new_code())));
     REQUIRE(other.list().size() == 1);
     CHECK(text_in(cluster.dir.path + "/paired") == kKey + " iPad " + other.list().front().since + "\n");
 }
@@ -309,20 +324,20 @@ TEST_CASE("pairing: a device that pairs again keeps one line in the list, also w
 TEST_CASE("pairing: while the list cannot be read whole, the devices known from it stay paired and nothing is written over it") {
     Cluster cluster;
     Paired paired = cluster.list();
-    REQUIRE(let_in(paired, kKey, dv::MachineKind::IPad, bytes_of_code(paired.new_code())));
+    REQUIRE(paired.pair(kKey, dv::MachineKind::IPad, bytes_of_code(paired.new_code())));
     const std::string file = cluster.dir.path + "/paired", whole = text_in(file), torn = whole + std::string(20, 'c') + "\n", node = std::string(64, 'b');
     std::ofstream(file) << torn;
     CHECK_FALSE(paired.read_now());
     CHECK(paired.has(kKey));
     const std::string code = paired.new_code();
-    CHECK_FALSE(let_in(paired, node, dv::MachineKind::Node, bytes_of_code(code)));
+    CHECK_FALSE(paired.pair(node, dv::MachineKind::Node, bytes_of_code(code)));
     CHECK_FALSE(paired.remove(kKey));
     CHECK(paired.has(kKey));
     CHECK(text_in(file) == torn);
 
     std::ofstream(file) << whole;
     CHECK(paired.read_now());
-    CHECK(let_in(paired, node, dv::MachineKind::Node, bytes_of_code(code)));
+    CHECK(paired.pair(node, dv::MachineKind::Node, bytes_of_code(code)));
     CHECK(paired.list().size() == 2);
 }
 
@@ -332,80 +347,115 @@ TEST_CASE("pairing: a key that cannot be saved is not let in, and the code goes 
     const std::string code = paired.new_code();
     // A folder stands where the new list goes.
     std::filesystem::create_directories(cluster.dir.path + "/paired.new/taken");
-    CHECK_FALSE(let_in(paired, kKey, dv::MachineKind::IPad, bytes_of_code(code)));
+    CHECK_FALSE(paired.pair(kKey, dv::MachineKind::IPad, bytes_of_code(code)));
     CHECK_FALSE(paired.has(kKey));
     CHECK(paired.code() == code);
     std::filesystem::remove_all(cluster.dir.path + "/paired.new");
-    CHECK(let_in(paired, kKey, dv::MachineKind::IPad, bytes_of_code(code)));
+    CHECK(paired.pair(kKey, dv::MachineKind::IPad, bytes_of_code(code)));
 }
 
-TEST_CASE("pairing: while a device's key is saved it isn't paired yet and the code lets no other in; then the code is spent, also when nobody asks for the device any more") {
+TEST_CASE("pairing: over QUIC, a device with the code gets in and the code is spent; it needs none after that, not when the node process starts again either") {
+    Cluster cluster;
+    std::string key;
+    {
+        Paired paired = cluster.list();
+        Front front(paired);
+        const std::string code = paired.new_code();
+        const auto device = front.device("paired-a", code);
+        CHECK(front.lets_in(*device));
+        CHECK(paired.list().size() == 1);
+        CHECK(paired.code().empty());
+        key = front.cluster.stack().key();
+        CHECK_FALSE(front.lets_in(*front.device("paired-b", code)));
+        CHECK(front.lets_in(*front.device("paired-a")));
+    }
+    Paired paired = cluster.list();
+    Front again(paired);
+    REQUIRE(again.cluster.stack().key() == key);
+    CHECK(again.lets_in(*again.device("paired-a")));
+}
+
+TEST_CASE("pairing: over QUIC, a device with a wrong code or none is told that it isn't paired and nothing it asks is heard; the code goes on waiting") {
     Cluster cluster;
     Paired paired = cluster.list();
-    const std::string other(64, 'b');
-    const auto ask = [&](const std::string& key, const std::string& code) { return paired.pair(key, dv::MachineKind::IPad, bytes_of_code(code)); };
-    const auto listed = [&](const std::string& key) { return quic_test::wait_until([&] { return paired.has(key); }, quic_test::kJoinMs); };
+    Front front(paired);
+    CHECK_FALSE(front.lets_in(*front.device("paired-a", kCode)));
     const std::string code = paired.new_code();
-    {
-        const SlowChange change(cluster.dir.path);
-        CHECK(ask(kKey, code) == dv::net::PairResult::Saving);
-        CHECK(ask(kKey, code) == dv::net::PairResult::Saving);
-        CHECK(ask(other, code) == dv::net::PairResult::Saving);
-        CHECK_FALSE(paired.has(kKey));
-        CHECK(change.goes_on());
-    }
-    CHECK(listed(kKey));
-    CHECK(quic_test::wait_until([&] { return paired.code().empty(); }, quic_test::kJoinMs));
-    CHECK_FALSE(let_in(paired, other, dv::MachineKind::IPad, bytes_of_code(code)));
-
-    // Nobody heard that it was saved, which says nothing about its next code.
-    REQUIRE(paired.remove(kKey));
-    CHECK(let_in(paired, kKey, dv::MachineKind::IPad, bytes_of_code(paired.new_code())));
-
-    // A code that was asked for while the list is saved waits for the next device.
-    std::string next;
-    const std::string third = paired.new_code();
-    {
-        const SlowChange change(cluster.dir.path);
-        CHECK(ask(other, third) == dv::net::PairResult::Saving);
-        cluster.now = cluster.now.load() + std::chrono::seconds(1);
-        next = paired.new_code();
-    }
-    CHECK(let_in(paired, std::string(64, 'c'), dv::MachineKind::Node, bytes_of_code(next)));
-    CHECK(listed(other));
+    CHECK_FALSE(front.lets_in(*front.device("paired-a", kCode)));
+    CHECK_FALSE(front.lets_in(*front.device("paired-a")));
+    CHECK(front.asked.empty());
+    CHECK(paired.list().empty());
+    CHECK(paired.code() == code);
+    CHECK(front.lets_in(*front.device("paired-a", code)));
 }
 
-TEST_CASE("pairing: over QUIC, no step waits while a device's key is saved and the list is read again; the device gets in once its key is on disk") {
+TEST_CASE("pairing: over QUIC, of two devices that show one code at once one gets in, and the code lets nobody in after that") {
     Cluster cluster;
     Paired paired = cluster.list();
+    Front front(paired);
+    const std::string code = paired.new_code();
+    const auto a = front.device("paired-a", code), b = front.device("paired-b", code);
+    bool a_in = false, b_in = false;
+    REQUIRE(front.until([&] {
+        a_in |= a->poll().has_value();
+        b_in |= b->poll().has_value();
+        return (a_in && b->not_paired()) || (b_in && a->not_paired());
+    }));
+    CHECK(a_in != b_in);
+    CHECK(paired.list().size() == 1);
+    paired.new_code();
+    CHECK_FALSE(front.lets_in(*front.device("paired-late", code)));
+    CHECK(paired.list().size() == 1);
+}
+
+TEST_CASE("pairing: over QUIC, a code lets nobody in once fifteen minutes have passed") {
+    Cluster cluster;
+    Paired paired = cluster.list();
+    Front front(paired);
+    const std::string code = paired.new_code();
+    cluster.now = cluster.now.load() + std::chrono::minutes(15);
+    CHECK_FALSE(front.lets_in(*front.device("paired-a", code)));
+    CHECK(paired.list().empty());
+}
+
+TEST_CASE("pairing: over QUIC, a device that another program takes off the list loses its connection to the node process, also while a code waits for another device") {
+    Cluster cluster;
+    Paired paired = cluster.list();
+    Front front(paired);
+    const auto device = front.device("paired-a", paired.new_code());
+    REQUIRE(front.lets_in(*device));
+    paired.new_code();
+    Paired other = cluster.list();
+    REQUIRE(other.remove(paired.list().front().key));
+    CHECK(paired.read_now());
+    CHECK(front.until([&] {
+        device->poll();
+        return device->not_paired();
+    }));
+}
+
+TEST_CASE("pairing: over QUIC, no step of a board waits while the list is read again, and a device paired a moment ago gets in") {
+    Cluster cluster;
+    Paired paired = cluster.list(), node_process = cluster.list();
     quic_test::Machine main = Cluster::main(paired);
-    quic_test::Machine device = Cluster::device("paired-a", paired.new_code(), main);
-    const std::string key = device.stack->key();
+    quic_test::Machine device = quic_test::joining("paired-a", dv::MachineKind::IPad, main);
+    REQUIRE(node_process.pair(device.stack->key(), dv::MachineKind::IPad, bytes_of_code(node_process.new_code())));
+    quic_test::Forest forest{main, {&device}};
+    quic_test::join(forest, device);
+
     Longest steps;
-    bool early = false;
-    {
-        const SlowChange change(cluster.dir.path);
-        CHECK(quic_test::wait_until(
-            [&] {
-                steps.of([&] { main.world->step(); });
-                device.world->step();
-                const bool in = paired.has(key) || device.sync->joined();
-                early |= in && change.goes_on();
-                return device.sync->joined();
-            },
-            quic_test::kJoinMs));
-    }
-    CHECK_FALSE(early);
-    CHECK(text_in(cluster.dir.path + "/paired").find(key + " iPad ") == 0);
+    const SlowChange change(cluster.dir.path);
+    while (change.goes_on()) steps.of([&] { main.world->step(); });
     MESSAGE("longest step of the main node " << steps.ms << " ms, while the list was held for " << SlowChange::kTakes.count() << " ms");
     CHECK(steps.ms < double(SlowChange::kTakes.count()) / 3);
 }
 
-TEST_CASE("pairing: over QUIC, a device that another program takes off the list loses its link within about a second") {
+TEST_CASE("pairing: over QUIC, a device that another program takes off the list loses its link to a board within about a second") {
     Cluster cluster;
     Paired paired = cluster.list();
     quic_test::Machine main = Cluster::main(paired);
-    quic_test::Machine device = Cluster::device("paired-a", paired.new_code(), main);
+    quic_test::Machine device = quic_test::joining("paired-a", dv::MachineKind::IPad, main);
+    REQUIRE(paired.pair(device.stack->key(), dv::MachineKind::IPad, bytes_of_code(paired.new_code())));
     quic_test::Forest forest{main, {&device}};
     quic_test::join(forest, device);
     Paired other = cluster.list();
@@ -417,64 +467,6 @@ TEST_CASE("pairing: over QUIC, a device that another program takes off the list 
     MESSAGE("turned away after " << took << " ms");
     CHECK(took < 2000);
     CHECK(forest.until([&] { return device.network->not_paired(); }));
-}
-
-TEST_CASE("pairing: over QUIC, of two devices that show one code at once one gets in, and the code lets nobody in after that") {
-    Cluster cluster;
-    Paired paired = cluster.list();
-    quic_test::Machine main = Cluster::main(paired);
-    const std::string code = paired.new_code();
-    quic_test::Machine a = Cluster::device("paired-a", code, main), b = Cluster::device("paired-b", code, main);
-    quic_test::Forest forest{main, {&a, &b}};
-    REQUIRE(forest.until([&] { return (a.sync->joined() && b.network->not_paired()) || (b.sync->joined() && a.network->not_paired()); }));
-    CHECK(paired.list().size() == 1);
-    const quic_test::Machine& in = a.sync->joined() ? a : b;
-    const quic_test::Machine& out = a.sync->joined() ? b : a;
-    CHECK(paired.has(in.stack->key()));
-    CHECK_FALSE(known(forest, out));
-
-    quic_test::Machine late = Cluster::device("paired-late", code, main);
-    forest.machines.push_back(&late);
-    CHECK(turned_away(forest, late));
-    paired.new_code();
-    CHECK(forest.until([&] { return late.stack->link_stats(dv::net::QuicStack::reach_link(main.stack->key(), true))->connections >= 3; }));
-    CHECK_FALSE(late.sync->joined());
-    CHECK(paired.list().size() == 1);
-}
-
-TEST_CASE("pairing: over QUIC, a code lets nobody in once fifteen minutes have passed") {
-    Cluster cluster;
-    Paired paired = cluster.list();
-    quic_test::Machine main = Cluster::main(paired);
-    const std::string code = paired.new_code();
-    cluster.now = cluster.now.load() + std::chrono::minutes(15);
-    quic_test::Machine device = Cluster::device("paired-a", code, main);
-    quic_test::Forest forest{main, {&device}};
-    CHECK(turned_away(forest, device));
-    CHECK(paired.list().empty());
-}
-
-TEST_CASE("pairing: over QUIC, a paired device needs no code when the main node starts again, nor for another board of it") {
-    Cluster cluster;
-    std::string key;
-    {
-        Paired paired = cluster.list();
-        quic_test::Machine main = Cluster::main(paired);
-        quic_test::Machine device = Cluster::device("paired-a", paired.new_code(), main);
-        quic_test::Forest forest{main, {&device}};
-        quic_test::join(forest, device);
-        key = main.stack->key();
-    }
-    Paired paired = cluster.list(), beside = cluster.list();
-    quic_test::Machine again = Cluster::main(paired), other = Cluster::main(beside, 2);
-    REQUIRE(again.stack->key() == key);
-    for (quic_test::Machine* main : {&again, &other}) {
-        quic_test::Machine device = Cluster::device("paired-a", {}, *main);
-        quic_test::Forest forest{*main, {&device}};
-        quic_test::join(forest, device);
-        CHECK(device.sync->board() == (main == &again ? 1 : 2));
-        CHECK_FALSE(device.network->not_paired());
-    }
 }
 
 TEST_CASE("pairing: the link carries the address, the key and a code when there is one, and a node on every interface gives an address of this machine") {
@@ -536,38 +528,26 @@ TEST_CASE("pairing: a Bonjour browser that asks for _davinci._udp learns the nod
 TEST_CASE("pairing: when the main node's address changes, the new one is shown and Bonjour answers with it; without an address there is neither") {
     ScratchDir dir;
     Paired paired(dir.path + "/paired");
-    const auto w = test_world(dv::kNodeDevice, kTestReserve);
-    dv::register_framework(*w);
-    REQUIRE(w->create_with_id(dv::kMainMachine));
     const std::string first = "127.0.0.1:7700", second = reachable("0.0.0.0:7700"), host = "davinci-0123456789ab.local.";
     std::string at;
     std::vector<std::string> shown;
-    Invitation invitation(*w, paired, kKey, dir.path + "/node.sock", [&] { return at; }, [&](const std::string& address) { shown.push_back(address); });
-    // The machine's own addresses, as its network writes them when they change.
-    const auto write = [&](const std::vector<std::string>& addresses) {
-        dv::Addresses own;
-        for (const std::string& address : addresses) own.list[own.count++] = dv::machines::parse(address).value();
-        w->set(dv::kMainMachine, own);
-        w->step();
-        invitation.poll();
-    };
+    Invitation invitation(paired, kKey, dir.path + "/node.sock", [&] { return at; }, [&](const std::string& address) { shown.push_back(address); });
     CHECK(shown == std::vector<std::string>{""});
 
     at = first;
-    write({first});
+    invitation.look();
     CHECK(shown.back() == first);
     CHECK(ask(invitation, Browser(first), MDNS_RECORDTYPE_A, host).address + ":7700" == first);
 
     at = second;
-    write({second});
+    invitation.look();
     CHECK(shown.back() == second);
     CHECK(ask(invitation, Browser(second), MDNS_RECORDTYPE_A, host).address + ":7700" == second);
-    // Another interface comes up; iPads still reach the node where they did.
-    write({second, "10.99.99.99:7700"});
+    invitation.look();
     CHECK(shown.size() == 3);
 
     at.clear();
-    write({});
+    invitation.look();
     CHECK(shown.back().empty());
     CHECK(shown.size() == 4);
     CHECK(ask(invitation, Browser(second), MDNS_RECORDTYPE_A, host, std::chrono::seconds(1)).names.empty());
@@ -576,21 +556,14 @@ TEST_CASE("pairing: when the main node's address changes, the new one is shown a
 TEST_CASE("pairing: an address the user names is the link's, shown once, while Bonjour goes on giving the address this machine has") {
     ScratchDir dir;
     Paired paired(dir.path + "/paired");
-    const auto w = test_world(dv::kNodeDevice, kTestReserve);
-    dv::register_framework(*w);
-    REQUIRE(w->create_with_id(dv::kMainMachine));
     const std::string named = "100.64.0.7:7700", first = "127.0.0.1:7700", second = reachable("0.0.0.0:7700"), host = "davinci-0123456789ab.local.";
     std::string at = first;
     std::vector<std::string> shown;
-    Invitation invitation(*w, paired, kKey, dir.path + "/node.sock", [&] { return at; }, [&](const std::string& address) { shown.push_back(address); }, named);
+    Invitation invitation(paired, kKey, dir.path + "/node.sock", [&] { return at; }, [&](const std::string& address) { shown.push_back(address); }, named);
     CHECK(ask(invitation, Browser(first), MDNS_RECORDTYPE_A, host).address + ":7700" == first);
 
     at = second;
-    dv::Addresses own;
-    own.list[own.count++] = dv::machines::parse(second).value();
-    w->set(dv::kMainMachine, own);
-    w->step();
-    invitation.poll();
+    invitation.look();
     CHECK(ask(invitation, Browser(second), MDNS_RECORDTYPE_A, host).address + ":7700" == second);
     CHECK(shown == std::vector<std::string>{named});
 

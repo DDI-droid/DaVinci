@@ -1,14 +1,27 @@
 #pragma once
-#include <functional>
+#include <cstdint>
 #include <string>
+#include <vector>
 
-// The node process: one per machine, without a world. It starts the board process, and starts it again from its save after a crash.
+#include "davinci/net/quic/quic_stack.hpp"
+
+// The node process: one per machine, without a world. It keeps the machine's key, the paired devices and the list of boards, answers iPads about them, and starts a board process for each board that is opened.
 namespace dv::node_process {
 
-// How the board process tells its node process something, a line of text at a time.
-using Tell = std::function<void(const std::string& text)>;
+struct Settings {
+    std::string folder; // Holds the key, the lists and the socket davinci-node pair asks through.
+    net::QuicIdentity identity;
+    std::uint16_t port = 0; // Where iPads ask; the boards listen on the ports after it. 0 leaves them all to the system.
+    bool all_interfaces = false;
+    std::string address; // The one to put into the pairing link, without the port; empty for the one this machine's own traffic leaves from.
+    std::string board; // A folder whose board is opened at the start; empty for none.
+    std::vector<std::string> command; // What starts a board process; see BoardProcesses.
+};
 
-// Runs `board` in a process of its own, and again after every crash; `heard` gets what it tells. Returns this process's exit code, once the board process has ended by itself or a stop was asked for.
-int run(const std::function<int(const Tell& tell)>& board, const std::function<void(const std::string& text)>& heard);
+// The devices paired with every board that goes by this key, the boards, and the socket a running main node hands out new codes on.
+inline constexpr const char *kPaired = "paired", *kBoards = "boards", *kSocket = "node.sock";
+
+// Runs until a stop is asked for, or until the board of the settings has ended by itself; returns this process's exit code.
+int run(const Settings& settings);
 
 } // namespace dv::node_process
