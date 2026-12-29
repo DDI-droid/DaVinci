@@ -11,6 +11,7 @@ add_executable(dv_quic_tests
   fit_test.cpp
   held_test.cpp
   interop_test.cpp
+  join_test.cpp
   lasso_test.cpp
   live_sync_test.cpp
   loading_test.cpp
