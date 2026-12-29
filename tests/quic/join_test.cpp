@@ -184,6 +184,23 @@ TEST_CASE("sync: the board itself comes before most of what its entities show") 
     CHECK(b.x.sync->payload_records() < 3);
 }
 
+TEST_CASE("sync: an app that starts again is sent nothing that waited for the one before it") {
+    FullBoard b({}, 10000, WholeBoard::shipped());
+    const LinkId link = b.link_to_x();
+    REQUIRE(link);
+    b.open();
+    // It connects and asks to join in the middle of a main node's step, after that step has looked at its links.
+    const auto asked = [&] {
+        b.xw().step();
+        return b.main.stack->link_stats(link)->inbound_bytes > 0;
+    };
+    b.main.world->system("test.meanwhile", [&](World&) { REQUIRE(wait_until(asked, kJoinMs)); }, dv::once());
+    b.main.world->step();
+    REQUIRE(b.main.network->epoch(link) == 0);
+    REQUIRE(b.until([&] { return b.x.sync->joined(); }));
+    CHECK(b.x.sync->payload_records() < 3);
+}
+
 // A line that brings small payloads faster than an iPad takes them in.
 struct FastLine : FullBoard {
     FastLine() : FullBoard({}, 10000, WholeBoard::shipped()) { line.limit(100000000, std::chrono::milliseconds(0)); }
