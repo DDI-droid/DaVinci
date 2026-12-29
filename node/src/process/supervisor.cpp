@@ -233,6 +233,9 @@ void stash_loader_variables(std::vector<std::string>& env) {
     }
 }
 
+constexpr const char* kNoDisplay = "cannot start its display, which needs the machine's libEGL.so.1, libGLESv2.so.2 and libgbm.so.1, "
+                                   "and its keyboard layouts in /usr/share/X11/xkb";
+
 // davinci-launch writes "ERRNO what" when it cannot start the app; an exec closes the pipe instead.
 std::optional<std::string> read_report(int fd, milliseconds wait, bool has_display = false) {
     auto deadline = Clock::now() + wait;
@@ -242,14 +245,14 @@ std::optional<std::string> read_report(int fd, milliseconds wait, bool has_displ
         pollfd p{fd, POLLIN, 0};
         int ready = ::poll(&p, 1, int(left_until(deadline).count()));
         if (ready < 0 && errno == EINTR) continue;
-        if (ready <= 0) return "davinci-launch did not start the app in time";
+        if (ready <= 0) return has_display ? "its display did not start in time" : "davinci-launch did not start the app in time";
         ssize_t n = ::read(fd, buf, sizeof(buf));
         if (n < 0 && errno == EINTR) continue;
         if (n <= 0) break;
         text.append(buf, size_t(n));
     }
     if (text == (has_display ? kDisplayUp : "")) return std::nullopt;
-    if (text.empty()) return "cannot start its display; the program's log says why";
+    if (text.empty()) return kNoDisplay;
     auto space = text.find(' ');
     int err = std::atoi(text.c_str());
     return text.substr(space == std::string::npos ? 0 : space + 1) + ": " + std::strerror(err);
