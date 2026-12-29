@@ -460,6 +460,24 @@ TEST_CASE("lasso: of what code selected, a drag moves only ink and what is Dragg
     CHECK(b.selected() == ids({pinned, note, line, card}));
 }
 
+TEST_CASE("lasso: a selection in which nothing may be moved keeps its frame, and a drag inside it pans the board, moves a card there or draws the next loop") {
+    Board b;
+    const Id pinned = b.box(100, 100, 200, 200), card = b.card(200, 200);
+    b.w->set(pinned, Selected{b.viewer});
+    b.settle();
+    const auto camera = [&] { return b.w->get<ViewState>(b.viewer)->camera.x; };
+    const double before = camera();
+    b.drag({120, 120}, {160, 120});
+    CHECK(camera() == doctest::Approx(before - 40));
+    CHECK(near(b.local(pinned), {100, 100}));
+    b.drag({220, 220}, {260, 220});
+    CHECK(near(b.local(card), {240, 200}));
+    CHECK(b.selected() == ids({pinned}));
+    CHECK(!selection_frame(*b.w, b.viewer, 1, [&](Id id) { return b.w->get<WorldPlacement>(id); }).empty());
+    b.circle(around({230, 190}, {290, 250}));
+    CHECK(b.selected() == ids({card}));
+}
+
 TEST_CASE("lasso: code replaces what a loop picks and how the selection moves by the systems' names") {
     Board b;
     const Id line = b.stroke({100, 100}, {140, 100}), card = b.card(100, 120);
