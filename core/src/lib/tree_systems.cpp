@@ -200,7 +200,7 @@ void Follower::follow(Id machine) {
 
 bool World::system(Machine machine, const std::string& name) {
     if (is_this(*this, machine)) return system(name);
-    if (asks()) {
+    if (asks(machine)) {
         ask(machine, SystemAsk::Kind::Start, name);
         return true;
     }
@@ -223,7 +223,7 @@ bool World::system(Machine machine, const std::string& name) {
 
 void World::set_how_often(Machine machine, const std::string& name, HowOften how_often) {
     if (is_this(*this, machine)) return set_how_often(name, how_often);
-    if (asks()) {
+    if (asks(machine)) {
         ask(machine, SystemAsk::Kind::SetHowOften, name).how_often = how_often;
         return;
     }
@@ -233,7 +233,7 @@ void World::set_how_often(Machine machine, const std::string& name, HowOften how
 
 void World::enable_system(Machine machine, const std::string& name, bool on) {
     if (is_this(*this, machine)) return enable_system(name, on);
-    if (asks()) {
+    if (asks(machine)) {
         ask(machine, SystemAsk::Kind::Enable, name).on = on;
         return;
     }
@@ -242,7 +242,7 @@ void World::enable_system(Machine machine, const std::string& name, bool on) {
 
 void World::remove_system(Machine machine, const std::string& name) {
     if (is_this(*this, machine)) return stop_system(name);
-    if (asks()) {
+    if (asks(machine)) {
         ask(machine, SystemAsk::Kind::Remove, name);
         return;
     }

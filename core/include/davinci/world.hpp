@@ -840,6 +840,8 @@ private:
     void apply_commands();
     // Whether systems are the board's to change, which hears of it with the rest of a turn or a push.
     bool asks() const { return deferred_ || copy_; }
+    // Nobody is asked about no machine: that is told where it is called.
+    bool asks(Machine machine) const { return asks() && machine.id; }
     // Whether an observer is the board's to remove: a copy's own are those of events.
     bool asks_to_remove(const std::string& observer) const { return deferred_ || (copy_ && !has_observer(observer)); }
     SystemAsk& ask(SystemAsk::Kind kind, const std::string& name);
