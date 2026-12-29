@@ -27,6 +27,8 @@ using synctest::Picture;
 
 constexpr int kShapes = 3000;
 constexpr double kApart = 100;
+// Outlines in a record of 64 KB, each with its length and 40 bytes about it.
+constexpr int kInRecord = 148;
 
 std::vector<std::byte> outline_of(int shape) {
     std::vector<std::byte> out = bytes(400, 1);
@@ -91,6 +93,9 @@ struct FullBoard {
             if (done()) return true;
         }
         return false;
+    }
+    void pass(int steps) {
+        until([&] { return --steps == 0; });
     }
     void joined() {
         open();
@@ -179,18 +184,107 @@ TEST_CASE("sync: the board itself comes before most of what its entities show") 
     CHECK(b.x.sync->payload_records() < 3);
 }
 
-TEST_CASE("sync: an iPad gets no more small payloads at once than it takes in within a few frames, however fast the line") {
-    FullBoard b({}, kShapes, WholeBoard::shipped());
-    b.line.limit(100000000, std::chrono::milliseconds(0));
+// A line that brings small payloads faster than an iPad takes them in.
+struct FastLine : FullBoard {
+    FastLine() : FullBoard({}, 10000, WholeBoard::shipped()) { line.limit(100000000, std::chrono::milliseconds(0)); }
+    // Records of them that wait on the iPad.
+    int waiting() { return int(x.sync->payload_records()) - all_here() / kInRecord; }
+};
+
+TEST_CASE("sync: small payloads come as fast as the line brings them, and an iPad takes in one record of them each step") {
+    FastLine b;
     b.open();
-    uint64_t before = 0, most = 0;
+    int before = 0, most = 0, waited = 0;
     CHECK(b.until([&] {
-        const uint64_t now = b.x.sync->payload_records();
+        const int now = b.all_here();
         most = std::max(most, now - before);
+        waited = std::max(waited, b.waiting());
         before = now;
-        return b.all_here() == b.shapes;
+        return now == b.shapes;
     }));
-    CHECK(most < 6);
+    CHECK(most <= kInRecord);
+    CHECK(waited > 8);
+    CHECK(b.x.sync->asks() < 10);
+    // Nor is what waits there sent again by the hash check.
+    const auto sent = b.main.stack->link_stats(b.link_to_x());
+    REQUIRE(sent);
+    CHECK(sent->bytes_sent < uint64_t(b.shapes) * 700);
+}
+
+TEST_CASE("sync: what the main node makes shows on an iPad while small payloads still wait there") {
+    FastLine b;
+    b.joined();
+    REQUIRE(b.until([&] { return b.waiting() > 4; }));
+    const Id fresh = make(*b.main.world, b.xe, 7);
+    CHECK(b.until([&] { return note_of(b.xw(), fresh) == 7; }));
+    CHECK(b.waiting() > 0);
+}
+
+TEST_CASE("sync: a payload that grows goes on showing while its first version is still on its way, lost at first") {
+    FullBoard b({}, 1, WholeBoard::shipped());
+    b.line.limit(10000000, std::chrono::milliseconds(75));
+    b.joined();
+    REQUIRE(b.until([&] { return b.here(0); }));
+    b.pass(60);
+    World& w = *b.main.world;
+    const Id shape = w.create(b.xe, dv::Placement{});
+    std::vector<std::byte> outline = outline_of(1);
+    const auto show = [&] { w.set(shape, Shape{w.payloads().put(outline.data(), outline.size(), w.step_number())}); };
+    const auto shown = [&] {
+        const Shape* s = b.xw().alive(shape) ? b.xw().get<Shape>(shape) : nullptr;
+        return s ? s->outline : dv::Hash128{};
+    };
+    const uint64_t asks = b.x.sync->asks();
+    b.line.drop_next(UdpRelay::From::Server, 400, 1000);
+    show();
+    int steps = 0, versions = 0;
+    dv::Hash128 last;
+    b.until([&] {
+        if (++steps % 4 == 0) {
+            outline.insert(outline.end(), 20, std::byte(steps));
+            show();
+        }
+        versions += shown() != last;
+        last = shown();
+        return steps == 120;
+    });
+    CHECK(b.line.dropped() == 1);
+    CHECK(versions > 12);
+    CHECK(b.until([&] { return shown() == dv::content_hash(outline.data(), outline.size()); }));
+    CHECK(b.x.sync->asks() - asks <= 1);
+}
+
+TEST_CASE("sync: a payload that grows while its first version waits on the iPad isn't asked for") {
+    FastLine b;
+    World& w = *b.main.world;
+    dv::Placement far_end;
+    far_end.pos.x = b.shapes * kApart;
+    const Id shape = w.create(b.xe, far_end);
+    std::vector<std::byte> outline = outline_of(b.shapes);
+    const auto show = [&] {
+        const dv::Hash128 h = w.payloads().put(outline.data(), outline.size(), w.step_number());
+        w.set(shape, Shape{h});
+        return h;
+    };
+    const dv::Hash128 first = show();
+    b.forest.run(2);
+    b.joined();
+    REQUIRE(b.until([&] { return int(b.x.sync->payload_records()) > b.shapes / kInRecord; }));
+    // Until the main node knows it arrived.
+    b.pass(6);
+    REQUIRE(!b.xw().payloads().get(first));
+    const uint64_t asks = b.x.sync->asks();
+    dv::Hash128 latest;
+    for (int time = 0; time < 8; ++time) {
+        outline.insert(outline.end(), 20, std::byte(time));
+        latest = show();
+        b.forest.run(1);
+    }
+    CHECK(b.until([&] {
+        const Shape* s = b.xw().alive(shape) ? b.xw().get<Shape>(shape) : nullptr;
+        return s && s->outline == latest;
+    }));
+    CHECK(b.x.sync->asks() - asks <= 1);
 }
 
 TEST_CASE("sync: small payloads don't wait for a big one in front of them") {
@@ -260,6 +354,8 @@ TEST_CASE("sync: a payload that came with others sends only its new bytes when i
         show(size_t(i));
     }
     REQUIRE(t.forest.until(shown));
+    // Until the main node knows they arrived.
+    t.forest.run(100);
     for (int time = 0; time < 3; ++time) {
         const uint64_t before = t.x.sync->payload_bytes();
         for (size_t i = 0; i < shapes.size(); ++i) {
