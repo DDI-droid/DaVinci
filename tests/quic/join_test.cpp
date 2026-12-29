@@ -281,30 +281,57 @@ TEST_CASE("sync: an iPad takes in 64 payloads a step, also of 20 KB, when that m
     CHECK(b.all_here() - before >= 64);
 }
 
-TEST_CASE("sync: the main node takes in all the small payloads that came from an iPad, in that step") {
-    constexpr int kDrawn = 400;
-    Two t(WholeBoard::shipped(), WholeBoard::shipped());
-    std::vector<Id> shapes;
-    for (int i = 0; i < kDrawn; ++i) shapes.push_back(t.xw().create(t.xe));
-    REQUIRE(t.forest.until([&] { return t.w().alive(shapes.back()); }));
+// Shapes that an iPad made, whose outlines wait on the main node's link.
+struct Drawn {
+    Two t{WholeBoard::shipped(), WholeBoard::shipped()};
     std::vector<dv::Hash128> outlines;
-    for (int i = 0; i < kDrawn; ++i) {
-        const std::vector<std::byte> outline = outline_of(i);
-        outlines.push_back(t.xw().payloads().put(outline.data(), outline.size(), t.xw().step_number()));
-        t.xw().set(shapes[size_t(i)], Shape{outlines.back()});
+    explicit Drawn(int count) {
+        std::vector<Id> shapes;
+        for (int i = 0; i < count; ++i) shapes.push_back(t.xw().create(t.xe));
+        REQUIRE(t.forest.until([&] { return t.w().alive(shapes.back()); }));
+        for (int i = 0; i < count; ++i) {
+            const std::vector<std::byte> outline = outline_of(i);
+            outlines.push_back(t.xw().payloads().put(outline.data(), outline.size(), t.xw().step_number()));
+            t.xw().set(shapes[size_t(i)], Shape{outlines.back()});
+        }
+        const LinkId link = t.main.network->link_of(dv::machines::end_to(t.w(), dv::kMainMachine, t.xe));
+        REQUIRE(wait_until(
+            [&] {
+                t.xw().step();
+                return t.main.stack->link_stats(link)->inbound_bytes > uint64_t(count) * 440;
+            },
+            kJoinMs));
     }
-    const LinkId link = t.main.network->link_of(dv::machines::end_to(t.w(), dv::kMainMachine, t.xe));
-    const uint64_t before = t.main.sync->payload_records();
-    REQUIRE(wait_until(
-        [&] {
-            t.xw().step();
-            return t.main.stack->link_stats(link)->inbound_bytes > kDrawn * 440;
-        },
-        kJoinMs));
-    t.w().step();
-    const int records = int(t.main.sync->payload_records() - before);
+    int here() {
+        return int(std::count_if(outlines.begin(), outlines.end(), [&](dv::Hash128 h) { return t.w().payloads().get(h) != nullptr; }));
+    }
+};
+
+TEST_CASE("sync: the main node takes in hundreds of small payloads from an iPad in the step they came") {
+    Drawn d(400);
+    const uint64_t before = d.t.main.sync->payload_records();
+    d.t.w().step();
+    const int records = int(d.t.main.sync->payload_records() - before);
     REQUIRE(records > 1);
-    CHECK(std::count_if(outlines.begin(), outlines.end(), [&](dv::Hash128 h) { return t.w().payloads().get(h) != nullptr; }) == std::min(records * kInRecord, kDrawn));
+    CHECK(d.here() == std::min(records * kInRecord, 400));
+}
+
+TEST_CASE("sync: of more small payloads than that the main node takes in about 1,000 a step, and all are there after a few") {
+    constexpr int kDrawn = 3000;
+    Drawn d(kDrawn);
+    int before = d.here(), most = 0, steps = 0;
+    REQUIRE(before == 0);
+    for (; before < kDrawn && steps < 10; ++steps) {
+        d.t.w().step();
+        const int now = d.here();
+        most = std::max(most, now - before);
+        before = now;
+    }
+    CHECK(before == kDrawn);
+    CHECK(most > 900);
+    CHECK(most < 1200);
+    CHECK(steps < 6);
+    CHECK(d.t.main.sync->asks() == 0);
 }
 
 TEST_CASE("sync: what the main node makes shows on an iPad while small payloads still wait there") {
