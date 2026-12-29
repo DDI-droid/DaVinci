@@ -55,6 +55,8 @@ struct FullBoard {
         open();
         xe = join(forest, x);
         const LinkId link = link_to_x();
+        // Steps it hasn't taken would fill their channel for the next app.
+        REQUIRE(until([&] { return main.stack->link_stats(link)->held_records < 4; }));
         forest.machines.clear();
         x.stop();
         REQUIRE(forest.until([&] { return main.network->epoch(link) == 0; }));
