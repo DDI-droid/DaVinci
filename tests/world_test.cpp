@@ -1973,6 +1973,26 @@ TEST_CASE("how often: on an iPad, which steps with its display, every second is 
         }
 }
 
+TEST_CASE("how often: on an iPad, the time it was away is no part of how long its steps take") {
+    auto w = test_world(5, size_t(1) << 30);
+    w->follow_registry(true);
+    double now = 1000;
+    const auto frame = [&] {
+        now += 1.0 / 120;
+        w->step();
+        w->shown_at(now);
+    };
+    for (int i = 0; i < 10; ++i) frame();
+    // Left, it steps on without frames until its changes are saved.
+    for (int i = 0; i < 40; ++i) w->step();
+    now += 2;
+    w->skip_time();
+    for (int i = 0; i < 3; ++i) {
+        frame();
+        CHECK(w->usual_step_seconds() == doctest::Approx(1.0 / 120));
+    }
+}
+
 TEST_CASE("how often: a system put back with the step it counts from runs when it would have, and systems_version goes up when that step changes") {
     Clocked c{60};
     c.w->system("clock", c.note("clock"), every(1));
@@ -2296,6 +2316,22 @@ TEST_CASE("step_seconds: the measured time from one step to the next, the same f
     CHECK(first[1] >= 0.03);
     CHECK(first[2] > 0);
     CHECK(first[1] + first[2] <= all);
+}
+
+TEST_CASE("step_seconds: in the first step after the machine was away no time has passed, and a step that was only slow says how long it took") {
+    auto w = test_world(0, size_t(1) << 30);
+    const auto wait = [] { std::this_thread::sleep_for(std::chrono::milliseconds(30)); };
+    w->step();
+    wait();
+    w->step();
+    CHECK(w->step_seconds() >= 0.03);
+    wait();
+    w->skip_time();
+    w->step();
+    CHECK(w->step_seconds() == 0);
+    wait();
+    w->step();
+    CHECK(w->step_seconds() >= 0.03);
 }
 
 TEST_CASE("describe: an entity's components and values as text") {
