@@ -12,15 +12,6 @@ namespace {
 
 constexpr llvm::StringRef kShader = "shader", kWholeName = "dv::code_process::shader";
 
-// The string literal an argument is, or that the variable it names was made with.
-const clang::StringLiteral* literal_of(const clang::Expr* argument) {
-    const clang::Expr* e = argument->IgnoreParenImpCasts();
-    if (const auto* name = llvm::dyn_cast<clang::DeclRefExpr>(e))
-        if (const auto* variable = llvm::dyn_cast<clang::VarDecl>(name->getDecl()); variable && variable->getAnyInitializer())
-            e = variable->getAnyInitializer()->IgnoreParenImpCasts();
-    return llvm::dyn_cast<clang::StringLiteral>(e);
-}
-
 class Finder : public clang::RecursiveASTVisitor<Finder> {
 public:
     explicit Finder(clang::ASTContext& context) : context_(context) {}
@@ -57,6 +48,14 @@ private:
 };
 
 } // namespace
+
+const clang::StringLiteral* literal_of(const clang::Expr* argument) {
+    const clang::Expr* e = argument->IgnoreUnlessSpelledInSource();
+    if (const auto* name = llvm::dyn_cast<clang::DeclRefExpr>(e))
+        if (const auto* variable = llvm::dyn_cast<clang::VarDecl>(name->getDecl()); variable && variable->getAnyInitializer())
+            e = variable->getAnyInitializer()->IgnoreUnlessSpelledInSource();
+    return llvm::dyn_cast<clang::StringLiteral>(e);
+}
 
 std::vector<ShaderSource> shaders_in(clang::ASTContext& context, const clang::TranslationUnitDecl* part) {
     Finder finder(context);

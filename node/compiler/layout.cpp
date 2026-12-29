@@ -178,6 +178,8 @@ void collect_records(const clang::ASTContext& c, const clang::DeclContext* dc, s
 
 } // namespace
 
+TypeDesc describe(const clang::ASTContext& context, const clang::CXXRecordDecl* record) { return describe_record(context, record); }
+
 std::vector<Record> records_in(const clang::ASTContext& context, const clang::DeclContext* scope) {
     std::vector<Record> all;
     collect_records(context, scope, all);

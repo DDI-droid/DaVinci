@@ -61,7 +61,6 @@ private:
     void heard(const std::string& name, uint16_t agent, const std::string& what, bool ended);
     void asked(uint16_t agent, std::span<const std::byte> ask);
     void change(const SystemEntry& s, uint16_t agent);
-    void change_elsewhere(const SystemEntry& s);
     void start(const SystemEntry& s, uint16_t agent);
     void start_own(const std::string& name, uint16_t agent);
     void refuse(const std::string& why);

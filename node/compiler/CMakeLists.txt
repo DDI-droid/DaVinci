@@ -18,7 +18,7 @@ endif()
 execute_process(COMMAND ${DV_LLVM_CONFIG} --version OUTPUT_VARIABLE DV_LLVM_VERSION OUTPUT_STRIP_TRAILING_WHITESPACE)
 execute_process(COMMAND ${DV_LLVM_CONFIG} --includedir OUTPUT_VARIABLE DV_LLVM_INCLUDE OUTPUT_STRIP_TRAILING_WHITESPACE)
 execute_process(COMMAND ${DV_LLVM_CONFIG} --libdir OUTPUT_VARIABLE DV_LLVM_LIBDIR OUTPUT_STRIP_TRAILING_WHITESPACE)
-set(DV_LLD ${DV_LLVM_LIBDIR}/liblldELF.a ${DV_LLVM_LIBDIR}/liblldCommon.a)
+set(DV_LLD ${DV_LLVM_LIBDIR}/liblldELF.a ${DV_LLVM_LIBDIR}/liblldWasm.a ${DV_LLVM_LIBDIR}/liblldCommon.a)
 if(NOT DV_LLVM_VERSION MATCHES "^18\\." OR NOT EXISTS ${DV_LLVM_LIBDIR}/liblldELF.a)
   message(FATAL_ERROR "${DV_COMPILER_NEEDS} ${DV_LLVM_CONFIG} is ${DV_LLVM_VERSION}, in ${DV_LLVM_LIBDIR}.")
 endif()
@@ -29,6 +29,7 @@ endif()
 add_library(dv_compiler STATIC
   child.cpp
   compiler.cpp
+  ipad.cpp
   layout.cpp
   library.cpp
   names.cpp
@@ -38,7 +39,7 @@ add_library(dv_compiler STATIC
   uses.cpp
 )
 # GCC sees a null `this` in the headers of Clang's AST visitor that can't be one.
-set_source_files_properties(shaders.cpp PROPERTIES COMPILE_OPTIONS -Wno-nonnull)
+set_source_files_properties(ipad.cpp shaders.cpp PROPERTIES COMPILE_OPTIONS -Wno-nonnull)
 target_include_directories(dv_compiler SYSTEM PRIVATE ${DV_LLVM_INCLUDE})
 # GCC sees a null pointer in Clang's own header for visiting a syntax tree, where there can be none.
 set_source_files_properties(uses.cpp PROPERTIES COMPILE_OPTIONS -Wno-nonnull)

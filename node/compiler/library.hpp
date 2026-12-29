@@ -19,4 +19,10 @@ void share_variables(llvm::Module& part, llvm::StringSet<>& made);
 std::string make_library(clang::CompilerInstance& ci, std::vector<std::unique_ptr<llvm::Module>> parts, const Names& names, Code& code,
                          std::vector<std::string>* needed);
 
+// Files in memory: by which path to open one, and what is in it.
+std::string path_of(int file);
+std::vector<std::byte> bytes_in(int file);
+// lld, inside this process, as the program that args[0] names; it writes to `file`. The problem, or empty.
+std::string run_lld(const std::vector<const char*>& args, int file);
+
 } // namespace dv::compiler

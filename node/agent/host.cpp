@@ -549,12 +549,18 @@ KeptSnippet* Host::snippet(uint32_t id) {
 
 std::set<uint64_t> Host::in_use(const Registered& asked, uint16_t agent) const {
     std::set<uint64_t> used;
+    const std::set<uint32_t> elsewhere = runs_on_ipads ? runs_on_ipads(asked) : std::set<uint32_t>();
+    for (const KeptSnippet& s : session_.snippets) {
+        if (!elsewhere.contains(s.id)) continue;
+        used.insert(s.behaviors.begin(), s.behaviors.end());
+        used.insert(s.functions.begin(), s.functions.end());
+    }
     for (const KeptSystem& k : session_.systems) {
-        const auto replaces = [&](const SystemEntry& s) { return s.ask == SystemEntry::Ask::Replace && s.name == k.name; };
+        const auto replaces = [&](const SystemEntry& s) { return s.ask == SystemEntry::Ask::Replace && !s.machine && s.name == k.name; };
         if (std::none_of(asked.systems.begin(), asked.systems.end(), replaces)) used.insert(k.behavior);
     }
     for (const KeptObserver& k : session_.observers) {
-        const auto replaces = [&](const ObserverEntry& o) { return agent == k.agent && o.name == k.entry.name; };
+        const auto replaces = [&](const ObserverEntry& o) { return agent == k.agent && !o.machine && o.name == k.entry.name; };
         if (std::none_of(asked.observers.begin(), asked.observers.end(), replaces)) used.insert(k.entry.behavior);
     }
     return used;
@@ -563,6 +569,7 @@ std::set<uint64_t> Host::in_use(const Registered& asked, uint16_t agent) const {
 void Host::set_code(KeptSnippet& s, const compiler::Code& code, std::vector<std::byte> bytes) {
     s.id = code.id;
     s.needs = code.needs;
+    s.on_ipads = code.ipad.names;
     s.rests = code.library.empty();
     s.code = std::move(bytes);
 }

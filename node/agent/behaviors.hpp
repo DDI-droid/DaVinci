@@ -37,10 +37,10 @@ public:
     };
 
     // All throw outside a scope: a snippet's top-level code registers behaviors.
-    void add_system(std::string name, PlainCode code, HowOften how_often = {}, Id entity = {});
-    void add_system(std::string name, PlainCode code, Asynchronous);
+    void add_system(std::string name, PlainCode code, HowOften how_often = {}, Id entity = {}, Id machine = {});
+    void add_system(std::string name, PlainCode code, Asynchronous, Id machine = {});
     void add_once(PlainCode code);
-    void replace_system(std::string name, PlainCode code);
+    void replace_system(std::string name, PlainCode code, Id machine = {});
     void set_how_often(std::string name, HowOften how_often);
     void enable_author(uint16_t agent, bool on);
     // `describe` is called once the snippet started, when the layouts of the structs it defined are known.

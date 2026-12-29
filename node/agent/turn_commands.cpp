@@ -34,7 +34,7 @@ Registered registered(World::SystemAsk& a) {
     Registered r;
     const uint64_t behavior = a.code ? Behaviors::get().behavior(a.code) : 0;
     if (a.kind == Kind::Observe || a.kind == Kind::RemoveObserver)
-        r.observers.push_back({std::move(a.name), behavior, std::move(a.type), a.hears, a.entity, a.existing, a.kind == Kind::RemoveObserver});
+        r.observers.push_back({std::move(a.name), behavior, std::move(a.type), a.hears, a.entity, a.existing, a.kind == Kind::RemoveObserver, a.machine});
     else r.systems.push_back({std::move(a.name), behavior, a.kind, a.how_often, a.agent, a.on, a.entity, std::move(a.place), a.asynchronous, a.machine});
     return r;
 }

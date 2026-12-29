@@ -675,6 +675,14 @@ adopted into the doc (rev 151); the sync rebuild builds them.
     `enable_author`, `on`, `on_add`, `on_set`, `on_remove` and `remove_observer` too, by the rules below. When the turn is
     over the board does what it asked of the systems and observers and what else it left, in the order it was written, and
     tells the author what it refused: with the snippet's answer if that waits for the turn, else as a notice.
+  - Agent code for an iPad: the same calls with the machine first, `system(dv::Machine{ipad}, name, fn, how_often)`,
+    `replace_system` and `on<E>`, from the top level or a turn, put it into that iPad's tree. The agent process compiles
+    the snippet, with those it uses, to WebAssembly too. That goes into the list of the tree's systems, which is saved
+    and synced, so the iPad runs it also while it is disconnected and has it again when it comes back; the C++ stays on
+    the main node. Its name is a string literal, and what only the main node can do belongs in another snippet. When a
+    component it uses gets other fields, it is compiled again with the main node's code, and the iPad knows the fields
+    before the code. What crashes there or takes longer than 0.1 s is off until corrected code is handed in for it, and
+    its author is told. An asynchronous system stays on the main node.
   - The code of a system or an observer is a plain function, or a lambda that captures nothing: a code process that
     starts again finds functions by name, but not what a lambda had captured. One that captures doesn't compile, and the
     message says what to do instead: keep the value in a component, or find the entity in the function.

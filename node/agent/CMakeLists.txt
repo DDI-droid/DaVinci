@@ -14,6 +14,7 @@ add_library(dv_code_process STATIC
   drawing_failures.cpp
   host.cpp
   load_service.cpp
+  machine_systems.cpp
   observer_turns.cpp
   once.cpp
   program.cpp

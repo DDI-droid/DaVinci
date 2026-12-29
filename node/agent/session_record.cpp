@@ -22,6 +22,8 @@ void put_snippet(Writer& w, const SessionState& s, const KeptSnippet& k) {
         w.var(behaviors->size());
         for (uint64_t behavior : *behaviors) w.u64(behavior);
     }
+    w.var(k.on_ipads.size());
+    for (const std::string& name : k.on_ipads) w.str(name);
     w.u8(k.rests);
 }
 
@@ -42,6 +44,8 @@ bool get_snippet(Reader r, SessionState& s) {
         behaviors->resize(count_of(r));
         for (uint64_t& behavior : *behaviors) behavior = r.u64();
     }
+    k.on_ipads.resize(count_of(r));
+    for (std::string& name : k.on_ipads) name = r.str();
     k.rests = r.u8() != 0;
     return !r.failed() && r.done();
 }

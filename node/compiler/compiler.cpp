@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <utility>
 
+#include "compiler/ipad.hpp"
 #include "compiler/names.hpp"
 #include "compiler/session.hpp"
 #include "davinci/bytes.hpp"
@@ -225,7 +226,30 @@ Compiled Compiler::build_here(Code& code, const Outside& outside) {
         }
         ok = session_->link(code, std::move(parts), *names_, [&](const std::string& name) { return owner_of(name, used); });
     }
-    return {ok, session_->messages(), std::move(code), {}, {}, {}, false};
+    const std::string problem = ok ? compile_for_ipads(code) : std::string();
+    return {ok && problem.empty(), session_->messages() + problem, std::move(code), {}, {}, {}, false};
+}
+
+// The problem, or empty.
+std::string Compiler::compile_for_ipads(Code& code) const {
+    code.ipad = {};
+    if (session_->ipad_calls().empty()) return {};
+    std::vector<const Code*> all;
+    add_used(code, all);
+    all.push_back(&code);
+    std::vector<IPadPart> parts;
+    for (const Code* each : all) parts.push_back({each->number, &session_->ipad_text(each->number), &each->records});
+    return make_ipad_code(settings_, parts, session_->ipad_calls(), code.ipad);
+}
+
+// The snippets this one uses, each after those that it uses itself.
+void Compiler::add_used(const Code& code, std::vector<const Code*>& all) const {
+    for (const Use& u : code.uses) {
+        const auto used = next_.find(u.id);
+        if (u.id == code.id || used == next_.end() || std::find(all.begin(), all.end(), &used->second->code) != all.end()) continue;
+        add_used(used->second->code, all);
+        all.push_back(&used->second->code);
+    }
 }
 
 // Brings a snippet up to date with what it uses, and gives it a library if it's to be loaded. False when it, or what it uses, doesn't fit any more.

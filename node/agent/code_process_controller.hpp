@@ -8,6 +8,7 @@
 #include "agent/cli_server.hpp"
 #include "agent/drawing_failures.hpp"
 #include "agent/host.hpp"
+#include "agent/machine_systems.hpp"
 #include "agent/observer_turns.hpp"
 #include "agent/session_record.hpp"
 #include "agent/system_turns.hpp"
@@ -41,6 +42,7 @@ private:
     SessionRecord record_;
     AgentComponents components_;
     Host host_;
+    MachineSystems machines_;
     Telling telling_;
     SystemTurns systems_;
     ObserverTurns observers_;

@@ -116,6 +116,8 @@ struct ObserverEntry {
     Existing existing = Existing::Skip;
     // Nothing is added: the one by this name goes.
     bool removed = false;
+    // The machine whose tree it is for; none for the main node.
+    Id machine;
     bool operator==(const ObserverEntry&) const = default;
 };
 
@@ -191,6 +193,8 @@ struct KeptSnippet {
     // The snippets its library needs, the behaviors it registered, and those of its functions, which a turn can hand in as code.
     std::vector<uint32_t> needs;
     std::vector<uint64_t> behaviors, functions;
+    // What it puts into the trees of iPads, by name.
+    std::vector<std::string> on_ipads;
     // It has finished and nothing uses it, so it has no library and isn't loaded.
     bool rests = false;
     bool operator==(const KeptSnippet&) const = default;

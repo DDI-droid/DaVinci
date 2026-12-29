@@ -171,6 +171,12 @@ TEST_CASE("agents' code on an iPad: when a component it uses gets another field,
     CHECK(app.with("Falls") == ball);
     CHECK(app.value<std::array<float, 3>>("Falls")[2] == 4);
     CHECK_MESSAGE(app.bounces(), text_of(log));
+
+    // Nothing but the iPad runs it, and a change that it doesn't fit is refused for that.
+    const Run unfit = clang(board, "", "struct Falls { float spin = 4; };\n");
+    CHECK(unfit.code != 0);
+    CHECK_MESSAGE(unfit.output.find("doesn't fit") != std::string::npos, unfit.output);
+    CHECK_MESSAGE(app.bounces(), text_of(log));
     CHECK(app.w().has_system("fall"));
 }
 

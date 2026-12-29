@@ -109,6 +109,8 @@ private:
     Outside outside_before(const Code& code) const;
     Outside outside_of(const Code& code) const;
     void add_use(Outside& outside, const std::string& name, uint32_t id) const;
+    std::string compile_for_ipads(Code& code) const;
+    void add_used(const Code& code, std::vector<const Code*>& all) const;
     uint32_t owner_of(const std::string& name, const std::set<uint32_t>& used) const;
 
     std::string read_headers(const Code& code);
