@@ -40,6 +40,9 @@ constexpr int kBetweenOrders = 10;
 constexpr unsigned kReaders = 4;
 unsigned computing_threads() { return std::clamp(std::thread::hardware_concurrency() / 4, 1u, 4u); }
 
+// The job of a payload that was sent, whose file may be looked for at the same time.
+Hash128 sent(Hash128 h) { return {h.hi, h.lo}; }
+
 // A rectangle on the board.
 struct Area {
     double x0, y0, x1, y1;
@@ -347,7 +350,9 @@ void Loader::read(Hash128 h, Id entity) {
     });
 }
 
-bool Loader::reads(Hash128 h) const { return reading_->under_way(h); }
+void Loader::check(Hash128 h, Work check) { reading_->ask(sent(h), Id{}, std::move(check)); }
+
+bool Loader::reads(Hash128 h) const { return reading_->under_way(h) || reading_->under_way(sent(h)); }
 
 void Loader::compute(Hash128 key, Id entity, Work work) { computing_->ask(key, entity, std::move(work)); }
 

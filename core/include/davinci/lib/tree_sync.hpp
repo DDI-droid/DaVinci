@@ -29,8 +29,9 @@ namespace dv::sync {
 constexpr net::ChannelId kStepChannel = 1;
 constexpr net::ChannelId kLiveChannel = 2;
 constexpr net::ChannelId kPayloadChannels = net::ChannelId(1) << 63;
-// All other payloads go on this one: its records hold several, each after its length.
-constexpr net::ChannelId kSmallPayloads = kPayloadChannels;
+// All other payloads go on these two, a full board's on the first and what is new on the second: their records hold several, each after its length.
+constexpr net::ChannelId kBoardPayloads = kPayloadChannels;
+constexpr net::ChannelId kNewPayloads = kPayloadChannels | 1;
 // Changes sync applies carry the other side's device and this agent number, so they never go back.
 constexpr uint16_t kSyncAgent = 0xFFFF;
 
@@ -126,9 +127,12 @@ public:
 private:
     struct Disk;
     enum class Sent : uint8_t { Done, Wait, Refused };
+    // What goes first: what the other side asked for, then what is new, then the rest of a full board.
+    enum class Turn : uint8_t { Asked, New, Board };
     // A payload to send, and the version it extends.
     struct PayloadOut {
         Hash128 hash, base;
+        Turn turn = Turn::New;
         // Lives until its last byte has left; until the other side has it when it goes with others, as what follows on another channel could overtake it.
         std::shared_ptr<const void> leaving;
     };
@@ -146,6 +150,10 @@ private:
             const auto found = through.find(id.v);
             return found == through.end() ? read : found->second;
         }
+    };
+    // Payloads that came here: the step of the last one no code here had fetched, and the last step that named one that came with others; what was named before that and isn't here was passed over.
+    struct Came {
+        uint64_t last = 0, passed = 0;
     };
     // The other end of one star connection, from this side.
     struct Peer {
@@ -176,20 +184,17 @@ private:
         // Live elements: the step of their last change and the live components that changed.
         std::unordered_map<uint64_t, std::pair<uint64_t, std::vector<TypeId>>> settling;
         std::deque<std::shared_ptr<const std::vector<std::byte>>> unsent;
-        // Payloads to send, first those the other side asked for.
+        // Payloads to send, by their turns.
         std::deque<PayloadOut> payloads;
-        size_t asked_for = 0;
-        std::vector<Hash128> offered;
+        std::vector<std::pair<Hash128, Turn>> offered;
         // Payloads the other side has or is getting; one with a live token is still on its way out.
         std::unordered_map<Hash128, std::weak_ptr<const void>, Hash128Hash> has;
         // This side's asks of this step.
         FrameWriter asks;
-        // The step in which the last payload came that no code here had fetched.
-        uint64_t heard = 0;
-        // The last step that named one that came with others; what was named before it and isn't here was passed over.
-        uint64_t passed = 0;
-        // Records of small payloads that came and wait to be taken in, in order, with the versions of what is in them.
-        std::deque<net::Arrival> to_take;
+        // What came of what was new, and of a full board, as each comes in its own order.
+        Came came_new, came_board;
+        // Records of small payloads that came and wait to be taken in, in order, with the versions of what is in them: first what is new, then a full board's.
+        std::deque<net::Arrival> new_to_take, board_to_take;
         // The channel each payload went on: a growing payload's versions share one, so each finds its base.
         std::unordered_map<Hash128, net::ChannelId, Hash128Hash> chains;
         // What the other side hasn't taken yet: the records of small payloads, and the last one of the board it joined.
@@ -217,6 +222,8 @@ private:
         uint64_t wait = 0;
         // Whether code here reads it, rather than only a value or a held change naming it.
         bool read = false;
+        // Whether a full board brings it.
+        bool board = false;
     };
     // A held change: the step it came in, the first it may be from when that step stood for several, the main-node step it was made with, and on a machine how it applies.
     struct HeldFrame {
@@ -292,14 +299,14 @@ private:
     void on_want_buckets(Peer& p, Reader& r);
     void send_buckets(Peer& p);
     void on_bucket_data(Peer& p, Reader& r);
-    bool lacks_base(std::span<const std::byte> payload);
+    Hash128 lacking_base(const net::Arrival& a);
     void take_in(Peer& p);
-    size_t on_small_payloads(Peer& p, std::span<const std::byte> bytes);
-    void on_payload(Peer& p, std::span<const std::byte> bytes, bool with_others);
+    size_t on_small_payloads(Peer& p, net::Arrival& a);
+    void on_payload(Peer& p, net::Arrival& a, std::span<const std::byte> bytes);
     bool lacks(Hash128 h, Delivery d);
     void ask(Peer& p, Hash128 h, Hash128 base);
     void ask_for_late();
-    void push(Peer& p, Hash128 h, Hash128 base, bool asked_for);
+    void push(Peer& p, Hash128 h, Hash128 base, Turn turn);
 
     // The main node: reading a machine's steps, judging each change against the main node's own.
     void read_step(Peer& p, StepIn& s);

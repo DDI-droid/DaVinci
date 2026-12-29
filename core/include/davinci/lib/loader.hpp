@@ -43,7 +43,9 @@ public:
 
     // Reads a payload from this machine's files, for an entity or, without one, for code; Payloads::arrive takes it.
     void read(Hash128 h, Id entity);
-    // Whether that is still under way.
+    // Has `check` put together, on the readers' threads, a payload that another machine sent; what that hands in puts it.
+    void check(Hash128 h, Work check);
+    // Whether one of the two is still under way.
     bool reads(Hash128 h) const;
     // Runs `work` beside the steps. While `key` is under way, another entity that asks for it only adds its place.
     void compute(Hash128 key, Id entity, Work work);
