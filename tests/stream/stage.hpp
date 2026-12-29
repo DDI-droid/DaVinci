@@ -50,6 +50,9 @@ struct Stream {
     std::atomic<bool> wanted{true};
     // Without room it takes nothing.
     std::atomic<bool> room{true};
+    // How long it takes a record, and whether it is taking one.
+    std::atomic<int> takes_ms{0};
+    std::atomic<bool> taking{false};
 };
 
 // One picture as it was before it was encoded, rows of `width` pixels.

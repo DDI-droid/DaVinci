@@ -11,6 +11,7 @@
 #include "davinci/render/description.hpp"
 #include "pad.hpp"
 #include "src/stream/node_render.hpp"
+#include "src/stream/nvenc.hpp"
 #include "stream/memory_picture.hpp"
 
 using namespace node_run;
@@ -56,13 +57,20 @@ struct Viewer {
         const Id machine = w().parent(pad.board());
         view = w().create(machine);
         look_at({});
-        const Id display = w().create(machine);
-        dv::Screen screen;
-        screen.size = {256, 192};
-        w().set(display, screen);
+        display = w().create(machine);
+        show_on({256, 192});
         w().set(display, dv::ScreenView{view});
     }
     World& w() { return pad.w(); }
+    void show_on(dv::Vec2 size) {
+        dv::Screen screen;
+        screen.size = size;
+        w().set(display, screen);
+    }
+    std::string told(Id id) {
+        const dv::RenderFailure* f = w().get<dv::RenderFailure>(id);
+        return f ? std::string(f->why) : std::string();
+    }
     void look_at(dv::Vec3d camera) {
         dv::ViewState v;
         v.camera = camera;
@@ -99,7 +107,7 @@ struct Viewer {
 
     Pad pad;
     dv::streams::Streams streams{pad.w(), *pad.machine.network};
-    Id view;
+    Id view, display;
     std::map<uint64_t, std::unique_ptr<Shown>> shown;
 };
 
@@ -166,7 +174,7 @@ std::string id_of(Id id) { return "dv::Id(" + std::to_string(id.v) + "ull)"; }
 // Agents' code that does this once, as a snippet of the Clang CLI.
 Run agent(const std::string& board, const std::string& body) {
     const Run r = clang(board, "", "#include <string>\n#include \"agent/api.hpp\"\n#include \"davinci/framework.hpp\"\n#include \"davinci/lib/ink.hpp\"\n"
-                                   "#include \"davinci/lib/surface_stream.hpp\"\n#include \"davinci/net/streams.hpp\"\n#include \"davinci/render/description.hpp\"\n"
+                                   "#include \"davinci/lib/surface_stream.hpp\"\n#include \"davinci/net/streams.hpp\"\n#include \"davinci/payloads.hpp\"\n#include \"davinci/render/description.hpp\"\n"
                                    "dv::code_process::once([](dv::World& w) {\n" + body + "\n});\n");
     REQUIRE_MESSAGE(r.code == 0, r.output);
     return r;
@@ -180,6 +188,21 @@ std::string wire(Id id) {
 std::string paint(Id id, const std::string& colour) {
     return "w.write<dv::ink::Stroke>(" + id_of(id) + ")->brush.color = {" + colour + ", 1};";
 }
+
+size_t times(const std::string& in, const std::string& what) {
+    size_t n = 0;
+    for (size_t at = in.find(what); at != std::string::npos; at = in.find(what, at + what.size())) ++n;
+    return n;
+}
+
+// How many iPads the main node has a link to.
+constexpr const char* kCountLinks = R"cpp(
+    int up = 0;
+    w.query<const dv::ConnectionState>().each([&](dv::Id id, const dv::ConnectionState& link) {
+        up += w.parent(id) == dv::kMainMachine && link.status == dv::ConnectionStatus::Up;
+    });
+    dv::code_process::print(std::to_string(up) + " linked\n");
+)cpp";
 
 // How many streams the main node has, and to how many machines they go.
 constexpr const char* kCountStreams = R"cpp(
@@ -228,6 +251,7 @@ TEST_CASE("node draws: a wired iPad shows the node's picture bit by bit, also ch
     v.run(200);
     const size_t still = shown.taken;
     CHECK(b.run(kCountStreams).output.find("1 streams to 1 machines, 1 shown") != std::string::npos);
+    if (std::string no_encoder; !stream::open_nvenc(device()->uuid(), &no_encoder)) CHECK_MESSAGE(times(text_of(b.log), no_encoder) == 1, text_of(b.log));
 
     dv::Placement moved = *v.w().get<dv::Placement>(line);
     moved.pos.x += 5;
@@ -262,10 +286,7 @@ TEST_CASE("node draws: RenderOn alone sends nothing and says on the entity that 
     Board b;
     Viewer v(b.log, "draws-pad");
     const Id line = v.pad.draw();
-    const auto told = [&] {
-        const dv::RenderFailure* f = v.w().get<dv::RenderFailure>(line);
-        return f ? std::string(f->why) : std::string();
-    };
+    const auto told = [&] { return v.told(line); };
     b.run(draw_on(line, "NodeEncode"));
     REQUIRE_MESSAGE(v.until([&] { return !told().empty(); }), text_of(b.log));
     CHECK_MESSAGE(told().find("has no StreamSink") != std::string::npos, told());
@@ -280,6 +301,81 @@ TEST_CASE("node draws: RenderOn alone sends nothing and says on the entity that 
     b.run(wire(line));
     REQUIRE_MESSAGE(v.until([&] { return !shown.pixels.shown.empty() && told().empty(); }), text_of(b.log));
     CHECK(same(shown.pixels.shown.back(), drawn_here(v, line)));
+}
+
+TEST_CASE("node draws: agents hear once of each entity without a wire, and once that a description fails, also when it had no wire before") {
+    if (!device()) return;
+    Board b;
+    Viewer v(b.log, "draws-pad");
+    const Id line = v.pad.draw(), plain = v.pad.draw();
+    v.run(60);
+    std::string heard;
+    const auto listen = [&] { heard += clang(b.board, "--status").output; };
+    const auto hears = [&](const std::string& what) {
+        return v.until([&] {
+            listen();
+            return heard.find(what) != std::string::npos;
+        });
+    };
+    const std::string no_wire = "has no StreamSink", fails = "can't be drawn by its description";
+    b.run("const std::string broken = \"no description\"; w.set(" + id_of(line) +
+          ", dv::RenderDescription{w.payloads().put(broken.data(), broken.size(), w.step_number())});" + draw_on(line, "NodeEncode") + draw_on(plain, "NodeEncode"));
+    REQUIRE_MESSAGE(hears(no_wire), heard);
+    v.run(200);
+    listen();
+    CHECK_MESSAGE(times(heard, no_wire) == 2, heard);
+    CHECK_MESSAGE(times(heard, "entity " + std::to_string(plain.v)) == 1, heard);
+    CHECK_MESSAGE(times(heard, fails) == 0, heard);
+
+    b.run(wire(line));
+    REQUIRE_MESSAGE(hears(fails), heard);
+    v.run(200);
+    listen();
+    CHECK_MESSAGE(times(heard, fails) == 1, heard);
+    CHECK_MESSAGE(times(heard, no_wire) == 2, heard);
+    CHECK_FALSE(v.told(line).empty());
+    CHECK(v.told(line).find(no_wire) == std::string::npos);
+}
+
+TEST_CASE("node draws: an entity whose stream is gone says so, one with a program's picture too, until code wires it again") {
+    if (!device()) return;
+    Board b;
+    Viewer v(b.log, "draws-pad");
+    const Id line = v.pad.draw(), program = v.pad.draw();
+    b.run(draw_on(line, "NodeEncode") + wire(line) + draw_on(program, "Process") + wire(program));
+    Viewer::Shown& shown = v.show(line);
+    REQUIRE_MESSAGE(v.until([&] { return !shown.pixels.shown.empty() && v.w().has<dv::StreamSink>(program); }), text_of(b.log));
+    v.run(100);
+    CHECK(v.told(line) + v.told(program) == "");
+    const auto stream_of = [](Id id) { return "w.get<dv::StreamSink>(" + id_of(id) + ")->stream"; };
+    b.run("w.remove<dv::StreamSource>(" + stream_of(line) + "); w.destroy(" + stream_of(program) + ");");
+    for (const Id id : {line, program})
+        CHECK_MESSAGE(v.until([&] { return v.told(id).find("names no entity with a StreamSource") != std::string::npos; }), v.told(id));
+    b.run(wire(line) + wire(program));
+    CHECK_MESSAGE(v.until([&] { return v.told(line).empty() && v.told(program).empty(); }), (v.told(line) + v.told(program)));
+}
+
+TEST_CASE("node draws: an entity the GPU has no memory for says so, until it is smaller") {
+    if (!device()) return;
+    constexpr float kHuge = 8192;
+    if (device()->limits().storage_range >= uint64_t(kHuge * kHuge) * surface::kPixelBytes) {
+        MESSAGE("not tried: this GPU has room for the largest");
+        return;
+    }
+    Board b;
+    Viewer v(b.log, "draws-pad");
+    const Id line = v.pad.draw();
+    v.show_on({kHuge, kHuge});
+    dv::Placement at = *v.w().get<dv::Placement>(line);
+    at.scale = {34, 400, 1};
+    v.w().set(line, at);
+    v.run(60);
+    b.run(draw_on(line, "NodeEncode") + wire(line));
+    CHECK_MESSAGE(v.until([&] { return v.told(line).find("no memory") != std::string::npos; }), text_of(b.log));
+    at.scale = {1, 1, 1};
+    v.w().set(line, at);
+    Viewer::Shown& shown = v.show(line);
+    CHECK_MESSAGE(v.until([&] { return !shown.pixels.shown.empty() && v.told(line).empty(); }), v.told(line));
 }
 
 TEST_CASE("node draws: two iPads that show one stream get one picture, and each shows it while the other looks elsewhere") {
@@ -314,6 +410,35 @@ TEST_CASE("node draws: two iPads that show one stream get one picture, and each 
     REQUIRE_MESSAGE(both([&] { return other.taken > before; }), text_of(b.log));
     both([n = 0]() mutable { return ++n == 100; });
     CHECK(same(other.pixels.shown.back(), drawn_here(second, copy)));
+}
+
+TEST_CASE("node draws: nothing is drawn for the last view of an iPad that is gone") {
+    if (!device()) return;
+    Board b;
+    Viewer first(b.log, "draws-pad");
+    auto second = std::make_unique<Viewer>(b.log, "draws-pad-2");
+    const Id line = first.pad.draw();
+    REQUIRE_MESSAGE(second->until([&] {
+        first.run(1);
+        return !second->pad.on_board<ink::Stroke>().empty();
+    }), text_of(b.log));
+    b.run(draw_on(line, "NodeEncode") + wire(line));
+    Viewer::Shown& shown = first.show(line);
+    REQUIRE_MESSAGE(first.until([&] {
+        second->run(1);
+        return !shown.pixels.shown.empty();
+    }), text_of(b.log));
+    first.look_at({5000, 0, 0});
+    first.run(100);
+    second.reset();
+    REQUIRE_MESSAGE(first.until([&] { return b.run(kCountLinks).output.find("1 linked") != std::string::npos; }), text_of(b.log));
+    first.run(100);
+    const size_t before = shown.taken;
+    b.run(paint(line, "1, 0, 0"));
+    first.run(500);
+    CHECK(shown.taken == before);
+    first.look_at({});
+    CHECK_MESSAGE(first.until([&] { return shown.taken > before; }), text_of(b.log));
 }
 
 TEST_CASE("node draws: an entity out of view is not drawn until a view comes to it") {
@@ -416,6 +541,64 @@ TEST_CASE("node draws: the thread that steps the board spends little on a pictur
     CHECK(shown.taken > taken + 10);
     // As the iPad's own test for the steps beside a video has it.
     CHECK(with < without + 1);
+}
+
+// The main node's own parts in this process, whose drawings a test can count.
+TEST_CASE("node draws: one change is one drawing, though the machines go on writing their states on the entity") {
+    if (!device()) return;
+    using namespace std::chrono_literals;
+    quic_test::Machine main = quic_test::main_node("draws-main");
+    World& w = *main.world;
+    dv::board::Library library(w);
+    library.open();
+    dv::streams::Streams streams(w, *main.network);
+    dv::render::Compiled cull = compiled("scene_cull"), draw = compiled("scene");
+    const dv::Hash128 scene_cull = dv::render::store(w, cull), scene_draw = dv::render::store(w, draw);
+    stream::NodeRender render(w, library.order(), streams, DV_SHADERS_DIR, scene_cull, scene_draw);
+
+    quic_test::Machine pad = quic_test::joining("draws-pad", dv::MachineKind::IPad, main);
+    World& there = *pad.world;
+    dv::board::Library pad_library(there);
+    pad_library.open();
+    dv::streams::Streams pad_streams(there, *pad.network);
+    quic_test::Forest forest{main, {&pad}};
+    const Id machine = quic_test::join(forest, pad), view = there.create(machine), display = there.create(machine);
+    there.set(view, dv::ViewState{});
+    dv::Screen screen;
+    screen.size = {256, 192};
+    there.set(display, screen);
+    there.set(display, dv::ScreenView{view});
+
+    std::vector<ink::Sample> path;
+    for (int i = 0; i < 60; ++i) path.push_back({float(i), float(i % 20), 0.5f, float(i) * 4});
+    const Id line = ink::create(w, path, ink::Brush{}, {}, {}, dv::machines::board_of(w, machine)), wired = w.create(dv::kMainMachine);
+    w.set(wired, dv::StreamSource{});
+    w.set(line, dv::StreamSink{wired});
+    w.set(line, dv::RenderOn{dv::RenderMethod::NodeEncode});
+    dv::streams::Consumer shown = pad_streams.consumer(line);
+    size_t taken = 0;
+    const auto run_for = [&](std::chrono::steady_clock::duration time) {
+        const auto start = std::chrono::steady_clock::now();
+        for (int written = 0; std::chrono::steady_clock::now() - start < time;) {
+            forest.run(1);
+            while (shown.next()) ++taken;
+            if (std::chrono::steady_clock::now() - start < written * 500ms) continue;
+            dv::PictureState state;
+            state.pictures_per_second = float(++written);
+            if (there.alive(line)) there.set(line, state);
+        }
+    };
+    REQUIRE(forest.until([&] {
+        run_for(10ms);
+        return taken > 0;
+    }));
+    run_for(2s);
+    const uint64_t before = render.drawings();
+    w.write<ink::Stroke>(line)->brush.color = {1, 0, 0, 1};
+    run_for(3s);
+    CHECK(render.drawings() == before + 1);
+    CHECK(w.has<dv::StreamState>(line));
+    CHECK(w.has<dv::PictureState>(line));
 }
 
 TEST_CASE("node draws: dv.render is in DaVinci's library for as long as the node draws, also while it is stopped") {

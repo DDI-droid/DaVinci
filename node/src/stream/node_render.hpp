@@ -21,6 +21,8 @@ public:
     NodeRender(const NodeRender&) = delete;
     NodeRender& operator=(const NodeRender&) = delete;
 
+    uint64_t drawings() const { return pictures_ ? pictures_->drawings() : 0; }
+
 private:
     // What drawing needs of the machine, or why it can't draw.
     struct Gpu {
