@@ -8,6 +8,7 @@
 #include <utility>
 #include <vector>
 
+#include "davinci/ipad_code/ipad_code.hpp"
 #include "davinci/lib/board.hpp"
 #include "davinci/lib/ink.hpp"
 #include "davinci/lib/machines.hpp"
@@ -41,7 +42,8 @@ struct Pad {
     quic_test::Machine machine;
     std::unique_ptr<dv::board::Library> library;
 
-    explicit Pad(const Pairing& pairing, std::unique_ptr<dv::World> world = {}, uint64_t board = 0, const std::string& name = "n7-app-pad") {
+    explicit Pad(const Pairing& pairing, std::unique_ptr<dv::World> world = {}, uint64_t board = 0, const std::string& name = "n7-app-pad",
+                 decltype(&dv::ipad_code::add) run_code = nullptr) {
         dv::net::NetworkConfig network;
         network.kind = dv::MachineKind::IPad;
         network.commit = "n7-pad";
@@ -52,6 +54,7 @@ struct Pad {
         options.tune = [](dv::net::QuicConfig& config) { config.limits = dv::net::default_limits(); };
         options.world = std::move(world);
         options.sync.board = board;
+        options.sync.run_code = run_code;
         machine = quic_test::start(name, network, std::move(options));
         library = std::make_unique<dv::board::Library>(w());
         library->open();

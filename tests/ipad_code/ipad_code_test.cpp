@@ -219,6 +219,27 @@ TEST_CASE("step_seconds is what the world measured") {
     CHECK(w->get<Placement>(root(*w))->pos.x == measured);
 }
 
+TEST_CASE("code goes by the rate at which the iPad shows its steps") {
+    auto w = worlds::with_falling(1);
+    w->follow_registry(true);
+    for (int i = 0; i < 200; ++i) {
+        w->shown_at(i / 120.0);
+        w->step();
+    }
+    REQUIRE(add(*w, "fall", "fall") == "");
+    w->step();
+    w->query<const falling::Falls>().each([&](Id, const falling::Falls& f) { CHECK(f.speed == doctest::Approx(-980 / 120.0)); });
+}
+
+TEST_CASE("whoever adds code hears why it ended") {
+    auto w = worlds::with_falling(1);
+    std::string why;
+    REQUIRE(ipad_code::add(*w, "crash", module_bytes("broken"), {}, Author{kNodeDevice, 3}, [&](const std::string& said) { why = said; }) == "");
+    CHECK(why == "");
+    w->step();
+    CHECK(why.find("unreachable") != std::string::npos);
+}
+
 TEST_CASE("an agent's code on an iPad is none of DaVinci's own") {
     auto w = worlds::with_fighters(1);
     w->system("one", [](World&) {});

@@ -1,5 +1,6 @@
 #pragma once
 #include <cstddef>
+#include <functional>
 #include <span>
 #include <string>
 
@@ -16,7 +17,8 @@ struct Place {
     std::string before, after;
 };
 
-// Adds the system or the observer of this name that the compiled code holds; when it can't, says why. A turn that crashes or runs too long is the last: World::report says so.
-std::string add(World& w, const std::string& name, std::span<const std::byte> wasm, const Place& place = {}, Author author = {});
+// Adds the system or the observer of this name that the compiled code holds; when it can't, says why. A turn that crashes or runs too long is the last: World::report says so, and `ended` is told why.
+std::string add(World& w, const std::string& name, std::span<const std::byte> wasm, const Place& place = {}, Author author = {},
+                std::function<void(const std::string& why)> ended = {});
 
 } // namespace dv::ipad_code

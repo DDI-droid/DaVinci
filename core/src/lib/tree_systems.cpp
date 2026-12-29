@@ -187,7 +187,7 @@ Follower::Follower(World& w) : w_(w) {
 void Follower::follow(Id machine) {
     const TreeSystems* systems = w_.alive(machine) ? w_.get<TreeSystems>(machine) : nullptr;
     if (!systems || systems->list == list_) return;
-    std::optional<List> list = read(w_, systems->list);
+    std::optional<List> list = dv::read(w_, systems->list);
     if (!list) return;
     list_ = systems->list;
     for (const Own& own : kOwn) {
@@ -200,6 +200,10 @@ void Follower::follow(Id machine) {
         if (w_.how_often(s->name) != s->how_often) w_.set_how_often(s->name, s->how_often);
     }
 }
+
+std::optional<std::vector<Listed>> read(World&, Hash128) { return std::vector<Listed>(1); }
+std::optional<std::vector<Listed>> list(World&, Id) { return std::vector<Listed>(); }
+void set_list(World&, Id, const std::vector<Listed>&) {}
 
 } // namespace tree_systems
 
@@ -264,5 +268,10 @@ World::SystemAsk& World::ask(Machine machine, SystemAsk::Kind kind, const std::s
     a.machine = machine.id;
     return a;
 }
+
+void World::system(Machine, std::string, SystemFn, HowOften) {}
+void World::system(Machine, std::string, SystemFn, Asynchronous) {}
+void World::replace_system(Machine, const std::string&, SystemFn) {}
+void World::observe(Machine, TypeId, std::string, ObserverFn) {}
 
 } // namespace dv

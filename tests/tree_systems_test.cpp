@@ -281,6 +281,52 @@ TEST_CASE("tree systems: a machine's list is saved with the board and read as th
     CHECK(m.reports.empty());
 }
 
+TEST_CASE("tree systems: an agent's code that a machine's list names is saved with the board, with who wrote it and why it ended") {
+    ScratchDir dir;
+    const std::string text = "stands for WebAssembly";
+    Id ipad;
+    tree_systems::Listed fall;
+    {
+        Main m;
+        save::Saver saver(*m.w, dir.path, 1);
+        ipad = m.join(1, MachineKind::IPad);
+        fall.name = "fall";
+        fall.code = m.w->payloads().put(text.data(), text.size(), m.w->step_number());
+        fall.snippet = 4;
+        fall.since = 9;
+        fall.author.agent = 7;
+        fall.why = "it ended";
+        std::vector<tree_systems::Listed> list = tree_systems::list(*m.w, ipad).value();
+        list.push_back(fall);
+        tree_systems::set_list(*m.w, ipad, list);
+        for (int i = 0; i < 3; ++i) m.w->step();
+        saver.flush();
+    }
+    save::Loaded loaded = save::load(dir.path);
+    REQUIRE(loaded.world);
+    World& w = *loaded.world;
+    w.payloads().backing = save::payload_reader(dir.path);
+    const Hash128 list = w.get<TreeSystems>(ipad)->list;
+    const auto here = [&](Hash128 h) {
+        for (int i = 0; i < 1000 && !w.payloads().fetch(h, w.step_number()); ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            w.step();
+        }
+        return w.payloads().fetch(h, w.step_number());
+    };
+    REQUIRE(here(list));
+    const tree_systems::Listed back = tree_systems::read(w, list).value().back();
+    CHECK(back.name == fall.name);
+    CHECK(back.snippet == fall.snippet);
+    CHECK(back.since == fall.since);
+    CHECK(back.author.agent == fall.author.agent);
+    CHECK(back.why == fall.why);
+    CHECK(back.crashed);
+    const PayloadBytes* code = here(back.code);
+    REQUIRE(code);
+    CHECK(std::string(reinterpret_cast<const char*>(code->data()), code->size()) == text);
+}
+
 TEST_CASE("tree systems: dv.derive that starts after steps went by without it places everything that is there") {
     const auto w = test_world(kNodeDevice);
     board::Library library(*w);

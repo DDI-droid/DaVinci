@@ -46,6 +46,11 @@ add_executable(dv_code_process_tests
 target_link_libraries(dv_code_process_tests PRIVATE dv_code_process dv_pairing dv_quic dv_doctest dv_warnings)
 target_include_directories(dv_code_process_tests PRIVATE ${PROJECT_SOURCE_DIR}/tests)
 target_include_directories(dv_code_process_tests SYSTEM PRIVATE ${PROJECT_SOURCE_DIR}/third_party/mdns)
+# With what runs agents' code on an iPad, an iPad of the tests runs it too.
+if(TARGET dv_ipad_code)
+  target_sources(dv_code_process_tests PRIVATE ipad_code_test.cpp)
+  target_link_libraries(dv_code_process_tests PRIVATE dv_ipad_code)
+endif()
 # A node built with Slang gives its iPads the scene.
 if(TARGET dv_shader_compiler)
   target_compile_definitions(dv_code_process_tests PRIVATE DV_NODE_SCENE=1)

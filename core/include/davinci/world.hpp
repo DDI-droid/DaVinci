@@ -604,6 +604,13 @@ public:
     void enable_system(Machine machine, const std::string& name, bool on);
     void remove_system(Machine machine, const std::string& name);
     std::vector<SystemInfo> systems(Machine machine);
+    // Agents' code only: a system or an observer of its own for the tree of a machine, compiled for that machine.
+    void system(Machine machine, std::string name, SystemFn fn, HowOften how_often = {});
+    void system(Machine machine, std::string name, SystemFn fn, Asynchronous);
+    void replace_system(Machine machine, const std::string& name, SystemFn fn);
+    template <class E, class F> void on(Machine machine, std::string name, F&& fn) {
+        observe(machine, type<E>(), std::move(name), detail::with_value<E>(std::forward<F>(fn)));
+    }
     // Goes up whenever a system or an observer comes, goes or changes, or the step that a system's seconds count from.
     uint64_t systems_version() const { return systems_version_; }
     // What a world that runs no systems itself, as agents' code's, says of the board's.
@@ -634,6 +641,8 @@ public:
     };
     // An observer of a type known only by its number, as agents' code's is. It is told the event, the new value or the last one; for Added, nothing.
     void observe(Hears what, TypeId t, std::string name, ObserverFn fn, ObserverSettings settings);
+    // An event's, in the tree of a machine.
+    void observe(Machine machine, TypeId t, std::string name, ObserverFn fn);
 
     // f(World&, Id, const E&) for each event of type E emitted this step. On a copy it listens there; for one on the board, hand in a system that runs once and adds it.
     template <class E, class F> void on(Id entity, std::string name, F&& fn, Author author = {}) {
@@ -849,6 +858,8 @@ private:
     void ask_observe(Hears what, TypeId t, const std::string& name, void* code, const ObserverSettings& settings);
     // The same for the tree of another machine: what a turn that crashed asked is never done.
     SystemAsk& ask(Machine machine, SystemAsk::Kind kind, const std::string& name);
+    // One for the tree of another machine; null, with a report, in a world that has nobody to ask.
+    SystemAsk* ask_for(Machine machine, SystemAsk::Kind kind, const std::string& name, PlainCode code);
     // The one that has the name in the step, and DaVinci's own by that name, running or not.
     SystemList::const_iterator find_system(const std::string& name) const;
     SystemList::const_iterator find_own(const std::string& name) const;
