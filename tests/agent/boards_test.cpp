@@ -326,7 +326,8 @@ TEST_CASE("boards: an iPad whose board listens on another port after a restart, 
     const std::string now = pad.cluster.open(first);
     REQUIRE(port_in(now) != before);
     REQUIRE(pad.machine.network->open_board_at(now));
-    CHECK(pad.until([&] { return pad.machine.sync->joined() && pad.machine.sync->outbox() == 0; }));
+    const bool joined = pad.until([&] { return pad.machine.sync->joined() && pad.machine.sync->outbox() == 0; });
+    CHECK_MESSAGE(joined, "the board is at " << now << ", the iPad at " << pad.machine.stack->link_stats(pad.machine.network->main_link())->peer_path);
     CHECK(pad.machine.sync->other_board() == 0);
     CHECK(strokes(pad) == 2);
 }
