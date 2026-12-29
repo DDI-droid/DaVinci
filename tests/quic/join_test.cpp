@@ -7,6 +7,7 @@
 #include <optional>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include "davinci/lib/board.hpp"
@@ -283,11 +284,17 @@ TEST_CASE("sync: an iPad takes in 64 payloads a step, also of 20 KB, when that m
     CHECK(b.all_here() - before >= 64);
 }
 
-// Shapes that an iPad made, whose outlines wait on the main node's link.
+// Shapes that an iPad made, whose outlines wait on the main node's link, with others joined that made nothing.
 struct Drawn {
-    Two t{WholeBoard::shipped(), WholeBoard::shipped()};
+    Two t;
+    std::vector<Machine> others;
     std::vector<dv::Hash128> outlines;
-    explicit Drawn(int count) {
+    explicit Drawn(int count, int with = 0, Start start = WholeBoard::shipped()) : t(std::move(start), WholeBoard::shipped()), others(size_t(with)) {
+        for (int i = 0; i < with; ++i) {
+            others[size_t(i)] = joining("n5-other" + std::to_string(i), dv::MachineKind::IPad, t.main, WholeBoard::shipped());
+            t.forest.machines.push_back(&others[size_t(i)]);
+            join(t.forest, others[size_t(i)]);
+        }
         std::vector<Id> shapes;
         for (int i = 0; i < count; ++i) shapes.push_back(t.xw().create(t.xe));
         REQUIRE(t.forest.until([&] { return t.w().alive(shapes.back()); }));
@@ -297,10 +304,13 @@ struct Drawn {
             t.xw().set(shapes[size_t(i)], Shape{outlines.back()});
         }
         const LinkId link = t.main.network->link_of(dv::machines::end_to(t.w(), dv::kMainMachine, t.xe));
+        uint64_t before = 0;
         REQUIRE(wait_until(
             [&] {
                 t.xw().step();
-                return t.main.stack->link_stats(link)->inbound_bytes > uint64_t(count) * 440;
+                std::this_thread::sleep_for(std::chrono::milliseconds(20));
+                const uint64_t now = t.main.stack->link_stats(link)->inbound_bytes;
+                return std::exchange(before, now) == now && now > uint64_t(count) * 440;
             },
             kJoinMs));
     }
@@ -320,7 +330,15 @@ TEST_CASE("sync: the main node takes in hundreds of small payloads from an iPad 
 
 TEST_CASE("sync: of more small payloads than that the main node takes in about 1,000 a step, and all are there after a few") {
     constexpr int kDrawn = 3000;
-    Drawn d(kDrawn);
+    Start start = WholeBoard::shipped();
+    int others = 0;
+    SUBCASE("from the only iPad") {}
+    SUBCASE("with others that send nothing, and aren't asked for what waits") {
+        others = 3;
+        start.sync.timing.pull_wait = 1;
+    }
+    Drawn d(kDrawn, others, std::move(start));
+    const uint64_t asks = d.t.main.sync->asks();
     int before = d.here(), most = 0, steps = 0;
     REQUIRE(before == 0);
     for (; before < kDrawn && steps < 10; ++steps) {
@@ -333,7 +351,7 @@ TEST_CASE("sync: of more small payloads than that the main node takes in about 1
     CHECK(most > 900);
     CHECK(most < 1200);
     CHECK(steps < 6);
-    CHECK(d.t.main.sync->asks() == 0);
+    CHECK(d.t.main.sync->asks() == asks);
 }
 
 TEST_CASE("sync: what the main node makes shows on an iPad while small payloads still wait there") {
@@ -464,7 +482,65 @@ TEST_CASE("sync: small payloads don't wait for a big one in front of them") {
     CHECK(b.until([&] { return b.xw().payloads().get(h) != nullptr; }));
 }
 
-TEST_CASE("sync: a big payload is checked beside the steps; until it is, nobody asks for it again, also when it grows meanwhile") {
+TEST_CASE("sync: a payload over 256 KB that changes in every step shows all the while, and holds up no other") {
+    constexpr int kSteps = 120, kOtherAt = 60;
+    Two t(WholeBoard::shipped(), WholeBoard::shipped());
+    World *from = &t.w(), *to = &t.xw();
+    bool grows = false;
+    SUBCASE("made anew on the main node") {}
+    SUBCASE("made anew on an iPad") { std::swap(from, to); }
+    SUBCASE("growing on the main node") { grows = true; }
+    SUBCASE("growing on an iPad") {
+        std::swap(from, to);
+        grows = true;
+    }
+    const auto put = [&](const std::vector<std::byte>& outline) { return Shape{from->payloads().put(outline.data(), outline.size(), from->step_number())}; };
+    const auto shown = [&](Id shape) {
+        const Shape* s = to->alive(shape) ? to->get<Shape>(shape) : nullptr;
+        return s ? s->outline : dv::Hash128{};
+    };
+    std::vector<std::byte> outline = bytes(300 * kKiB, 3);
+    const Id big = from->create(t.xe);
+    Id other;
+    dv::Hash128 last;
+    int versions = 0, other_after = kSteps;
+    auto next = std::chrono::steady_clock::now();
+    for (int i = 0; i < kSteps; ++i) {
+        if (grows) outline.insert(outline.end(), 20, std::byte(i));
+        else outline[0] = std::byte(i);
+        from->set(big, put(outline));
+        if (i == kOtherAt) {
+            other = from->create(t.xe);
+            from->set(other, put(outline_of(i)));
+        }
+        t.forest.step();
+        const dv::Hash128 now = shown(big);
+        versions += now != std::exchange(last, now);
+        if (other && shown(other)) other_after = std::min(other_after, i - kOtherAt);
+        next = std::max(next, std::chrono::steady_clock::now()) + std::chrono::milliseconds(8);
+        std::this_thread::sleep_until(next);
+    }
+    CHECK(versions > kSteps / 2);
+    CHECK(other_after < 10 * kSlowdown);
+}
+
+TEST_CASE("sync: a record of several payloads is taken in whole in the step it came, however big one of them is") {
+    Two t(WholeBoard::shipped(), WholeBoard::shipped());
+    dv::Writer record;
+    std::vector<dv::Hash128> sent;
+    for (const std::vector<std::byte>& payload : {bytes(300 * kKiB, 5), outline_of(1)}) {
+        sent.push_back(dv::content_hash(payload.data(), payload.size()));
+        record.var(5 * sizeof(uint64_t) + payload.size());
+        for (uint64_t v : {sent.back().lo, sent.back().hi, uint64_t(0), uint64_t(0), uint64_t(0)}) record.u64(v);
+        record.raw(payload.data(), payload.size());
+    }
+    const uint64_t records = t.main.sync->payload_records();
+    send_raw(t.forest, t.x, dv::sync::kPayloadChannels, std::move(record.buf()));
+    REQUIRE(t.forest.until([&] { return t.main.sync->payload_records() == records + 1; }));
+    for (dv::Hash128 h : sent) CHECK(t.w().payloads().get(h));
+}
+
+TEST_CASE("sync: a big payload is checked beside the steps; until it is, nobody asks for it again, and of what comes meanwhile only the newest version shows after it") {
     Start start = WholeBoard::shipped();
     start.sync.timing.pull_wait = 300;
     Two t(WholeBoard::shipped(), std::move(start));
@@ -489,22 +565,29 @@ TEST_CASE("sync: a big payload is checked beside the steps; until it is, nobody 
     };
     const uint64_t records = t.x.sync->payload_records();
     dv::Hash128 latest = show();
+    std::vector<dv::Hash128> expected{latest}, shown;
     REQUIRE(comes(records + 1));
     CHECK(!t.xw().payloads().get(latest));
     SUBCASE("it stays as it is") {}
     SUBCASE("it grows") {
-        photo.insert(photo.end(), 20, std::byte(7));
-        sent += 20;
-        latest = show();
-        REQUIRE(comes(records + 2));
+        for (uint64_t more = 1; more <= 3; ++more) {
+            photo.insert(photo.end(), 20, std::byte(more));
+            sent += 20;
+            latest = show();
+            REQUIRE(comes(records + 1 + more));
+        }
+        expected.push_back(latest);
     }
     t.forest.run(400);
     CHECK(t.x.sync->held() == 1);
     CHECK(t.x.sync->asks() == asks);
     others.end();
-    CHECK(t.forest.until([&] { return t.x.sync->held() == 0; }));
-    REQUIRE(t.xw().get<Shape>(shape));
-    CHECK(t.xw().get<Shape>(shape)->outline == latest);
+    CHECK(t.forest.until([&] {
+        const Shape* s = t.xw().alive(shape) ? t.xw().get<Shape>(shape) : nullptr;
+        if (s && s->outline && (shown.empty() || shown.back() != s->outline)) shown.push_back(s->outline);
+        return t.x.sync->held() == 0;
+    }));
+    CHECK(shown == expected);
     CHECK(t.x.sync->payload_bytes() - before == sent);
 
     // A few bytes more are hashed with all the others, so beside the steps too.
