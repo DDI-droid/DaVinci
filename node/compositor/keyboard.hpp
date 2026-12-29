@@ -7,7 +7,7 @@
 
 namespace dv::compositor {
 
-// The seat's keyboard: iPad keys under the iPad's layout; for apps without text-input, characters on keys it leaves empty.
+// The seat's keyboard: the keys of one plugged into the node, under its layout; for apps without text-input, characters on keys it leaves empty.
 class Keyboard {
 public:
     bool start(Server& server);
@@ -31,7 +31,7 @@ private:
     wlr_keyboard keyboard_{};
     bool ready_ = false;
     xkb_context* context_ = nullptr;
-    xkb_keymap* layout_ = nullptr;          // the iPad's layout, without typed characters
+    xkb_keymap* layout_ = nullptr;          // without typed characters
     std::vector<xkb_keycode_t> spare_;      // keys the layout leaves empty
     std::vector<xkb_keysym_t> on_spare_;    // what each spare key types now
     size_t next_slot_ = 0;

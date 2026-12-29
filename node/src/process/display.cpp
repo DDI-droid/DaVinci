@@ -95,21 +95,12 @@ Error check(const ReceivedCursor& r, size_t fds) {
 }
 
 bool inside_output(double v) { return std::isfinite(v) && v >= 0 && v <= double(kMaxDimension); }
-bool within_dimension(int32_t v) { return v >= -int32_t(kMaxDimension) && v <= int32_t(kMaxDimension); }
 
 Error check(const PointerState& p) {
     if (p.constraint != Constraint::None && p.constraint != Constraint::Locked && p.constraint != Constraint::Confined) {
         return "unknown pointer constraint";
     }
     if (!inside_output(p.x) || !inside_output(p.y)) return "pointer outside the output";
-    return std::nullopt;
-}
-
-Error check(const TextInputState& t) {
-    if (t.enabled > 1) return "text input state is neither enabled nor disabled";
-    bool caret_inside = within_dimension(t.caret_x) && within_dimension(t.caret_y) && t.caret_width >= 0 &&
-                        t.caret_height >= 0 && within_dimension(t.caret_width) && within_dimension(t.caret_height);
-    if (!caret_inside) return "text caret out of range";
     return std::nullopt;
 }
 
@@ -155,8 +146,6 @@ std::optional<Message> parse(const char* packet, size_t size, std::vector<Fd> fd
     }
     case Kind::PointerState:
         return plain<PointerState>(packet, size, fd_count, why);
-    case Kind::TextInputState:
-        return plain<TextInputState>(packet, size, fd_count, why);
     default:
         why = "unknown message kind";
         return std::nullopt;

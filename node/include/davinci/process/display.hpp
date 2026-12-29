@@ -48,7 +48,6 @@ enum class Kind : uint32_t {
     Resize = 3,         // node to compositor: the output's size and rate from now on
     Cursor = 4,         // compositor to node: the cursor the app set, drawn on the iPad
     PointerState = 5,   // compositor to node: the pointer locked, confined or moved by the compositor
-    TextInputState = 6, // compositor to node: the app's text field, so the iPad raises its keyboard
     Connect = 7,        // app to node, on a hook channel only: one end of the process's own display connection
     Key = 16,           // node to compositor, from M7: a key by Linux evdev code
     PointerMotion = 17,
@@ -110,15 +109,6 @@ struct PointerState {
     Header header{Kind::PointerState, sizeof(PointerState)};
     Constraint constraint = Constraint::None; // Locked: the iPad sends PointerRelative only
     double x = 0, y = 0;                      // output pixels
-};
-
-// The focused app's text-input-v3 field: while enabled the iPad shows its keyboard near the caret.
-struct TextInputState {
-    Header header{Kind::TextInputState, sizeof(TextInputState)};
-    uint32_t enabled = 0;
-    uint32_t hint = 0;    // zwp_text_input_v3 content_hint bits
-    uint32_t purpose = 0; // zwp_text_input_v3 content_purpose
-    int32_t caret_x = 0, caret_y = 0, caret_width = 0, caret_height = 0; // output pixels
 };
 
 struct Key {
@@ -192,7 +182,7 @@ struct Pen {
     double rotation = 0;           // degrees, the barrel roll
 };
 
-// Text from the iPad keyboard, applied together; this header, then commit and preedit UTF-8 (see text_message).
+// Text that agents' code writes, applied together; this header, then commit and preedit UTF-8 (see text_message).
 struct Text {
     Header header{Kind::Text, sizeof(Text)};
     uint32_t delete_before = 0, delete_after = 0; // UTF-8 bytes around the caret
@@ -200,7 +190,7 @@ struct Text {
     int32_t preedit_cursor_begin = -1, preedit_cursor_end = -1; // bytes into the preedit; -1 hides its cursor
 };
 
-// The iPad keyboard's layout as XKB names, so hardware key codes mean what the keycaps say.
+// The layout of a keyboard plugged into the node as XKB names, so key codes mean what the keycaps say.
 struct Keymap {
     Header header{Kind::Keymap, sizeof(Keymap)};
     char layout[kKeymapNameMax] = {};
@@ -245,7 +235,7 @@ struct ReceivedCursor {
     Fd image;
 };
 
-using Message = std::variant<ReceivedFrame, ReceivedCursor, PointerState, TextInputState>;
+using Message = std::variant<ReceivedFrame, ReceivedCursor, PointerState>;
 
 // Reads one waiting message from the compositor and checks it. Nothing waiting: nullopt and no error.
 std::optional<Message> receive(int channel, std::string* error = nullptr);

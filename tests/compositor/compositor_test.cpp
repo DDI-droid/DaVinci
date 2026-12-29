@@ -45,8 +45,6 @@ constexpr auto kOneFinger = 200ms;
 // What the test app asks for in its modes (tests/compositor/client.cpp).
 constexpr double kHintX = 11, kHintY = 22;
 constexpr double kRegionLow = 10, kRegionHigh = 50;
-constexpr int32_t kCaretX = 5, kCaretY = 6, kCaretWidth = 7, kCaretHeight = 8;
-constexpr uint32_t kPurposeTerminal = 13;
 constexpr uint32_t kCursorShapeText = 9;
 constexpr uint32_t kCursorSide = 16;
 constexpr int32_t kHotspotX = 3, kHotspotY = 4;
@@ -131,7 +129,6 @@ struct Rig {
     size_t came = 0;
     std::vector<display::ReceivedCursor> cursors;
     std::vector<display::PointerState> pointers;
-    std::vector<display::TextInputState> texts;
 
     // `extend` adds what the app needs beyond the display, such as its own channels or a Vulkan layer.
     explicit Rig(std::vector<std::string> app, std::vector<std::string> options = {}, const char* client = DV_TEST_CLIENT,
@@ -175,8 +172,6 @@ struct Rig {
             cursors.push_back(std::move(*c));
         } else if (auto* p = std::get_if<display::PointerState>(&m)) {
             pointers.push_back(*p);
-        } else if (auto* t = std::get_if<display::TextInputState>(&m)) {
-            texts.push_back(*t);
         }
     }
 
@@ -288,16 +283,9 @@ TEST_CASE("compositor: keys follow the iPad's layout, and text reaches an app wi
     CHECK(r.until_printed("keysym ж"));
 }
 
-TEST_CASE("compositor: text-input-v3 tells the node where the field is and takes commits and compositions") {
+TEST_CASE("compositor: an app's text-input-v3 field takes commits and compositions") {
     Rig r({"text", kColour});
-    REQUIRE(r.until([&] { return !r.texts.empty(); }));
-    const auto& on = r.texts.front();
-    CHECK(on.enabled == 1);
-    CHECK(on.purpose == kPurposeTerminal);
-    CHECK(on.caret_x == kCaretX);
-    CHECK(on.caret_y == kCaretY);
-    CHECK(on.caret_width == kCaretWidth);
-    CHECK(on.caret_height == kCaretHeight);
+    REQUIRE(r.until_printed("text-enabled"));
 
     display::TextEdit edit;
     edit.delete_before = 1;
@@ -310,7 +298,6 @@ TEST_CASE("compositor: text-input-v3 tells the node where the field is and takes
     CHECK(r.until_printed("commit héllo"));
     CHECK(r.until_printed("preedit に 0 3"));
     CHECK(r.until_printed("text-done"));
-    CHECK(r.until([&] { return r.texts.back().enabled == 0; }));
     CHECK(r.output().find("keysym") == std::string::npos);
 }
 

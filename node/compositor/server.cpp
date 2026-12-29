@@ -16,16 +16,6 @@ wlr_surface* Server::surface_at(double x, double y, double& sx, double& sy) cons
     return s ? s->surface : nullptr;
 }
 
-bool Server::origin(wlr_surface* surface, double& x, double& y) const {
-    wlr_xdg_surface* xdg = surface ? wlr_xdg_surface_try_from_wlr_surface(surface) : nullptr;
-    auto* tree = xdg ? static_cast<wlr_scene_tree*>(xdg->data) : nullptr;
-    int lx = 0, ly = 0;
-    if (!tree || !wlr_scene_node_coords(&tree->node, &lx, &ly)) return false;
-    x = lx;
-    y = ly;
-    return true;
-}
-
 uint32_t now_ms() {
     timespec now{};
     clock_gettime(CLOCK_MONOTONIC, &now);

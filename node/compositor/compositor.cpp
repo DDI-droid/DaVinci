@@ -26,7 +26,11 @@ using Clock = std::chrono::steady_clock;
 
 namespace {
 
-constexpr int kRefreshMilliHz = 60000;
+// The slowest and the fastest output, in frames a second; wlroots counts its delay in whole milliseconds.
+constexpr double kLeastRate = 0.1, kMostRate = 1000;
+constexpr double kMilliHz = 1000;
+// How much input waits for an app that is busy, in place of wayland's 4 KB, past which it throws the app out.
+constexpr size_t kWaitingForApp = 1024 * 1024;
 constexpr int kCompositorVersion = 6;
 constexpr int kXdgShellVersion = 6;
 constexpr int kFirstUnusedFd = 3;
@@ -43,6 +47,10 @@ bool finite(V... values) {
 template <class M>
 bool sane(const M&) {
     return true;
+}
+bool sane(const display::Resize& m) {
+    const auto side = [](uint32_t pixels) { return pixels > 0 && pixels <= display::kMaxDimension; };
+    return side(m.width) && side(m.height) && finite(m.rate);
 }
 bool sane(const display::PointerMotion& m) { return finite(m.x, m.y); }
 bool sane(const display::PointerRelative& m) { return finite(m.dx, m.dy, m.dx_raw, m.dy_raw); }
@@ -84,6 +92,7 @@ bool Compositor::start(int width, int height) {
     server_.width = width;
     server_.height = height;
     server_.display = wl_display_create();
+    wl_display_set_default_max_buffer_size(server_.display, kWaitingForApp);
     server_.loop = wl_display_get_event_loop(server_.display);
     // Before the graphics driver starts threads, so none of them takes a signal of ours.
     if (!watch_signals()) return false;
@@ -128,15 +137,15 @@ bool Compositor::make_seat() {
 }
 
 bool Compositor::start_input() {
-    touch_.start(server_);
     return keyboard_.start(server_) && text_input_.start(server_, keyboard_) && pointer_.start(server_) &&
-           pen_.start(server_, pointer_) && cursor_.start(server_);
+           touch_.start(server_, pointer_) && pen_.start(server_, pointer_) && cursor_.start(server_);
 }
 
 // Input parts let go of the seat and the protocol globals before the display destroys them.
 void Compositor::stop_input() {
     cursor_.stop();
     pen_.stop();
+    touch_.stop();
     pointer_.stop();
     text_input_.stop();
     keyboard_.stop();
@@ -288,11 +297,13 @@ void Compositor::on_new_output(wlr_output* output) {
     wlr_scene_output_layout_add_output(scene_layout_, placed, scene_output_);
 }
 
+// With what the app shows drawn at once, as the output would be black until the app draws again.
 bool Compositor::commit_mode(int width, int height) {
     wlr_output_state state;
     wlr_output_state_init(&state);
     wlr_output_state_set_enabled(&state, true);
-    wlr_output_state_set_custom_mode(&state, width, height, kRefreshMilliHz);
+    wlr_output_state_set_custom_mode(&state, width, height, refresh_);
+    if (scene_output_) wlr_scene_output_build_state(scene_output_, &state, nullptr);
     bool ok = wlr_output_commit_state(output_, &state);
     wlr_output_state_finish(&state);
     return ok;
@@ -414,7 +425,7 @@ void Compositor::dispatch(const char* packet, size_t size) {
         with<display::FrameDone>(packet, size, [&](const auto& m) { release_frame(m.sequence); });
         break;
     case display::Kind::Resize:
-        with<display::Resize>(packet, size, [&](const auto& m) { resize(m.width, m.height); });
+        with<display::Resize>(packet, size, [&](const auto& m) { resize(m); });
         break;
     case display::Kind::Key:
         with<display::Key>(packet, size, [&](const auto& m) { keyboard_.key(m); });
@@ -448,11 +459,18 @@ void Compositor::dispatch(const char* packet, size_t size) {
     }
 }
 
-void Compositor::resize(uint32_t width, uint32_t height) {
-    if (width == 0 || height == 0 || width > display::kMaxDimension || height > display::kMaxDimension) return;
-    if (!commit_mode(int(width), int(height))) return;
-    server_.width = int(width);
-    server_.height = int(height);
+void Compositor::resize(const display::Resize& m) {
+    const int width = int(m.width), height = int(m.height), refresh = int(std::lround(std::clamp(m.rate, kLeastRate, kMostRate) * kMilliHz));
+    const bool same_size = width == server_.width && height == server_.height;
+    if (same_size && refresh == refresh_) return;
+    const int was = std::exchange(refresh_, refresh);
+    if (!commit_mode(width, height)) refresh_ = was;
+    else if (!same_size) take_size(width, height);
+}
+
+void Compositor::take_size(int width, int height) {
+    server_.width = width;
+    server_.height = height;
     for (auto& v : views_) wlr_xdg_toplevel_set_size(v->toplevel, server_.width, server_.height);
     xwayland_.resize();
 }
