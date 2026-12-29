@@ -36,6 +36,7 @@ constexpr struct Own {
 } kOwn[] = {
     {"dv.order.made", Phase::Receive},
     {"dv.receive_events", Phase::Receive},
+    {"dv.streams", Phase::Systems},
     {"dv.lifetime", Phase::Systems},
     {"dv.text.layout", Phase::Systems},
     {"dv.ink.shape", Phase::Systems},
@@ -50,6 +51,7 @@ constexpr struct Own {
     {"dv.text.changed", Phase::Publish},
     {"dv.derive", Phase::Publish},
     {"dv.send_events", Phase::Publish},
+    {"dv.streams.changed", Phase::Publish},
     {"dv.scene", Phase::Publish, true},
     {"dv.render", Phase::Publish, true},
 };

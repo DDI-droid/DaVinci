@@ -105,8 +105,10 @@ public:
     // The picture an entity is drawn as; null once this device draws it itself again, which it does when RenderOn says so and all it needs is here.
     const NodePicture* picture(Id id) const;
     void drop_picture(Id id);
-    // Whether this device draws the entity itself: where RenderOn says so and, if it drew it before that went to a node, until the first picture is here.
-    bool draws(Id id, uint32_t methods, bool drew) const;
+    // Whether RenderOn says that this device draws the entity.
+    bool belongs_here(Id id, uint32_t methods) const;
+    // Whether it does: also one that a node draws, as long as there is no picture of it.
+    bool draws(Id id, uint32_t methods) const;
 
     // Brings items, element records and draw order up to date for the elements drawn by `methods`, one bit per RenderMethod.
     void update(uint32_t methods);
@@ -154,9 +156,9 @@ private:
     void observe(std::span<const Change> changes, std::span<const LoggedOp> ops);
     const ItemMaker* maker_for(Id id) const;
     RenderMethod method_of(Id id) const;
-    bool drawn_here(Id id, bool drew) const;
-    bool make(Id id, bool drew, ItemBuilder& out);
-    void remake(Id id, bool drew);
+    bool drawn_here(Id id) const;
+    bool make(Id id, ItemBuilder& out);
+    void remake(Id id);
     void refresh(Id id);
     void write(Id id, Member& m, const WorldPlacement& at);
     void remove(Id id);
@@ -194,8 +196,8 @@ void add_ready_made_makers(GpuScene& scene);
 // The instances description that culls through `cull` (scene_cull.slang) and draws through `draw` (scene.slang).
 Description scene_description(Hash128 cull, Hash128 draw, std::vector<std::string> kinds);
 
-// The entry points of scene_cull.slang and scene.slang together, each with Metal code of its own.
-constexpr uint32_t kSceneEntries = 6;
+// The entry points of scene_cull.slang, scene.slang and video.slang together, each with Metal code of its own.
+constexpr uint32_t kSceneEntries = 8;
 
 // The library's shader records, on each iPad's board entity: that iPad draws its scene with the first two, and makes a node's video into its picture with the third.
 struct SceneShaders {

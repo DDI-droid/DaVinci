@@ -152,7 +152,7 @@ if(slang_FOUND)
     add_custom_target(dv_node_shaders
       COMMAND ${CMAKE_COMMAND} -E make_directory $<TARGET_FILE_DIR:davinci-node>/shaders
       COMMAND ${CMAKE_COMMAND} -E copy_if_different ${PROJECT_SOURCE_DIR}/shaders/davinci.slang ${PROJECT_SOURCE_DIR}/shaders/scene.slang
-              ${PROJECT_SOURCE_DIR}/shaders/scene_cull.slang ${PROJECT_SOURCE_DIR}/shaders/scene_data.slang ${DV_HB_GPU_SHADERS}
+              ${PROJECT_SOURCE_DIR}/shaders/scene_cull.slang ${PROJECT_SOURCE_DIR}/shaders/scene_data.slang ${PROJECT_SOURCE_DIR}/shaders/video.slang ${DV_HB_GPU_SHADERS}
               $<TARGET_FILE_DIR:davinci-node>/shaders
       VERBATIM)
     add_dependencies(davinci-node dv_node_shaders)

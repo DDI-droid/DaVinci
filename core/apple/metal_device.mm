@@ -98,8 +98,10 @@ void set_blend(MTLRenderPipelineColorAttachmentDescriptor* a, Blend b) {
     a.rgbBlendOperation = a.alphaBlendOperation = MTLBlendOperationAdd;
 }
 
-// Fast math off, so results match the node's: no reassociation, NaN and infinity kept, precise functions.
-MTLCompileOptions* safe_math() {
+} // namespace
+
+// No reassociation, NaN and infinity kept, precise functions.
+MTLCompileOptions* msl_options() {
     MTLCompileOptions* o = [MTLCompileOptions new];
     o.languageVersion = kMslVersion;
     if (@available(iOS 18.0, macOS 15.0, *)) {
@@ -113,6 +115,8 @@ MTLCompileOptions* safe_math() {
     }
     return o;
 }
+
+namespace {
 
 #if TARGET_OS_OSX
 // macOS copies a range that starts or ends inside a word with this kernel, as MoltenVK does.
@@ -525,7 +529,7 @@ std::unique_ptr<MetalDevice> MetalDevice::open(std::string* error) {
             if (error) *error = impl->device ? "Metal made no command queue" : "no Metal device";
             return nullptr;
         }
-        impl->compile = safe_math();
+        impl->compile = msl_options();
         return std::unique_ptr<MetalDevice>(new MetalDevice(std::move(impl)));
     }
 }
