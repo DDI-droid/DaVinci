@@ -89,6 +89,8 @@ public:
     size_t held() const { return waiting_.size(); }
     // Payloads this side goes on asking for.
     size_t wanted() const { return wanted_.size(); }
+    // Times this side asked for a payload.
+    uint64_t asks() const { return asks_; }
     // A machine: elements of the main node's copy it keeps out of its tree until their place is back.
     size_t hidden() const { return hidden_.size(); }
     std::vector<Id> hidden_ids() const;
@@ -392,7 +394,7 @@ private:
     // A machine: types the main node gave no number, each reported once.
     std::unordered_set<TypeId> unnumbered_;
     std::unordered_set<Hash128, Hash128Hash> over_limit_;
-    uint64_t payload_bytes_ = 0;
+    uint64_t payload_bytes_ = 0, asks_ = 0;
     ValueSteps value_steps_;
     ChangeIndex changes_;
     // The main node's next number for each device as this run began, from its save: every id below it it had, so one absent and not held back is deleted.

@@ -2212,6 +2212,7 @@ void TreeSync::on_payload(Peer& p, const std::vector<std::byte>& bytes) {
 
 void TreeSync::ask(Peer& p, Hash128 h, Hash128 base) {
     if (base && !w_.payloads().get(base)) base = {};
+    ++asks_;
     FrameWriter f;
     f.begin(Msg::PayloadWant);
     f.w.u64(h.lo);
