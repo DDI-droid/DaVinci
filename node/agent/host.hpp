@@ -126,8 +126,8 @@ public:
     std::function<void(const Registered&, uint16_t agent)> on_registered;
     // What a turn of `agent` asked for, at its place among what else the turn changed.
     std::function<void(const Registered&, uint16_t agent)> on_asked;
-    // The snippets whose code runs on iPads, without what `asked` replaces there.
-    std::function<std::set<uint32_t>(const Registered& asked)> runs_on_ipads;
+    // The snippets whose code runs on iPads, without what the agent's `asked` replaces there.
+    std::function<std::set<uint32_t>(const Registered& asked, uint16_t agent)> runs_on_ipads;
     // Code on the board was replaced by new code for these behaviors, such as for a component's new fields.
     std::function<void(const std::set<uint64_t>& behaviors)> on_new_code;
     // Every code process that becomes the running one, with what its load did.

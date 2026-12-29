@@ -254,10 +254,19 @@ public:
     // For DaVinci's own code; agents' code uses send().
     template <class E> void emit(Id id, const E& e) = delete;
 
-    // For the main node's functions beside the iPad's in one snippet: only they put systems into a machine's tree.
-    template <class... Rest> void system(Machine, Rest&&...) { on_the_main_node(); }
+    // For the main node's functions beside the iPad's in one snippet: only they read and change the systems of a machine's tree.
+    struct SystemInfo {
+        std::string name;
+        HowOften how_often;
+        bool on = true, author_on = true, crashed = false;
+    };
+    template <class... Rest> bool system(Machine, Rest&&...) { on_the_main_node(); }
     template <class... Rest> void replace_system(Machine, Rest&&...) { on_the_main_node(); }
     template <class E, class... Rest> void on(Machine, Rest&&...) { on_the_main_node(); }
+    template <class... Rest> void set_how_often(Machine, Rest&&...) { on_the_main_node(); }
+    template <class... Rest> void enable_system(Machine, Rest&&...) { on_the_main_node(); }
+    template <class... Rest> void remove_system(Machine, Rest&&...) { on_the_main_node(); }
+    std::vector<SystemInfo> systems(Machine) { on_the_main_node(); }
 
     uint16_t device() const { return uint16_t(calls::device()); }
     uint64_t step_number() const { return calls::step_number(); }
@@ -266,7 +275,7 @@ public:
     double step_seconds() const { return calls::step_seconds(); }
 
 private:
-    [[noreturn]] static void on_the_main_node() { fatal("only the main node puts systems into a machine's tree"); }
+    [[noreturn]] static void on_the_main_node() { fatal("only the main node reads and changes the systems of a machine's tree"); }
     World() = default;
     friend World& the_world();
 };

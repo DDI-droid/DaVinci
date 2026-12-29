@@ -549,7 +549,7 @@ KeptSnippet* Host::snippet(uint32_t id) {
 
 std::set<uint64_t> Host::in_use(const Registered& asked, uint16_t agent) const {
     std::set<uint64_t> used;
-    const std::set<uint32_t> elsewhere = runs_on_ipads ? runs_on_ipads(asked) : std::set<uint32_t>();
+    const std::set<uint32_t> elsewhere = runs_on_ipads ? runs_on_ipads(asked, agent) : std::set<uint32_t>();
     for (const KeptSnippet& s : session_.snippets) {
         if (!elsewhere.contains(s.id)) continue;
         used.insert(s.behaviors.begin(), s.behaviors.end());

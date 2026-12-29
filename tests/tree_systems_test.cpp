@@ -295,6 +295,7 @@ TEST_CASE("tree systems: an agent's code that a machine's list names is saved wi
         fall.snippet = 4;
         fall.since = 9;
         fall.author.agent = 7;
+        fall.author_on = false;
         fall.why = "it ended";
         std::vector<tree_systems::Listed> list = tree_systems::list(*m.w, ipad).value();
         list.push_back(fall);
@@ -320,6 +321,7 @@ TEST_CASE("tree systems: an agent's code that a machine's list names is saved wi
     CHECK(back.snippet == fall.snippet);
     CHECK(back.since == fall.since);
     CHECK(back.author.agent == fall.author.agent);
+    CHECK_FALSE(back.author_on);
     CHECK(back.why == fall.why);
     CHECK(back.crashed);
     const PayloadBytes* code = here(back.code);

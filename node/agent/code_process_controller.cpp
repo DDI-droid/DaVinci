@@ -19,7 +19,7 @@ CodeProcessController::CodeProcessController(SharedWorld& shared, World& w, Id b
         if (saving) record_.write(s, part);
         if (part == SessionPart::Snippets) machines_.follow_code();
     };
-    host_.runs_on_ipads = [this](const Registered& asked) { return machines_.snippets(asked); };
+    host_.runs_on_ipads = [this](const Registered& asked, uint16_t agent) { return machines_.snippets(asked, agent); };
     host_.on_registered = [this](const Registered& r, uint16_t agent) {
         const ProblemsTo told(w_, [&](const std::string& why) { host_.tell(agent, why); });
         carry_out(r, agent);
@@ -61,6 +61,7 @@ void CodeProcessController::poll() {
     host_.poll();
     observers_.follow_types(components_.take_changed());
     drawing_failures_.tell_new(w_, host_);
+    machines_.follow_authors();
     machines_.tell_ended();
     cli_->poll();
     show_systems();

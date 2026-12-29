@@ -858,7 +858,7 @@ private:
     void ask_observe(Hears what, TypeId t, const std::string& name, void* code, const ObserverSettings& settings);
     // The same for the tree of another machine: what a turn that crashed asked is never done.
     SystemAsk& ask(Machine machine, SystemAsk::Kind kind, const std::string& name);
-    // One for the tree of another machine; null, with a report, in a world that has nobody to ask.
+    // With an agent's code; null, with a report, in a world that has nobody to ask.
     SystemAsk* ask_for(Machine machine, SystemAsk::Kind kind, const std::string& name, PlainCode code);
     // The one that has the name in the step, and DaVinci's own by that name, running or not.
     SystemList::const_iterator find_system(const std::string& name) const;

@@ -36,7 +36,7 @@ void replace_system(std::string name, SystemFn fn);
 
 void set_how_often(std::string name, HowOften how_often);
 
-// Switches everything this agent wrote on or off, systems and observers. The list of systems is World::systems(), in a turn.
+// Switches everything this agent wrote on or off, systems and observers, also on iPads. The list of systems is World::systems(), in a turn.
 void enable_author(uint16_t agent, bool on);
 
 // What the calls below register, with E or T known only by how to describe it. A name that another agent has is refused, with a notice.
