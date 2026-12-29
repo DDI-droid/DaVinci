@@ -26,7 +26,7 @@ std::atomic<Turns*> g_turns{nullptr};
 constexpr int kFaults[] = {SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGABRT, SIGTRAP, SIGSYS};
 // Room for the handler when the fault is a stack overflow.
 constexpr size_t kFaultStack = size_t(64) << 10;
-// How often the turn thread measures the process's memory, always after answering.
+// How often each thread measures the process's memory, always after answering.
 constexpr uint64_t kMeasureEveryNs = 250000000;
 
 // Records which thread faulted, and lets the other threads end their turns, as what those did counts; the fault then takes its default course when it repeats or abort raises again.

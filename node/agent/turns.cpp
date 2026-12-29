@@ -200,8 +200,10 @@ uint32_t Turns::next() {
         // Woken by the call, or early for one soon to come.
         there = spin_until(called, wait_.awake_ns);
     }
-    // Each turn sees what those before it wrote, whichever thread had them.
+#if defined(__SANITIZE_THREAD__)
+    // Each turn comes after those before it, whichever thread had them; it can't see that, as the order goes through the board process.
     for (uint32_t i = 0; i < first_->threads; ++i) Block::of(memory_->at, i, capacity_)->answered.load(std::memory_order_acquire);
+#endif
     return b_->kind;
 }
 

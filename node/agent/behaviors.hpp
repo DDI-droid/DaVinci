@@ -79,7 +79,7 @@ private:
     // The same as behavior(), for whoever has the lock.
     uint64_t of(void* function) const;
 
-    // Only the load thread stages; the turn thread runs what took over.
+    // Only the load thread stages; those that take turns run what took over.
     std::vector<StagedSystem> staged_systems_;
     std::vector<StagedObserver> staged_observers_;
     std::mutex mu_;

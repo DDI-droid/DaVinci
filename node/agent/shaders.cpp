@@ -12,7 +12,7 @@ namespace dv::code_process {
 
 namespace {
 
-// Kept on the load thread, found on the turn thread. An entry never changes once kept.
+// Kept on the load thread, found on those that take turns. An entry never changes once kept.
 struct Shaders {
     std::mutex mu;
     std::map<std::string, std::vector<std::vector<std::byte>>, std::less<>> by_slang;

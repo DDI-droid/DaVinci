@@ -8,7 +8,7 @@ namespace dv::code_process {
 
 namespace {
 
-// Kept on the load thread, found on the turn thread. An entry never changes once kept, so its address can be handed out.
+// Kept on the load thread, found on those that take turns. An entry never changes once kept, so its address can be handed out.
 struct Layouts {
     std::mutex mu;
     std::unordered_map<std::string, TypeDesc> by_name;

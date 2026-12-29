@@ -74,7 +74,7 @@ constexpr uint32_t kContinueCall = 0xFFFFFFFEu;
 constexpr uint32_t kShowSystems = 0xFFFFFFFDu;
 // The turn that runs systems of agent code one after another: a SystemToRun for each, and a SystemOutcome from each.
 constexpr uint32_t kRunSystem = 0xFFFFFFFCu;
-// What the turn thread adds to the behavior it names while that runs once: it never runs again, so a crash disables nothing.
+// What a thread adds to the behavior it names while that runs once: it never runs again, so a crash disables nothing.
 constexpr uint64_t kOnceAction = uint64_t(1) << 63;
 constexpr uint64_t kBehaviorMask = kOnceAction - 1;
 // The turn that runs agent code's observers for what one round of the board's observers heard (an ObserverRound).
