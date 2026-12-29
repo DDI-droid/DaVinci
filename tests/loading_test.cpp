@@ -625,6 +625,40 @@ TEST_CASE("loading: no frame waits for a shader to compile, two renderers wait f
     CHECK_FALSE(w->has<RenderFailure>(shown));
 }
 
+TEST_CASE("loading: a shader is compiled while slow pictures, asked for before it, hold every thread that decodes") {
+    // More than there are such threads.
+    constexpr int kPictures = 8;
+    const std::unique_ptr<World> w = test_world(0, size_t(1) << 30);
+    board::Library lib(*w);
+    const Id shown = w->create(lib.open());
+    w->set(shown, Placement{});
+    const auto held = std::make_shared<std::atomic<bool>>(true);
+    int decoded = 0;
+    for (int i = 1; i <= kPictures; ++i)
+        w->payloads().loader->compute({uint64_t(i), uint64_t(i)}, shown, [held, &decoded]() -> Loader::Done {
+            while (*held) std::this_thread::sleep_for(milliseconds(1));
+            return {[&decoded](World&) { ++decoded; }, 0};
+        });
+    w->step();
+
+    w->set(shown, RenderDescription{triangles(*w, 1)});
+    PictureDevice device;
+    const render::DeviceHandle target = device.create_texture({64, 64, render::kWorkingFormat, render::kUseAttachment});
+    render::Renderer r(*w, device, lib.order());
+    const auto drawn = [&] {
+        w->step();
+        return r.render({{0, 0, 0}, 1, {64, 64}, 1}, target, 64, 64).drawn;
+    };
+    // The pictures stay held, so only a shader that never comes gives up here.
+    const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (drawn() == 0 && std::chrono::steady_clock::now() < end) std::this_thread::sleep_for(milliseconds(1));
+    CHECK(drawn() == 1);
+    CHECK(decoded == 0);
+    *held = false;
+    load_all(*w);
+    CHECK(decoded == kPictures);
+}
+
 TEST_CASE("loading: all the code that a description's shaders lack is asked for at once") {
     const std::unique_ptr<World> has_all = test_world(0, size_t(1) << 30), w = test_world(0, size_t(1) << 30);
     board::Library lib(*w);
