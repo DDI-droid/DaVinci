@@ -54,7 +54,7 @@ using PlaceOf = std::function<const WorldPlacement*(Id)>;
 // The frame around what a view has selected, on the board; empty when that is nothing, or without dv.selection, which would drag it.
 Box2 selection_frame(World& w, Id viewer, double zoom, const PlaceOf& place);
 
-// Whether this touch may move what the iPad has selected: it is inside the frame, and a finger's or the lasso's Pencil's.
+// Whether this touch may move what the iPad has selected: a finger or the lasso's Pencil inside the frame, with something in it that may be moved.
 bool moves_selection(Router& r, const Input& down);
 
 void register_lasso(World& w);

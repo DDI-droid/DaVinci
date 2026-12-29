@@ -476,9 +476,11 @@ Box2 selection_frame(World& w, Id viewer, double zoom, const PlaceOf& place) {
 }
 
 bool moves_selection(Router& r, const Input& down) {
-    const std::optional<Source> source = source_category(r.world(), down.source);
-    const bool may = source == Source::Finger || (source == Source::Pencil && active_tool<Lasso>(r.world(), r.viewer()));
-    return may && frame_now(r).overlaps({down.at, down.at});
+    World& w = r.world();
+    const std::optional<Source> source = source_category(w, down.source);
+    if (source != Source::Finger && !(source == Source::Pencil && active_tool<Lasso>(w, r.viewer()))) return false;
+    const std::vector<Id> things = selected_in(w, r.viewer());
+    return std::any_of(things.begin(), things.end(), [&](Id id) { return may_move(w, id); }) && frame_now(r).overlaps({down.at, down.at});
 }
 
 void register_lasso(World& w) {
