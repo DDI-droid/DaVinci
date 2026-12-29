@@ -1,6 +1,7 @@
 #pragma once
 #include <cstdint>
 #include <map>
+#include <memory>
 #include <set>
 #include <span>
 #include <string>
@@ -13,8 +14,8 @@
 
 namespace dv::code_process {
 
-// The board process's side of agent systems: each is a board system whose run is one code-process turn, or an asynchronous one in a process of its own.
-class SystemTurns {
+// The board process's side of agent systems: each is a board system that runs in a turn of the code process, or an asynchronous one in a process of its own.
+class SystemTurns final : Elsewhere {
 public:
     SystemTurns(World& w, Host& host, Telling& telling);
     ~SystemTurns();
@@ -29,7 +30,7 @@ public:
     void loaded(const Registered& loaded);
     // Adds one of the agents' own systems, which runs in the agent process.
     void run_in_agent_process(const std::string& name, const std::string& what, uint16_t agent);
-    // An asynchronous system runs the code it started with, so one of these behaviors, which have new code, starts again.
+    // These behaviors have new code: an asynchronous system runs what it started with, so it starts again, and what the queries of any other take is asked again.
     void start_again(const std::set<uint64_t>& behaviors);
     // Before the session keeps them: those that ran once or were removed have left the board.
     void forget_ended();
@@ -40,8 +41,12 @@ public:
     uint64_t behavior(const std::string& name) const;
 
 private:
+    // A system that takes queries as the board runs it, once its code has told what those are.
+    struct Known;
     struct Entry {
         uint64_t behavior = 0;
+        // As in its SystemEntry.
+        uint64_t queries = 0;
         uint16_t agent = 0;
         // The one it belongs to, if any.
         Id entity;
@@ -55,6 +60,8 @@ private:
         bool slow = false;
         // It runs beside the steps, in a process of its own.
         bool asynchronous = false;
+        // None for one that takes the World, and until its code has told: it runs alone.
+        std::shared_ptr<Known> known;
     };
     void open(const KeptSystem& k);
     void run_beside(const std::string& name);
@@ -76,7 +83,14 @@ private:
     std::string taken(const std::string& name, uint16_t agent) const;
     World::SystemFn turn_of(const std::string& name);
     void run(const std::string& name);
-    void finish(const std::string& name, bool once, std::span<const std::byte> answer);
+    void run(std::span<QuerySystem* const> group, const Needs& needs) override;
+    void start(uint32_t thread, const SystemsToRun& systems);
+    // As many as the turn had, whatever it answered.
+    SystemOutcomes outcomes(size_t n) const;
+    void finish(const std::string& name, bool once, const SystemOutcome& out);
+    void forget(const std::string& name, Entry& e);
+    // After a turn that ended the code process, with the system that ran then.
+    void switch_off(const std::string& name);
     void crashed(uint64_t behavior, const std::string& how);
     void answer_awaited();
 

@@ -74,15 +74,20 @@ public:
     void poll();
 
     CodeProcessState state() const { return state_; }
-    bool attached() const { return state_ == CodeProcessState::Attached; }
+    // Whether it takes turns now: not once one of those that are out has failed.
+    bool attached() const { return state_ == CodeProcessState::Attached && !failed_; }
     pid_t pid() const;
     size_t starts() const { return starts_; }
     const AgentProcess& agent_process() const { return agent_; }
 
-    // Where a turn's message is written; valid while attached.
-    std::span<std::byte> message();
+    // How many of its threads take turns, and where the message of a turn is written; valid while attached.
+    uint32_t threads() const { return settings_.threads; }
+    std::span<std::byte> message(uint32_t thread = 0);
     // Hands a turn to the code process and takes its whole answer; on Gone or Overdue it has ended and been handled.
     Waited call(uint32_t kind, size_t bytes);
+    // The same for several at once, each on a thread that has none, and then the answer that comes next, with whose it is. Of one that failed it tells last, when all others have answered or failed too.
+    void start(uint32_t thread, uint32_t kind, size_t bytes);
+    Waited wait(uint32_t& thread);
     // How many events of an observers' turn had begun when the code process ended in it.
     size_t begun() const { return begun_; }
     uint32_t answer_kind() const;
@@ -169,8 +174,9 @@ private:
     void recompiled(CompiledCode all);
     void attach();
     void become_running(std::unique_ptr<Process> p);
-    Waited turn(Process& p, uint32_t kind, size_t bytes, uint64_t until);
-    Waited ended(bool in_turn, Ending why);
+    // The rest of an answer that comes in parts; why the turn failed, if it did.
+    std::optional<Ending> take_answer(Process& p, Turns& turns, Waited first);
+    Waited ended(bool in_turn, Ending why, uint32_t thread = 0);
     std::string describe(Ending why, int status) const;
     // A snippet has been starting for longer than the compile deadline.
     bool load_overdue(Process& p);
@@ -236,9 +242,13 @@ private:
     uint64_t next_notice_ = 1;
     // Each agent's first notice not yet seen.
     std::map<uint16_t, uint64_t> seen_notices_;
+    // The turns that are out, the first that failed, and the last that was answered.
+    std::vector<Turns*> out_;
+    std::optional<std::pair<uint32_t, Ending>> failed_;
+    const Turns* answered_ = nullptr;
     // An answer that came in parts, put together.
     std::vector<std::byte> whole_answer_;
-    bool in_parts_ = false, answered_ = false;
+    bool in_parts_ = false;
     // Whether there was a turn since the last wake().
     bool had_turn_ = false;
     size_t begun_ = 0;

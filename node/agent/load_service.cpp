@@ -148,7 +148,7 @@ World::SystemFn load_system(const std::string& behavior) {
 }
 
 void serve_loads(CodeProcessRuntime& rt) {
-    CodeProcessRuntime::as_thread(Faulted::Load);
+    CodeProcessRuntime::as_thread(Faulted::Load, rt.turns());
     // First of all, so that none of agents' own libraries are on the list.
     rt.send(uint32_t(Msg::Hello), encode(Hello{compiler::build(), compiler::exporting_files()}));
     Loader loader;

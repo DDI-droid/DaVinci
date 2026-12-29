@@ -99,7 +99,7 @@ void Host::stop() {
 std::unique_ptr<Host::Process> Host::spawn() {
     auto p = std::make_unique<Process>();
     std::string error;
-    p->turns = Turns::create(settings_.turn_bytes, settings_.wait, &error);
+    p->turns = Turns::create(settings_.turn_bytes, settings_.wait, &error, settings_.threads);
     DV_CHECK(p->turns, "code process: %s", error.c_str());
     p->code_file = memfd_create("davinci-code", MFD_CLOEXEC);
     DV_CHECK(p->code_file >= 0, "code process: no file for its code (%s)", std::strerror(errno));
@@ -273,15 +273,15 @@ std::string Host::finish(std::unique_ptr<Process>& p, Faulted faulted, int& stat
     return exit_text(status);
 }
 
-std::span<std::byte> Host::message() { return now_->turns->message(); }
+std::span<std::byte> Host::message(uint32_t thread) { return now_->turns->thread(thread).message(); }
 
-uint32_t Host::answer_kind() const { return answered_ ? now_->turns->answer_kind() : kUnknownCall; }
+uint32_t Host::answer_kind() const { return answered_ ? answered_->answer_kind() : kUnknownCall; }
 
 // Nothing after a turn that did not end with an answer: its process may be gone, or another may run.
 std::span<const std::byte> Host::answer() const {
     if (!answered_) return {};
     if (in_parts_) return whole_answer_;
-    return now_->turns->answer();
+    return answered_->answer();
 }
 
 bool Host::disabled(uint64_t behavior) const {
@@ -371,43 +371,55 @@ void Host::become_running(std::unique_ptr<Process> p) {
     if (now_->ready) attach();
 }
 
-Waited Host::turn(Process& p, uint32_t kind, size_t bytes, uint64_t until) {
-    return p.turns->call(kind, bytes, [&p] { return p.alive(); }, until);
+Waited Host::call(uint32_t kind, size_t bytes) {
+    start(0, kind, bytes);
+    uint32_t thread = 0;
+    return wait(thread);
+}
+
+void Host::start(uint32_t thread, uint32_t kind, size_t bytes) {
+    DV_CHECK(attached(), "code process: a turn needs an attached code process");
+    Turns& turns = now_->turns->thread(thread);
+    had_turn_ = true;
+    turns.set_begun(0);
+    turns.start(kind, bytes, Turns::clock_ns() + settings_.wait.deadline_ns);
+    out_.push_back(&turns);
+}
+
+Waited Host::wait(uint32_t& thread) {
+    Process& p = *now_;
+    while (!out_.empty()) {
+        answered_ = nullptr;
+        size_t which = 0;
+        const Waited first = Turns::wait(out_, which, [&p] { return p.alive(); });
+        Turns& turns = *out_[which];
+        out_.erase(out_.begin() + ptrdiff_t(which));
+        thread = turns.index();
+        const std::optional<Ending> failed = take_answer(p, turns, first);
+        if (!failed) {
+            answered_ = &turns;
+            return Waited::Answered;
+        }
+        if (!failed_) failed_ = {thread, *failed};
+    }
+    const auto [whose, why] = *std::exchange(failed_, std::nullopt);
+    thread = whose;
+    return ended(true, why, thread);
 }
 
 // One deadline for the whole turn, however many parts its answer takes, and a limit on how big it grows.
-Waited Host::call(uint32_t kind, size_t bytes) {
-    DV_CHECK(attached(), "code process: a turn needs an attached code process");
-    Process& p = *now_;
-    had_turn_ = true;
-    p.turns->set_begun(0);
-    answered_ = in_parts_ = false;
+std::optional<Host::Ending> Host::take_answer(Process& p, Turns& turns, Waited w) {
+    in_parts_ = w == Waited::Answered && turns.answer_continues();
     whole_answer_.clear();
-    uint64_t until = Turns::clock_ns() + settings_.wait.deadline_ns;
-    Waited w = turn(p, kind, bytes, until);
-    Ending why = Ending::Died;
-    if (w == Waited::Answered && p.turns->answer_continues()) {
-        in_parts_ = true;
-        std::span<const std::byte> first = p.turns->answer();
-        whole_answer_.assign(first.begin(), first.end());
-        while (w == Waited::Answered && p.turns->answer_continues()) {
-            if (whole_answer_.size() > settings_.answer_limit) {
-                why = Ending::Oversize;
-                break;
-            }
-            w = turn(p, kContinueCall, 0, until);
-            std::span<const std::byte> part = p.turns->answer();
-            if (w == Waited::Answered) whole_answer_.insert(whole_answer_.end(), part.begin(), part.end());
-        }
+    while (w == Waited::Answered) {
+        if (!in_parts_) return std::nullopt;
+        const std::span<const std::byte> part = turns.answer();
+        whole_answer_.insert(whole_answer_.end(), part.begin(), part.end());
+        if (!turns.answer_continues()) return std::nullopt;
+        if (whole_answer_.size() > settings_.answer_limit) return Ending::Oversize;
+        w = turns.call(kContinueCall, 0, [&p] { return p.alive(); }, turns.until());
     }
-    if (why == Ending::Died && w == Waited::Answered) {
-        answered_ = true;
-        return w;
-    }
-    in_parts_ = false;
-    whole_answer_.clear();
-    if (why == Ending::Died) why = w == Waited::Overdue ? Ending::TurnOverdue : w == Waited::Broken ? Ending::Broken : Ending::Died;
-    return ended(true, why);
+    return w == Waited::Overdue ? Ending::TurnOverdue : w == Waited::Broken ? Ending::Broken : Ending::Died;
 }
 
 uint64_t Host::compile(std::string source, uint16_t agent) {
@@ -557,7 +569,7 @@ std::set<uint64_t> Host::in_use(const Registered& asked, uint16_t agent) const {
     }
     for (const KeptSystem& k : session_.systems) {
         const auto replaces = [&](const SystemEntry& s) { return s.ask == SystemEntry::Ask::Replace && !s.machine && s.name == k.name; };
-        if (std::none_of(asked.systems.begin(), asked.systems.end(), replaces)) used.insert(k.behavior);
+        if (std::none_of(asked.systems.begin(), asked.systems.end(), replaces)) used.insert({k.behavior, k.queries});
     }
     for (const KeptObserver& k : session_.observers) {
         const auto replaces = [&](const ObserverEntry& o) { return agent == k.agent && !o.machine && o.name == k.entry.name; };
@@ -650,11 +662,13 @@ void Host::retire() {
 }
 
 // The snippet that was starting goes to the next one, unless it is to blame. Returns why it ended.
-Waited Host::ended(bool in_turn, Ending why) {
+Waited Host::ended(bool in_turn, Ending why, uint32_t thread) {
     Crash c;
     c.in_turn = in_turn;
-    const std::unique_ptr<Turns> turns = std::move(now_->turns);
-    c.loading = turns->loading();
+    answered_ = nullptr;
+    const std::unique_ptr<Turns> all = std::move(now_->turns);
+    const Turns* const turns = &all->thread(thread);
+    c.loading = all->loading();
     c.faulted = turns->faulted();
     Clock::time_point started = now_->child->started();
     std::vector<std::string> loading = std::move(now_->loading);

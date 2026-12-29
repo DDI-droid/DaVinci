@@ -35,6 +35,27 @@ struct Counter {
     uint64_t value = 0;
 };
 
+// What the systems of a random plan read and write.
+struct A {
+    uint64_t v = 0;
+};
+struct B {
+    uint64_t v = 0;
+};
+struct C {
+    uint64_t v = 0;
+};
+struct D {
+    uint64_t v = 0;
+};
+
 } // namespace agent_test
 
 DV_FIELDS(agent_test::Counter, value)
+DV_FIELDS(agent_test::A, v)
+DV_FIELDS(agent_test::B, v)
+DV_FIELDS(agent_test::C, v)
+DV_FIELDS(agent_test::D, v)
+
+// For a snippet's top level: adds the systems of the random plan with this seed, which take a while and end the process if two that clash overlap.
+extern "C" void agent_test_add_plan(uint32_t seed);

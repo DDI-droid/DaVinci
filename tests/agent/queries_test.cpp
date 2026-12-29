@@ -1,8 +1,14 @@
 #include <doctest/doctest.h>
 
+#include <xxhash.h>
+
+#include <array>
 #include <cmath>
+#include <random>
+#include <vector>
 
 #include "agent_code.hpp"
+#include "test_code_process.hpp"
 
 using namespace dv;
 using namespace dv::code_process;
@@ -54,15 +60,15 @@ struct QueryBoard : AgentBoard {
 
 } // namespace
 
-TEST_CASE("agent queries: a system takes its queries and Commands at a snippet's top level and in a turn, as a function or a lambda, also in a fresh code process and after a restart") {
+TEST_CASE("agent system: a system takes its queries and Commands at a snippet's top level and in a turn, as a function or a lambda, also in a fresh code process and after a restart") {
     QueryBoard b;
     compile_as(b, 7, kMeet + R"cpp(
 struct Made { int32_t by; };
 void named(Query<StepRate> q) { q.each([](Id, StepRate& r) { r.hz += 1; }); }
 static void hidden(Query<SyncRate, const StepRate> q) { q.each([](Id, SyncRate& s, const StepRate&) { s.hz += 1; }); }
 system("top", [](Query<Placement> q) { q.each([](Id, Placement& p) { p.pos.x += 1; }); });
-system("makes", [](Query<const Made> made, Query<const Placement> q, Commands& c) {
-    q.each([&](Id id, const Placement& p) { if (made.count() < 5) c.create(id, Made{int(p.pos.x)}, SyncRate{100}); });
+system("makes", [](Query<const Made> made, Query<const Placement, const SyncRate> q, Commands& c) {
+    q.each([&](Id id, const Placement& p, const SyncRate&) { if (made.count() < 5) c.create(id, Made{int(p.pos.x)}, SyncRate{100}); });
 });
 once([](World& w) {
     w.system("named", named);
@@ -93,7 +99,7 @@ once([](World& w) {
     CHECK(b.notices("no longer loads") == 0);
 }
 
-TEST_CASE("agent queries: two systems that read and write different components run at the same time") {
+TEST_CASE("agent system: two systems that read and write different components run at the same time") {
     QueryBoard b;
     compile_as(b, 7, kMeet + R"cpp(
 system("a", [](Query<StepRate> q) { const bool both = meet(); q.each([&](Id, StepRate& r) { r.hz += both; }); });
@@ -104,7 +110,7 @@ system("b", [](Query<SyncRate> q) { const bool both = meet(); q.each([&](Id, Syn
     CHECK(b.b() == b.a());
 }
 
-TEST_CASE("agent queries: two that clash never overlap and keep their order, while a third runs beside them") {
+TEST_CASE("agent system: two that clash never overlap and keep their order, while a third runs beside them") {
     QueryBoard b(4);
     compile_as(b, 7, kMeet + R"cpp(
 std::atomic<int> inside{0};
@@ -127,7 +133,37 @@ system("beside", [](Query<SyncRate> q) { work(3); q.each([](Id, SyncRate& s) { s
     CHECK(b.b() == beside + 100);
 }
 
-TEST_CASE("agent queries: a system starts as soon as those it needs are done, while a longer one still runs") {
+TEST_CASE("agent system: two that clash keep their order when the component they write gets another field") {
+    QueryBoard b(4);
+    const auto sum = [](const std::string& more) { return std::string(kHeaders) + "struct Sum { float v = 0;" + more + " };\n"; };
+    compile_as(b, 7, sum(""));
+    compile_as(b, 7, kMeet + R"cpp(
+std::atomic<int> inside{0};
+template <int kTimes, int kPlus> void change(Query<Sum> q) {
+    const bool alone = ++inside == 1;
+    work(1);
+    q.each([&](Id, Sum& s) { s.v = alone ? std::fmod(s.v * kTimes + kPlus, 1009.f) : -1e9f; });
+    --inside;
+}
+system("one", change<3, 1>);
+system("two", change<5, 2>);
+system("shows", [](Query<const Sum, StepRate> q) { q.each([](Id, const Sum& s, StepRate& r) { r.hz = s.v; }); });
+once([](World& w) { w.query<const StepRate, const SyncRate>().each([&](Id id, const StepRate&, const SyncRate&) { w.set(id, Sum{}); }); });
+)cpp");
+    const auto in_order = [&] {
+        for (int i = 0; i < 20; ++i) {
+            const float one = std::fmod(b.a() * 3 + 1, 1009.f), two = std::fmod(one * 5 + 2, 1009.f);
+            b.step();
+            REQUIRE(b.a() == two);
+        }
+    };
+    b.step();
+    in_order();
+    compile_as(b, 7, sum(" float more = 0;"));
+    in_order();
+}
+
+TEST_CASE("agent system: a system starts as soon as those it needs are done, while a longer one still runs") {
     QueryBoard b;
     compile_as(b, 7, kMeet + R"cpp(
 system("a", [](Query<StepRate> q) { const bool both = meet(); q.each([&](Id, StepRate& r) { r.hz += both; }); });
@@ -143,7 +179,7 @@ system("c", [](Query<const SyncRate, Placement> q) {
     CHECK(b.world->get<Placement>(b.e)->pos.y == b.b());
 }
 
-TEST_CASE("agent queries: of two that run together, the one that crashes or never ends is blamed and switched off, and what the other one changed is there") {
+TEST_CASE("agent system: of two that run together, the one that crashes or never ends is blamed and switched off, and what the other one changed is there") {
     std::string ends;
     SUBCASE("a crash") { ends = "std::abort();"; }
     SUBCASE("an endless loop") { ends = "for (;;) work(1);"; }
@@ -171,7 +207,45 @@ system("boom", [](Query<SyncRate> q) {
     CHECK(b.b() == 3);
 }
 
-TEST_CASE("agent queries: new code that arrives while two systems are out runs from the next step on, and no step loses a turn") {
+TEST_CASE("agent system: of short ones that share a turn, the one that crashes is blamed, those before it count and those after it go on once the code process is back") {
+    QueryBoard b;
+    compile_as(b, 7, kMeet + R"cpp(
+system("first", [](Query<StepRate> q) { q.each([](Id, StepRate& r) { r.hz += 1; }); });
+system("boom", [](Query<SyncRate> q) { q.each([](Id, SyncRate& s) { if (++s.hz == 5) std::abort(); }); });
+system("last", [](Query<Placement> q) { q.each([](Id, Placement& p) { p.pos.x += 1; }); });
+)cpp");
+    REQUIRE(b.step_until([&] { return info_of(*b.world, "boom").crashed || b.b() > 5; }));
+    CHECK(b.b() == 5);
+    CHECK(b.a() == 5);
+    CHECK(b.c() == 4);
+    CHECK_FALSE(info_of(*b.world, "first").crashed);
+    CHECK_FALSE(info_of(*b.world, "last").crashed);
+    CHECK(b.notices("system boom: its code crashed or ran past its deadline") == 1);
+    REQUIRE(b.attach());
+    const float a = b.a();
+    const double c = b.c();
+    steps(b, 5);
+    CHECK(b.a() == a + 5);
+    CHECK(b.c() == c + 5);
+    CHECK(b.b() == 5);
+}
+
+TEST_CASE("agent system: DaVinci's own that take queries run in their place between agents'") {
+    QueryBoard b;
+    const auto times = [](int by, int plus) {
+        return "[](Query<StepRate> q) { q.each([](Id, StepRate& r) { r.hz = std::fmod(r.hz * " + std::to_string(by) + " + " + std::to_string(plus) + ", 1009.f); }); }";
+    };
+    compile_as(b, 7, kMeet + "system(\"one\", " + times(3, 1) + ");\n");
+    b.world->agent_system("own", [](Query<StepRate> q) { q.each([](Id, StepRate& r) { r.hz = std::fmod(r.hz * 7 + 4, 1009.f); }); });
+    compile_as(b, 7, kMeet + "system(\"two\", " + times(5, 2) + ");\n");
+    for (int i = 0; i < 30; ++i) {
+        const float one = std::fmod(b.a() * 3 + 1, 1009.f), own = std::fmod(one * 7 + 4, 1009.f), two = std::fmod(own * 5 + 2, 1009.f);
+        b.step();
+        REQUIRE(b.a() == two);
+    }
+}
+
+TEST_CASE("agent system: new code that arrives while two systems are out runs from the next step on, and no step loses a turn") {
     QueryBoard b;
     const auto pair = [&](const std::string& call, const std::string& by) {
         return kMeet + call + "(\"a\", [](Query<StepRate> q) { work(3); q.each([](Id, StepRate& r) { r.hz += " + by + "; }); });\n" + call +
@@ -193,7 +267,7 @@ TEST_CASE("agent queries: new code that arrives while two systems are out runs f
     }
 }
 
-TEST_CASE("agent queries: what Commands do comes before the next system and after those that run beside it, which never see half of it") {
+TEST_CASE("agent system: what Commands do comes before the next system and after those that run beside it, which never see half of it") {
     QueryBoard b;
     compile_as(b, 7, kMeet + R"cpp(
 system("reads", [](Query<const SyncRate, StepRate> q) {
@@ -218,7 +292,87 @@ system("after", [](Query<const SyncRate, Placement> q) { q.each([](Id, const Syn
     }
 }
 
-TEST_CASE("agent queries: code that can't take queries says so when it is compiled") {
+namespace {
+
+// Every row, value and parent of the entities of a random plan, in the store's own order, and what the steps recorded of them.
+class Ends {
+public:
+    explicit Ends(World& world) : w_(world), types_{w_.type<agent_test::A>(), w_.type<agent_test::B>(), w_.type<agent_test::C>(), w_.type<agent_test::D>()} {
+        w_.system(World::Phase::Publish, "test.record", [this](World&) {
+            for (const Change& c : w_.step_changes())
+                if (planned(c.type)) add(c.id, c.type, c.author.agent);
+            for (const LoggedOp& o : w_.step_ops())
+                if (planned(o.op.type)) add(o.op.op, o.op.type, o.op.id, o.op.other, o.author.agent);
+        });
+    }
+    uint64_t now() {
+        const Store& s = w_.store();
+        for (size_t i = 1; i < s.tables.n; ++i) {
+            const Table& t = s.tables[i];
+            if (std::none_of(t.types, t.types + t.ntypes, [&](TypeId type) { return planned(type); })) continue;
+            for (uint32_t row = 0; row < t.rows; ++row) add(t.ids[row], s.parent(t.ids[row]));
+            for (uint32_t c = 0; c < t.ntypes; ++c)
+                if (planned(t.types[c])) hash_ = XXH3_64bits_withSeed(t.cols[c].data, size_t(t.rows) * t.cols[c].elem, hash_);
+        }
+        return hash_;
+    }
+
+private:
+    bool planned(TypeId t) const { return std::ranges::find(types_, t) != types_.end(); }
+    template <class... Ts> void add(const Ts&... values) { ((hash_ = XXH3_64bits_withSeed(&values, sizeof(values), hash_)), ...); }
+
+    World& w_;
+    std::array<TypeId, 4> types_;
+    uint64_t hash_ = 0;
+};
+
+void fill(World& w, uint32_t seed) {
+    std::mt19937 random(seed);
+    for (int i = 0; i < 200; ++i) {
+        const Id e = w.create({}, agent_test::A{random()});
+        if (i % 2) w.set(e, agent_test::B{random()});
+        if (i % 3) w.set(e, agent_test::C{random()});
+        if (i % 5) w.set(e, agent_test::D{random()});
+    }
+}
+
+void remove_plan(World& w) {
+    for (const World::SystemInfo& s : w.systems())
+        if (s.name.starts_with("plan ")) w.remove_system(s.name);
+    std::vector<Id> gone;
+    const auto all = [&](Id id, const auto&) { gone.push_back(id); };
+    w.query<const agent_test::A>().each(all);
+    w.query<const agent_test::B>().each(all);
+    w.query<const agent_test::C>().each(all);
+    w.query<const agent_test::D>().each(all);
+    for (const Id id : gone)
+        if (w.alive(id)) w.destroy(id);
+}
+
+} // namespace
+
+TEST_CASE("agent system: random plans of systems end in the same world with the same record on 1 to 8 threads") {
+    constexpr uint32_t kPlans = 150;
+    std::vector<uint64_t> on_one_thread;
+    for (const uint32_t threads : {1, 2, 3, 8}) {
+        CAPTURE(threads);
+        QueryBoard b(threads);
+        Ends ends(*b.world);
+        std::vector<uint64_t> each;
+        for (uint32_t seed = 1; seed <= kPlans; ++seed) {
+            compile_as(b, 7, "extern \"C\" void agent_test_add_plan(unsigned seed);\nagent_test_add_plan(" + std::to_string(seed) + ");\n");
+            fill(*b.world, seed);
+            steps(b, 6);
+            REQUIRE(b.notices("crashed") == 0);
+            each.push_back(ends.now());
+            remove_plan(*b.world);
+        }
+        if (on_one_thread.empty()) on_one_thread = each;
+        CHECK(each == on_one_thread);
+    }
+}
+
+TEST_CASE("agent system: code that can't take queries says so when it is compiled") {
     QueryBoard b;
     const CompileResult captures = b.compile(kMeet + "void add(World& w) { int n = 2; w.system(\"x\", [n](Query<StepRate> q) { q.each([&](Id, StepRate& r) { r.hz += n; }); }); }\n");
     CHECK_FALSE(captures.ok);

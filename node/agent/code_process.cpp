@@ -4,14 +4,13 @@
 #include <cstddef>
 #include <exception>
 #include <thread>
+#include <utility>
 
 #include "agent/async_process.hpp"
 #include "agent/behaviors.hpp"
 #include "agent/compiled_types.hpp"
 #include "agent/load_service.hpp"
 #include "agent/once.hpp"
-#include "davinci/bytes.hpp"
-#include "short_slices.hpp"
 
 namespace dv::code_process {
 
@@ -22,10 +21,10 @@ constexpr const char* kNoCode = "the code process has no code for it";
 alignas(std::max_align_t) constexpr std::byte kTagEvent[1] = {};
 
 // Agent code's part of a turn: newly registered types bound first, its commands returned with the answer.
-template <class F> std::vector<std::byte> run_agent_code(CodeProcessRuntime& rt, F&& run) {
-    rt.world().rebind_types();
+template <class F> std::vector<std::byte> run_agent_code(TurnThread& on, F&& run) {
+    on.world->rebind_types();
     run();
-    return rt.commands().take();
+    return on.commands->take();
 }
 
 // Why a behavior did not run through: it has no code here, or it threw; empty when it ran.
@@ -46,21 +45,38 @@ void tell_missed(size_t missed, std::string& output) {
     output += std::to_string(missed) + (missed == 1 ? " payload it read wasn't" : " payloads it read weren't") + " there yet and will be in some steps: run it again\n";
 }
 
-// One system's turn: its behavior runs on the world, named as running so a crash disables it.
-Answer run_system(CodeProcessRuntime& rt, std::span<const std::byte> call) {
-    Reader r(call.data(), call.size());
-    const uint64_t behavior = r.u64();
-    const bool once = r.u8() != 0;
-    const Id entity = r.id();
-    if (r.failed() || !r.done()) return Answer{kRunSystem, encode(SystemOutcome{"the code process could not read the system's turn", {}, {}})};
-    SystemOutcome out;
-    OnceQueue::Scope printing(OnceQueue::kReplay, &out.output);
-    rt.turns().set_running(once ? kOnceAction | behavior : behavior);
-    out.commands = run_agent_code(rt, [&] {
-        out.error = guarded([&] { return Behaviors::get().run(behavior, rt.world(), entity); });
-        if (once) tell_missed(rt.commands().missed(), out.output);
-    });
-    return Answer{kRunSystem, encode(out)};
+// False when there is no code for it. One that takes queries says what those are when it is alone and the board has all their types.
+bool run(TurnThread& on, const SystemToRun& s, SystemOutcome& out) {
+    const PlainCode code = Behaviors::get().code(s.behavior, s.queries);
+    if (!code.queries) return Behaviors::run(code, *on.world, s.entity);
+    auto& [at, system] = on.systems[s.behavior];
+    if (std::exchange(at, code.at) != code.at) system = code.queries(code.at);
+    on.world->run(*system);
+    const auto bound = [](const std::vector<TypeId>& types) { return std::none_of(types.begin(), types.end(), [](TypeId t) { return unbound(t); }); };
+    if (s.alone && bound(system->access().reads) && bound(system->access().writes)) out.takes = system->access();
+    return true;
+}
+
+// Each is named as running, so a crash disables only it, and ends like a turn of its own.
+Answer run_systems(TurnThread& on, std::span<const std::byte> call) {
+    SystemsToRun systems;
+    SystemOutcomes outcomes;
+    if (!decode(call, systems)) return Answer{kRunSystem, {}};
+    uint32_t begun = 0;
+    for (const SystemToRun& s : systems) {
+        SystemOutcome& out = outcomes.emplace_back();
+        const uint64_t began = Turns::clock_ns();
+        OnceQueue::Scope printing(OnceQueue::kReplay, &out.output);
+        on.turns->set_running(s.once ? kOnceAction | s.behavior : s.behavior);
+        on.turns->set_begun(++begun);
+        out.commands = run_agent_code(on, [&] {
+            out.error = guarded([&] { return run(on, s, out); });
+            if (s.once) tell_missed(on.commands->missed(), out.output);
+        });
+        on.world->end_turn();
+        out.took = Turns::clock_ns() - began;
+    }
+    return Answer{kRunSystem, encode(outcomes)};
 }
 
 // One observer round, in order: each observer is named while it runs, so a crash disables only it.
@@ -73,7 +89,7 @@ Answer run_observers(CodeProcessRuntime& rt, std::span<const std::byte> call) {
     }
     World& w = rt.world();
     auto failed = [&](uint64_t b) { return std::any_of(out.errors.begin(), out.errors.end(), [&](const auto& e) { return e.first == b; }); };
-    out.commands = run_agent_code(rt, [&] {
+    out.commands = run_agent_code(rt.threads()[0], [&] {
         uint32_t begun = 0;
         for (const HeardEvent& e : round.events) {
             rt.turns().set_running(e.behavior);
@@ -110,14 +126,11 @@ void run_code_process(int argc, char** argv, const std::function<void(CodeProces
     use_compiled_layouts();
     if (const ProgramArgs args = parse_program_args(argc, argv); !args.system.empty()) run_async_process(args, load_system);
     CodeProcessRuntime rt(argc, argv);
-    rt.world().on_error = [](const std::string& why) { OnceQueue::get().print(why + "\n"); };
     rt.on(kShowSystems, [&rt](std::span<const std::byte> call) { return show_systems(rt, call); });
-    rt.on(kRunSystem, [&rt](std::span<const std::byte> call) { return run_system(rt, call); });
+    rt.on_any(kRunSystem, run_systems);
     rt.on(kRunObservers, [&rt](std::span<const std::byte> call) { return run_observers(rt, call); });
     rt.on(kTakeOver, [&rt](std::span<const std::byte>) { return take_over(rt); });
     if (install) install(rt);
-    // The step waits for each turn.
-    ask_for_short_slices();
     std::thread([&rt] { serve_loads(rt); }).detach();
     rt.serve();
 }

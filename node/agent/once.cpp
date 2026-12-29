@@ -40,7 +40,7 @@ void OnceQueue::print(std::string_view text) {
 
 void OnceQueue::print_on(World& copy) { t_copy = &copy; }
 
-void once(SystemFn fn) { Behaviors::get().add_once(fn.plain()); }
+void once(SystemCode fn) { Behaviors::get().add_once(fn.plain()); }
 
 void print(std::string_view text) { OnceQueue::get().print(text); }
 

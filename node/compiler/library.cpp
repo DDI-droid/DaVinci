@@ -26,9 +26,13 @@ namespace {
 // How Clang names a lambda outside any function, with a number after it.
 constexpr llvm::StringLiteral kLambda = "$_";
 
-// Whether a function can be a system's or an observer's code: it is the session's and takes a world, an entity and a value, or the first of these.
+// Whether a function can be a system's or an observer's code: it is the session's and takes queries, or a world, an entity and a value, or the first of these. What makes a system of code with queries goes with it.
 bool can_be_code(const llvm::Function& f) {
-    if (f.isDeclarationForLinker() || !f.getName().starts_with("_Z") || !agents_own(f.getName())) return false;
+    const llvm::StringRef name = f.getName();
+    if (f.isDeclarationForLinker() || !name.starts_with("_Z")) return false;
+    if (name.contains("12query_systemI")) return true;
+    if (!agents_own(name)) return false;
+    if (name.contains("5QueryIJ") || name.contains("8CommandsE")) return f.getReturnType()->isVoidTy();
     if (!f.getReturnType()->isVoidTy() || f.arg_empty() || f.arg_size() > 3) return false;
     const auto takes = [&](unsigned i, bool entity) { return i >= f.arg_size() || (entity ? f.getArg(i)->getType()->isIntegerTy(64) : f.getArg(i)->getType()->isPointerTy()); };
     return takes(0, false) && takes(1, true) && takes(2, false);
