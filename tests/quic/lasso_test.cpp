@@ -215,6 +215,50 @@ TEST_CASE("lasso: lines that main-node code moves stay under the finger that dra
     CHECK(t.forest.until([&] { return Table::at(t.one.w(), t.lines[0]).x > start[0].x + 101; }));
 }
 
+TEST_CASE("lasso: what an iPad has selected outlives a short drop of its link, but not its app: closed and opened again, nothing is selected on either side") {
+    Machine main = main_node("lasso-main");
+    dv::board::Library library(*main.world);
+    library.open();
+    Forest forest{main, {}};
+    const auto selected = [](World& w) { return w.query<const Selected>().count(); };
+    Id machine, view, line, card;
+    const auto away = [&] { return forest.until([&] { return !up(*main.world, dv::kMainMachine, machine); }); };
+    {
+        Pad pad{"lasso-one", forest};
+        Hands hands{pad};
+        World& w = pad.w();
+        machine = pad.machine;
+        view = hands.view;
+        line = ink::create(w, std::vector<ink::Sample>{{0, 0, -1, 0}, {20, 0, -1, 8}, {40, 0, -1, 16}}, {}, {}, Placement{{100, 100, 0}}, pad.board);
+        card = w.create(pad.board, Placement{{100, 130, 0}}, dv::Bounds{{0, 0, 0}, {40, 40, 0}}, input::Draggable{});
+        REQUIRE(forest.until([&] { return main.world->has<ink::Stroke>(line) && main.world->has<input::Draggable>(card); }));
+        hands.circle({120, 130}, 80);
+        REQUIRE(forest.until([&] { return selected(*main.world) == 2; }));
+
+        pad.m.stack->pause();
+        REQUIRE(away());
+        pad.m.stack->unpause();
+        REQUIRE(forest.until([&] { return up(*main.world, dv::kMainMachine, machine) && up(w, machine, dv::kMainMachine); }));
+        forest.run(30);
+        CHECK(selected(*main.world) == 2);
+        CHECK(selected(w) == 2);
+        forest.machines.clear();
+    }
+    REQUIRE(away());
+    // The app opens again as it starts: its tree comes from the main node, and its touches go to the view it had.
+    Pad pad{"lasso-one", forest};
+    REQUIRE(pad.machine == machine);
+    REQUIRE(pad.w().has<dv::ViewState>(view));
+    input::LocalHolds holds(pad.w());
+    input::Router router(pad.w(), pad.library.picking(), view);
+    input::install(router, holds);
+    forest.run(60);
+    REQUIRE(pad.w().has<ink::Stroke>(line));
+    REQUIRE(pad.w().has<input::Draggable>(card));
+    CHECK(selected(pad.w()) == 0);
+    CHECK(selected(*main.world) == 0);
+}
+
 TEST_CASE("lasso: an iPad's lasso picks nothing while the main node has dv.lasso switched off in that iPad's tree, and works again once it is on") {
     Table t;
     const dv::Machine ipad{t.one.machine};

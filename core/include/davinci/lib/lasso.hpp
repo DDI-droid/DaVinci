@@ -7,9 +7,17 @@
 // The lasso: the Pencil circles things on the board, and a finger or the Pencil then moves them together.
 namespace dv::input {
 
-// The lasso, a component of a ready-made tool entity: it picks each thing of which more than this share lies inside the loop.
+// The lasso, a component of a ready-made tool entity.
 struct Lasso {
+    // It picks each thing of which more than this share lies inside the loop.
     float inside = 0.5f;
+    // The look of its loop and of the frame around the selection, in screen points; the colour is iPadOS's blue.
+    Vec4 color{0, 0.478f, 1, 1};
+    float thickness = 1.5f;
+    float dash = 6;
+    float gap = 4;
+    // From what is selected to the frame.
+    float margin = 12;
 };
 
 // On an entity a loop picked, or agents' code chose: the view it is selected in. It isn't saved, and no other iPad gets it.
@@ -55,7 +63,7 @@ void install_lasso(Router& router);
 
 } // namespace dv::input
 
-DV_FIELDS(dv::input::Lasso, inside)
+DV_FIELDS(dv::input::Lasso, inside, color, thickness, dash, gap, margin)
 DV_SPARSE(dv::input::Lasso)
 DV_FIELDS(dv::input::Selected, viewer)
 DV_SPARSE(dv::input::Selected)
