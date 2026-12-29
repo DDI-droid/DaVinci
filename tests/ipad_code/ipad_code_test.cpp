@@ -207,6 +207,17 @@ TEST_CASE("a component that a turn removes and then sets or adds is there after 
     CHECK(points == std::vector<double>{5, 5, 10, 10});
 }
 
+TEST_CASE("a system that takes queries and Commands does what it does on the main node") {
+    auto native = worlds::with_fighters(60), ipad = worlds::with_fighters(60);
+    native->agent_system("by queries", by_queries);
+    REQUIRE(add(*ipad, "by queries", "calls") == "");
+    for (int step = 0; step < 60; ++step) {
+        native->step();
+        ipad->step();
+        REQUIRE(difference(*native, *ipad) == "");
+    }
+}
+
 TEST_CASE("step_seconds is what the world measured") {
     auto w = worlds::with_fighters(1);
     REQUIRE(add(*w, "clock", "calls") == "");

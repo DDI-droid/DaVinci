@@ -10,11 +10,40 @@ using dv::every;
 using dv::once;
 using dv::once_after;
 
-// A system: run(World&) takes one turn in its place in the step, every step unless how_often says otherwise.
-template <class F> void system(std::string_view name, F run, HowOften how_often = {}) {
+namespace detail {
+// A system's function, and what gives it what it takes.
+struct SystemCode {
+    void (*give)(void (*run)());
+    void (*run)();
+};
+template <class P> struct Given;
+template <class... Ts> struct Given<Query<Ts...>> {
+    static Query<Ts...> with(Commands&) { return {}; }
+};
+template <> struct Given<Commands&> {
+    static Commands& with(Commands& c) { return c; }
+};
+inline void give_world(void (*run)()) { reinterpret_cast<void (*)(World&)>(run)(the_world()); }
+template <class... Ps> void give_queries(void (*run)()) {
+    Commands commands;
+    reinterpret_cast<void (*)(Ps...)>(run)(Given<Ps>::with(commands)...);
+    commands.apply();
+}
+template <class... Ps> SystemCode with_queries(void (*run)(Ps...)) { return {&give_queries<Ps...>, reinterpret_cast<void (*)()>(run)}; }
+
+template <class F> const SystemCode* system_code(F run) {
     using Run = void (*)(World&);
-    static_assert(std::is_convertible_v<F, Run>, "a system is a function or a lambda that takes a dv::World& and captures nothing: what it keeps belongs in components");
-    if constexpr (std::is_convertible_v<F, Run>) calls::system(name.data(), name.size(), Run(run), how_often.once, how_often.seconds);
+    constexpr bool kWorld = std::is_convertible_v<F, Run>;
+    static_assert(kWorld || requires { with_queries(+run); }, "a system is a function or a lambda that takes a dv::World&, or queries and dv::Commands&, and captures nothing: what it keeps belongs in components");
+    if constexpr (kWorld) return new SystemCode{&give_world, reinterpret_cast<void (*)()>(Run(run))};
+    else if constexpr (requires { with_queries(+run); }) return new SystemCode(with_queries(+run));
+    else return nullptr;
+}
+} // namespace detail
+
+// A system: run(World&), or run(Query<Pos, const Vel>, Commands&), takes one turn in its place in the step, every step unless how_often says otherwise.
+template <class F> void system(std::string_view name, F run, HowOften how_often = {}) {
+    calls::system(name.data(), name.size(), detail::system_code(run), how_often.once, how_often.seconds);
 }
 
 namespace detail {
@@ -48,5 +77,5 @@ extern "C" void __cxa_throw(void*, void*, void (*)(void*)) { __builtin_trap(); }
 extern "C" void __wasm_call_ctors();
 // The code's top level, once, as it loads.
 DV_ANSWER(load) void dv_load() { __wasm_call_ctors(); }
-DV_ANSWER(run) void dv_run(void (*run)(dv::World&)) { run(dv::the_world()); }
+DV_ANSWER(run) void dv_run(const dv::code_process::detail::SystemCode* system) { system->give(system->run); }
 DV_ANSWER(hear) void dv_hear(void (*hear)(void (*)(), uint64_t), void (*fn)(), uint64_t id) { hear(fn, id); }
