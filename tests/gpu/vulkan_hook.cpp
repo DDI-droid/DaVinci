@@ -58,6 +58,15 @@ dv::Hash128 stored(dv::World& w, const std::string& dir, const std::string& name
 
 dv::render::Device* device() { return vulkan(); }
 
+bool draw_and_go_on(const std::function<void()>& record) {
+    vulkan()->hold(true);
+    record();
+    vulkan()->hold(false);
+    return vulkan()->send({}, nullptr) != 0;
+}
+
+bool frames_are_timed() { return true; }
+
 std::string problems() {
     dv::render::VulkanDevice* d = vulkan();
     if (!d || !d->validation_errors()) return {};

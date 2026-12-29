@@ -24,8 +24,6 @@ public:
     std::atomic<int> pipelines_asked = 0;
     // How long it takes to compile one, on whichever thread asks.
     std::chrono::milliseconds compiling_takes{0};
-    // How long its submits have waited for the GPU.
-    double waited_ms = 0;
 
     // From here on a compile waits until it is let go, or a few seconds at most, which `held_too_long` tells.
     void hold_compiling() {
@@ -73,9 +71,7 @@ public:
     void execute(const dv::render::Call& call) override { d_.execute(call); }
 
     bool submit(std::string* error) override {
-        const auto from = std::chrono::steady_clock::now();
         bool ok = d_.submit(error);
-        waited_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - from).count();
         if (!std::exchange(fail_next_submit, false)) return ok;
         if (error) *error = "the device was lost (simulated)";
         return false;
