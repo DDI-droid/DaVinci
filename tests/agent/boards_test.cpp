@@ -53,6 +53,13 @@ void draw(Pad& pad, int lines) {
     REQUIRE(pad.until([&] { return pad.machine.sync->outbox() == 0; }));
 }
 
+// An iPad that goes straight to a board, without asking the cluster.
+quic_test::Machine pad_at(const std::string& name, const std::string& endpoint) {
+    quic_test::Start start;
+    start.tune = [](dv::net::QuicConfig& config) { config.limits = dv::net::default_limits(); };
+    return quic_test::joining(name, dv::MachineKind::IPad, endpoint, std::move(start));
+}
+
 const dv::net::BoardInfo* named(const std::vector<dv::net::BoardInfo>& boards, const std::string& name) {
     const auto at = std::find_if(boards.begin(), boards.end(), [&](const auto& b) { return b.name == name; });
     return at == boards.end() ? nullptr : &*at;
@@ -223,7 +230,7 @@ TEST_CASE("boards: a device that isn't paired gets no list and opens nothing, no
 
     const std::string endpoint = asking.open(board);
     REQUIRE_MESSAGE(!endpoint.empty(), text_of(cluster.log));
-    quic_test::Machine direct = quic_test::joining("boards-stranger", dv::MachineKind::IPad, endpoint);
+    quic_test::Machine direct = pad_at("boards-stranger", endpoint);
     CHECK(quic_test::wait_until(
         [&] {
             direct.world->step();
@@ -243,11 +250,11 @@ TEST_CASE("boards: a code pairs an iPad with the cluster once, then every board 
     }
     Pad pad(found_in(cluster.log), {}, 0, kOne, nullptr, first);
     CHECK_MESSAGE(joined(pad), text_of(cluster.log));
-    quic_test::Machine later = quic_test::joining(kOne, dv::MachineKind::IPad, pad.cluster.open(pad.cluster.make("Later")));
-    CHECK(pad.until([&] {
+    quic_test::Machine later = pad_at(kOne, pad.cluster.open(pad.cluster.make("Later")));
+    CHECK_MESSAGE(pad.until([&] {
         later.world->step();
         return later.sync->joined();
-    }));
+    }), text_of(cluster.log));
 
     const Run off = node_command("unpair " + pad.machine.stack->key());
     REQUIRE_MESSAGE(off.code == 0, off.output);
@@ -315,8 +322,9 @@ TEST_CASE("boards: a folder named with --board is on the list under its own name
     const std::string elsewhere = cluster.dir.path + "/drawings of a house";
     for (const std::string& as_typed : {elsewhere, elsewhere + "/"}) {
         CAPTURE(as_typed);
-        Node node(as_typed, cluster.log, kCompileMs, kForIPads);
-        Asking asking(pairing_in(cluster.log));
+        const std::string log = cluster.dir.path + (as_typed == elsewhere ? "/node.log" : "/again.log");
+        Node node(as_typed, log, kCompileMs, kForIPads);
+        Asking asking(pairing_in(log));
         const std::vector<dv::net::BoardInfo> boards = asking.boards();
         REQUIRE(boards.size() == 1);
         CHECK(boards.front().name == "drawings of a house");
@@ -363,11 +371,6 @@ TEST_CASE("boards: from the ask to the first picture of a board with ten thousan
     const auto print = [](const char* what, const Opening& o) {
         std::printf("boards: %s: joined %.0f ms, first picture %.0f ms, every stroke %.0f ms\n", what, o.joined, o.picture, o.everything);
     };
-    const auto pad_at = [&](const std::string& endpoint) {
-        quic_test::Start start;
-        start.tune = [](dv::net::QuicConfig& config) { config.limits = dv::net::default_limits(); };
-        return quic_test::joining(name, dv::MachineKind::IPad, endpoint, std::move(start));
-    };
     {
         Node node(folder, cluster.log, kCompileMs, kForIPads);
         REQUIRE_MESSAGE(attached(folder), text_of(cluster.log));
@@ -384,7 +387,7 @@ TEST_CASE("boards: from the ask to the first picture of a board with ten thousan
         }
 
         Clock::time_point began = Clock::now();
-        quic_test::Machine direct = pad_at(endpoint);
+        quic_test::Machine direct = pad_at(name, endpoint);
         print("without asking, as before", watch(direct, began, kStrokes));
         direct.stop();
 
@@ -392,7 +395,7 @@ TEST_CASE("boards: from the ask to the first picture of a board with ten thousan
         Asking asking(found_in(cluster.log));
         const std::string running = asking.open_last();
         std::printf("boards: the answer for one that runs came after %.0f ms\n", std::chrono::duration<double, std::milli>(Clock::now() - began).count());
-        quic_test::Machine asked = pad_at(running);
+        quic_test::Machine asked = pad_at(name, running);
         print("one that runs", watch(asked, began, kStrokes));
         asked.stop();
 
@@ -409,6 +412,6 @@ TEST_CASE("boards: from the ask to the first picture of a board with ten thousan
     const std::string started = asking.open(named(boards, "board")->id);
     REQUIRE_MESSAGE(!started.empty(), text_of(log));
     std::printf("boards: the answer for one that has to be started came after %.0f ms\n", std::chrono::duration<double, std::milli>(Clock::now() - began).count());
-    quic_test::Machine pad = pad_at(started);
+    quic_test::Machine pad = pad_at(name, started);
     print("one that has to be started", watch(pad, began, kStrokes));
 }
