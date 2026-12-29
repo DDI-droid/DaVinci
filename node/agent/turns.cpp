@@ -77,7 +77,7 @@ Turns::Memory::~Memory() {
 }
 
 Turns::Turns(std::shared_ptr<const Memory> memory, uint32_t thread, size_t capacity, WaitSettings wait)
-    : memory_(std::move(memory)), index_(thread), first_(reinterpret_cast<Block*>(memory_->at)), b_(reinterpret_cast<Block*>(memory_->at + thread * Block::whole(capacity))), capacity_(capacity),
+    : memory_(std::move(memory)), index_(thread), first_(Block::of(memory_->at, 0, capacity)), b_(Block::of(memory_->at, thread, capacity)), capacity_(capacity),
       wait_(wait), number_(b_->answered.load(std::memory_order_acquire)) {}
 
 std::unique_ptr<Turns> Turns::all(const std::shared_ptr<const Memory>& memory, uint32_t threads, size_t capacity, WaitSettings wait) {
@@ -102,7 +102,7 @@ std::unique_ptr<Turns> Turns::create(size_t capacity, WaitSettings wait, std::st
     }
     const std::shared_ptr<const Memory> memory(new Memory{static_cast<std::byte*>(p), total, fd});
     for (uint32_t i = 0; i < threads; ++i) {
-        auto* b = new (memory->at + i * Block::whole(capacity)) Block();
+        auto* b = new (Block::of(memory->at, i, capacity)) Block();
         b->capacity = capacity;
         b->wait = wait;
         b->threads = threads;
@@ -200,7 +200,8 @@ uint32_t Turns::next() {
         // Woken by the call, or early for one soon to come.
         there = spin_until(called, wait_.awake_ns);
     }
-    first_->all_answered.load(std::memory_order_acquire);
+    // Each turn sees what those before it wrote, whichever thread had them.
+    for (uint32_t i = 0; i < first_->threads; ++i) Block::of(memory_->at, i, capacity_)->answered.load(std::memory_order_acquire);
     return b_->kind;
 }
 
@@ -211,7 +212,6 @@ void Turns::reply(uint32_t kind, size_t bytes, bool continues) {
     b_->kind = kind;
     b_->bytes = bytes;
     b_->continues = continues;
-    first_->all_answered.fetch_add(1, std::memory_order_release);
     b_->answered.store(number_, std::memory_order_seq_cst);
     TurnSignal& board = first_->to_board_process;
     if (!board.sleepers.load(std::memory_order_seq_cst)) return;
