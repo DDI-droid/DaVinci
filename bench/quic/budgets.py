@@ -38,12 +38,12 @@ GATE_TOLERANCE_REASON = ("our layer does real work per record that the plain tes
 CPU_MARGIN = 0.10
 CPU_BASELINES = ROOT / "bench" / "quic" / "cpu_baselines.json"
 CPU_BOUND = "the recorded commit on the same machine + 10%"
-# Rounds the CPU comparison takes after GATE_ROUNDS, where one round varies by 6 to 8%: 7 rounds called equal builds 10% apart about 1 time in 65.
-EXTRA_CPU_ROUNDS = {"wifi": 8, "lan1g": 16, "lan1g_8peers": 16}
+# Rounds the CPU comparison takes after GATE_ROUNDS, where one round varies by 6% or more on some machines: 7 rounds called equal builds 10% apart about 1 time in 65.
+EXTRA_CPU_ROUNDS = {"wifi": 8, "lan1g": 16, "lan1g_8peers": 16, "shaped50_rtt150": 8}
 D4_RULE = ("D4 (user, 2026-12-18): no regression per CPU model. The commit bench/quic/cpu_baselines.json names is built in the same job and takes turns with "
            "this one on the same machine; our cost may be at most 10% over that commit's. So every CPU model is judged, a slow drift over many changes counts, and "
            "no figure from another machine is needed: ten runs of one head differed by 14.5% between machines of one model. The named commit moves only in a "
-           "commit that says why.")
+           "pull request of its own that lists each check's change against the old one, and never to get past a red check.")
 # Each check, and how far ours may trail plain picoquic on it: milliseconds on a delay, a fraction of plain picoquic's goodput.
 GATE_METRICS = (("event_p50_added_ms", "<=", "the links' median event p50 over each link's own baseline", {"tolerance_ms": 0.1}),
                 ("steady_p99_ms", "<=", "the worst link's absolute event p99 in the steady part of the bulk", {"tolerance_ms": 0.1}),
@@ -186,7 +186,8 @@ add("bench.unreachable.error_is_unreachable", "correctness", "bench", "unreachab
 for path, rtt in SHAPED.items():
     jitter = JITTER_MS[rtt]
     add(f"perf.{path}.cpu_ratio", "performance", "perf", path, "cpu_ratio", "<=", CPU_BOUND,
-        f"The sending network thread's CPU per KiB on a 256 MiB transfer over the recorded commit's, as the ratio of the medians of {GATE_ROUNDS} rounds. " + D4_RULE,
+        f"The sending network thread's CPU per KiB on a 256 MiB transfer over the recorded commit's, as the ratio of the medians of "
+        f"{GATE_ROUNDS + EXTRA_CPU_ROUNDS.get(path, 0)} rounds. " + D4_RULE,
         aggregate="baseline", was="absolute: thread at most 16.0 / 16.4 us/KiB (x64) and 3.8 (arm64) at 50 / 150 ms, 17 at 10 ms, from R11c's harness on other "
         "machines; now tracked (bench.<row>.stack_cpu_us_per_kib)")
     moved = "Its bound held only while the in-flight cap kept the queue at (F - 1) x RTT; D3 removed the cap, so the relative gate (perf.gate.*) now judges event delay against plain picoquic. Recorded here, never failing."
@@ -369,7 +370,8 @@ REBUILD: list[tuple[str, str, str, str]] = [
      "D4 covers both ends (user, 2026-12-17): the receiving and the sending network thread, LAN line rate included. "
      + D4_RULE),
     ("perf.<shaped row>.cpu_ratio", "performance, <= 1.0 over raw picoquic with BBR and picoquic's other defaults",
-     f"performance, the median of {GATE_ROUNDS} rounds at most 10% over the recorded commit's on the same machine", D4_RULE),
+     f"performance, the median of {GATE_ROUNDS} rounds ({GATE_ROUNDS + EXTRA_CPU_ROUNDS['shaped50_rtt150']} on shaped50_rtt150) at most 10% over "
+     "the recorded commit's on the same machine", D4_RULE),
 ] + [
     (f"perf.{path}.{metric}", old, f"tracked (bench.{path}.{metric}); event delay judged by perf.gate.<case>.{new} against plain picoquic on the normal-use links",
      "The bound was the cap's queue allowance ((F - 1) x RTT + 3 ms, and the latch at a transfer's start); without the cap only the comparison with plain picoquic "

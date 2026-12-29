@@ -68,12 +68,13 @@ def cpu_table(verdicts: list[dict]) -> str:
 
 
 def shaped(args, certs: dict, out: pathlib.Path) -> tuple[list[dict], dict]:
-    """Our stack, the recorded commit's and raw picoquic in turn on one path, the order moved on each round so drift on the runner falls on all alike."""
+    """Our stack, the recorded commit's and raw picoquic in turn on one path, the order moved on each round so drift on the runner falls on all alike;
+    the CPU comparison goes on alone for its extra rounds."""
     path = args.path
     results: list = []
     rounds: dict[str, list[dict]] = {"ours": [], "recorded": [], "raw": []}
-    for repeat in range(args.repeats):
-        for name in rotated(list(rounds), repeat):
+    for repeat in range(args.repeats + budgets.EXTRA_CPU_ROUNDS.get(path, 0)):
+        for name in rotated(list(rounds) if repeat < args.repeats else ["ours", "recorded"], repeat):
             if name == "raw":
                 entry = bench.reference_row(args.reference, certs, out, results, path, args.bulk_mib, label=f"reference_{path}_r{repeat}")
                 rounds[name].append(bench.reference_metrics(entry))
@@ -82,7 +83,7 @@ def shaped(args, certs: dict, out: pathlib.Path) -> tuple[list[dict], dict]:
                 label = f"{label}_{path}_bbr_r{repeat}"
                 entry = bench.events_row(own_copy(binary, out, label), certs, out, results, path, False, "bbr", args.bulk_mib, args.second_mib, label=label)
                 rounds[name].append(bench.event_metrics(entry))
-    ours, raw = rounds["ours"], rounds["raw"]
+    ours, raw = rounds["ours"][:args.repeats], rounds["raw"]
     verdicts = []
     for row in budgets.rows_for("perf"):
         if row.scope != path:
@@ -90,7 +91,7 @@ def shaped(args, certs: dict, out: pathlib.Path) -> tuple[list[dict], dict]:
         if row.aggregate != "baseline":
             verdicts.append(budgets.judge(row, [entry.get(row.metric) for entry in ours], args.arch))
             continue
-        verdicts.append(cpu_verdict(row, ours, rounds["recorded"], raw, ("stack_cpu_us_per_kib", "cpu_us_per_kib"), args.cpu_model))
+        verdicts.append(cpu_verdict(row, rounds["ours"], rounds["recorded"], raw, ("stack_cpu_us_per_kib", "cpu_us_per_kib"), args.cpu_model))
     recorded = {"ours": {key: median_of(ours, key) for key in ("stack_cpu_us_per_kib", "client_cpu_us_per_kib", "steady_p50_added_ms", "steady_p99_added_ms",
                                                                 "first_p99_added_ms", "second_p99_added_ms", "bulk_mbit", "tbf_queue_ms_p50", "tbf_queue_ms_p99")},
                 "raw": {key: median_of(raw, key) for key in ("cpu_us_per_kib", "bulk_mbit", "rtt_added_p50_ms", "rtt_added_p99_ms", "tbf_queue_ms_p50", "tbf_queue_ms_p99")}}
@@ -98,7 +99,7 @@ def shaped(args, certs: dict, out: pathlib.Path) -> tuple[list[dict], dict]:
     for key in ("steady_p99_added_ms", "first_p99_added_ms"):
         mine = recorded["ours"].get(key)
         recorded[f"{key}_over_raw_rtt_added_p99"] = round(mine / raw_p99, 3) if mine is not None and raw_p99 and raw_p99 > 0 else None
-    return verdicts, {"recorded": recorded, "ours_rounds": ours, "recorded_rounds": rounds["recorded"], "raw_rounds": raw, "results": results}
+    return verdicts, {"recorded": recorded, "ours_rounds": rounds["ours"], "recorded_rounds": rounds["recorded"], "raw_rounds": raw, "results": results}
 
 
 def gate(args, certs: dict, out: pathlib.Path) -> tuple[list[dict], dict]:
