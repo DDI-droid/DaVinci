@@ -20,6 +20,15 @@ namespace dv::render {
 
 namespace {
 
+using Clock = std::chrono::steady_clock;
+
+// What a display's frame may take to prepare what comes, of its 8.3 ms.
+constexpr std::chrono::microseconds kPrepareTime{3000};
+// How much of a payload is sent at a time.
+constexpr uint64_t kPieceBytes = 1 << 20;
+// The scene's buffers are made half as large again as they need to be, and grow by a copy of so much in a frame.
+constexpr uint64_t kLeastSceneBuffer = 64 << 10, kCopiedPerFrame = 4 << 20;
+
 constexpr uint64_t kWorldDataAlign = 16;
 constexpr uint64_t kInitialUpload = 64 << 10;
 constexpr uint64_t kIndexBytes = 4;
@@ -103,6 +112,9 @@ bool range_fits(ParamKind k, uint64_t size, const Limits& limits) {
     if (k == ParamKind::Storage || k == ParamKind::StorageRW) return size <= limits.storage_range;
     return true;
 }
+
+// A texture is always read by shaders, whatever else it is for.
+uint32_t payload_usage(const Resource& r, uint32_t usage) { return r.kind == Kind::Texture ? usage | kUseSampled : usage; }
 
 } // namespace
 
@@ -198,7 +210,7 @@ Renderer::~Renderer() {
     for (auto& [key, g] : payload_data_) d_.destroy(g.kept.handle);
     for (const Pooled& p : pool_) d_.destroy(p.handle);
     for (SceneBuffer* b : {&scene_items_, &scene_elements_, &scene_order_, &scene_atlas_})
-        if (b->handle) d_.destroy(b->handle);
+        for (DeviceHandle h : {b->handle, b->next}) d_.destroy(h);
     if (upload_buffer_) d_.destroy(upload_buffer_);
 }
 
@@ -350,7 +362,7 @@ void Renderer::sweep_pipelines() {
 
 void Renderer::sweep_payloads() {
     for (auto it = payload_data_.begin(); it != payload_data_.end();) {
-        if (rendering_ - it->second.kept.used > kKeepRenderings) {
+        if (!it->second.from && rendering_ - it->second.kept.used > kKeepRenderings) {
             d_.destroy(it->second.kept.handle);
             it = payload_data_.erase(it);
         } else {
@@ -460,7 +472,7 @@ bool Renderer::payload_of(Id entity, const Resource& r, Hash128& h, std::string&
 }
 
 // What the view makes of the payload; null while the payload isn't here. Whoever asks is reached once it's done.
-Renderer::Made* Renderer::made(Id entity, Hash128 h, const std::string& view) {
+std::shared_ptr<Renderer::Made> Renderer::made(Id entity, Hash128 h, const std::string& view) {
     using State = Made::State;
     Payloads& payloads = w_.payloads();
     const PayloadKey key{h, view, 0};
@@ -470,7 +482,7 @@ Renderer::Made* Renderer::made(Id entity, Hash128 h, const std::string& view) {
     const bool first = !made;
     if (first) made_[key] = made = std::make_shared<Made>();
     made->used = rendering_;
-    if (made->state != State::Working || !made->waiting.insert(entity.v).second) return made.get();
+    if (made->state != State::Working || !made->waiting.insert(entity.v).second) return made;
 
     const bool beside = payloads.loader && view != kBytesView;
     const auto work = [made, h, beside, make = *views_.find(view), bytes = payloads.share(h)]() -> Loader::Done {
@@ -489,32 +501,84 @@ Renderer::Made* Renderer::made(Id entity, Hash128 h, const std::string& view) {
     const std::string name = hex(h) + "/" + view;
     if (beside) payloads.loader->compute(content_hash(name.data(), name.size()), entity, work);
     else work().finish(w_);
-    return made.get();
+    return made;
 }
 
-// Whether the payload that the entity names for it is made, or can't be; asked for if it isn't.
-bool Renderer::payload_here(Id entity, const Resource& r) {
+// Has the device take the payload in once it's made; until all of it is there, whoever asks is reached when that is.
+Renderer::OnDevice Renderer::on_device(Id entity, const Resource& r, const PayloadKey& key, std::string& error) {
+    auto it = payload_data_.find(key);
+    if (it == payload_data_.end()) {
+        const std::shared_ptr<Made> m = made(entity, key.payload, key.view);
+        if (!m || m->state == Made::State::Working) {
+            to_come_ = true;
+            loading_ |= m || w_.payloads().being_read(key.payload);
+            return OnDevice::Coming;
+        }
+        if (m->state == Made::State::Failed) {
+            error = m->error;
+            return OnDevice::Never;
+        }
+        if (m->data.kind != r.kind) {
+            error = "payload view " + key.view + " does not make a " + (r.kind == Kind::Texture ? "texture" : "buffer");
+            return OnDevice::Never;
+        }
+        PayloadGpu gpu = make_payload(m, key.usage);
+        if (!gpu.kept.handle) {
+            error = "the device could not hold the payload " + r.world.type + "." + r.world.field;
+            return OnDevice::Never;
+        }
+        it = payload_data_.emplace(key, std::move(gpu)).first;
+        sending_.push_back(key);
+        if (Clock::now() < prepare_until_) send_payloads(prepare_until_);
+    }
+    it->second.kept.used = rendering_;
+    if (!it->second.from) return OnDevice::All;
+    it->second.from->waiting.insert(entity.v);
+    to_come_ = loading_ = true;
+    return OnDevice::Coming;
+}
+
+// Sends what is still to go to the device, the first asked for first: at least a piece, and more until the time is up.
+void Renderer::send_payloads(Clock::time_point until) {
+    while (!sending_.empty()) {
+        const PayloadKey key = sending_.front();
+        PayloadGpu& gpu = payload_data_.at(key);
+        const std::span<const std::byte> all = gpu.from->data.bytes;
+        const uint64_t row = gpu.width ? uint64_t(gpu.width) * bytes_per_pixel(gpu.format) : 1;
+        const std::span<const std::byte> piece = all.subspan(gpu.sent, std::min(all.size() - gpu.sent, std::max(row, kPieceBytes / row * row)));
+        if (gpu.width) d_.write_rows(gpu.kept.handle, uint32_t(gpu.sent / row), piece);
+        else d_.write_buffer(gpu.kept.handle, gpu.sent, piece);
+        gpu.sent += piece.size();
+        if (gpu.sent == all.size()) {
+            for (uint64_t v : std::exchange(gpu.from->waiting, {})) w_.payloads().reach(Id(v));
+            gpu.from = nullptr;
+            made_.erase({key.payload, key.view, 0});
+            sending_.pop_front();
+        }
+        if (Clock::now() >= until) return;
+    }
+}
+
+// Whether the payload that the entity names for it is on the device, or can't be; asked for if it isn't.
+bool Renderer::payload_here(Id entity, const Resource& r, uint32_t usage) {
     Hash128 h;
     std::string error;
     if (!is_world(r, Source::Payload) || !views_.find(r.world.view) || !payload_of(entity, r, h, error)) return true;
-    const auto on_device = payload_data_.lower_bound({h, r.world.view, 0});
-    if (on_device != payload_data_.end() && on_device->first.payload == h && on_device->first.view == r.world.view) return true;
-    const Made* m = made(entity, h, r.world.view);
-    if (m && m->state != Made::State::Working) return true;
-    loading_ |= m || w_.payloads().being_read(h);
-    return false;
+    return on_device(entity, r, {h, r.world.view, payload_usage(r, usage)}, error) != OnDevice::Coming;
 }
 
 bool Renderer::image_here(Id entity) {
     std::string error;
     const std::shared_ptr<const Description> d = description(scene_description_, error);
-    return !d || std::all_of(d->resources.begin(), d->resources.end(), [&](const Resource& r) { return payload_here(entity, r); });
+    return !d || std::all_of(d->resources.begin(), d->resources.end(), [&](const Resource& r) { return payload_here(entity, r, kUseSampled); });
 }
 
-// Whether all the payloads are that one component names; each that isn't is asked for at once.
+// Whether all the payloads that one component names are on the device; each that isn't is asked for at once.
 bool Renderer::component_here(const Prepared& p, const std::string& type) {
-    const auto missing = [&](const Resource& r) { return r.world.type == type && !payload_here(p.id, r); };
-    return std::count_if(p.d->resources.begin(), p.d->resources.end(), missing) == 0;
+    bool all = true;
+    for (size_t i = 0; i < p.d->resources.size(); ++i)
+        if (const Resource& r = p.d->resources[i]; r.world.type == type) all &= payload_here(p.id, r, p.usage[i]);
+    return all;
 }
 
 // The payload a component field of the entity names, through a view, on the device once per payload, view and usage; until it and those that change with it can be, the one drawn before.
@@ -530,27 +594,16 @@ bool Renderer::bind_payload(Id entity, const Resource& r, bool all_here, uint32_
         return false;
     }
     const Payloads::For look(w_.payloads(), entity);
-    auto it = all_here ? payload_data_.find({h, r.world.view, usage}) : payload_data_.end();
-    if (it == payload_data_.end()) {
-        Made* m = all_here ? made(entity, h, r.world.view) : nullptr;
-        if (!m || m->state == Made::State::Working) {
-            to_come_ = true;
-            loading_ |= m || w_.payloads().being_read(h);
-            it = payload_data_.find({shown, r.world.view, usage});
-            if (it == payload_data_.end()) error = "the payload " + r.world.type + "." + r.world.field + " is not here yet";
-        } else if (m->state == Made::State::Failed) {
-            error = m->error;
-        } else if (m->data.kind != r.kind) {
-            error = "payload view " + r.world.view + " does not make a " + (r.kind == Kind::Texture ? "texture" : "buffer");
-        } else if (PayloadGpu gpu = upload_payload(m->data, usage); !gpu.kept.handle) {
-            error = "the device could not hold the payload " + r.world.type + "." + r.world.field;
-        } else {
-            it = payload_data_.emplace(PayloadKey{h, r.world.view, usage}, gpu).first;
-            made_.erase({h, r.world.view, 0});
-        }
+    PayloadKey key{h, r.world.view, payload_usage(r, usage)};
+    const OnDevice now = all_here ? on_device(entity, r, key, error) : OnDevice::Coming;
+    if (now == OnDevice::Never) return false;
+    if (now == OnDevice::Coming) key.payload = shown;
+    const auto it = payload_data_.find(key);
+    if (it == payload_data_.end() || it->second.from) {
+        error = "the payload " + r.world.type + "." + r.world.field + " is not here yet";
+        return false;
     }
-    if (it == payload_data_.end()) return false;
-    shown = it->first.payload;
+    shown = key.payload;
     it->second.kept.used = rendering_;
     b.handle = it->second.kept.handle;
     b.size = it->second.size;
@@ -560,21 +613,22 @@ bool Renderer::bind_payload(Id entity, const Resource& r, bool all_here, uint32_
     return true;
 }
 
-Renderer::PayloadGpu Renderer::upload_payload(GpuData& gpu, uint32_t usage) {
+// A texture or a buffer for what a view made, with nothing in it yet.
+Renderer::PayloadGpu Renderer::make_payload(const std::shared_ptr<Made>& from, uint32_t usage) {
+    GpuData& data = from->data;
     PayloadGpu out;
-    out.format = gpu.format;
-    if (gpu.kind == Kind::Texture) {
-        if (gpu.width > d_.limits().texture_size || gpu.height > d_.limits().texture_size) return out;
-        out.kept.handle = d_.create_texture({gpu.width, gpu.height, gpu.format, usage | kUseSampled});
-        if (out.kept.handle) d_.write_texture(out.kept.handle, gpu.bytes);
-        out.width = gpu.width;
-        out.height = gpu.height;
+    out.from = from;
+    out.format = data.format;
+    if (data.kind == Kind::Texture) {
+        if (data.width > d_.limits().texture_size || data.height > d_.limits().texture_size) return out;
+        out.kept.handle = d_.create_texture({data.width, data.height, data.format, usage});
+        out.width = data.width;
+        out.height = data.height;
         return out;
     }
-    gpu.bytes.resize(align_up(std::max<size_t>(gpu.bytes.size(), 1), kWorldDataAlign));
-    out.size = gpu.bytes.size();
+    data.bytes.resize(align_up(std::max<size_t>(data.bytes.size(), 1), kWorldDataAlign));
+    out.size = data.bytes.size();
     out.kept.handle = d_.create_buffer({out.size, usage | kUseStorage | kUseUpload});
-    if (out.kept.handle) d_.write_buffer(out.kept.handle, 0, gpu.bytes);
     return out;
 }
 
@@ -588,42 +642,49 @@ std::string Renderer::check_component_binds(const Prepared& p, uint32_t index, c
     return {};
 }
 
-// The scene array in device memory: regrown to a power of two when too small, else only written ranges staged.
-bool Renderer::sync_buffer(SceneBuffer& b, std::span<const std::byte> data, const std::vector<std::pair<uint32_t, uint32_t>>& written, uint32_t stride) {
-    b.bytes = std::max<uint64_t>(align_up(data.size(), kWorldDataAlign), kWorldDataAlign);
-    if (b.bytes > b.capacity) {
-        if (b.handle) d_.destroy(b.handle);
-        b.capacity = std::bit_ceil(b.bytes);
-        b.handle = d_.create_buffer({b.capacity, kUseStorage});
-        if (!b.handle) {
-            b.capacity = 0;
-            return false;
+// Whether the scene's buffer holds so many bytes. One that is nearly full is taken over by a larger one: some of what it holds in each frame, or the rest at once when it has to be.
+bool Renderer::make_room(SceneBuffer& b, uint64_t bytes) {
+    bytes = align_up(std::max<uint64_t>(bytes, 1), kWorldDataAlign);
+    if (b.next && bytes > b.next_capacity) d_.destroy(std::exchange(b.next, kNoHandle));
+    if (!b.next && bytes > b.capacity / 8 * 7) {
+        b.next_capacity = std::max(kLeastSceneBuffer, align_up(bytes + bytes / 2, kWorldDataAlign));
+        b.next = d_.create_buffer({b.next_capacity, kUseStorage});
+        b.copied = 0;
+    }
+    if (b.next) {
+        const uint64_t end = bytes > b.capacity ? b.bytes : std::min(b.bytes, b.copied + kCopiedPerFrame);
+        if (end > b.copied) d_.copy_buffer(b.handle, b.next, b.copied, end - b.copied);
+        b.copied = std::max(b.copied, end);
+        if (b.copied >= b.bytes) {
+            d_.destroy(b.handle);
+            b.handle = std::exchange(b.next, kNoHandle);
+            b.capacity = b.next_capacity;
         }
-        if (!data.empty()) d_.write_buffer(b.handle, 0, data);
-        return true;
     }
-    for (auto [first, end] : written) {
-        size_t from = size_t(first) * stride, to = std::min(size_t(end) * stride, data.size());
-        if (to > from) d_.write_buffer(b.handle, from, data.subspan(from, to - from));
-    }
+    if (bytes > b.capacity) return false;
+    b.bytes = bytes;
     return true;
 }
 
 bool Renderer::sync_scene(std::string& error) {
-    std::vector<std::pair<uint32_t, uint32_t>> items_written = scene_->take_items_written();
-    std::vector<std::pair<uint32_t, uint32_t>> elements_written = scene_->take_elements_written();
-    bool order_changed = scene_->take_order_changed();
-    std::vector<std::pair<uint32_t, uint32_t>> atlas_written = scene_->atlas().take_written();
-    std::vector<std::pair<uint32_t, uint32_t>> order_written;
-    if (order_changed) order_written.push_back({0, uint32_t(scene_->order().size())});
-
-    bool items_ok = sync_buffer(scene_items_, std::as_bytes(std::span(scene_->items())), items_written, sizeof(Item));
-    bool elements_ok = sync_buffer(scene_elements_, std::as_bytes(std::span(scene_->elements())), elements_written, sizeof(ElementData));
-    bool order_ok = sync_buffer(scene_order_, std::as_bytes(std::span(scene_->order())), order_written, sizeof(uint32_t));
-    bool atlas_ok = sync_buffer(scene_atlas_, std::as_bytes(scene_->atlas().texels()), atlas_written, sizeof(Texel));
-    bool ok = items_ok && elements_ok && order_ok && atlas_ok;
-    if (!ok) error = "the device could not hold the scene's items, records, order or atlas";
-    return ok;
+    GpuScene& s = *scene_;
+    const bool room = make_room(scene_items_, s.items().size() * sizeof(Item)) && make_room(scene_elements_, s.elements().size() * sizeof(ElementData)) &&
+                      make_room(scene_order_, s.order().size() * sizeof(uint32_t)) && make_room(scene_atlas_, uint64_t(s.atlas().end()) * sizeof(Texel));
+    if (!room) {
+        error = "the device could not hold the scene's items, records, order or atlas";
+        return false;
+    }
+    const auto write = [&](const SceneBuffer& b, uint64_t at, std::span<const std::byte> bytes) {
+        if (bytes.empty()) return;
+        d_.write_buffer(b.handle, at, bytes);
+        if (b.next && at < b.copied) d_.write_buffer(b.next, at, bytes);
+    };
+    for (auto [first, end] : s.take_items_written()) write(scene_items_, first * sizeof(Item), std::as_bytes(std::span(s.items()).subspan(first, end - first)));
+    for (auto [first, end] : s.take_elements_written())
+        write(scene_elements_, first * sizeof(ElementData), std::as_bytes(std::span(s.elements()).subspan(first, end - first)));
+    if (s.take_order_changed()) write(scene_order_, 0, std::as_bytes(std::span(s.order())));
+    for (const Written& w : s.atlas().take_written()) write(scene_atlas_, w.at * sizeof(Texel), std::as_bytes(std::span(w.texels)));
+    return true;
 }
 
 bool Renderer::bind_world(Prepared& p, uint32_t index, const Resource& r, uint32_t usage, std::string& error) {
@@ -1063,7 +1124,10 @@ RenderResult Renderer::render(const ViewParams& view, DeviceHandle target, uint3
     // Entities drawn alone in one step are one rendering, or each would soon drop what the others are drawn with.
     if (!options.only || w_.step_number() != rendered_at_) ++rendering_;
     rendered_at_ = w_.step_number();
+    const Clock::time_point began = Clock::now();
+    prepare_until_ = options.shown_at ? began + kPrepareTime : Clock::time_point::max();
     if (options.shown_at) scene_->show_at(*options.shown_at);
+    send_payloads(options.shown_at ? began + kPrepareTime / 2 : prepare_until_);
     RenderResult result;
     target_ = {target, Load::Keep, {}};
     staged_.clear();
@@ -1135,7 +1199,7 @@ RenderResult Renderer::render(const ViewParams& view, DeviceHandle target, uint3
     bool scene_ready = false;
     segments_.clear();
     if (scene_description_) {
-        scene_->update(options.methods);
+        scene_->update(options.methods, {prepare_until_, {view.camera.x, view.camera.y}});
         if (!options.only) draw_lasso(w_, *scene_, view.zoom);
         scene_->atlas().sweep(rendering_);
         segments_ = options.only ? scene_->segments_of(options.only) : scene_->segments(keys);

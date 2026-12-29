@@ -1,20 +1,64 @@
 #include "davinci/render/gpu_scene.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <cstddef>
 #include <cstring>
 #include <limits>
+#include <map>
 #include <utility>
 
 #include "davinci/lib/board.hpp"
 #include "davinci/lib/media.hpp"
+#include "davinci/lib/tree_sync.hpp"
 #include "davinci/lib/tree_systems.hpp"
 #include "davinci/payloads.hpp"
 #include "davinci/render/world_data.hpp"
+#include "davinci/steady.hpp"
 #include "ranges.hpp"
 #include "smoothing.hpp"
 
 namespace dv::render {
+
+namespace {
+
+// Entities to be made when there is time, by the square of the board they are in.
+class Later {
+public:
+    void add(Id id, const Vec3d& at) {
+        if (ids_.insert(id)) squares_[{std::floor(at.x / kSquare), std::floor(at.y / kSquare)}].push_back(id);
+    }
+    void remove(Id id) { ids_.erase(id); }
+    // Takes them out for `make`, the nearest squares first, until that says it is enough.
+    template <class F> void take(const Vec2d& around, F&& make) {
+        std::vector<std::pair<double, Square>> next;
+        next.reserve(squares_.size());
+        for (const auto& [square, ids] : squares_) next.push_back({distance(square, around), square});
+        const auto farther = [](const auto& a, const auto& b) { return a.first > b.first; };
+        std::make_heap(next.begin(), next.end(), farther);
+        for (; !next.empty(); next.pop_back()) {
+            std::pop_heap(next.begin(), next.end(), farther);
+            const auto square = squares_.find(next.back().second);
+            for (std::vector<Id>& ids = square->second; !ids.empty();) {
+                const Id id = ids.back();
+                ids.pop_back();
+                if (ids_.erase(id) && !make(id)) return;
+            }
+            squares_.erase(square);
+        }
+    }
+
+private:
+    using Square = std::pair<double, double>;
+    // A square's side on the board.
+    static constexpr double kSquare = 512;
+    static double distance(const Square& s, const Vec2d& from) { return std::hypot((s.first + 0.5) * kSquare - from.x, (s.second + 0.5) * kSquare - from.y); }
+
+    SteadySet<Id, IdHash> ids_;
+    std::map<Square, std::vector<Id>> squares_;
+};
+
+} // namespace
 
 // After the key of any entity.
 constexpr DrawKey kOverAll{std::numeric_limits<int32_t>::max(), std::numeric_limits<uint32_t>::max(), Id(~uint64_t(0))};
@@ -22,6 +66,7 @@ constexpr DrawKey kOverAll{std::numeric_limits<int32_t>::max(), std::numeric_lim
 struct GpuScene::Pools {
     Ranges items, slots;
     Dirty items_written, elements_written;
+    Later later;
 };
 
 void ItemBuilder::outline(Vec4 rect, Vec4 shape, const Lookup& blob, Vec4 color) {
@@ -72,8 +117,12 @@ void GpuScene::observe(std::span<const Change> changes, std::span<const LoggedOp
     }
     watched_.erase(kNoType);
     TypeId place = w_.type<Placement>(), placed = w_.type<WorldPlacement>(), bounds = w_.type<Bounds>();
+    const auto changed = [&](Id id, const Author& by) {
+        if (by.agent == sync::kSyncAgent) make_in_time(id);
+        else to_make_.insert(id.v);
+    };
     for (const Change& c : changes) {
-        if (watched_.count(c.type)) to_make_.insert(c.id.v);
+        if (watched_.count(c.type)) changed(c.id, c.author);
         else if (c.type == place) moved_.insert(c.id.v);
         else if (c.type == placed || c.type == bounds) to_refresh_.insert(c.id.v);
     }
@@ -81,12 +130,20 @@ void GpuScene::observe(std::span<const Change> changes, std::span<const LoggedOp
         Op op = o.op.op;
         uint64_t v = o.op.id.v;
         bool structure = op == Op::Create || op == Op::Destroy;
-        bool component = (op == Op::Add || op == Op::Remove) && (watched_.count(o.op.type) || o.op.type == placed);
+        bool component = (op == Op::Add || op == Op::Remove) && watched_.count(o.op.type);
         if (op == Op::Parent) moved_.insert(v);
         else if (op == Op::Add && o.op.type == placed && members_.count(v)) to_refresh_.insert(v);
-        else if (structure || component) to_make_.insert(v);
+        else if (structure || component) changed(o.op.id, o.author);
+        else if ((op == Op::Add || op == Op::Remove) && o.op.type == placed) make_in_time(o.op.id);
     }
-    for (Id id : w_.payloads().reached()) to_make_.insert(id.v);
+    for (Id id : w_.payloads().reached()) make_in_time(id);
+}
+
+// When there is time for it, unless there is nothing to be made.
+void GpuScene::make_in_time(Id id) {
+    const WorldPlacement* at = w_.alive(id) && drawn_here(id) ? w_.get<WorldPlacement>(id) : nullptr;
+    if (at) pools_->later.add(id, at->pos);
+    else to_make_.insert(id.v);
 }
 
 const ItemMaker* GpuScene::maker_for(Id id) const {
@@ -149,15 +206,22 @@ const WorldPlacement* GpuScene::drawn_at(Id id) const { return smoothing_ ? smoo
 
 uint64_t GpuScene::shown_step() const { return smoothing_ ? smoothing_->step() : w_.board_step(); }
 
-void GpuScene::update(uint32_t methods) {
+void GpuScene::update(uint32_t methods, const MakingTime& time) {
     std::erase_if(plain_, [&](uint64_t v) { return !w_.alive(Id(v)); });
     if (!started_ || methods != methods_) {
         methods_ = methods;
         started_ = true;
-        w_.query<const WorldPlacement>().each([&](Id id, const WorldPlacement&) { to_make_.insert(id.v); });
-        for (const auto& [v, m] : members_) to_make_.insert(v);
+        w_.query<const WorldPlacement>().each([&](Id id, const WorldPlacement&) { make_in_time(id); });
+        for (const auto& [v, m] : members_) make_in_time(Id(v));
     }
-    for (uint64_t v : std::exchange(to_make_, {})) remake(Id(v));
+    for (uint64_t v : std::exchange(to_make_, {})) {
+        pools_->later.remove(Id(v));
+        remake(Id(v));
+    }
+    pools_->later.take(time.around, [&](Id id) {
+        remake(id);
+        return std::chrono::steady_clock::now() < time.until;
+    });
     const Store& s = w_.store();
     const auto moves = [&](uint64_t v) { return smoothing_ && smoothing_->moves(Id(v)); };
     for (uint64_t v : std::exchange(moved_, {})) {

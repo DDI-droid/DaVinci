@@ -1,4 +1,5 @@
 #pragma once
+#include <chrono>
 #include <functional>
 #include <map>
 #include <memory>
@@ -49,6 +50,12 @@ struct NodePicture {
     surface::Surface surface;
     // The board step it shows.
     uint64_t step = 0;
+};
+
+// Until when an update makes what came from elsewhere, and the place on the board whose surroundings come first.
+struct MakingTime {
+    std::chrono::steady_clock::time_point until = std::chrono::steady_clock::time_point::max();
+    Vec2d around;
 };
 
 // Where an item maker puts one element's items.
@@ -112,8 +119,8 @@ public:
     // Whether it does: also one that a node draws, as long as there is no picture of it, or that one is to go.
     bool draws(Id id, uint32_t methods) const;
 
-    // Brings items, element records and draw order up to date for the elements drawn by `methods`, one bit per RenderMethod.
-    void update(uint32_t methods);
+    // Brings items, element records and draw order up to date for the entities drawn by `methods`, one bit per RenderMethod; what the time isn't enough for keeps its look until a later update.
+    void update(uint32_t methods, const MakingTime& time = {});
     // The draw order cut into runs, around every key in `others` (sorted in draw order) and around each image.
     std::vector<Segment> segments(std::span<const DrawKey> others) const;
     // One entity's own run, or none when the scene has no items of it.
@@ -160,6 +167,7 @@ private:
     struct Pools;
 
     void observe(std::span<const Change> changes, std::span<const LoggedOp> ops);
+    void make_in_time(Id id);
     const ItemMaker* maker_for(Id id) const;
     RenderMethod method_of(Id id) const;
     bool drawn_here(Id id) const;

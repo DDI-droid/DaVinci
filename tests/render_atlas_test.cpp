@@ -38,7 +38,7 @@ constexpr float kRegular = 400, kBold = 700;
 
 } // namespace
 
-TEST_CASE("render atlas: a glyph is encoded once per font, weight and glyph, and its blob is in the texels to upload") {
+TEST_CASE("render atlas: a glyph is encoded once per font, weight and glyph, and the texels to send are its blob's, once") {
     auto w = test_world(0, size_t(1) << 30);
     std::vector<char> font = inter();
     REQUIRE(!font.empty());
@@ -51,10 +51,11 @@ TEST_CASE("render atlas: a glyph is encoded once per font, weight and glyph, and
     CHECK(first.blob->box.z > first.blob->box.x);
     CHECK(first.blob->box.w > first.blob->box.y);
     CHECK(first.blob->scale >= 1000);
-    std::vector<std::pair<uint32_t, uint32_t>> written = atlas.take_written();
+    const std::vector<Written> written = atlas.take_written();
     REQUIRE(written.size() == 1);
-    CHECK(written[0].first == first.blob->at - kCoverTexels);
-    CHECK(written[0].second == first.blob->at + first.blob->texels);
+    CHECK(written[0].at == first.blob->at - kCoverTexels);
+    CHECK(written[0].texels.size() == kCoverTexels + first.blob->texels);
+    CHECK(atlas.end() == first.blob->at + first.blob->texels);
     Lookup again = atlas.glyph(*w, h, kRegular, a);
     CHECK(again.blob == first.blob);
     CHECK(atlas.take_written().empty());

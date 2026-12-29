@@ -1,4 +1,6 @@
 #pragma once
+#include <chrono>
+#include <deque>
 #include <map>
 #include <memory>
 #include <optional>
@@ -28,7 +30,7 @@ struct RenderOptions {
     uint32_t methods = ~0u;
     // Draws this entity alone, with nothing under or over it; none draws them all.
     Id only;
-    // The frame's time in seconds of a steady clock: with it, what another machine moves is drawn on its way between the places it sent.
+    // The frame's time in seconds of a steady clock: with it, what another machine moves is drawn on its way between the places it sent, and what comes is prepared over as many frames as it takes.
     std::optional<double> shown_at;
 };
 
@@ -90,6 +92,7 @@ private:
         DeviceHandle handle = kNoHandle;
         uint64_t used = 0;
     };
+    struct Made;
     // A payload made into GPU data through a view, for a usage.
     struct PayloadKey {
         Hash128 payload;
@@ -102,7 +105,12 @@ private:
         uint64_t size = 0;
         uint32_t width = 0, height = 0;
         Format format = kWorkingFormat;
+        // What it is made from, of which so many bytes are on the device; null once all are.
+        std::shared_ptr<Made> from;
+        uint64_t sent = 0;
     };
+    // Whether a payload is on the device: not yet, or never, for which there is an error.
+    enum class OnDevice : uint8_t { All, Coming, Never };
     struct Pooled {
         BufferInfo buffer;
         TextureInfo texture;
@@ -118,7 +126,6 @@ private:
         std::string name;
         bool operator<(const PersistentKey& o) const;
     };
-    struct Made;
     struct Compiled;
     using Pipelines = std::vector<std::shared_ptr<Compiled>>;
     // What an entity was last drawn with, which it keeps until what it changed to is here; its pipelines also while it is out of view.
@@ -131,10 +138,10 @@ private:
         std::shared_ptr<const Description> d;
         uint64_t used = 0;
     };
-    // One of the scene's arrays on the device: the bytes bound, in a buffer of `capacity` bytes.
+    // One of the scene's arrays on the device: the bytes bound, in a buffer of `capacity` bytes, and the larger one that is taking over.
     struct SceneBuffer {
-        DeviceHandle handle = kNoHandle;
-        uint64_t bytes = 0, capacity = 0;
+        DeviceHandle handle = kNoHandle, next = kNoHandle;
+        uint64_t bytes = 0, capacity = 0, next_capacity = 0, copied = 0;
     };
 
     std::shared_ptr<const Description> description(Hash128 h, std::string& error);
@@ -154,20 +161,22 @@ private:
     void compile_scene();
     bool prepare_described(Prepared& p, uint32_t width, uint32_t height, std::string& error);
     bool sync_scene(std::string& error);
-    bool sync_buffer(SceneBuffer& b, std::span<const std::byte> data, const std::vector<std::pair<uint32_t, uint32_t>>& written, uint32_t stride);
+    bool make_room(SceneBuffer& b, uint64_t bytes);
     bool bind_resources(Prepared& p, uint32_t width, uint32_t height, std::string& error);
     bool bind_world(Prepared& p, uint32_t index, const Resource& r, uint32_t usage, std::string& error);
     std::string check_component_binds(const Prepared& p, uint32_t index, const TypeInfo& t) const;
     void note_missing(Hash128 h);
     bool payload_of(Id entity, const Resource& r, Hash128& h, std::string& error) const;
-    Made* made(Id entity, Hash128 h, const std::string& view);
-    bool payload_here(Id entity, const Resource& r);
+    std::shared_ptr<Made> made(Id entity, Hash128 h, const std::string& view);
+    OnDevice on_device(Id entity, const Resource& r, const PayloadKey& key, std::string& error);
+    void send_payloads(std::chrono::steady_clock::time_point until);
+    bool payload_here(Id entity, const Resource& r, uint32_t usage);
     bool image_here(Id entity);
     bool component_here(const Prepared& p, const std::string& type);
     bool bind_payload(Id entity, const Resource& r, bool all_here, uint32_t usage, Bound& b, std::string& error);
     void bind_segment_payloads(Prepared& p, std::vector<Refusal>& refused);
     DeviceHandle placeholder_texture();
-    PayloadGpu upload_payload(GpuData& gpu, uint32_t usage);
+    PayloadGpu make_payload(const std::shared_ptr<Made>& from, uint32_t usage);
     bool fits(const Prepared& p, uint32_t index, uint64_t& total, std::string& error) const;
     bool check_commands(const Prepared& p, uint32_t width, uint32_t height, std::string& error) const;
     bool make_pipelines(Prepared& p, std::string& error);
@@ -201,6 +210,9 @@ private:
     std::map<std::string, Kept> samplers_, constants_;
     std::map<PersistentKey, DeviceHandle> persistent_;
     std::map<PayloadKey, PayloadGpu> payload_data_;
+    // Those of which some is still to be sent, and until when this rendering prepares what comes.
+    std::deque<PayloadKey> sending_;
+    std::chrono::steady_clock::time_point prepare_until_;
     // What the views have made that is not on the device yet, or could not make.
     std::map<PayloadKey, std::shared_ptr<Made>> made_;
     std::unordered_map<uint64_t, Shown> shown_;

@@ -41,7 +41,15 @@ std::vector<Vec2> diagonal() {
     return out;
 }
 
-std::span<const Texel> blob_texels(const Atlas& atlas, const Blob& b) { return atlas.texels().subspan(b.at, b.texels); }
+// All that a new atlas has to send.
+std::vector<Texel> written(Atlas& atlas) {
+    std::vector<Written> all = atlas.take_written();
+    REQUIRE(all.size() == 1);
+    REQUIRE(all[0].at == 0);
+    return std::move(all[0].texels);
+}
+
+std::span<const Texel> blob_texels(std::span<const Texel> all, const Blob& b) { return all.subspan(b.at, b.texels); }
 
 int width_of(const Cover& c, uint32_t band) { return (c.strips[band][1] - c.strips[band][0]) / kHbUnits; }
 
@@ -52,7 +60,7 @@ TEST_CASE("render cover: a round shape's bands reach its whole width in the midd
     std::vector<Vec2> points = round_shape();
     Lookup l = atlas.outline(Hash128{1, 1}, points);
     REQUIRE(l.found == Found::Ready);
-    Cover c = cover_of(blob_texels(atlas, *l.blob));
+    Cover c = cover_of(blob_texels(written(atlas), *l.blob));
     REQUIRE(c.hbands == kMaxBands);
     int width = int(l.blob->box.z - l.blob->box.x);
     CHECK(width_of(c, kMaxBands / 2) >= width - 2);
@@ -65,7 +73,7 @@ TEST_CASE("render cover: a thin diagonal's bands keep only the x range near it")
     std::vector<Vec2> points = diagonal();
     Lookup l = atlas.outline(Hash128{2, 2}, points);
     REQUIRE(l.found == Found::Ready);
-    Cover c = cover_of(blob_texels(atlas, *l.blob));
+    Cover c = cover_of(blob_texels(written(atlas), *l.blob));
     REQUIRE(c.hbands == kMaxBands);
     int width = int(l.blob->box.z - l.blob->box.x);
     for (uint32_t h = 0; h < c.hbands; ++h) {
@@ -83,9 +91,10 @@ TEST_CASE("render cover: the atlas keeps each blob's cover in the texels just be
     Lookup l = atlas.outline(Hash128{3, 3}, points);
     REQUIRE(l.found == Found::Ready);
     REQUIRE(l.blob->at >= kCoverTexels);
-    Cover c = cover_of(blob_texels(atlas, *l.blob));
+    const std::vector<Texel> all = written(atlas);
+    Cover c = cover_of(blob_texels(all, *l.blob));
     std::array<Texel, kCoverTexels> packed = pack(c);
-    std::span<const Texel> stored = atlas.texels().subspan(l.blob->at - kCoverTexels, kCoverTexels);
+    std::span<const Texel> stored = std::span(all).subspan(l.blob->at - kCoverTexels, kCoverTexels);
     for (uint32_t i = 0; i < kCoverTexels; ++i)
         for (int k = 0; k < 4; ++k) CHECK(stored[i].v[k] == packed[i].v[k]);
     // Band 3's x range is the second pair of texel 1.

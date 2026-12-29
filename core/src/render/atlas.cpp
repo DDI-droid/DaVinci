@@ -68,9 +68,8 @@ struct Atlas::Impl {
     };
     std::unordered_map<AtlasKey, Entry, AtlasKeyHash> entries;
     std::unordered_map<Hash128, std::unique_ptr<Font>, Hash128Hash> fonts;
-    std::vector<Texel> texels;
     Ranges ranges;
-    Dirty written;
+    std::vector<Written> written;
     uint64_t rendering = 0;
     hb_gpu_draw_t* draw = hb_gpu_draw_create_or_fail();
 
@@ -89,6 +88,14 @@ struct Atlas::Impl {
         return fonts.emplace(h, std::move(f)).first->second.get();
     }
 
+    // Room for texels on their way to the device, in one piece with the last that were written when they follow those.
+    std::span<Texel> write(uint32_t at, uint32_t n) {
+        if (written.empty() || written.back().at + written.back().texels.size() != at) written.push_back({at, {}});
+        std::vector<Texel>& texels = written.back().texels;
+        texels.resize(texels.size() + n);
+        return std::span(texels).last(n);
+    }
+
     // Stores what the encoder holds under k; empty when it held no curves.
     Lookup store(const AtlasKey& k, Blob blob) {
         hb_glyph_extents_t extents{};
@@ -101,11 +108,10 @@ struct Atlas::Impl {
         if (blob.texels) {
             uint32_t first = ranges.take(kCoverTexels + blob.texels);
             blob.at = first + kCoverTexels;
-            if (ranges.end() > texels.size()) texels.resize(ranges.end());
-            std::memcpy(texels.data() + blob.at, data, size_t(blob.texels) * sizeof(Texel));
-            std::array<Texel, kCoverTexels> cover = pack(cover_of(std::span(texels).subspan(blob.at, blob.texels)));
-            std::copy(cover.begin(), cover.end(), texels.begin() + first);
-            written.mark(first, kCoverTexels + blob.texels);
+            const std::span<Texel> to = write(first, kCoverTexels + blob.texels), shape = to.subspan(kCoverTexels);
+            std::memcpy(shape.data(), data, shape.size_bytes());
+            std::array<Texel, kCoverTexels> cover = pack(cover_of(shape));
+            std::copy(cover.begin(), cover.end(), to.begin());
             hb_gpu_draw_recycle_blob(draw, encoded);
         } else {
             hb_blob_destroy(encoded);
@@ -187,8 +193,8 @@ void Atlas::sweep(uint64_t rendering) {
     }
 }
 
-std::span<const Texel> Atlas::texels() const { return impl_->texels; }
+uint32_t Atlas::end() const { return impl_->ranges.end(); }
 
-std::vector<std::pair<uint32_t, uint32_t>> Atlas::take_written() { return impl_->written.take(); }
+std::vector<Written> Atlas::take_written() { return std::exchange(impl_->written, {}); }
 
 } // namespace dv::render
