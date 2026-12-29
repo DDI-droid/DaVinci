@@ -31,6 +31,9 @@ std::vector<std::string> davincis(MachineKind kind);
 // Why agents' code can't change this one of DaVinci's systems, on any machine; null for all others. DaVinci's own C++ can.
 const char* fixed(const std::string& name);
 
+// The same in the tree of another machine, which also needs some of them before its list is there.
+const char* fixed_there(const std::string& name);
+
 // Why a machine's tree has none of DaVinci's own by this name, or empty.
 std::string not_in_tree(const std::string& name);
 
