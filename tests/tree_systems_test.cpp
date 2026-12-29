@@ -145,6 +145,22 @@ TEST_CASE("tree systems: a system of a machine's tree is switched off and on, to
     for (const World::SystemInfo& s : w.systems()) CHECK(s.on == (s.name != "dv.connection_ends"));
 }
 
+TEST_CASE("tree systems: a turn that changes the list of no machine, as before any iPad has joined, is told so and asks for nothing") {
+    Main m;
+    World& w = *m.w;
+    w.set_deferred(true);
+    CHECK_FALSE(w.system(Machine{}, kClock));
+    CHECK(m.told("is no machine"));
+    w.enable_system(Machine{}, kClock, false);
+    CHECK(m.told("is no machine"));
+    w.set_how_often(Machine{}, kClock, every(5));
+    CHECK(m.told("is no machine"));
+    w.remove_system(Machine{}, kClock);
+    CHECK(m.told("is no machine"));
+    w.set_deferred(false);
+    CHECK(w.take_asks().empty());
+}
+
 TEST_CASE("tree systems: whoever names a system that isn't there or is there already, or an entity that is no machine, is told") {
     Main m;
     World& w = *m.w;

@@ -217,3 +217,42 @@ TEST_CASE("tree systems: two asynchronous systems each change one thing in an iP
     CHECK_MESSAGE(list.output.find("[dv.lifetime off]") != std::string::npos, list.output);
     CHECK_MESSAGE(list.output.find("dv.video.clock") == std::string::npos, list.output);
 }
+
+TEST_CASE("tree systems: a change for no machine, as before any iPad has joined, is told to its author and changes nothing on the main node, from a turn and from an asynchronous system") {
+    ScratchDir dir;
+    const std::string board = dir.path + "/board", log = dir.path + "/node.log";
+    Node node(board, log, kCompileMs, kForIPads);
+    REQUIRE_MESSAGE(attached(board), text_of(log));
+    const std::string change = R"cpp(
+#include "agent/api.hpp"
+#include "davinci/framework.hpp"
+static void change(dv::World& w) {
+    dv::Machine ipad;
+    w.query<const dv::IPad>().each([&](dv::Id id, const dv::IPad&) { ipad.id = id; });
+    w.enable_system(ipad, "dv.lifetime", false);
+    w.set_how_often(ipad, "dv.video.clock", dv::every(5));
+    w.remove_system(ipad, "dv.ink.shape");
+}
+)cpp";
+    const auto main_nodes = [&] {
+        return clang(board, "", R"cpp(
+#include "agent/api.hpp"
+dv::code_process::once([](dv::World& w) {
+    for (const auto& s : w.systems()) dv::code_process::print("[" + s.name + (s.on ? "" : " off") + (s.how_often.seconds ? " slowed" : "") + "]");
+});
+)cpp").output;
+    };
+    constexpr const char* kNoMachine = "is no machine whose tree has systems";
+    const Run turn = clang(board, "", change + "dv::code_process::once(change);\n");
+    CHECK_MESSAGE(turn.output.find(kNoMachine) != std::string::npos, turn.output);
+    std::string told = clang(board, "", change + "dv::code_process::system(\"beside\", [](dv::World& w) { dv::pull(w); change(w); }, dv::asynchronous);\n").output;
+    CHECK_MESSAGE(quic_test::wait_until(
+                      [&] {
+                          told += clang(board, "--status").output;
+                          return told.find(kNoMachine) != std::string::npos;
+                      },
+                      10000),
+                  told);
+    const std::string now = main_nodes();
+    for (const char* as_before : {"[dv.lifetime]", "[dv.video.clock]", "[dv.ink.shape]"}) CHECK_MESSAGE(now.find(as_before) != std::string::npos, now);
+}
