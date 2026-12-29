@@ -7,6 +7,7 @@ import argparse
 import json
 import pathlib
 import queue
+import shutil
 import subprocess
 import sys
 import threading
@@ -19,7 +20,6 @@ import run as net  # noqa: E402
 CATCH_UP_STEPS, SHORT_AWAY, LONG_AWAY = 1200, 3, 25
 SNAPSHOT_AFTER_STEPS = 600
 WORK = 8  # seconds of each kind of work
-PATIENCE = 900
 SPEEDS = {"1gbit": "lan1g_rtt0.5_s", "50mbit": "shaped50_rtt10"}
 
 
@@ -44,7 +44,7 @@ class Program:
             self.process.stdin.write(line + "\n")
             self.process.stdin.flush()
 
-    def until(self, key: str, value: str | None = None, patience: float = PATIENCE) -> dict | None:
+    def until(self, key: str, value: str | None = None, patience: float = 600) -> dict | None:
         """The next result with this key, or with this value for it; none when it doesn't come."""
         end = time.monotonic() + patience
         while (left := end - time.monotonic()) > 0:
@@ -62,7 +62,7 @@ class Program:
     def quit(self) -> None:
         self.tell("quit")
         try:
-            self.process.wait(timeout=PATIENCE)
+            self.process.wait(timeout=600)
         except subprocess.TimeoutExpired:
             self.process.kill()
         if self.process.returncode:
@@ -73,9 +73,14 @@ class Run:
     def __init__(self, args: argparse.Namespace) -> None:
         self.args = args
         self.where = {"kind": args.kind, "things": args.things, "net": args.net, "machine": args.machine}
+        if args.records or args.ask_again:
+            self.where |= {"records": args.records, "ask_again": args.ask_again}
         self.work = pathlib.Path(args.work).resolve()
         self.work.mkdir(parents=True, exist_ok=True)
-        self.dir = str(self.work / f"{args.kind}-{args.things}")
+        self.made = self.work / f"{args.kind}-{args.things}"
+        # What this run works on, so the one that was made stays as it is.
+        self.dir = str(self.work / "open")
+        self.settings = [f"records={args.records}"] if args.records else []
         self.loopback = args.net == "loopback"
         for name in ("main", "ipad", "second"):
             if not (self.work / f"{name}.pem").exists():
@@ -95,22 +100,30 @@ class Run:
         return Program(([] if self.loopback else net.ns(where)) + [self.args.binary, *args], self.note)
 
     def make(self) -> None:
-        if pathlib.Path(self.dir, "plan.txt").exists():
+        if (self.made / "plan.txt").exists():
             return
-        made = Program([self.args.binary, "make", self.dir, self.args.kind, str(self.args.things), *self.identity("main"), *self.identity("ipad")], self.note)
+        made = Program([self.args.binary, "make", str(self.made), self.args.kind, str(self.args.things), *self.identity("main"), *self.identity("ipad")], self.note)
         if made.process.wait() != 0:
             raise RuntimeError("the board was not made")
 
+    def fresh(self) -> None:
+        shutil.rmtree(self.dir, ignore_errors=True)
+        shutil.copytree(self.made, self.dir)
+
     def main_node(self, *more: str) -> tuple[Program, str]:
         listen = "127.0.0.1:0" if self.loopback else f"{net.IP_SERVER}:{net.PORT}"
-        node = self.program(net.NS_SERVER, "main", self.dir, listen, *self.identity("main"), *more)
+        node = self.program(net.NS_SERVER, "main", self.dir, listen, *self.identity("main"), *self.settings, *more)
         endpoint = node.until("endpoint")
         if not endpoint:
             raise RuntimeError("the main node did not open the board")
         return node, endpoint["endpoint"]
 
     def ipad(self, endpoint: str, name: str) -> Program:
-        return self.program(net.NS_CLIENT, "ipad", self.dir, endpoint, *self.identity(name), *([self.args.shaders] if self.args.shaders else []))
+        asks = [f"ask_again={self.args.ask_again}"] if self.args.ask_again else []
+        return self.program(net.NS_CLIENT, "ipad", self.dir, endpoint, *self.identity(name), *self.settings, *asks, *self.shaders())
+
+    def shaders(self) -> list[str]:
+        return [f"shaders={self.args.shaders}"] if self.args.shaders else []
 
     def both(self, label: str, seconds: float = 0) -> None:
         """What both sides measured since the last time, after so long."""
@@ -145,13 +158,14 @@ class Run:
         self.both(label)
 
     def join(self) -> bool:
-        self.node, endpoint = self.main_node(str(CATCH_UP_STEPS))
+        self.node, endpoint = self.main_node(f"catch_up={CATCH_UP_STEPS}")
         self.endpoint = endpoint
+        self.node.until("case", "loaded")
         time.sleep(3)
         self.node.tell("stats alone")
         self.node.until("during", "alone")
         self.pad = self.ipad(endpoint, "ipad")
-        here = self.pad.until("case", "all")
+        here = self.pad.until("case", "all", self.args.patience)
         time.sleep(2)  # the hash check that follows
         self.both("joining")
         return here is not None
@@ -187,15 +201,15 @@ class Run:
         second.quit()
 
     def snapshot(self) -> None:
-        node, _ = self.main_node(str(CATCH_UP_STEPS), str(SNAPSHOT_AFTER_STEPS))
+        node, _ = self.main_node(f"snapshot_every={SNAPSHOT_AFTER_STEPS}")
         node.tell("draw 1")
         node.until("case", "snapshot")
         node.tell("draw 0")
         node.quit()
 
     def alone(self) -> None:
-        pad = Program([self.args.binary, "alone", self.dir, *([self.args.shaders] if self.args.shaders else [])], self.note)
-        if not pad.until("during", "first_frame"):
+        pad = Program([self.args.binary, "alone", self.dir, *self.shaders()], self.note)
+        if not pad.until("during", "loading"):
             return
         self.looks(pad)
         pad.tell("draw 1")
@@ -211,6 +225,7 @@ class Run:
         if not self.loopback:
             net.setup(net.PROFILES[SPEEDS[self.args.net]], False, self.work)
         self.make()
+        self.fresh()
         if "alone" in self.args.parts:
             self.alone()
         if "join" in self.args.parts:
@@ -238,6 +253,9 @@ def main() -> None:
     parser.add_argument("--net", default="1gbit", choices=[*SPEEDS, "loopback"])
     parser.add_argument("--parts", default="join,work", type=lambda s: s.split(","), help="of join, work, second, snapshot and alone")
     parser.add_argument("--shaders", default="", help="the folder the GPU tests hand their shaders on in; for Metal")
+    parser.add_argument("--records", type=int, default=0, help="records a link queues at a time, instead of the product's")
+    parser.add_argument("--ask-again", type=int, default=0, help="steps until the iPad asks again for a payload that hasn't come, instead of the product's")
+    parser.add_argument("--patience", type=float, default=300, help="seconds an iPad gets to have everything")
     parser.add_argument("--machine", default="")
     parser.add_argument("--output", default="big.jsonl")
     run = Run(parser.parse_args())

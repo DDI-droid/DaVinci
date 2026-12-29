@@ -11,6 +11,7 @@
 
 #include "board.hpp"
 #include "davinci/lib/board.hpp"
+#include "davinci/lib/loader.hpp"
 #include "davinci/lib/machines.hpp"
 #include "davinci/lib/media.hpp"
 #include "davinci/lib/picking.hpp"
@@ -20,6 +21,8 @@
 #include "davinci/net/limits.hpp"
 #include "davinci/net/network.hpp"
 #include "davinci/net/quic/quic_stack.hpp"
+#include "davinci/net/streams.hpp"
+#include "davinci/plan.hpp"
 #include "davinci/save.hpp"
 #include "measure.hpp"
 #include "show.hpp"
@@ -40,19 +43,41 @@ constexpr double kEraserRadius = 8, kHitRadius = 4;
 constexpr double kPanPointsASecond = 6000;
 constexpr const char* kUsage =
     "bench_big make DIR handwriting|mixed|photos THINGS MAIN.pem MAIN.key IPAD.pem IPAD.key\n"
-    "bench_big main DIR LISTEN MAIN.pem MAIN.key [CATCH_UP_STEPS [SNAPSHOT_EVERY]]\n"
-    "bench_big ipad DIR ENDPOINT IPAD.pem IPAD.key [SHADERS]\n"
-    "bench_big alone DIR [SHADERS]    the iPad's side on a board from the disk, without a main node\n";
+    "bench_big main DIR LISTEN MAIN.pem MAIN.key [catch_up=STEPS] [snapshot_every=STEPS] [records=N]\n"
+    "bench_big ipad DIR ENDPOINT IPAD.pem IPAD.key [shaders=DIR] [ask_again=STEPS] [records=N]\n"
+    "bench_big alone DIR [shaders=DIR]    the iPad's side on a board from the disk, without a main node\n"
+    "records: how many a link queues at a time; ask_again: steps until an iPad asks again for a payload that hasn't come\n";
 
 using Words = std::vector<std::string>;
+
+// The value of name=value among the arguments, or nothing.
+std::string setting(const Words& args, const std::string& name) {
+    for (const std::string& a : args)
+        if (a.starts_with(name + "=")) return a.substr(name.size() + 1);
+    return {};
+}
+
+uint64_t number(const Words& args, const std::string& name) {
+    const std::string value = setting(args, name);
+    return value.empty() ? 0 : std::stoull(value);
+}
 
 struct Identity {
     std::string certificate, key;
 };
 
-dv::net::QuicConfig quic_config(const Identity& identity, const std::string& listen) {
+// The product's limits, or with `records` as many places for records as that, each on a channel of its own.
+dv::net::QueueLimits limits(size_t records) {
+    dv::net::QueueLimits q = dv::net::default_limits();
+    if (!records) return q;
+    q.data.records_total = std::max(q.data.records_total, q.data.records_total / q.data.records_per_link * records);
+    q.data.records_per_link = q.data.channels_per_kind = records;
+    return q;
+}
+
+dv::net::QuicConfig quic_config(const Identity& identity, const std::string& listen, size_t records = 0) {
     dv::net::QuicConfig c;
-    c.limits = dv::net::default_limits();
+    c.limits = limits(records);
     c.identity.certificate_file = identity.certificate;
     c.identity.key_file = identity.key;
     c.accept_peer = dv::net::Network::peer_hook(!listen.empty());
@@ -68,11 +93,12 @@ dv::net::NetworkConfig network_config(const std::string& main_endpoint) {
     return c;
 }
 
-dv::sync::SyncConfig sync_config(bool main, uint64_t catch_up_steps) {
+dv::sync::SyncConfig sync_config(bool main, const Words& args) {
     dv::sync::SyncConfig c;
     c.main = main;
     c.board = main ? kBoardId : 0;
-    if (catch_up_steps) c.timing.catch_up_steps = catch_up_steps;
+    if (const uint64_t steps = number(args, "catch_up")) c.timing.catch_up_steps = steps;
+    if (const uint64_t steps = number(args, "ask_again")) c.timing.pull_wait = uint32_t(steps);
     return c;
 }
 
@@ -202,13 +228,13 @@ int make(const Words& args) {
     dv::net::Network network(*w, stack, network_config({}));
     dv::board::Library library(*w);
     library.open();
-    dv::sync::TreeSync tree_sync(*w, network, sync_config(true, 0));
+    dv::sync::TreeSync tree_sync(*w, network, sync_config(true, {}));
     Id board;
     {
         const std::unique_ptr<World> ipad = new_world(dv::kLocalDevice);
         dv::net::QuicStack ipad_stack(quic_config({args.at(6), args.at(7)}, {}));
         dv::net::Network ipad_network(*ipad, ipad_stack, network_config(endpoint(stack)));
-        dv::sync::TreeSync ipad_sync(*ipad, ipad_network, sync_config(false, 0));
+        dv::sync::TreeSync ipad_sync(*ipad, ipad_network, sync_config(false, {}));
         dv::board::Library ipad_library(*ipad);
         ipad_library.open();
         for (const auto began = Clock::now(); !board; std::this_thread::sleep_for(std::chrono::milliseconds(1))) {
@@ -262,10 +288,10 @@ int run_main(const Words& args) {
     if (!loaded.world) throw std::runtime_error("cannot load the board: " + loaded.error);
     World& w = *loaded.world;
     const double load_ms = lap();
+    w.set_threads(dv::threads_for_systems());
     w.payloads().backing = dv::save::payload_reader(dir);
-    w.payloads().local = w.payloads().backing;
     dv::register_framework(w);
-    dv::net::QuicStack stack(quic_config({args.at(3), args.at(4)}, args.at(2)));
+    dv::net::QuicStack stack(quic_config({args.at(3), args.at(4)}, args.at(2), number(args, "records")));
     dv::net::Network network(w, stack, network_config({}));
     if (!stack.error().empty() || !network.error().empty()) throw std::runtime_error(stack.error() + network.error());
     lap();
@@ -273,12 +299,13 @@ int run_main(const Words& args) {
     library.open();
     const double library_ms = lap();
     dv::save::Config save_config;
-    const uint64_t snapshot_every = args.size() > 6 ? std::stoull(args[6]) : 0;
+    const uint64_t snapshot_every = number(args, "snapshot_every");
     if (snapshot_every) save_config.snapshot_every = snapshot_every;
     dv::save::Saver saver(w, dir, kBoardId, save_config);
     const double saver_ms = lap();
-    dv::sync::TreeSync tree_sync(w, network, sync_config(true, args.size() > 5 ? std::stoull(args[5]) : 0));
+    dv::sync::TreeSync tree_sync(w, network, sync_config(true, args));
     dv::wires::Wires wires(w, network);
+    dv::streams::Streams streams(w, network);
     const double sync_ms = lap();
     w.step();
     const double step_ms = lap();
@@ -287,6 +314,8 @@ int run_main(const Words& args) {
           plan.things, load_ms, library_ms, saver_ms, sync_ms, step_ms, memory_mb(), memory.take(), disk);
     print("{\"endpoint\":\"%s\"}", endpoint(stack).c_str());
 
+    const Clock::time_point loading = Clock::now();
+    bool loaded_all = false;
     const std::string snapshot = newest_snapshot(dir);
     Clock::time_point snapshot_began = Clock::now();
     const uint64_t snapshot_at = snapshot_every ? w.step_number() + snapshot_every : 0;
@@ -303,6 +332,12 @@ int run_main(const Words& args) {
         const Clock::time_point step = Clock::now();
         w.step();
         steps.add(ms_since(step));
+        if (!loaded_all && w.payloads().loader->idle()) {
+            print("{\"case\":\"loaded\",\"ms\":%.0f,\"step\":%s,\"memory_mb\":%.0f,\"payloads\":%zu,\"payload_mb\":%.1f}", ms_since(loading), steps.json().c_str(), memory_mb(),
+                  w.payloads().count(), double(w.payloads().bytes()) / 1e6);
+            steps.clear();
+            loaded_all = true;
+        }
         if (w.step_number() == snapshot_at) {
             print("{\"case\":\"before_snapshot\",\"step\":%s,\"peak_mb\":%.0f}", steps.json().c_str(), memory.take());
             steps.clear();
@@ -364,51 +399,59 @@ struct Look {
 // What an iPad of the bench is once its world and library stand: it steps, draws and does what the Pencil does.
 class IPadSide {
 public:
-    IPadSide(World& w, dv::board::Library& library, const Plan& plan, const std::string& shaders) : w_(w), library_(library), plan_(plan), show_(open_show(w, library.order(), shaders)) {}
+    IPadSide(World& w, dv::board::Library& library, const Plan& plan, const std::string& shaders) : w_(w), library_(library), plan_(plan), show_(open_show(w, library.order(), shaders)) {
+        w_.system_after("dv.scene", kDraws, [this](World&) { draw(); });
+    }
+    ~IPadSide() { w_.remove_system(kDraws); }
+    IPadSide(const IPadSide&) = delete;
+    IPadSide& operator=(const IPadSide&) = delete;
 
-    World& world() { return w_; }
-
-    // A step and its frame, as one update of the app has them.
-    void step() {
+    // A step with its frame at the end, as the app has them; how long it took without the frame.
+    double step() {
         if (writing_) writing_->step();
-        const Clock::time_point step = Clock::now();
+        const Clock::time_point began = Clock::now();
         w_.step();
-        steps_.add(ms_since(step));
-        draw();
-    }
-    void draw() {
-        const Frame f = show_->frame(look_.next(plan_), std::chrono::duration<double>(Clock::now().time_since_epoch()).count());
-        frames_.add(f.cpu_ms);
-        gpu_.add(f.gpu_ms);
-        if (!f.problem.empty() && f.problem != problem_) print("{\"case\":\"problem\",\"why\":\"%s\"}", f.problem.c_str());
-        problem_ = f.problem;
+        steps_.add(ms_since(began) - drawing_ms_);
+        return ms_since(began) - drawing_ms_;
     }
 
-    void stats(const std::string& during) {
-        print("{\"case\":\"ipad\",\"during\":\"%s\",\"step\":%s,\"frame_cpu\":%s,\"frame_gpu\":%s,\"memory_mb\":%.0f,\"peak_mb\":%.0f,\"gpu_mb\":%.0f}", during.c_str(), steps_.json().c_str(),
-              frames_.json().c_str(), gpu_.json().c_str(), memory_mb(), memory_.take(), show_->gpu_mb());
+    void stats(const std::string& during, const dv::sync::TreeSync* sync) {
+        print("{\"case\":\"ipad\",\"during\":\"%s\",\"step\":%s,\"frame_cpu\":%s,\"frame_gpu\":%s,\"memory_mb\":%.0f,\"peak_mb\":%.0f,\"gpu_mb\":%.0f,\"held\":%zu,\"wanted\":%zu}",
+              during.c_str(), steps_.json().c_str(), frames_.json().c_str(), gpu_.json().c_str(), memory_mb(), memory_.take(), show_->gpu_mb(), sync ? sync->held() : 0,
+              sync ? sync->wanted() : 0);
         steps_.clear();
         frames_.clear();
         gpu_.clear();
     }
 
-    // Everything but what needs the network; false for a command it doesn't know.
-    bool does(const Words& command) {
+    // Everything but what needs the network.
+    void does(const Words& command) {
         const std::string& what = command.front();
         const int number = command.size() > 1 ? std::atoi(command[1].c_str()) : 0;
-        if (what == "stats") stats(command.at(1));
-        else if (what == "look") look_ = {command.at(1), 0};
+        if (what == "look") look_ = {command.at(1), 0};
         else if (what == "hit") hit(number);
         else if (what == "erase") erase(number);
         else if (what == "cut") cut();
         else if (what == "draw") {
             writing_.reset();
             if (number) writing_.emplace(w_, board_of(w_, plan_), plan_.middle, kIPadHz);
-        } else return false;
-        return true;
+        }
     }
 
 private:
+    static constexpr const char* kDraws = "dv.render";
+
+    void draw() {
+        const Clock::time_point began = Clock::now();
+        const Frame f = show_->frame(look_.next(plan_), std::chrono::duration<double>(began.time_since_epoch()).count());
+        frames_.add(f.cpu_ms);
+        gpu_.add(f.gpu_ms);
+        if (!f.problem.empty() && f.problem != problem_) print("{\"case\":\"problem\",\"why\":\"%s\"}", f.problem.c_str());
+        problem_ = f.problem;
+        frame_ms_ = f.cpu_ms;
+        drawing_ms_ = ms_since(began);
+    }
+
     dv::Vec2d near_the_middle() { return {plan_.middle.x + random_.between(-300, 300), plan_.middle.y + random_.between(-300, 300)}; }
 
     void hit(int n) {
@@ -434,12 +477,10 @@ private:
             touching.add(ms_since(began));
             if (touched.empty()) continue;
             gone += w_.destroy(touched.front());
-            began = Clock::now();
-            w_.step();
-            step.add(ms_since(began));
-            frame.add(show_->frame(look_.next(plan_), std::chrono::duration<double>(Clock::now().time_since_epoch()).count()).cpu_ms);
+            step.add(this->step());
+            frame.add(frame_ms_);
             w_.destroy(plan_.near.at(size_t(i)));
-            w_.step();
+            this->step();
             began = Clock::now();
             library_.picking().at(at, w_.board_step(), dv::input::Source::Pencil, kHitRadius);
             hit.add(ms_since(began));
@@ -474,6 +515,8 @@ private:
     Look look_;
     Random random_{11};
     Series steps_, frames_, gpu_;
+    // The last frame: its CPU time, and all of the step it took.
+    double frame_ms_ = 0, drawing_ms_ = 0;
     std::string problem_;
 };
 
@@ -492,8 +535,7 @@ public:
             asked_ = true;
             w.query<const dv::image::Image>().each([&](Id, const dv::image::Image& i) { images_.push_back(i.encoded); });
         }
-        // The renderer asks for the images it draws, which is every one on the board.
-        std::erase_if(images_, [&](dv::Hash128 h) { return w.payloads().fetch(h, w.step_number()) != nullptr; });
+        std::erase_if(images_, [&](dv::Hash128 h) { return w.payloads().has(h); });
         std::erase_if(view_, [&](Id id) { return shows(w, id); });
         if (view_.empty() && shown_ < 0) print("{\"case\":\"view\",\"ms\":%.0f}", shown_ = ms_since(dialled));
         if (!view_.empty() || !images_.empty() || sync.held() || sync.wanted()) return false;
@@ -521,13 +563,13 @@ int run_ipad(const Words& args) {
     const Plan plan = Plan::load(args.at(1));
     const Clock::time_point dialled = Clock::now();
     const std::unique_ptr<World> w = new_world(dv::kLocalDevice);
-    dv::net::QuicStack stack(quic_config({args.at(3), args.at(4)}, {}));
+    dv::net::QuicStack stack(quic_config({args.at(3), args.at(4)}, {}, number(args, "records")));
     dv::net::Network network(*w, stack, network_config(args.at(2)));
-    dv::sync::TreeSync tree_sync(*w, network, sync_config(false, 0));
+    dv::sync::TreeSync tree_sync(*w, network, sync_config(false, args));
     dv::wires::Wires wires(*w, network);
     dv::board::Library library(*w);
     library.open();
-    IPadSide ipad(*w, library, plan, args.size() > 5 ? args[5] : std::string());
+    IPadSide ipad(*w, library, plan, setting(args, "shaders"));
     Arriving arriving(plan);
     bool here = false;
     uint64_t returns_with = 0;
@@ -547,7 +589,9 @@ int run_ipad(const Words& args) {
         if (!command || command->empty()) continue;
         const std::string& what = command->front();
         if (what == "quit") return 0;
-        if (what == "drop") {
+        if (what == "stats") {
+            ipad.stats(command->at(1), &tree_sync);
+        } else if (what == "drop") {
             stack.pause();
         } else if (what == "back") {
             returns_with = std::stoull(command->at(1));
@@ -564,23 +608,27 @@ int run_alone(const Words& args) {
     if (!loaded.world) throw std::runtime_error("cannot load the board: " + loaded.error);
     World& w = *loaded.world;
     w.payloads().backing = dv::save::payload_reader(dir);
-    w.payloads().local = w.payloads().backing;
     dv::register_framework(w);
     dv::board::Library library(w);
     library.open();
     // In this world's own tree, where a Pencil's strokes are shaped.
     w.set_parent(board_of(w, plan), library.root());
     w.step();
-    IPadSide ipad(w, library, plan, args.size() > 2 ? args[2] : std::string());
+    IPadSide ipad(w, library, plan, setting(args, "shaders"));
+    for (Pace pace(kIPadHz);; pace.wait()) {
+        ipad.step();
+        if (w.payloads().loader->idle()) break;
+    }
     ipad.step();
-    ipad.stats("first_frame");
+    ipad.stats("loading", nullptr);
     Commands commands;
     for (Pace pace(kIPadHz);; pace.wait()) {
         ipad.step();
         const std::optional<Words> command = commands.next();
         if (!command || command->empty()) continue;
         if (command->front() == "quit") return 0;
-        ipad.does(*command);
+        if (command->front() == "stats") ipad.stats(command->at(1), nullptr);
+        else ipad.does(*command);
     }
 }
 

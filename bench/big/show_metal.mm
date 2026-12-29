@@ -102,7 +102,8 @@ public:
         device_->hold(false);
         Frame out;
         out.problem = drawn.failed;
-        if (!drawn.refused.empty()) out.problem = std::to_string(drawn.refused.size()) + " refused, the first: " + drawn.refused.front().reason;
+        for (const Refusal& r : drawn.refused)
+            if (!r.loading) out.problem = "refused: " + r.reason;
         device_->send(&out.problem);
         out.cpu_ms = ms_since(began);
         while (device_->busy()) std::this_thread::yield();
