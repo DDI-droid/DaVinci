@@ -115,6 +115,27 @@ inline void again(dv::World& w) {
     }
 }
 
+// A system that takes its queries, and Commands for every kind of change; none of these is there before it has run.
+inline void by_queries(dv::Query<fight::Health> all, dv::Query<const fight::Marked, fight::Shield> marked, dv::Commands& c) {
+    using namespace fight;
+    std::vector<dv::Id> ids;
+    all.par_each([](dv::Id, Health& h) { h.points += 1; });
+    all.each([&](dv::Id id, Health&) { ids.push_back(id); });
+    marked.each([&](dv::Id id, const Marked&, Shield& s) {
+        s.strength += 1;
+        c.remove<Marked>(id);
+    });
+    c.set(ids[1], Health{50, 1});
+    double before = 0;
+    all.each([&](dv::Id, Health& h) { before = before * 0.5 + h.points; });
+    const dv::Id made = c.create(ids[0], Health{before, 2}, Shield{4}), bare = c.create();
+    c.set(ids[2], Shield{2});
+    c.remove<Shield>(ids[2]);
+    c.set_parent(bare, made);
+    c.send(ids[1], Hit{1, made});
+    c.destroy(ids.back());
+}
+
 // The bulk operations that bodies.hpp doesn't use.
 inline void columns(fight::Seen& seen) {
     using namespace dv::bulk;

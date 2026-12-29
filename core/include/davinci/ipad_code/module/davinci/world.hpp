@@ -1,6 +1,7 @@
 #pragma once
 #include <algorithm>
 #include <array>
+#include <functional>
 #include <optional>
 #include <span>
 #include <string>
@@ -166,6 +167,8 @@ public:
     template <class F> void each(F&& f) {
         rows([&](Id id, Ts&... values) { f(Handle(id), values...); });
     }
+    // An iPad's systems have one thread.
+    template <class F> void par_each(F&& f) { each(f); }
     // f(Id, Mut<T> or const T&...).
     template <class F> void each_tracked(F&& f) {
         rows([&](Id id, Ts&... values) { f(Handle(id), tracked(values)...); });
@@ -284,6 +287,39 @@ inline World& the_world() {
     static World w;
     return w;
 }
+
+// How a system that takes queries creates, deletes and changes entities: written down while it runs, and there once its turn has ended.
+class Commands {
+public:
+    Id create(Id parent = {}) { return the_world().create(parent); }
+    template <class T, class... Ts> Id create(Id parent, const T& first, const Ts&... rest) {
+        const Id id = create(parent);
+        set(id, first);
+        (set(id, rest), ...);
+        return id;
+    }
+    void destroy(Id id) {
+        all_.push_back([id](World& w) { w.destroy(id); });
+    }
+    template <class T> void set(Id id, const T& value) {
+        all_.push_back([id, value](World& w) { w.set(id, value); });
+    }
+    template <class T> void remove(Id id) {
+        all_.push_back([id](World& w) { w.remove<T>(id); });
+    }
+    void set_parent(Id id, Id parent) {
+        all_.push_back([id, parent](World& w) { w.set_parent(id, parent); });
+    }
+    template <class E> void send(Id target, const E& event) {
+        all_.push_back([target, event](World& w) { w.send(target, event); });
+    }
+    void apply() {
+        for (const auto& command : all_) command(the_world());
+    }
+
+private:
+    std::vector<std::function<void(World&)>> all_;
+};
 
 // Raised for each child of a deleted entity, on every device that applies the delete.
 struct ParentGone {

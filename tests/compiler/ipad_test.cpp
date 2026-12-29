@@ -104,6 +104,19 @@ TEST_CASE("for an iPad: code can use what earlier snippets define, and is compil
     CHECK(now->ipad.components.front().fields.size() == 2);
 }
 
+TEST_CASE("for an iPad: code that takes queries goes there, a function and a lambda") {
+    const std::unique_ptr<Compiler> compiler = open_compiler();
+    const Code code = compiled(*compiler, std::string(kHeaders) + kFalls + "struct Lamp { bool on = false; };\n" +
+                                              "static void fall(dv::Query<dv::Placement, const Falls> q) { q.each([](dv::Id, dv::Placement& p, const Falls& f) { p.pos.y -= f.speed; }); }\n" +
+                                              on_main_node("    w.system(ipad, \"fall\", fall);\n"
+                                                           "    w.system(ipad, \"lamps\", [](dv::Query<const Falls> q, dv::Commands& c) {\n"
+                                                           "        q.each([&](dv::Id id, const Falls&) { c.set(id, Lamp{true}); });\n"
+                                                           "    });\n"));
+    CHECK(names(code) == Strings{"fall", "lamps"});
+    CHECK(components(code) == Strings{"Falls", "Lamp"});
+    CHECK(is_webassembly(code.ipad.module));
+}
+
 TEST_CASE("for an iPad: a function and a lambda in a namespace of the agent's own go there") {
     const std::unique_ptr<Compiler> compiler = open_compiler();
     const Code code = compiled(*compiler, std::string(kHeaders) + "namespace game {\n" + kFalls + "namespace {\n" + kFall + "}\n" +

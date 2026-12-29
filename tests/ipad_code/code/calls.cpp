@@ -7,6 +7,8 @@ dv::code_process::system("beginnings", beginnings);
 
 dv::code_process::system("again", again);
 
+dv::code_process::system("by queries", by_queries);
+
 dv::code_process::system("once", [](dv::World& w) { dv::code_process::print("ran in step " + std::to_string(w.step_number())); }, dv::code_process::once());
 
 dv::code_process::system("held up", [](dv::World& w) {

@@ -15,7 +15,7 @@ DV_CALL(type) void type(const char* name, size_t length, uint32_t size, uint32_t
 DV_CALL(field) void field(const char* name, size_t length, uint32_t offset, uint32_t size, uint32_t count, uint32_t kind, uint32_t delivery);
 DV_CALL(type_done) uint32_t type_done(const void* value);
 
-DV_CALL(system) void system(const char* name, size_t length, void (*run)(World&), bool once, double seconds);
+DV_CALL(system) void system(const char* name, size_t length, const void* run, bool once, double seconds);
 DV_CALL(on) void on(const char* name, size_t length, uint32_t type, void (*hear)(void (*)(), uint64_t), void (*fn)(), void* event);
 
 // Starts a loop. next() fills found with where the ids of a run of matches are, whether their values are scattered, and where each component's are.
