@@ -22,7 +22,7 @@ using dv::Id;
 using dv::World;
 
 constexpr size_t kBatch = 1000, kNear = 4000;
-// Each thing has a cell of this many points; a page is 20 by 20 of them, and people fill page after page.
+// Each thing has a cell of this many points; a page is 20 by 20 of them, or less on a small board, and people fill page after page.
 constexpr double kCell = 50, kPhotoCell = 700;
 constexpr size_t kPage = 20;
 constexpr double kPi2 = 6.283185307179586;
@@ -35,9 +35,10 @@ constexpr int kJpegQuality = 85;
 constexpr const char* kWords[] = {"budget", "the", "idea", "from", "Tuesday", "draw", "again", "why", "not", "smaller", "a", "wing", "test", "with", "less", "lift", "and", "more", "drag", "to", "check"};
 
 dv::Vec2d cell(size_t i, size_t things) {
-    const size_t pages = size_t(std::ceil(std::sqrt(double(things) / double(kPage * kPage))));
-    const size_t page = i / (kPage * kPage), at = i % (kPage * kPage);
-    return {double(page % pages * kPage + at % kPage), double(page / pages * kPage + at / kPage)};
+    const size_t across = std::min(kPage, size_t(std::ceil(std::sqrt(double(things)))));
+    const size_t pages = size_t(std::ceil(std::sqrt(double(things) / double(across * across))));
+    const size_t page = i / (across * across), at = i % (across * across);
+    return {double(page % pages * across + at % across), double(page / pages * across + at / across)};
 }
 
 dv::Placement placed(dv::Vec2d at, float scale = 1) {
