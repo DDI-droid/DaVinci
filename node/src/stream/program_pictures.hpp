@@ -42,9 +42,10 @@ public:
         PictureStream settings;
     };
     using OpenStream = std::function<std::unique_ptr<Records>(Id stream)>;
+    using OpenGpu = std::function<Gpu(const std::string& shaders)>;
 
-    // `shaders` is the folder with surface.slang. No GPU is opened before a stream first shows a program.
-    explicit ProgramPictures(std::string shaders);
+    // `shaders` is the folder with surface.slang. No GPU is opened before a stream first shows a program; tests open one of their own.
+    explicit ProgramPictures(std::string shaders, OpenGpu open = open_gpu);
     ~ProgramPictures();
     ProgramPictures(const ProgramPictures&) = delete;
     ProgramPictures& operator=(const ProgramPictures&) = delete;
@@ -129,6 +130,7 @@ private:
     void wait() const;
 
     const std::string shaders_;
+    const OpenGpu open_gpu_;
     process::Fd wake_;
     std::atomic<uint64_t> came_{0}, taken_{0}, step_{0};
     std::atomic<float> steps_a_second_{60};

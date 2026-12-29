@@ -52,8 +52,8 @@ bool same(const surface::Surface& a, const surface::Surface& b) {
 
 } // namespace
 
-ProgramPictures::ProgramPictures(std::string shaders)
-    : shaders_(std::move(shaders)), wake_(::eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC)), thread_([this](std::stop_token stop) { run(stop); }) {}
+ProgramPictures::ProgramPictures(std::string shaders, OpenGpu open)
+    : shaders_(std::move(shaders)), open_gpu_(std::move(open)), wake_(::eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC)), thread_([this](std::stop_token stop) { run(stop); }) {}
 
 ProgramPictures::~ProgramPictures() {
     thread_.request_stop();
@@ -155,7 +155,7 @@ void ProgramPictures::hear() {
 
 void ProgramPictures::open() {
     if (gpu_ || shown_.empty()) return;
-    if (!opening_.valid()) opening_ = std::async(std::launch::async, open_gpu, shaders_);
+    if (!opening_.valid()) opening_ = std::async(std::launch::async, open_gpu_, shaders_);
     if (opening_.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return;
     gpu_ = opening_.get();
     for (const std::string& problem : {gpu_->passes ? std::string() : gpu_->why, gpu_->no_video})

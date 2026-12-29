@@ -1,8 +1,9 @@
-// Hook-test Vulkan app: presents one colour headlessly, maybe starting a second process. Args: frames ms RRGGBB [RRGGBB].
+// Hook-test Vulkan app: presents one colour headlessly, with a + behind it another in each frame, maybe starting a second process. Args: frames ms RRGGBB[+] [RRGGBB].
 #include <spawn.h>
 #include <sys/wait.h>
 
 #include <chrono>
+#include <cstring>
 #include <thread>
 
 #include "vk_app.hpp"
@@ -14,6 +15,7 @@ using namespace dv::process::test;
 namespace {
 
 constexpr VkExtent2D kExtent{64, 48};
+constexpr int kReds = 256;
 
 VkSurfaceKHR headless_surface(VkInstance instance) {
     auto create = reinterpret_cast<PFN_vkCreateHeadlessSurfaceEXT>(vkGetInstanceProcAddr(instance, "vkCreateHeadlessSurfaceEXT"));
@@ -41,7 +43,9 @@ int main(int argc, char** argv) {
     VkApp app;
     app.open({VK_EXT_HEADLESS_SURFACE_EXTENSION_NAME, headless_surface}, kExtent);
     VkClearColorValue colour = colour_of(argv[3]);
+    const bool changes = std::strchr(argv[3], '+') != nullptr;
     for (int i = 0; i < frames; ++i) {
+        if (changes) colour.float32[0] = float(i % kReds) / float(kReds - 1);
         app.present(colour);
         std::this_thread::sleep_for(interval);
     }
