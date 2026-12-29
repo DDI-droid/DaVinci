@@ -131,6 +131,7 @@ private:
     NetworkConfig config_;
     std::string main_endpoint_;
     std::string main_key_;
+    bool board_moved_ = false; // Since it first listened, so the tree may name its old port.
     Id machine_;
     std::string error_;
     std::unordered_map<LinkId, LinkView> links_;
