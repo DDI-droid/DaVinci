@@ -29,6 +29,8 @@ namespace dv::sync {
 constexpr net::ChannelId kStepChannel = 1;
 constexpr net::ChannelId kLiveChannel = 2;
 constexpr net::ChannelId kPayloadChannels = net::ChannelId(1) << 63;
+// Of those, the one for small payloads nobody asked for: its records hold several, each after its length.
+constexpr net::ChannelId kSmallPayloads = kPayloadChannels;
 // Changes sync applies carry the other side's device and this agent number, so they never go back.
 constexpr uint16_t kSyncAgent = 0xFFFF;
 
@@ -124,10 +126,9 @@ public:
 private:
     struct Disk;
     enum class Sent : uint8_t { Done, Wait, Refused };
-    // A payload to send, the version it extends, and its channel: a growing payload's versions share one, so each finds its base.
+    // A payload to send, and the version it extends.
     struct PayloadOut {
         Hash128 hash, base;
-        net::ChannelId channel = 0;
         // Lives until its last byte has left.
         std::shared_ptr<const void> leaving;
     };
@@ -185,9 +186,13 @@ private:
         FrameWriter asks;
         // The step in which the last payload came that no code here had fetched.
         uint64_t heard = 0;
-        // The last step that named one that came unasked; what was named before it and isn't here was passed over.
+        // The last step that named one that came with others; what was named before it and isn't here was passed over.
         uint64_t passed = 0;
+        // The channel each payload went on: a growing payload's versions share one, so each finds its base.
         std::unordered_map<Hash128, net::ChannelId, Hash128Hash> chains;
+        // What the other side hasn't taken yet: the records of small payloads, and the last one of the board it joined.
+        std::vector<std::weak_ptr<const std::vector<std::byte>>> small_sent;
+        std::weak_ptr<const std::vector<std::byte>> board_sent;
         size_t types_sent = 0;
         uint64_t registry_seen = 0;
         BucketSums sums;
@@ -285,7 +290,8 @@ private:
     void on_want_buckets(Peer& p, Reader& r);
     void send_buckets(Peer& p);
     void on_bucket_data(Peer& p, Reader& r);
-    void on_payload(Peer& p, const std::vector<std::byte>& bytes);
+    void on_small_payloads(Peer& p, std::span<const std::byte> bytes);
+    void on_payload(Peer& p, std::span<const std::byte> bytes, bool with_others);
     bool lacks(Hash128 h, Delivery d);
     void ask(Peer& p, Hash128 h, Hash128 base);
     void ask_for_late();
@@ -360,6 +366,8 @@ private:
     void drain(Peer& p);
     bool over_limit(Hash128 h, size_t size);
     void send_payloads(Peer& p);
+    bool send_small(Peer& p, Writer& record, std::vector<PayloadOut>& small);
+    size_t small_on_the_way(Peer& p) const;
     void say_gone(Peer& p, Hash128 h);
     Sent send_record(Peer& p, net::ChannelId channel, net::DeliveryRule delivery, net::RecordKey key, uint8_t weight, net::RecordSourceHandle source);
 
