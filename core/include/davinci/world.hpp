@@ -845,6 +845,8 @@ private:
     SystemAsk& ask(SystemAsk::Kind kind, const std::string& name);
     void ask_add(std::string name, void* code, HowOften how_often, Place place, Id entity = {});
     void ask_observe(Hears what, TypeId t, const std::string& name, void* code, const ObserverSettings& settings);
+    // The same for the tree of another machine: what a turn that crashed asked is never done.
+    SystemAsk& ask(Machine machine, SystemAsk::Kind kind, const std::string& name);
     // The one that has the name in the step, and DaVinci's own by that name, running or not.
     SystemList::const_iterator find_system(const std::string& name) const;
     SystemList::const_iterator find_own(const std::string& name) const;

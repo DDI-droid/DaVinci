@@ -719,9 +719,9 @@ adopted into the doc (rev 151); the sync rebuild builds them.
     back by itself. `w.system("dv.ink.shape")`, a name without code, starts it again at its place, as DaVinci adds it.
     What agent code stopped stays stopped when the board opens again, and what it set on one of DaVinci's own, such as how
     often it runs, stays set.
-  - Agent code can't change seven of DaVinci's own in any way, and its author is told why: `dv.save`, `dv.payloads`,
-    `dv.derive` and `dv.text.changed` have to see every step, and `dv.code_process`, `dv.code_process.observers` and
-    `dv.running` run agent code. DaVinci's own C++ can change them.
+  - Agent code can't change eight of DaVinci's own in any way, on any machine, and its author is told why: `dv.save`,
+    `dv.payloads`, `dv.derive` and `dv.text.changed` have to see every step, `dv.load` reads the board's files, and
+    `dv.code_process`, `dv.code_process.observers` and `dv.running` run agent code. DaVinci's own C++ can change them.
   - DaVinci's asynchronous systems are in the library too. One that is stopped ends, and started again it begins from the
     top. `dv.running`, which writes what they handed in, comes after every other system in Systems, also after one placed
     after it. Agent code can stop such a system, start it and switch it on and off, but not yet give it new code or say how

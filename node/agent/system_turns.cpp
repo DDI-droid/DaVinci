@@ -3,14 +3,13 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
-#include <iterator>
 #include <set>
-#include <string_view>
 #include <utility>
 
 #include "davinci/bytes.hpp"
 #include "davinci/copy.hpp"
 #include "davinci/framework.hpp"
+#include "davinci/lib/tree_systems.hpp"
 
 namespace dv::code_process {
 
@@ -18,15 +17,6 @@ namespace {
 
 constexpr double kNsPerSecond = 1e9;
 constexpr double kNsPerMs = 1e6;
-
-// DaVinci's own systems that agents' code can't change in any way, and why; DaVinci's own C++ can.
-constexpr const char* kSeesEveryStep = "it has to see every step";
-constexpr const char* kRunsAgentsCode = "it runs agents' code";
-constexpr std::pair<std::string_view, const char*> kFixedSystems[] = {
-    {"dv.code_process", kRunsAgentsCode}, {"dv.code_process.observers", kRunsAgentsCode}, {"dv.payloads", kSeesEveryStep},
-    {"dv.text.changed", kSeesEveryStep},  {"dv.derive", kSeesEveryStep},                  {"dv.save", kSeesEveryStep},
-    {"dv.load", "it reads the board's files"}, {World::kRunning, kRunsAgentsCode},
-};
 
 Author agent_author(uint16_t agent) { return Author{kLocalDevice, agent}; }
 
@@ -131,7 +121,17 @@ void SystemTurns::apply_setting(const KeptSystem& k) {
 
 void SystemTurns::add(const std::vector<SystemEntry>& asked, uint16_t agent) {
     forget_ended();
-    for (const SystemEntry& s : asked) change(s, agent);
+    for (const SystemEntry& s : asked) s.machine ? change_elsewhere(s) : change(s, agent);
+}
+
+// What was asked is done to the machine's list as it is now.
+void SystemTurns::change_elsewhere(const SystemEntry& s) {
+    using Ask = SystemEntry::Ask;
+    const Machine machine{s.machine};
+    if (s.ask == Ask::Start) w_.system(machine, s.name);
+    else if (s.ask == Ask::SetHowOften) w_.set_how_often(machine, s.name, s.how_often);
+    else if (s.ask == Ask::Enable) w_.enable_system(machine, s.name, s.on);
+    else if (s.ask == Ask::Remove) w_.remove_system(machine, s.name);
 }
 
 void SystemTurns::change(const SystemEntry& s, uint16_t agent) {
@@ -223,9 +223,9 @@ void SystemTurns::note_setting(const std::string& name, uint16_t agent) {
 
 // Whether agents' code can stop this system or switch it on and off; why not is refused.
 bool SystemTurns::changeable(const std::string& name) {
-    const auto* fixed = std::find_if(std::begin(kFixedSystems), std::end(kFixedSystems), [&](const auto& s) { return s.first == name; });
+    const char* fixed = tree_systems::fixed(name);
     if (!w_.has_system(name)) refuse("there is no system named " + name + " on the board to change");
-    else if (fixed != std::end(kFixedSystems)) refuse("agents' code can't change system " + name + ": " + fixed->second);
+    else if (fixed) refuse("agents' code can't change system " + name + ": " + fixed);
     else return true;
     return false;
 }

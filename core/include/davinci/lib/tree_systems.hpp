@@ -1,5 +1,6 @@
 #pragma once
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -18,8 +19,11 @@ struct TreeSystems {
 
 namespace tree_systems {
 
-// DaVinci's own that a machine of this kind runs once they are in its tree. The rest of its library, the network and sync with the payloads they bring, runs from the start.
+// DaVinci's own that a machine of this kind gets when it joins. The network and sync with the payloads they bring run from the start.
 std::vector<std::string> davincis(MachineKind kind);
+
+// Why agents' code can't change this one of DaVinci's systems, on any machine; null for all others. DaVinci's own C++ can.
+const char* fixed(const std::string& name);
 
 // The main node's two observers that put them there when a machine joins the board for the first time, on_join_ipad and on_join_node.
 void install(World& w);
@@ -36,7 +40,8 @@ public:
 
 private:
     World& w_;
-    Hash128 list_;
+    // The one it runs by, once there is one.
+    std::optional<Hash128> list_;
 };
 
 } // namespace tree_systems
