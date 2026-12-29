@@ -2023,8 +2023,9 @@ void TreeSync::hold(Waiting& wt, uint64_t step, uint64_t applied, bool state, st
     }
     wt.frames.push_back({step, hold_from_ ? hold_from_ : step, applied, state, std::vector<std::byte>(whole.begin(), whole.end())});
     count_missing(wt);
-    // They come with what names them.
-    for (Hash128 h : wt.missing) wanted_.try_emplace(h, Want{w_.step_number(), config_.timing.pull_wait});
+    // A payload comes with what names it, unless the other side sent it before and this one has freed it.
+    const Peer* from = peer_by_machine(wt.peer);
+    for (Hash128 h : wt.missing) wanted_.try_emplace(h, Want{from && from->has.count(h) ? 0 : w_.step_number(), config_.timing.pull_wait});
 }
 
 // What a hold lacks: the pushed payloads each component's latest held value names; a value a later frame replaced never shows.
@@ -2243,10 +2244,12 @@ void TreeSync::on_payload(Peer& p, const std::vector<std::byte>& bytes) {
     }
     const auto found = wanted_.find(h);
     if (found == wanted_.end()) return;
-    const Want& want = found->second;
-    p.heard = w_.step_number();
-    if (!want.read && want.wait == config_.timing.pull_wait) p.passed = std::max(p.passed, want.at);
+    const Want want = found->second;
     wanted_.erase(found);
+    // What code here fetches says nothing of what comes unasked.
+    if (want.read) return;
+    p.heard = w_.step_number();
+    if (want.wait == config_.timing.pull_wait) p.passed = std::max(p.passed, want.at);
 }
 
 void TreeSync::ask(Peer& p, Hash128 h, Hash128 base) {
