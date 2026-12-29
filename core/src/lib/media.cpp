@@ -113,7 +113,9 @@ void fill_in(World& w, const Model& read) {
 
 Id create(World& w, const void* data, size_t n, const Placement& at, Id parent) {
     if (!begins_like_gltf({static_cast<const char*>(data), n})) return Id{};
-    return w.create(parent, at, Model{w.payloads().put(data, n, w.step_number()), {}, {}, 0, 0});
+    Model m;
+    m.file = w.payloads().put(data, n, w.step_number());
+    return w.create(parent, at, m);
 }
 
 bool bounds(World& w, Id id, Bounds& out) {

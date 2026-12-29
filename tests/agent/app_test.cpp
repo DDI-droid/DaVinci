@@ -24,6 +24,7 @@
 #include "davinci/payloads.hpp"
 #include "davinci/render/gpu_scene.hpp"
 #include "davinci/render/shader.hpp"
+#include "gltf.hpp"
 #include "node_support.hpp"
 #include "pad.hpp"
 #include "quic/forest.hpp"
@@ -41,8 +42,8 @@ namespace input = dv::input;
 // The id of the board this node made, as it prints it.
 uint64_t new_board(const std::string& log) { return std::stoull(said(log, "new board "), nullptr, 16); }
 
-// Agent code that puts a line of ink, a text and an image on the one iPad's board.
-std::string make_elements(const std::string& font, const std::string& picture) {
+// Agent code that puts a line of ink, a text, an image and a 3D model on the one iPad's board.
+std::string make_elements(const std::string& font, const std::string& picture, const std::string& model) {
     return R"cpp(
 #include <fstream>
 #include <iterator>
@@ -66,6 +67,8 @@ dv::code_process::once([](dv::World& w) {
     dv::text::create(w, "hello iPad", dv::text::add_font(w, font.data(), font.size()), dv::text::Style{}, dv::Placement{}, board);
     const std::vector<char> picture = bytes(")cpp" + picture + R"cpp(");
     dv::image::create(w, picture.data(), picture.size(), dv::Placement{}, board);
+    const std::vector<char> model = bytes(")cpp" + model + R"cpp(");
+    dv::model::create(w, model.data(), model.size(), dv::Placement{}, board);
 });
 )cpp";
 }
@@ -271,18 +274,22 @@ void check_scene(Pad& pad) {
     World& w = pad.w();
     REQUIRE(pad.until([&] { return w.get<dv::render::SceneShaders>(pad.board()) != nullptr; }));
     const dv::render::SceneShaders scene = *w.get<dv::render::SceneShaders>(pad.board());
-    std::optional<dv::render::Shader> cull, draw, video;
+    std::optional<dv::render::Shader> cull, draw, video, model;
+    std::optional<dv::render::Description> models;
     REQUIRE(pad.until([&] {
         cull = dv::render::get_shader(w, scene.cull);
         draw = dv::render::get_shader(w, scene.draw);
         video = dv::render::get_shader(w, scene.video);
-        return cull && draw && video;
+        models = dv::render::get(w, scene.models);
+        if (models) model = dv::render::get_shader(w, models->pipelines.at(0).shader);
+        return cull && draw && video && model;
     }));
+    for (uint32_t i = 0; i < models->pipelines.size(); ++i) CHECK(dv::render::check_use(*models, i, *model) == "");
     const dv::render::Description d = dv::render::scene_description(
         scene.cull, scene.draw, {dv::Reflect<dv::text::Text>::name, dv::Reflect<ink::Stroke>::name, dv::Reflect<dv::image::Image>::name});
     CHECK(dv::render::validate(d).empty());
     for (uint32_t i = 0; i < d.pipelines.size(); ++i) CHECK(dv::render::check_use(d, i, d.pipelines[i].shader == scene.cull ? *cull : *draw) == "");
-    for (const dv::render::Shader* shader : {&*cull, &*draw, &*video})
+    for (const dv::render::Shader* shader : {&*cull, &*draw, &*video, &*model})
         for (const dv::render::EntryPoint& entry : shader->entries) {
             CAPTURE(entry.name);
             CHECK(std::find(std::begin(scene.msl), std::end(scene.msl), entry.msl) != std::end(scene.msl));
@@ -293,10 +300,12 @@ void check_scene(Pad& pad) {
 
 } // namespace
 
-TEST_CASE("app: agent code sent through the Clang CLI puts ink, text and an image on an iPad's board, and a stroke drawn there is still on the board after the main node starts again") {
+TEST_CASE("app: agent code sent through the Clang CLI puts ink, text, an image and a 3D model on an iPad's board, and a stroke drawn there is still on the board after the main node starts again") {
     ScratchDir dir;
-    const std::string board = dir.path + "/board", picture = dir.path + "/red.png";
+    const std::string board = dir.path + "/board", picture = dir.path + "/red.png", model = dir.path + "/plate.glb";
     std::ofstream(picture, std::ios::binary).write(reinterpret_cast<const char*>(kRedPng), sizeof(kRedPng));
+    const std::vector<std::byte> plate = gltf::glb({gltf::rectangle({-10, -10}, {10, 10}, 0, gltf::colour("1,0,0,1"))});
+    std::ofstream(model, std::ios::binary).write(reinterpret_cast<const char*>(plate.data()), std::streamsize(plate.size()));
     Id pad_board, drawn;
     std::string drawn_line;
     {
@@ -311,10 +320,11 @@ TEST_CASE("app: agent code sent through the Clang CLI puts ink, text and an imag
         check_scene(pad);
 #endif
 
-        const Run made = clang(board, "", make_elements(std::string(DV_ASSETS_DIR) + "/fonts/InterVariable.ttf", picture));
+        const Run made = clang(board, "", make_elements(std::string(DV_ASSETS_DIR) + "/fonts/InterVariable.ttf", picture, model));
         REQUIRE_MESSAGE(made.code == 0, made.output);
         REQUIRE_MESSAGE(pad.until([&] {
-            return pad.on_board<ink::Stroke>().size() == 1 && pad.on_board<dv::text::Text>().size() == 1 && pad.on_board<dv::image::Image>().size() == 1;
+            return pad.on_board<ink::Stroke>().size() == 1 && pad.on_board<dv::text::Text>().size() == 1 && pad.on_board<dv::image::Image>().size() == 1 &&
+                   pad.on_board<dv::model::Model>().size() == 1;
         }), text_of(log));
         const Id line = pad.on_board<ink::Stroke>().front(), words = pad.on_board<dv::text::Text>().front(), shown = pad.on_board<dv::image::Image>().front();
         CHECK(pad.until([&] { return ink::outline(w, line).size() == w.get<ink::Stroke>(line)->noutline; }));
@@ -325,6 +335,13 @@ TEST_CASE("app: agent code sent through the Clang CLI puts ink, text and an imag
             const auto* bytes = w.payloads().fetch(w.get<dv::image::Image>(shown)->encoded, w.step_number());
             return bytes && bytes->size() == sizeof(kRedPng);
         }));
+        // The main node reads the model's file, and the iPad gets what it is drawn from.
+        const Id solid = pad.on_board<dv::model::Model>().front();
+        CHECK(pad.until([&] {
+            const dv::model::Model m = *w.get<dv::model::Model>(solid);
+            return m.mesh && w.payloads().fetch(m.mesh, w.step_number()) && w.payloads().fetch(m.pictures, w.step_number());
+        }));
+        CHECK(w.get<dv::model::Model>(solid)->triangles == 2);
 
         drawn = pad.draw();
         drawn_line = line_of(drawn, pad_board);
@@ -356,7 +373,7 @@ TEST_CASE("app: agent code sent through the Clang CLI puts ink, text and an imag
     Pad again(pairing_in(log));
     REQUIRE_MESSAGE(again.until([&] {
         return again.board() == pad_board && again.on_board<ink::Stroke>().size() == 2 && again.on_board<dv::text::Text>().size() == 1 &&
-               again.on_board<dv::image::Image>().size() == 1;
+               again.on_board<dv::image::Image>().size() == 1 && again.on_board<dv::model::Model>().size() == 1;
     }), text_of(log));
     CHECK(again.until([&] { return !ink::outline(again.w(), drawn).empty(); }));
 }

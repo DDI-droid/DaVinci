@@ -172,8 +172,8 @@ Description scene_description(Hash128 cull, Hash128 draw, std::vector<std::strin
     return d;
 }
 
-std::string share_scene(World& w, Hash128 cull, Hash128 draw, Hash128 video) {
-    SceneShaders scene{cull, draw, video, {}};
+std::string share_scene(World& w, Hash128 cull, Hash128 draw, Hash128 video, Hash128) {
+    SceneShaders scene{cull, draw, video, {}, {}};
     uint32_t named = 0;
     // No entity may name them yet, so their payloads are pinned here.
     for (const Hash128 record : {cull, draw, video}) {

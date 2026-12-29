@@ -15,6 +15,7 @@ add_executable(dv_quic_tests
   lasso_test.cpp
   live_sync_test.cpp
   loading_test.cpp
+  model_test.cpp
   network_test.cpp
   pairing_test.cpp
   pause_test.cpp
