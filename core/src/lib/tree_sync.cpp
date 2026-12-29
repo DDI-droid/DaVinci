@@ -38,8 +38,8 @@ constexpr uint8_t kStepWeight = 4, kLiveWeight = 2, kPayloadWeight = 1;
 constexpr size_t kPayloadHeader = 5 * sizeof(uint64_t);
 // Payloads to send that are read from the files at the same time.
 constexpr size_t kReadAhead = 64;
-// Small payloads an iPad takes in a step, or one record that holds more.
-constexpr size_t kTakenInAStep = 64;
+// How many small payloads a step takes in, or one record that holds more: the frame after an iPad's step has to prepare them.
+constexpr size_t kTakenByIpad = 64, kTakenByMain = 1000;
 // More bytes than this are put together and checked beside the steps; so many take a step about 0.2 ms.
 constexpr size_t kCheckedInStep = size_t(256) << 10;
 // Steps not yet handed to the link are merged once this many wait.
@@ -509,7 +509,8 @@ void TreeSync::step() {
         types_changed_ = false;
         w_.rebind_types();
     }
-    for (Peer* p : joined_peers()) take_in(*p);
+    const std::vector<Peer*> peers = joined_peers();
+    for (Peer* p : peers) take_in(*p, config_.main ? kTakenByMain / peers.size() : kTakenByIpad);
     release_waiting();
     if (systems_) systems_->follow(main_->machine);
     for (Hash128 h : wants_) wanted_.try_emplace(h, Want{0, config_.timing.pull_wait}).first->second.read = true;
@@ -2279,9 +2280,9 @@ Hash128 TreeSync::lacking_base(const net::Arrival& a) {
     return base && !w_.payloads().get(base) ? base : Hash128{};
 }
 
-// The main node takes in all that came; an iPad only so many, as the frame after the step has to prepare them.
-void TreeSync::take_in(Peer& p) {
-    for (size_t taken = 0; config_.main || taken < kTakenInAStep;) {
+// So many of the payloads that came, what is new first; the rest waits for the next step.
+void TreeSync::take_in(Peer& p, size_t at_most) {
+    for (size_t taken = 0; taken < at_most;) {
         std::deque<net::Arrival>& from = p.new_to_take.empty() ? p.board_to_take : p.new_to_take;
         if (from.empty()) return;
         const Hash128 base = holds_several(from.front().channel) ? Hash128{} : lacking_base(from.front());
