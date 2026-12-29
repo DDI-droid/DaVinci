@@ -160,12 +160,14 @@ w.set(window, dv::PictureStream{.encoder = true});            // as video, when 
 Without that nothing is sent, and the program runs on. When no picture can come, the entity says why in its `RenderFailure`; that a program
 just hasn't drawn anything yet, it doesn't say.
 
-On a machine with an NVIDIA GPU and no display, a Vulkan program can't show its pictures in a window. There DaVinci's Vulkan hook takes them from the program
-itself. Agents' code adds it to the launch spec before the program starts, by the full path of the file `VkLayer_davinci_hook.json` beside `davinci-node`:
+On a machine with an NVIDIA GPU and no display, a Vulkan program can't present at all without a display server. So there it keeps `spec.display`, because it needs
+its compositor to present, and agents' code adds DaVinci's Vulkan hook beside it, which takes each picture from the program itself. Both go into the launch spec
+before the program starts, the hook by the full path of the file `VkLayer_davinci_hook.json` beside `davinci-node`:
 
 ```cpp
 #include "davinci/lib/vulkan_hook.hpp"
 
+spec.display = {1280, 720};                                   // its compositor, without which it can't present
 dv::process::hook::add(spec, "/home/you/davinci-node-linux-x64/VkLayer_davinci_hook.json");
 w.set(window, dv::RenderOn{dv::RenderMethod::VulkanHook});    // in place of Process; the other wires are the same
 ```
