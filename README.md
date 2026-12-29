@@ -160,6 +160,22 @@ w.set(window, dv::PictureStream{.encoder = true});            // as video, when 
 Without that nothing is sent, and the program runs on. When no picture can come, the entity says why in its `RenderFailure`; that a program
 just hasn't drawn anything yet, it doesn't say.
 
+The picture's wire brings no input with it. Agents' code makes that wire by hand as well, on the entity that shows the window:
+
+```cpp
+w.set(window, dv::RenderDescription{{}, {1280, 720}});        // its size on the board, so that an iPad finds it under a finger
+w.set(window, dv::input::HandlesGestures{dv::input::HandlesGestures::All});
+w.set(window, dv::SendTo<dv::input::Input>{dv::kMainMachine});
+w.set(window, dv::process::TouchMode{dv::process::TouchAs::Mouse}); // only to have fingers be the mouse in a program that knows touch
+```
+
+Fingers are touches for a program that listens for touch. For any other they are its mouse: one finger moves it and holds its left button, two scroll.
+The Pencil is a tablet's pen, with its pressure, tilt and roll, or the mouse where a program knows no pen. The keys of a keyboard whose `InputBinding` names the
+program's entity reach the program too, and so does an `Input` of kind `Text` that agents' code raises there or on the window.
+
+A launch spec that only gives another `display` resizes the program while it runs; any other change starts it anew. It draws as often as the fastest iPad that has
+its window, and never more often than a `video_rate` that agents' code wrote.
+
 On a machine with an NVIDIA GPU and no display, a Vulkan program can't present at all without a display server. So there it keeps `spec.display`, because it needs
 its compositor to present, and agents' code adds DaVinci's Vulkan hook beside it, which takes each picture from the program itself. Both go into the launch spec
 before the program starts, the hook by the full path of the file `VkLayer_davinci_hook.json` beside `davinci-node`:
