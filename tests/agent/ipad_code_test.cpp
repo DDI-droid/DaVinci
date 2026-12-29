@@ -273,6 +273,41 @@ dv::code_process::on_add<dv::IPad>("one on each", [](dv::World& w, dv::Id id) {
     CHECK(first.value<int32_t>("Ran") == 2);
 }
 
+TEST_CASE("agents' code on an iPad: an iPad that joins gets no code from a snippet that nothing runs any more, which was not compiled for a component's new fields") {
+    ScratchDir dir;
+    const std::string board = dir.path + "/board", log = dir.path + "/node.log";
+    Node node(board, log, kCompileMs, kForIPads);
+    REQUIRE_MESSAGE(attached(board), text_of(log));
+    App first(pairing_in(log));
+    REQUIRE_MESSAGE(first.joined(), text_of(log));
+    const Run each = clang(board, "", kIncludes + R"cpp(
+struct Ran { int32_t by = 0; };
+static void mark(dv::World& w, int32_t by) {
+    w.query<Ran>().each([&](dv::Id, Ran& ran) { ran.by = by; });
+}
+static void one(dv::World& w) { mark(w, 1); }
+dv::code_process::on_add<dv::IPad>("one on each", [](dv::World& w, dv::Id id) {
+    w.set(w.create(id), Ran{});
+    w.system(dv::Machine{id}, "mark", one);
+}, dv::also_existing);
+)cpp");
+    REQUIRE_MESSAGE(first.until([&] { return first.value<int32_t>("Ran") == 1; }), (each.output + text_of(log)));
+    // Without a name that both declare: that would have the first compiled again with the second.
+    const std::string replace = kIncludes + "dv::code_process::replace_system(dv::Machine{dv::Id(" + std::to_string(first.ipad().v) + "ull)}, \"mark\", ";
+    const uint64_t put = first.listed("mark").since;
+    const Run again = clang(board, "", replace + "one);\n");
+    REQUIRE_MESSAGE(first.until([&] { return first.listed("mark").since != put; }), (again.output + text_of(log)));
+    const Run other = clang(board, "", replace + "[](dv::World& w) { mark(w, 3); });\n");
+    REQUIRE_MESSAGE(first.until([&] { return first.value<int32_t>("Ran") == 3; }), (other.output + text_of(log)));
+
+    const Run changed = clang(board, "", "struct Ran { int32_t by = 0; int32_t times = 7; };\n");
+    REQUIRE_MESSAGE(changed.code == 0, changed.output);
+    App second(pairing_in(log), "second-app-pad");
+    REQUIRE_MESSAGE(second.joined(), text_of(log));
+    CHECK_MESSAGE(second.until([&] { return second.value<int32_t>("Ran") == 1; }), text_of(log));
+    CHECK(second.value<std::array<int32_t, 2>>("Ran")[1] == 7);
+}
+
 TEST_CASE("agents' code on an iPad: a name there is one system or one observer; a second is refused with whose the first is, and whoever replaces it is its author") {
     ScratchDir dir;
     const std::string board = dir.path + "/board", log = dir.path + "/node.log";
@@ -294,7 +329,7 @@ TEST_CASE("agents' code on an iPad: a name there is one system or one observer; 
     const std::string put = of_agent(7, "w.set(w.create(ipad.id), Ran{});\n" + marks("system", 7), "struct Ran { int32_t by = 0; };\n");
     REQUIRE_MESSAGE(app.until([&] { return app.value<int32_t>("Ran") == 7; }), (put + text_of(log)));
     const dv::Hash128 first = app.listed("mark").code;
-    refused(7, hears("mark"), "the name is taken there by one of yours");
+    refused(7, hears("mark"), "the name is taken there by one of yours; give this one another name, or take that one away first with w.remove_system(ipad, \"mark\")");
     refused(8, hears("mark"), "the name is taken there by one of agent 7's");
     refused(8, marks("system", 8), "the name is taken there by one of agent 7's");
     app.run(50);
@@ -312,9 +347,11 @@ TEST_CASE("agents' code on an iPad: a name there is one system or one observer; 
 
     const std::string heard = of_agent(9, hears("hear"));
     REQUIRE_MESSAGE(app.until([&] { return app.w().has_observer("hear"); }), (heard + text_of(log)));
-    refused(9, "w.replace_system(ipad, \"hear\", [](dv::World&) {});", "no system named hear there to replace: it is an observer");
+    refused(9, "w.replace_system(ipad, \"hear\", [](dv::World&) {});", "no system named hear there to replace: it is an observer; take that one away first with w.remove_system(ipad, \"hear\")");
     app.run(50);
     CHECK(app.w().has_observer("hear"));
+    const std::string instead = of_agent(9, "w.remove_system(ipad, \"hear\");\nw.system(ipad, \"hear\", [](dv::World&) {});\n");
+    CHECK_MESSAGE(app.until([&] { return app.w().has_system("hear") && !app.w().has_observer("hear"); }), (instead + text_of(log)));
 }
 
 TEST_CASE("agents' code on an iPad: a new version that is handed in while the iPad is away runs there once it is back") {
