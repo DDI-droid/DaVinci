@@ -16,8 +16,8 @@ import time
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "quic"))
 import run as net  # noqa: E402
 
-# Longer away than CATCH_UP_STEPS stands for a day: both are past what the main node remembers deletes for.
-CATCH_UP_STEPS, SHORT_AWAY, LONG_AWAY = 1200, 3, 25
+# An app put aside keeps its link, so however long it was away it gets only what changed; one that iOS ended joins anew.
+SHORT_AWAY, LONG_AWAY = 3, 25
 SNAPSHOT_AFTER_STEPS = 600
 WORK = 8  # seconds of each kind of work
 SPEEDS = {"1gbit": "lan1g_rtt0.5_s", "50mbit": "shaped50_rtt10"}
@@ -156,17 +156,32 @@ class Run:
         self.both(label)
 
     def join(self) -> bool:
-        self.node, endpoint = self.main_node(f"catch_up={CATCH_UP_STEPS}")
+        self.node, endpoint = self.main_node()
         self.endpoint = endpoint
         self.node.until("case", "loaded")
         time.sleep(3)
         self.node.tell("stats alone")
         self.node.until("during", "alone")
         self.pad = self.ipad(endpoint, "ipad")
-        here = self.pad.until("case", "all", self.args.patience)
+        here = self.wait_for_all()
         time.sleep(2)  # the hash check that follows
         self.both("joining")
         return here is not None
+
+    def wait_for_all(self) -> dict | None:
+        """Until the iPad has everything; with --watch, what both sides have waiting is noted on the way."""
+        over = threading.Event()
+
+        def ask() -> None:
+            while not over.wait(self.args.watch):
+                self.node.tell("stats on_the_way")
+                self.pad.tell("stats on_the_way")
+
+        if self.args.watch:
+            threading.Thread(target=ask, daemon=True).start()
+        here = self.pad.until("case", "all", self.args.patience)
+        over.set()
+        return here
 
     def desk(self) -> None:
         """Work on the board while both are there."""
@@ -233,7 +248,7 @@ class Run:
                 if "looks" in self.args.parts:
                     self.looks(self.pad)
                 self.away("back_soon", SHORT_AWAY, 1)
-                self.away("back_after_a_day", LONG_AWAY, 2, 1)
+                self.away("back_later", LONG_AWAY, 2, 1)
                 if "second" in self.args.parts:
                     self.second_ipad()
             self.pad.quit()
@@ -252,6 +267,7 @@ def main() -> None:
     parser.add_argument("--parts", default="join,work", type=lambda s: s.split(","), help="of join, work, looks, second, snapshot and alone")
     parser.add_argument("--shaders", required=True, help="a folder with the scene's shaders, as the GPU tests hand them on")
     parser.add_argument("--records", type=int, default=0, help="records a link queues at a time, instead of the product's")
+    parser.add_argument("--watch", type=int, default=0, help="seconds between notes of what both sides have waiting while the iPad joins")
     parser.add_argument("--ask-again", type=int, default=0, help="steps until the iPad asks again for a payload that hasn't come, instead of the product's")
     parser.add_argument("--patience", type=float, default=300, help="seconds an iPad gets to have everything")
     parser.add_argument("--machine", default="")

@@ -44,7 +44,7 @@ constexpr double kEraserRadius = 8, kHitRadius = 4;
 constexpr double kPanPointsASecond = 6000;
 constexpr const char* kUsage =
     "bench_big make DIR handwriting|mixed|photos THINGS MAIN.pem MAIN.key IPAD.pem IPAD.key\n"
-    "bench_big main DIR LISTEN MAIN.pem MAIN.key shaders=DIR [catch_up=STEPS] [snapshot_every=STEPS] [records=N]\n"
+    "bench_big main DIR LISTEN MAIN.pem MAIN.key shaders=DIR [snapshot_every=STEPS] [records=N]\n"
     "bench_big ipad DIR ENDPOINT IPAD.pem IPAD.key [ask_again=STEPS] [records=N]\n"
     "bench_big alone DIR shaders=DIR    the iPad's side on a board from the disk, without a main node\n"
     "shaders: the scene's, as the GPU tests hand them on; records: how many a link queues at a time; ask_again: steps until an iPad asks again for a payload that hasn't come\n";
@@ -98,7 +98,6 @@ dv::sync::SyncConfig sync_config(bool main, const Words& args) {
     dv::sync::SyncConfig c;
     c.main = main;
     c.board = main ? kBoardId : 0;
-    if (const uint64_t steps = number(args, "catch_up")) c.timing.catch_up_steps = steps;
     if (const uint64_t steps = number(args, "ask_again")) c.timing.pull_wait = uint32_t(steps);
     return c;
 }
@@ -607,7 +606,7 @@ int run_ipad(const Words& args) {
         if (returns_with) {
             const Mark* mark = w->get<Mark>(plan.mark);
             if (mark && mark->times >= returns_with && tree_sync.joined() && !tree_sync.held() && !tree_sync.wanted()) {
-                print("{\"case\":\"back\",\"ms\":%.0f,\"caught_up\":%d,\"payload_mb\":%.2f}", ms_since(back), int(tree_sync.caught_up()), double(tree_sync.payload_bytes()) / 1e6);
+                print("{\"case\":\"back\",\"ms\":%.0f,\"payload_mb\":%.2f}", ms_since(back), double(tree_sync.payload_bytes()) / 1e6);
                 returns_with = 0;
             }
         }
@@ -618,7 +617,7 @@ int run_ipad(const Words& args) {
         if (what == "stats") {
             const auto link = stack.link_stats(network.main_link());
             ipad.stats(command->at(1), ",\"held\":" + std::to_string(tree_sync.held()) + ",\"wanted\":" + std::to_string(tree_sync.wanted()) +
-                                           ",\"sent_mb\":" + std::to_string(link ? double(link->bytes_sent) / 1e6 : 0));
+                                           ",\"sent_mb\":" + std::to_string(link ? double(link->bytes_sent) / 1e6 : 0) + ",\"sync\":\"" + tree_sync.describe() + "\"");
         } else if (what == "drop") {
             stack.pause();
         } else if (what == "back") {
