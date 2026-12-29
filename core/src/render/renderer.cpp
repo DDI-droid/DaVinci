@@ -26,8 +26,8 @@ using Clock = std::chrono::steady_clock;
 constexpr std::chrono::microseconds kPrepareTime{3000};
 // How much of a payload is sent at a time.
 constexpr uint64_t kPieceBytes = 1 << 20;
-// The scene's buffers are made half as large again as they need to be, and grow by a copy of so much in a frame.
-constexpr uint64_t kLeastSceneBuffer = 64 << 10, kCopiedPerFrame = 4 << 20;
+// The scene's buffers are made half as large again as they need to be, and grow by a copy: so much in a frame, or for each new byte what ends it before the smaller one is full.
+constexpr uint64_t kLeastSceneBuffer = 64 << 10, kCopiedPerFrame = 4 << 20, kCopiedPerNewByte = 8;
 
 constexpr uint64_t kWorldDataAlign = 16;
 constexpr uint64_t kInitialUpload = 64 << 10;
@@ -642,7 +642,7 @@ std::string Renderer::check_component_binds(const Prepared& p, uint32_t index, c
     return {};
 }
 
-// Whether the scene's buffer holds so many bytes. One that is nearly full is taken over by a larger one: some of what it holds in each frame, or the rest at once when it has to be.
+// Whether the scene's buffer holds so many bytes. One that is nearly full is taken over by a larger one: some of what it holds in each frame, and the more, the faster it fills.
 bool Renderer::make_room(SceneBuffer& b, uint64_t bytes) {
     bytes = align_up(std::max<uint64_t>(bytes, 1), kWorldDataAlign);
     if (b.next && bytes > b.next_capacity) d_.destroy(std::exchange(b.next, kNoHandle));
@@ -652,7 +652,8 @@ bool Renderer::make_room(SceneBuffer& b, uint64_t bytes) {
         b.copied = 0;
     }
     if (b.next) {
-        const uint64_t end = bytes > b.capacity ? b.bytes : std::min(b.bytes, b.copied + kCopiedPerFrame);
+        const uint64_t some = std::max(kCopiedPerFrame, kCopiedPerNewByte * (bytes - std::min(bytes, b.bytes)));
+        const uint64_t end = bytes > b.capacity ? b.bytes : std::min(b.bytes, b.copied + some);
         if (end > b.copied) d_.copy_buffer(b.handle, b.next, b.copied, end - b.copied);
         b.copied = std::max(b.copied, end);
         if (b.copied >= b.bytes) {
