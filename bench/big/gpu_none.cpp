@@ -1,4 +1,5 @@
 #include <cstring>
+#include <functional>
 #include <unordered_map>
 
 #include "show.hpp"
@@ -22,7 +23,9 @@ public:
     DeviceHandle create_buffer(const BufferInfo& info) override { return keep(info.bytes); }
     DeviceHandle create_texture(const TextureInfo& info) override { return keep(uint64_t(info.width) * info.height * bytes_per_pixel(info.format)); }
     DeviceHandle create_sampler(const SamplerInfo&) override { return keep(0); }
-    DeviceHandle create_pipeline(const PipelineInfo&, std::string*) override { return keep(0); }
+    std::function<DeviceHandle()> compile_pipeline(const PipelineInfo&, std::string*) override {
+        return [this] { return keep(0); };
+    }
     void destroy(DeviceHandle h) override {
         const auto at = kept_.find(h);
         if (at == kept_.end()) return;
