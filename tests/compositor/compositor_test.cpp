@@ -554,6 +554,18 @@ TEST_CASE("compositor: the app starts with no blocked signals, so stop reaches i
     CHECK(r.printed("term"));
 }
 
+TEST_CASE("compositor: a thread that the graphics driver starts takes none of its signals") {
+    Rig r({"save", kColour}, {}, DV_TEST_CLIENT, [](LaunchSpec& s) {
+        s.env = {"WLR_RENDERER=auto"};
+        s.preload = {{PreloadKind::Library, DV_DRIVER_PROBE, ""}};
+    });
+    REQUIRE(r.until_printed("mapped 320x200"));
+    REQUIRE(r.printed("dv-driver-probe thread"));
+    REQUIRE(r.sup->stop(r.h, kLongGrace));
+    CHECK(r.wait_end().status == ExitStatus{0, 0});
+    CHECK(r.printed("saved"));
+}
+
 TEST_CASE("compositor: the tree ends the way the app ended") {
     SUBCASE("an exit code") {
         Rig r({"exit", kColour, std::to_string(kAppCode)});
