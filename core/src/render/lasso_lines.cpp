@@ -87,7 +87,7 @@ void draw_lasso(World& w, GpuScene& scene, double zoom) {
     Lines lines(scene.atlas(), zoom);
     w.query<const ViewState>().each([&](Id view, const ViewState&) {
         if (!machines::in_own_tree(w, view)) return;
-        if (const input::LassoLoop* loop = w.get<input::LassoLoop>(view)) lines.dashed({loop->points, loop->count});
+        if (const input::LassoLoop* loop = w.get<input::LassoLoop>(view); loop && !loop->closed) lines.dashed({loop->points, loop->count});
         lines.frame(input::selection_frame(w, view, zoom, [&](Id id) { return scene.drawn_at(id); }));
     });
     scene.draw_over(lines.made, lines.records);

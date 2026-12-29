@@ -22,6 +22,9 @@ namespace {
 constexpr double kPointSpacing = 3;
 // Below this a height counts as none.
 constexpr double kTiny = 1e-9;
+// The systems without which the touches do nothing.
+constexpr const char* kLasso = "dv.lasso";
+constexpr const char* kSelection = "dv.selection";
 
 bool is_pointer(const Input& in) { return in.kind == Kind::Pointer && !(in.flags & kPredicted); }
 
@@ -244,6 +247,7 @@ void carry(World& w, Id view, const SelectionDrag& drag, const Carried& thing) {
 class SelectionMover {
 public:
     void move(World& w) {
+        std::erase_if(carried_, [&](const auto& drag) { return !w.has<SelectionDrag>(Id(drag.first)); });
         for (Id view : all_with<SelectionDrag>(w)) follow(w, view, *w.get<SelectionDrag>(view));
     }
 
@@ -277,6 +281,15 @@ private:
     std::unordered_map<uint64_t, std::vector<Carried>> carried_;
 };
 
+// What the touches began for a system that has been switched off since.
+void let_go_without_systems(World& w, Id view) {
+    if (w.has<LassoLoop>(view) && !w.has_system(kLasso)) w.remove<LassoLoop>(view);
+    if (!w.has<SelectionDrag>(view) || w.has_system(kSelection)) return;
+    const SelectionDrag drag = *w.get<SelectionDrag>(view);
+    for (const Carried& thing : taken_along(w, view)) tell(w, view, drag, thing, Stage::Cancelled);
+    w.remove<SelectionDrag>(view);
+}
+
 Box2 frame_now(Router& r) {
     World& w = r.world();
     return selection_frame(w, r.viewer(), r.zoom(), [&](Id id) { return w.get<WorldPlacement>(id); });
@@ -291,7 +304,7 @@ public:
         World& w = router->world();
         const std::optional<Source> source = source_category(w, down.source);
         if (pointer_ || !is_pointer(down) || !source || !draws_with(router->settings(), *source)) return false;
-        if (!active_tool<Lasso>(w, router->viewer()) || moves_selection(*router, down)) return false;
+        if (!w.has_system(kLasso) || !active_tool<Lasso>(w, router->viewer()) || moves_selection(*router, down)) return false;
         pointer_ = down.pointer;
         return true;
     }
@@ -399,31 +412,33 @@ private:
     bool won_ = false, pulling_ = false;
 };
 
-// A lone finger that taps beside the frame: a closed loop around nothing.
+// A finger that taps beside the frame, with no other touch and no Pencil down: a closed loop around nothing.
 class TapBeside {
 public:
     explicit TapBeside(Router& r) : router_(r) {}
 
     void hear(const Input& in) {
-        if (!is_pointer(in) || source_category(router_.world(), in.source) != Source::Finger) return;
-        if (in.phase == Phase::Down) press(in);
+        const std::optional<Source> source = source_category(router_.world(), in.source);
+        if (!is_pointer(in) || (source != Source::Finger && source != Source::Pencil)) return;
+        if (in.phase == Phase::Down) press(in, *source);
         else if (in.phase == Phase::Move && down_ && past_slop(router_, *down_, in)) down_.reset();
         else if (in.phase == Phase::Up || in.phase == Phase::Cancel) lift(in);
     }
 
 private:
-    void press(const Input& down) {
-        fingers_.insert(down.pointer);
+    void press(const Input& down, Source source) {
+        touches_.insert(down.pointer);
         down_.reset();
+        if (source != Source::Finger || touches_.size() != 1) return;
         const Box2 frame = frame_now(router_);
-        if (fingers_.size() == 1 && !frame.empty() && !frame.overlaps({down.at, down.at})) down_ = down;
+        if (!frame.empty() && !frame.overlaps({down.at, down.at})) down_ = down;
     }
 
     void lift(const Input& in) {
-        fingers_.erase(in.pointer);
+        touches_.erase(in.pointer);
         World& w = router_.world();
         const Id view = router_.viewer();
-        if (down_ && in.phase == Phase::Up && !w.has<LassoLoop>(view)) {
+        if (down_ && in.phase == Phase::Up && !w.has<LassoLoop>(view) && w.has_system(kLasso)) {
             LassoLoop nothing;
             nothing.closed = 1;
             w.set(view, nothing);
@@ -432,7 +447,7 @@ private:
     }
 
     Router& router_;
-    std::set<PointerId> fingers_;
+    std::set<PointerId> touches_;
     std::optional<Input> down_;
 };
 
@@ -451,7 +466,7 @@ Box2 selection_frame(World& w, Id viewer, double zoom, const PlaceOf& place) {
 bool moves_selection(Router& r, const Input& down) {
     const std::optional<Source> source = source_category(r.world(), down.source);
     const bool may = source == Source::Finger || (source == Source::Pencil && active_tool<Lasso>(r.world(), r.viewer()));
-    return may && frame_now(r).overlaps({down.at, down.at});
+    return may && r.world().has_system(kSelection) && frame_now(r).overlaps({down.at, down.at});
 }
 
 void register_lasso(World& w) {
@@ -466,14 +481,15 @@ void install_lasso(Router& router) {
     router.recognize("dv.selection.thing", [](World& w) { return w.type<Selected>(); }, pull);
     router.recognize("dv.selection", machines::own_board_type, pull);
     router.recognize("dv.lasso", machines::own_board_type, [](Router&, Handle) { return std::make_unique<LoopStroke>(); });
-    router.hook(Hook::Intercept, "dv.selection.tap", [tap = std::make_shared<TapBeside>(router)](World&, const Input& in) {
+    router.hook(Hook::Intercept, "dv.selection.tap", [view = router.viewer(), tap = std::make_shared<TapBeside>(router)](World& w, const Input& in) {
+        let_go_without_systems(w, view);
         tap->hear(in);
         return Flow::Pass;
     });
     World& w = router.world();
-    if (w.in_library("dv.lasso")) return;
-    w.system("dv.lasso", follow_loops);
-    w.system("dv.selection", [mover = std::make_shared<SelectionMover>()](World& w) { mover->move(w); });
+    if (w.in_library(kLasso)) return;
+    w.system(kLasso, follow_loops);
+    w.system(kSelection, [mover = std::make_shared<SelectionMover>()](World& w) { mover->move(w); });
     w.on_set<ActiveTool>("dv.selection.tool", [](World& w, Id view, const ActiveTool&) {
         if (!active_tool<Lasso>(w, view)) deselect(w, view);
     });
