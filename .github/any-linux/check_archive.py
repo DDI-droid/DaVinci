@@ -55,7 +55,7 @@ def problems(root, path):
                 yield f"asks for a newer C++ library than GCC 8's: {'.'.join(map(str, glibcxx))}"
         elif not carried and not C_LIBRARY.fullmatch(library) and not (path.name == "davinci-compositor" and library in MACHINE_GRAPHICS):
             yield f"asks for {library}, which is neither carried nor part of the C library"
-    if path.name in ("davinci-node", "davinci-compositor") and (exported := exported_cxx(path)):
+    if path.name in ("davinci-node", "davinci-compositor", "libVkLayer_davinci_hook.so") and (exported := exported_cxx(path)):
         yield f"puts {len(exported)} symbols of its C++ library in front of the machine's, {exported[0]} among them"
 
 

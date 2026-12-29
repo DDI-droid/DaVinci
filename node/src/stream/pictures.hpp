@@ -44,6 +44,10 @@ struct View {
 std::vector<View> views(World& w);
 
 inline constexpr float kLeastRate = 0.1f;
+// One that could not be drawn or taken is tried again after this.
+inline constexpr float kTryAgainSeconds = 2;
+// Of those that show a stream, the one its picture is made for: the one it was so far, so that another that comes changes nothing.
+Id made_for(const std::vector<Id>& shown, Id so_far);
 PictureStream settings_of(World& w, Id id);
 Sending sending(const PictureStream& s, float steps_a_second, uint64_t counted);
 
@@ -101,7 +105,6 @@ private:
 
     void note_changes();
     std::optional<View> seen_by(const std::vector<View>& all, const std::vector<Id>& shown, const WorldPlacement& at) const;
-    Id drawn_of(uint64_t stream, const std::vector<Id>& shown) const;
     void consider(uint64_t stream, const std::vector<Id>& shown, const std::vector<View>& all);
     void let_go(uint64_t stream, float rate);
     Part part_for(const WorldPlacement& at, const View& view) const;

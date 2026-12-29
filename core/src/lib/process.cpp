@@ -1,6 +1,7 @@
 #include "davinci/lib/process.hpp"
 
 #include "davinci/bytes.hpp"
+#include "davinci/lib/vulkan_hook.hpp"
 #include "davinci/payloads.hpp"
 
 namespace dv::process {
@@ -80,6 +81,11 @@ std::optional<LaunchSpec> launch_spec(std::span<const std::byte> payload) {
     spec.stop_grace_ms = in.u32();
     if (in.failed() || !in.done()) return std::nullopt;
     return spec;
+}
+
+void hook::add(LaunchSpec& spec, const std::string& manifest) {
+    spec.preload.push_back({PreloadKind::VulkanLayer, manifest, kLayerName});
+    spec.channels.push_back({kChannelName, kChannelEnv, ChannelKind::Packets});
 }
 
 void register_types(World& w) {

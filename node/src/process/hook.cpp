@@ -7,8 +7,6 @@
 #include <cerrno>
 #include <cstring>
 
-#include "davinci/process/launch.hpp"
-
 namespace dv::process::hook {
 
 namespace {
@@ -32,11 +30,6 @@ bool set_nonblocking(int fd) {
 
 } // namespace
 
-void add(LaunchSpec& spec, const std::string& manifest) {
-    spec.preload.push_back({PreloadKind::VulkanLayer, manifest, kLayerName});
-    spec.channels.push_back({kChannelName, kChannelEnv, ChannelKind::Packets});
-}
-
 std::optional<Fd> accept(int channel, std::string* error) {
     char packet[sizeof(Connect) + 1];
     alignas(cmsghdr) char control[CMSG_SPACE(sizeof(int) * kControlFds)] = {};
@@ -54,7 +47,7 @@ std::optional<Fd> accept(int channel, std::string* error) {
     display::Header h{};
     if (n > 0) std::memcpy(&h, packet, std::min(size_t(n), sizeof(h)));
     if (n < 0) why = std::string("cannot read the hook channel: ") + std::strerror(failure);
-    else if (n == 0) why = "the app closed the hook channel";
+    else if (n == 0) why = kClosed;
     else if (msg.msg_flags & (MSG_CTRUNC | MSG_TRUNC)) why = "connect message cut short";
     else if (size_t(n) != sizeof(Connect) || h.kind != display::Kind::Connect || h.size != sizeof(Connect)) {
         why = "not a connect message";

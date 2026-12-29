@@ -26,8 +26,8 @@ constexpr double kSameDensity = 1e-4;
 constexpr double kOutgrown = 2;
 // How far inside the entity the centres of its surface's last pixels are at least, in pixels.
 constexpr double kInside = 0.01;
-// A picture that no view shows keeps its memory for this long; one that could not be drawn is tried again after this.
-constexpr float kKeepUnseenSeconds = 10, kTryAgainSeconds = 2;
+// A picture that no view shows keeps its memory for this long.
+constexpr float kKeepUnseenSeconds = 10;
 
 template <class T> bool same(const T& a, const T& b) { return std::memcmp(&a, &b, sizeof(T)) == 0; }
 
@@ -62,6 +62,11 @@ PictureStream settings_of(World& w, Id id) { return w.read<PictureStream>(id).va
 Sending sending(const PictureStream& s, float steps_a_second, uint64_t counted) {
     const float rate = s.video_rate > 0 ? std::min(std::max(s.video_rate, kLeastRate), steps_a_second) : steps_a_second;
     return {s.encoder, rate, s.bits_per_second, s.video_side, {s.still_steps, s.few_squares}, counted};
+}
+
+Id made_for(const std::vector<Id>& shown, Id so_far) {
+    if (std::find(shown.begin(), shown.end(), so_far) != shown.end()) return so_far;
+    return *std::min_element(shown.begin(), shown.end(), [](Id a, Id b) { return a.v < b.v; });
 }
 
 bool View::shows(Id machine, const WorldPlacement& at) const {
@@ -200,13 +205,6 @@ void Pictures::render() {
     for (const auto& [stream, shown] : here) consider(stream, shown, all);
 }
 
-// The one drawn so far, so that another that comes to show its stream changes nothing.
-Id Pictures::drawn_of(uint64_t stream, const std::vector<Id>& shown) const {
-    const auto it = drawn_.find(stream);
-    if (it != drawn_.end() && std::find(shown.begin(), shown.end(), it->second.id) != shown.end()) return it->second.id;
-    return *std::min_element(shown.begin(), shown.end(), [](Id a, Id b) { return a.v < b.v; });
-}
-
 void Pictures::let_go(uint64_t stream, float rate) {
     const auto it = drawn_.find(stream);
     if (it == drawn_.end() || !it->second.picture->pixels()) return;
@@ -214,7 +212,8 @@ void Pictures::let_go(uint64_t stream, float rate) {
 }
 
 void Pictures::consider(uint64_t stream, const std::vector<Id>& shown, const std::vector<View>& all) {
-    const Id id = drawn_of(stream, shown);
+    const auto drawn = drawn_.find(stream);
+    const Id id = made_for(shown, drawn == drawn_.end() ? Id{} : drawn->second.id);
     const WorldPlacement* placed = w_.get<WorldPlacement>(id);
     if (!placed) return;
     const WorldPlacement& at = *placed;

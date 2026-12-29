@@ -93,8 +93,8 @@ public:
     // Copies `rows` rows of `row` bytes, each buffer with its own distance from row to row.
     void copy_rows(DeviceHandle from, uint64_t from_stride, DeviceHandle to, uint64_t to_stride, uint64_t row, uint32_t rows);
 
-    // The buffer itself as a texture that shaders sample, opaque and otherwise as it is; nothing where this GPU can't read it.
-    DeviceHandle import_texture(const DmaBuf& from);
+    // The buffer itself as a texture that shaders sample, opaque and otherwise as it is; nothing where this GPU can't read it, and then why.
+    DeviceHandle import_texture(const DmaBuf& from, std::string* error);
     // Its pixels are the other process's but between these two; the second sends what was recorded, and returns as send does.
     void borrow(DeviceHandle imported);
     uint64_t hand_back(DeviceHandle imported, std::string* error);

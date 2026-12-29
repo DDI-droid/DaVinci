@@ -170,6 +170,9 @@ struct Object {
     std::string step;
 };
 
+// What a buffer of another GPU looks like from here.
+constexpr const char* kLikelyOtherGpu = ", so the program likely draws on another GPU";
+
 std::string vk_error(const char* what, VkResult r) { return std::string(what) + " failed (" + std::to_string(int(r)) + ")"; }
 
 std::string step_name(const PipelineInfo& info) {
@@ -198,8 +201,9 @@ struct VulkanDevice::Impl {
     // The number the recording under way is sent with, and the newest one known to be done.
     uint64_t epoch = 1, finished = 0;
     PFN_vkGetMemoryFdKHR memory_fd = nullptr;
-    // Null where the driver imports no dmabufs.
     PFN_vkGetMemoryFdPropertiesKHR memory_of_fd = nullptr;
+    // The extension for importing dmabufs that the driver hasn't, or null.
+    const char* lacks = nullptr;
     VkPhysicalDeviceProperties props{};
     VkPhysicalDeviceMemoryProperties memory{};
     VkPhysicalDeviceDriverProperties driver{};
@@ -241,8 +245,8 @@ struct VulkanDevice::Impl {
     Object make_buffer(uint64_t bytes, VkBufferUsageFlags usage, Memory where);
     bool make_view(Object& o, VkFormat format, VkComponentMapping components);
     uint32_t planes_of(VkFormat format, uint64_t modifier) const;
-    bool import_image(const DmaBuf& from, Object& o);
-    bool import_memory(int fd, Object& o);
+    bool import_image(const DmaBuf& from, Object& o, std::string* error);
+    bool import_memory(int fd, Object& o, std::string* error);
     void change_hands(Object& o, bool ours);
     bool make_flight();
     void begin();
@@ -472,8 +476,9 @@ bool VulkanDevice::Impl::create_device(std::string* error) {
     const char* const shares[] = {VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME, VK_EXT_EXTERNAL_MEMORY_DMA_BUF_EXTENSION_NAME,
                                   VK_EXT_IMAGE_DRM_FORMAT_MODIFIER_EXTENSION_NAME, VK_EXT_QUEUE_FAMILY_FOREIGN_EXTENSION_NAME};
     const bool can_share = device_has_extension(physical, shares[0]);
-    const bool can_import = std::all_of(std::begin(shares), std::end(shares), [&](const char* e) { return device_has_extension(physical, e); });
-    info.enabledExtensionCount = can_import ? uint32_t(std::size(shares)) : uint32_t(can_share);
+    const auto lacking = std::find_if_not(std::begin(shares), std::end(shares), [&](const char* e) { return device_has_extension(physical, e); });
+    if (lacking != std::end(shares)) lacks = *lacking;
+    info.enabledExtensionCount = lacks ? uint32_t(can_share) : uint32_t(std::size(shares));
     info.ppEnabledExtensionNames = shares;
     if (VkResult r = vkCreateDevice(physical, &info, nullptr, &device); r != VK_SUCCESS) {
         if (error) *error = vk_error("vkCreateDevice", r);
@@ -481,7 +486,7 @@ bool VulkanDevice::Impl::create_device(std::string* error) {
     }
     vkGetDeviceQueue(device, family, 0, &queue);
     if (can_share) memory_fd = reinterpret_cast<PFN_vkGetMemoryFdKHR>(vkGetDeviceProcAddr(device, "vkGetMemoryFdKHR"));
-    if (can_import) memory_of_fd = reinterpret_cast<PFN_vkGetMemoryFdPropertiesKHR>(vkGetDeviceProcAddr(device, "vkGetMemoryFdPropertiesKHR"));
+    if (!lacks) memory_of_fd = reinterpret_cast<PFN_vkGetMemoryFdPropertiesKHR>(vkGetDeviceProcAddr(device, "vkGetMemoryFdPropertiesKHR"));
     VkSemaphoreTypeCreateInfo type{VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO};
     type.semaphoreType = VK_SEMAPHORE_TYPE_TIMELINE;
     VkSemaphoreCreateInfo semaphore{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
@@ -1037,9 +1042,12 @@ uint32_t VulkanDevice::Impl::planes_of(VkFormat format, uint64_t modifier) const
 }
 
 // The image as the other process laid it out, if this GPU reads such a one.
-bool VulkanDevice::Impl::import_image(const DmaBuf& from, Object& o) {
+bool VulkanDevice::Impl::import_image(const DmaBuf& from, Object& o, std::string* error) {
     const VkFormat format = from.blue_first ? VK_FORMAT_B8G8R8A8_UNORM : VK_FORMAT_R8G8B8A8_UNORM;
-    if (from.planes > DmaBuf::kPlanes || from.planes != planes_of(format, from.modifier)) return false;
+    if (from.planes > DmaBuf::kPlanes || from.planes != planes_of(format, from.modifier)) {
+        *error = std::string("it doesn't know how they are laid out") + kLikelyOtherGpu;
+        return false;
+    }
     std::array<VkSubresourceLayout, DmaBuf::kPlanes> planes{};
     for (uint32_t i = 0; i < from.planes; ++i) planes[i] = {from.offsets[i], 0, from.strides[i], 0, 0};
     VkImageDrmFormatModifierExplicitCreateInfoEXT layout{VK_STRUCTURE_TYPE_IMAGE_DRM_FORMAT_MODIFIER_EXPLICIT_CREATE_INFO_EXT};
@@ -1059,16 +1067,24 @@ bool VulkanDevice::Impl::import_image(const DmaBuf& from, Object& o) {
     info.samples = VK_SAMPLE_COUNT_1_BIT;
     info.tiling = VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT;
     info.usage = VK_IMAGE_USAGE_SAMPLED_BIT;
-    if (vkCreateImage(device, &info, nullptr, &o.image) != VK_SUCCESS) return false;
-    return import_memory(from.fd, o) && make_view(o, format, {{}, {}, {}, VK_COMPONENT_SWIZZLE_ONE});
+    if (const VkResult r = vkCreateImage(device, &info, nullptr, &o.image); r != VK_SUCCESS) {
+        *error = vk_error("vkCreateImage", r);
+        return false;
+    }
+    return import_memory(from.fd, o, error) && make_view(o, format, {{}, {}, {}, VK_COMPONENT_SWIZZLE_ONE});
 }
 
-bool VulkanDevice::Impl::import_memory(int fd, Object& o) {
+bool VulkanDevice::Impl::import_memory(int fd, Object& o, std::string* error) {
     constexpr VkExternalMemoryHandleTypeFlagBits kDmaBuf = VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT;
-    VkMemoryFdPropertiesKHR can{VK_STRUCTURE_TYPE_MEMORY_FD_PROPERTIES_KHR};
-    if (memory_of_fd(device, kDmaBuf, fd, &can) != VK_SUCCESS) return false;
     VkMemoryRequirements req;
     vkGetImageMemoryRequirements(device, o.image, &req);
+    VkMemoryFdPropertiesKHR can{VK_STRUCTURE_TYPE_MEMORY_FD_PROPERTIES_KHR};
+    const bool known = memory_of_fd(device, kDmaBuf, fd, &can) == VK_SUCCESS;
+    const uint32_t type = known ? memory_type(req.memoryTypeBits & can.memoryTypeBits, 0) : UINT32_MAX;
+    if (type == UINT32_MAX) {
+        *error = std::string("it can't reach the memory they lie in") + kLikelyOtherGpu;
+        return false;
+    }
     VkMemoryDedicatedAllocateInfo dedicated{VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO};
     dedicated.image = o.image;
     VkImportMemoryFdInfoKHR theirs{VK_STRUCTURE_TYPE_IMPORT_MEMORY_FD_INFO_KHR};
@@ -1078,21 +1094,27 @@ bool VulkanDevice::Impl::import_memory(int fd, Object& o) {
     VkMemoryAllocateInfo info{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
     info.pNext = &theirs;
     info.allocationSize = req.size;
-    info.memoryTypeIndex = memory_type(req.memoryTypeBits & can.memoryTypeBits, 0);
+    info.memoryTypeIndex = type;
     // The device owns the fd once it has taken it.
-    if (info.memoryTypeIndex == UINT32_MAX || vkAllocateMemory(device, &info, nullptr, &o.memory) != VK_SUCCESS) {
+    if (const VkResult r = vkAllocateMemory(device, &info, nullptr, &o.memory); r != VK_SUCCESS) {
         ::close(theirs.fd);
+        *error = vk_error("vkAllocateMemory", r);
         return false;
     }
     return vkBindImageMemory(device, o.image, o.memory, 0) == VK_SUCCESS;
 }
 
-DeviceHandle VulkanDevice::import_texture(const DmaBuf& from) {
+DeviceHandle VulkanDevice::import_texture(const DmaBuf& from, std::string* error) {
     Impl& m = *impl_;
+    if (m.lacks) {
+        *error = std::string("its driver has no ") + m.lacks;
+        return kNoHandle;
+    }
     Object o;
     o.kind = ObjectKind::Texture;
     o.texture = {from.width, from.height, Format::RGBA8Unorm, kUseSampled};
-    if (m.memory_of_fd && m.import_image(from, o)) return m.add(std::move(o));
+    if (m.import_image(from, o, error)) return m.add(std::move(o));
+    if (error->empty()) *error = "it has no memory for them";
     m.release(o);
     return kNoHandle;
 }

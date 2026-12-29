@@ -87,7 +87,7 @@ struct Rig {
     dv::streams::Streams streams{w, *main.network};
     stream::ProgramPictures pictures{DV_SHADERS_DIR};
     process::Processes processes;
-    stream::NodeRender render{w, library.order(), streams, DV_SHADERS_DIR, {}, {}, &pictures};
+    stream::NodeRender render{w, library.order(), streams, DV_SHADERS_DIR, {}, {}, pictures};
     quic_test::Forest forest{main, {}};
     std::vector<std::unique_ptr<IPad>> pads;
 
