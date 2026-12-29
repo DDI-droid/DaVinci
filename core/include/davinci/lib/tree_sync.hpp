@@ -151,10 +151,6 @@ private:
             return found == through.end() ? read : found->second;
         }
     };
-    // Payloads that came here: the step of the last one no code here had fetched, and the last step that named one that came with others; what was named before that and isn't here was passed over.
-    struct Came {
-        uint64_t last = 0, passed = 0;
-    };
     // The other end of one star connection, from this side.
     struct Peer {
         Id machine;
@@ -191,8 +187,10 @@ private:
         std::unordered_map<Hash128, std::weak_ptr<const void>, Hash128Hash> has;
         // This side's asks of this step.
         FrameWriter asks;
-        // What came of what was new, and of a full board, as each comes in its own order.
-        Came came_new, came_board;
+        // The step in which the last payload came that no code here had fetched.
+        uint64_t heard = 0;
+        // The last step that named one that came with others, of what was new and of a full board; what was named before it and isn't here was passed over.
+        uint64_t passed_new = 0, passed_board = 0;
         // Records of small payloads that came and wait to be taken in, in order, with the versions of what is in them: first what is new, then a full board's.
         std::deque<net::Arrival> new_to_take, board_to_take;
         // The channel each payload went on: a growing payload's versions share one, so each finds its base.
