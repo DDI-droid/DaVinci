@@ -9,6 +9,7 @@
 #include "davinci/lib/media.hpp"
 #include "davinci/lib/tree_systems.hpp"
 #include "davinci/lib/wires.hpp"
+#include "davinci/net/streams.hpp"
 #include "davinci/save.hpp"
 #include "forest.hpp"
 #include "scratch_dir.hpp"
@@ -36,11 +37,12 @@ Names running(World& w, const Names& names) {
     return out;
 }
 
-// A machine as its program opens it, with DaVinci's library.
+// A machine as its program opens it, with DaVinci's library and its streams.
 struct Party {
     Machine machine;
     dv::board::Library library{*machine.world};
     dv::wires::Wires wires{*machine.world, *machine.network};
+    dv::streams::Streams streams{*machine.world, *machine.network};
 
     explicit Party(const std::string& name, const Machine& main, dv::MachineKind kind = dv::MachineKind::IPad, Start start = {})
         : machine(joining(name, kind, main, std::move(start))) {
