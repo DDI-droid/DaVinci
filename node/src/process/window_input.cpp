@@ -10,7 +10,6 @@
 #include <unordered_map>
 #include <utility>
 
-#include "davinci/framework.hpp"
 #include "davinci/lib/board.hpp"
 #include "davinci/lib/machines.hpp"
 #include "davinci/lib/picking.hpp"
@@ -100,6 +99,19 @@ void WindowInput::take(Id on, const Input& in) {
     }
 }
 
+template <class Ended> void WindowInput::lift_if(Ended ended) {
+    std::erase_if(held_, [&](auto& held) {
+        const bool over = ended(held.first.source, held.second);
+        if (over) lift(held.second);
+        return over;
+    });
+}
+
+void WindowInput::arrived(const MachineArrived& machine) {
+    const Id on = machines::find(w_, machine.key);
+    lift_if([&](Id source, const Held&) { return source && machines::machine_of(w_, source) == on; });
+}
+
 void WindowInput::step() {
     for (auto& [program, d] : displays_) {
         while (!d.waiting.empty() && went(d.channel.get(), d.waiting.front())) d.waiting.pop_front();
@@ -111,11 +123,7 @@ void WindowInput::step() {
         d.told = now;
         send_message(program, now);
     }
-    std::erase_if(held_, [&](auto& held) {
-        if (stands(held.first.source, held.second)) return false;
-        lift(held.second);
-        return true;
-    });
+    lift_if([&](Id source, const Held& held) { return !stands(source, held); });
 }
 
 void WindowInput::finger(Id on, const Input& in) {
@@ -252,10 +260,11 @@ bool WindowInput::wired(Id on) const {
     return wire && wire->machine == kMainMachine;
 }
 
-// Whether what is held down there still is: its entity shows the same program, its source is there, and over its wire the iPad can still say when it ends.
+// Whether what is held down there still is: its entity shows the same program, and to a finger or the Pencil its picture; its source is there, and over its wire the iPad can still say when it ends.
 bool WindowInput::stands(Id source, const Held& held) const {
     const auto shown = shown_on(held.on);
     if (!shown || shown->program != held.program || (source && !w_.alive(source))) return false;
+    if (!std::holds_alternative<display::Key>(held.last) && !pixel(held.on, *shown, {})) return false;
     if (!source || machines::in_own_tree(w_, source)) return true;
     const Id end = machines::end_to(w_, kMainMachine, machines::machine_of(w_, source));
     const auto* link = end ? w_.get<ConnectionState>(end) : nullptr;
