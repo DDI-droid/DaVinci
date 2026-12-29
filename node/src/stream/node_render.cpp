@@ -80,8 +80,10 @@ void NodeRender::begin() {
         config.open_stream = [this](World& w, Id id) { return std::make_unique<ToStream>(streams_.producer(w.get<StreamSink>(id)->stream)); };
         pictures_ = Pictures::make(w_, order_, std::move(config), &gpu_->why);
     }
-    if (!pictures_) w_.report("the main node draws nothing for the iPads: %s", gpu_->why.c_str());
-    else if (!gpu_->encoders) w_.report("the main node sends its pictures exactly and never as video: %s", gpu_->no_video.c_str());
+    if (!pictures_) {
+        gpu_->why.insert(0, kDrawsNothing);
+        w_.report("%s", gpu_->why.c_str());
+    } else if (!gpu_->encoders) w_.report("the main node sends its pictures exactly and never as video: %s", gpu_->no_video.c_str());
 }
 
 // Why an entity that this node is to draw has no picture, or nothing; without a GPU no wire helps.
@@ -98,7 +100,8 @@ void NodeRender::tell(const std::vector<Id>& here) {
     for (const Id id : here)
         if (std::string why = undrawn(id); !why.empty()) now[id.v] = std::move(why);
     w_.query<const RenderOn, const StreamSink>().each([&](Id id, const RenderOn& on, const StreamSink& sink) {
-        if (on.method == RenderMethod::Process && !w_.has<StreamSource>(sink.stream)) now[id.v] = kNoSource;
+        const bool by_code = on.method == RenderMethod::Process || on.method == RenderMethod::VulkanHook;
+        if (by_code && !w_.has<StreamSource>(sink.stream)) now[id.v] = kNoSource;
     });
     for (const auto& [id, why] : told_) {
         const RenderFailure* stands = now.contains(id) || !w_.alive(Id(id)) ? nullptr : w_.get<RenderFailure>(Id(id));

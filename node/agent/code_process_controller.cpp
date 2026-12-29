@@ -37,6 +37,7 @@ CodeProcessController::CodeProcessController(SharedWorld& shared, World& w, Id b
     library_system(w, "dv.code_process", [this](World&) { poll(); });
     library_system(w, "dv.code_process.observers", [this](World&) {
         observers_.round();
+        drawing_failures_.note_askers(w_);
         telling_.tell();
         keep_session();
     });

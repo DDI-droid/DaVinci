@@ -220,6 +220,9 @@ struct RenderFailure {
     char why[248] = {};
 };
 
+// How the reason begins when it is the main node's and not the entity's.
+inline constexpr const char* kDrawsNothing = "the main node draws nothing for the iPads: ";
+
 } // namespace dv
 
 DV_FIELDS(dv::RenderDescription, description, size)
