@@ -68,6 +68,13 @@ TEST_CASE("compile: a snippet is compiled at -O2 and runs natively in the other 
     CHECK(both.code->call("dv_sum") == 5050);
 }
 
+// Fused into one rounding, as Clang does by itself on Arm, the product keeps a part that is lost here.
+TEST_CASE("compile: a snippet's sums come out the same on every machine, as the core's do") {
+    TwoProcesses both;
+    REQUIRE(both.add("extern \"C\" long dv_rest() { volatile float a = 1 + 0x1p-12f, b = 1 + 0x1p-11f; float x = a, y = b; return long((x * x - y) * 0x1p24f); }\n") == "");
+    CHECK(both.code->call("dv_rest") == 0);
+}
+
 TEST_CASE("compile: the side that compiles never runs a snippet, and the side that runs it has no LLVM") {
     TwoProcesses both;
     const ScratchDir dir;
