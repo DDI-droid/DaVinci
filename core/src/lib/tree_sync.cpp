@@ -40,7 +40,7 @@ constexpr size_t kPayloadHeader = 5 * sizeof(uint64_t);
 constexpr size_t kReadAhead = 64;
 // How many small payloads a step takes in, or one record that holds more: the frame after an iPad's step has to prepare them.
 constexpr size_t kTakenByIpad = 64, kTakenByMain = 1000;
-// More bytes than this are put together and checked beside the steps; so many take a step about 0.2 ms.
+// A payload of more bytes is put together and checked beside the steps; one of so many takes a step about 0.2 ms.
 constexpr size_t kCheckedInStep = size_t(256) << 10;
 // Steps not yet handed to the link are merged once this many wait.
 constexpr size_t kUnsentMerge = 64;
@@ -2358,7 +2358,7 @@ void TreeSync::on_payload(Peer& p, net::Arrival& a, std::span<const std::byte> b
                 },
                 0};
     };
-    if (tail.size() <= kCheckedInStep || !payloads.loader) check().finish(w_);
+    if ((*whole)->size() <= kCheckedInStep || !payloads.loader) check().finish(w_);
     else payloads.loader->check(h, [check, record = std::make_shared<const std::vector<std::byte>>(std::move(a.bytes))] { return check(); });
 }
 
