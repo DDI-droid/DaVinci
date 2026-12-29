@@ -17,6 +17,7 @@
 #include <random>
 #include <thread>
 
+#include "davinci/lib/board.hpp"
 #include "davinci/lib/lasso.hpp"
 #include "davinci/lib/machines.hpp"
 #include "davinci/lib/share.hpp"
@@ -54,6 +55,14 @@ size_t depth(const World& w, Id id) {
     size_t d = 0;
     for (Id up = w.parent(id); up; up = w.parent(up)) ++d;
     return d;
+}
+
+// How far an entity is from a point of its board; one without a place there is as near as can be.
+double distance(const Store& s, Id id, Vec3d from) {
+    const TypeId placed = s.find_type(Reflect<WorldPlacement>::name);
+    const auto* at = placed != kNoType ? static_cast<const WorldPlacement*>(s.get(id, placed)) : nullptr;
+    if (!at) return 0;
+    return std::hypot(from.x - std::clamp(from.x, at->bmin.x, at->bmax.x), from.y - std::clamp(from.y, at->bmin.y, at->bmax.y));
 }
 
 bool read_all(const std::string& path, std::vector<std::byte>& out) {
@@ -848,13 +857,22 @@ void TreeSync::snapshot(Peer& p, FrameWriter& f) {
     std::vector<Id> order{p.machine};
     for (size_t i = 0; i < order.size(); ++i)
         for (Handle kid : w_.kids(order[i])) order.push_back(kid.id);
+    // Its payloads go nearest first to where the machine looks, a new one at the middle of the board.
+    Vec3d looks_at;
+    for (Handle kid : w_.kids(p.machine))
+        if (const ViewState* view = w_.get<ViewState>(kid)) looks_at = view->camera;
+    const size_t ahead = p.offered.size();
+    std::vector<std::pair<double, Hash128>> payloads;
     for (Id id : order) {
         each_component(w_, id, [&](TypeId t, const void* v, size_t) { offer(p, s_.type(t), v); });
+        while (ahead + payloads.size() < p.offered.size()) payloads.emplace_back(distance(s_, id, looks_at), p.offered[ahead + payloads.size()]);
         f.begin(Msg::Create);
         encode_element(w_, id, f.w, config_.timing.zero_run);
         f.end();
         p.held.set(id, true);
     }
+    std::stable_sort(payloads.begin(), payloads.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+    std::transform(payloads.begin(), payloads.end(), p.offered.begin() + std::ptrdiff_t(ahead), [](const auto& payload) { return payload.second; });
 }
 
 void TreeSync::catch_up(Peer& p, FrameWriter& f, uint64_t since) {
