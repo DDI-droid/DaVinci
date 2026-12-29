@@ -171,7 +171,9 @@ w.set(window, dv::process::TouchMode{dv::process::TouchAs::Mouse}); // only to h
 
 Fingers are touches for a program that listens for touch. For any other they are its mouse: one finger moves it and holds its left button, two scroll.
 The Pencil is a tablet's pen, with its pressure, tilt and roll, or the mouse where a program knows no pen. The keys of a keyboard whose `InputBinding` names the
-program's entity reach the program too, and so does an `Input` of kind `Text` that agents' code raises there or on the window.
+program's entity reach the program too, and so does an `Input` of kind `Text` that agents' code raises there or on the window. One holds 16 bytes: longer text goes
+as several, cut between characters. Taps made while a program is paused arrive when it goes on; agents' code that doesn't want them takes the wire off as it
+pauses the program.
 
 A launch spec that only gives another `display` resizes the program while it runs; any other change starts it anew. It draws as often as the fastest iPad that has
 its window, and never more often than a `video_rate` that agents' code wrote.
