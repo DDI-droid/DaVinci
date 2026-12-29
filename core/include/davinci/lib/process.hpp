@@ -90,6 +90,14 @@ struct ProcessState {
     char why[kWhyBytes] = {};
 };
 
+enum class TouchAs : uint8_t { Touch, Mouse };
+
+// On the entity that shows a program's window: what its fingers are there. Without it they are touches for a program that listens for touch, and its mouse otherwise.
+struct TouchMode {
+    TouchAs as = TouchAs::Touch;
+    bool operator==(const TouchMode&) const = default;
+};
+
 void register_types(World& w);
 
 } // namespace dv::process
@@ -99,3 +107,5 @@ DV_DELIVERY(dv::process::DaVinciProcess, ::dv::Delivery::Pushed, launch)
 DV_SPARSE(dv::process::DaVinciProcess)
 DV_FIELDS(dv::process::ProcessState, doing, pad, exit_code, signal, why)
 DV_SPARSE(dv::process::ProcessState)
+DV_FIELDS(dv::process::TouchMode, as)
+DV_SPARSE(dv::process::TouchMode)

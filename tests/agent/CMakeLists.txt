@@ -63,7 +63,7 @@ if(TARGET dv_stream)
   target_compile_definitions(dv_code_process_tests PRIVATE DV_SHADERS_DIR="${PROJECT_SOURCE_DIR}/shaders" DV_HARFBUZZ_DIR="${PROJECT_SOURCE_DIR}/third_party/harfbuzz/src")
   # ... and sends them the pictures of programs with a window.
   if(TARGET davinci-compositor)
-    target_sources(dv_code_process_tests PRIVATE program_pictures_test.cpp)
+    target_sources(dv_code_process_tests PRIVATE program_pictures_test.cpp program_touch_test.cpp)
     target_compile_definitions(dv_code_process_tests PRIVATE DV_PROCESS_LAUNCHER="$<TARGET_FILE:davinci-launch>" DV_COMPOSITOR="$<TARGET_FILE:davinci-compositor>"
                                                       DV_TEST_CLIENT="$<TARGET_FILE:dv_test_wayland_client>" DV_VK_PRESENT_PROBE="$<TARGET_FILE:dv_vk_present_probe>"
                                                       DV_VKHOOK_MANIFEST="$<TARGET_FILE_DIR:VkLayer_davinci_hook>/VkLayer_davinci_hook.json")

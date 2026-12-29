@@ -7,6 +7,7 @@
 #include <string>
 #include <vector>
 
+#include "davinci/lib/wires.hpp"
 #include "davinci/net/streams.hpp"
 #include "davinci/render/description.hpp"
 #include "pad.hpp"
@@ -107,6 +108,7 @@ struct Viewer {
     }
 
     Pad pad;
+    dv::wires::Wires wires{pad.w(), *pad.machine.network};
     dv::streams::Streams streams{pad.w(), *pad.machine.network};
     Id view, display;
     std::map<uint64_t, std::unique_ptr<Shown>> shown;
@@ -438,6 +440,55 @@ dv::code_process::once([](dv::World& w) {
 
     b.run("w.set(" + id_of(window) + ", dv::StreamSink{" + id_of(wired) + "});");
     CHECK_MESSAGE(v.until([&] { return shown.taken > last && v.told(window).empty(); }), v.told(window));
+}
+
+TEST_CASE("node draws: a finger reaches a program's window though agents' code has crashed") {
+    if (!device()) return;
+    Board b;
+    Viewer v(b.log, "touch-pad");
+    const std::string log = b.dir.path + "/program.log";
+    const Run made = clang(b.board, "", R"cpp(
+#include "agent/api.hpp"
+#include "davinci/framework.hpp"
+#include "davinci/input.hpp"
+#include "davinci/lib/process.hpp"
+#include "davinci/lib/wires.hpp"
+#include "davinci/net/streams.hpp"
+#include "davinci/render/description.hpp"
+dv::code_process::once([](dv::World& w) {
+    dv::process::LaunchSpec spec;
+    spec.argv = {")cpp" DV_TEST_CLIENT R"cpp(", "show", "336699"};
+    spec.log = ")cpp" + log + R"cpp(";
+    spec.display = {320, 200};
+    const dv::Id program = w.create(dv::root(w)), stream = w.create(program), window = w.create()cpp" + id_of(v.pad.board()) + R"cpp();
+    w.set(program, dv::process::DaVinciProcess{dv::process::store(w, spec), dv::process::Wanted::Running});
+    w.set(stream, dv::StreamSource{});
+    w.set(window, dv::Placement{});
+    w.set(window, dv::RenderDescription{{}, {320, 200}});
+    w.set(window, dv::StreamSink{stream});
+    w.set(window, dv::RenderOn{dv::RenderMethod::Process});
+    w.set(window, dv::SendTo<dv::input::Input>{dv::kMainMachine});
+});
+)cpp");
+    REQUIRE_MESSAGE(made.code == 0, made.output);
+    REQUIRE_MESSAGE(v.until([&] { return !v.pad.on_board<dv::StreamSink>().empty(); }), text_of(b.log));
+    const Id window = v.pad.on_board<dv::StreamSink>().front();
+    Viewer::Shown& shown = v.show(window);
+    REQUIRE_MESSAGE(v.until([&] { return !shown.pixels.shown.empty() || v.told(window).find("cgroup") != std::string::npos; }), (v.told(window) + text_of(b.log)));
+    if (shown.pixels.shown.empty()) {
+        REQUIRE_FALSE_MESSAGE(std::getenv("DV_REQUIRE_PROGRAMS"), v.told(window));
+        return;
+    }
+
+    const pid_t code = code_process_pid(b.board);
+    REQUIRE(code > 0);
+    kill(code, SIGKILL);
+    REQUIRE(within(kPatience, [&] { return ended(code); }));
+    dv::input::Input finger;
+    finger.pointer = 1;
+    finger.at = {40, 50};
+    v.w().emit(window, finger);
+    CHECK_MESSAGE(v.until([&] { return text_of(log).find("touch-down 1 40.0 50.0") != std::string::npos; }), text_of(log));
 }
 #endif
 

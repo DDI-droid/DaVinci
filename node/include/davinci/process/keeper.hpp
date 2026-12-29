@@ -57,6 +57,17 @@ struct News {
 // Takes the node's end of a channel on which a program that has just started sends its frames: its display's, or its Vulkan hook's. Any thread may call it.
 using TakeFrames = std::function<void(Id program, bool hook, Fd channel)>;
 
+// What the pictures of programs' windows do for dv.processes; a node that makes none leaves them out.
+struct Windows {
+    TakeFrames frames;
+    // Which part of a stream's picture is at a point of the entity that shows it, 0 to 1 a side; nothing while there is no picture.
+    std::function<std::optional<Vec2>(Id stream, Vec2 at)> part;
+    // How many pictures a second are shown of a program at most.
+    std::function<float(Id program)> rate;
+    // The device file of the GPU that makes the pictures, or nothing. The keeper's thread asks for it.
+    std::function<std::string()> gpu;
+};
+
 class Keeper {
 public:
     // Whether the programs can connect to the board, and who takes their frames; without one a display has nobody to send them to.

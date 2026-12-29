@@ -3,174 +3,18 @@
 #include <sys/socket.h>
 
 #include <chrono>
-#include <cstring>
 #include <filesystem>
 #include <fstream>
-#include <functional>
-#include <memory>
 #include <mutex>
-#include <optional>
 #include <string>
 #include <thread>
-#include <vector>
 
-#include "davinci/lib/board.hpp"
-#include "davinci/lib/process.hpp"
-#include "davinci/net/streams.hpp"
 #include "davinci/process/hook.hpp"
-#include "davinci/process/processes.hpp"
-#include "davinci/render/description.hpp"
 #include "process/vk_frames.hpp"
-#include "quic/forest.hpp"
-#include "scratch_dir.hpp"
-#include "src/stream/node_render.hpp"
-#include "stream/memory_picture.hpp"
+#include "program_rig.hpp"
 
 using namespace std::chrono_literals;
-
-namespace {
-
-using dv::Id;
-using dv::World;
-namespace process = dv::process;
-namespace stream = dv::stream;
-namespace surface = dv::surface;
-
-constexpr uint32_t kWidth = 320, kHeight = 200;
-// A GPU is opened and its shaders are compiled before the first picture.
-constexpr int kPatienceMs = 60000;
-constexpr uint32_t kColour = 0x336699;
-const std::string kShow = "exec " DV_TEST_CLIENT " show 336699";
-// A new colour with every frame, 60 times a second.
-const std::string kAnimate = "exec " DV_TEST_CLIENT " animate 336600";
-
-// An iPad that shows what is wired to it, in memory.
-struct IPad {
-    quic_test::Machine machine;
-    dv::board::Library library{w()};
-    dv::streams::Streams streams{w(), *machine.network};
-    Id here;
-    dv::streams::Consumer records;
-    streamtest::MemoryPicture pixels;
-    surface::Follower follower{pixels};
-
-    IPad(const std::string& name, const quic_test::Machine& main) : machine(quic_test::joining(name, dv::MachineKind::IPad, main)) { library.open(); }
-    World& w() { return *machine.world; }
-    void take() {
-        while (const auto record = records.next())
-            if (!follower.take(record->bytes->bytes())) records.begin_again();
-    }
-    size_t shown() const { return pixels.shown.size(); }
-};
-
-// The one colour of all of a picture's pixels; none when they differ or can be seen through.
-std::optional<uint32_t> colour(const streamtest::MemoryPicture::Shown& shown) {
-    const std::vector<uint8_t>& p = shown.rgba;
-    for (size_t i = 0; i < p.size(); i += surface::kPixelBytes)
-        if (std::memcmp(&p[i], p.data(), surface::kPixelBytes) != 0 || p[i + 3] != 255) return std::nullopt;
-    return uint32_t(p[0]) << 16 | uint32_t(p[1]) << 8 | p[2];
-}
-
-process::SupervisorSettings settings(const std::string& compositor = DV_COMPOSITOR) {
-    process::SupervisorSettings s;
-    s.launcher = DV_PROCESS_LAUNCHER;
-    s.compositor = compositor;
-    return s;
-}
-
-struct Rig {
-    ScratchDir dir;
-    quic_test::Machine main = quic_test::main_node("programs-main");
-    World& w = *main.world;
-    dv::board::Library library{w};
-    Id root = library.open();
-    dv::streams::Streams streams{w, *main.network};
-    stream::ProgramPictures pictures{DV_SHADERS_DIR};
-    process::Processes processes;
-    stream::NodeRender render{w, library.order(), streams, DV_SHADERS_DIR, {}, {}, pictures};
-    quic_test::Forest forest{main, {}};
-    std::vector<std::unique_ptr<IPad>> pads;
-
-    // The media thread reads what programs send, unless a test takes it first.
-    explicit Rig(int ipads = 1, process::SupervisorSettings with = settings(), process::TakeFrames frames = {})
-        : processes(w, std::move(with), nullptr, frames ? std::move(frames) : [this](Id program, bool hook, process::Fd channel) { pictures.read({program, hook}, std::move(channel)); }) {
-        for (int i = 0; i < ipads; ++i) {
-            IPad& pad = *pads.emplace_back(std::make_unique<IPad>("programs-pad-" + std::to_string(i), main));
-            forest.machines.push_back(&pad.machine);
-            pad.here = quic_test::join(forest, pad.machine);
-            const Id view = pad.w().create(pad.here), display = pad.w().create(pad.here);
-            pad.w().set(view, dv::ViewState{});
-            dv::Screen screen;
-            screen.size = {256, 192};
-            pad.w().set(display, screen);
-            pad.w().set(display, dv::ScreenView{view});
-        }
-    }
-    IPad& pad(size_t i = 0) { return *pads[i]; }
-
-    process::LaunchSpec window(const std::string& script) const {
-        process::LaunchSpec spec;
-        spec.argv = {"/bin/sh", "-c", script};
-        spec.log = dir.path + "/program.log";
-        spec.display = {kWidth, kHeight};
-        return spec;
-    }
-    Id start(const process::LaunchSpec& spec) {
-        const Id program = w.create(root);
-        w.set(program, process::DaVinciProcess{process::store(w, spec), process::Wanted::Running});
-        return program;
-    }
-    Id stream_of(Id program) {
-        const Id stream = w.create(program);
-        w.set(stream, dv::StreamSource{});
-        return stream;
-    }
-    // The entity that shows a program's window on an iPad; its picture comes once code names a stream on it.
-    Id show(IPad& on) {
-        const Id window = w.create(dv::machines::board_of(w, on.here));
-        w.set(window, dv::Placement{});
-        w.set(window, dv::RenderOn{dv::RenderMethod::Process});
-        w.set(window, dv::PictureStream{.exact_rate = 60});
-        on.records = on.streams.consumer(window);
-        return window;
-    }
-    Id show(IPad& on, Id stream) {
-        const Id window = show(on);
-        w.set(window, dv::StreamSink{stream});
-        return window;
-    }
-    bool until(const std::function<bool()>& done) {
-        return forest.until([&] {
-            for (auto& pad : pads) pad->take();
-            return done();
-        }, kPatienceMs);
-    }
-    void run_for(std::chrono::milliseconds time) {
-        const auto end = std::chrono::steady_clock::now() + time;
-        until([&] { return std::chrono::steady_clock::now() >= end; });
-    }
-    // Why the entity has no picture, as it stands on it.
-    std::string told(Id window) {
-        const dv::RenderFailure* f = w.get<dv::RenderFailure>(window);
-        return f ? f->why : "";
-    }
-    bool says(Id window, const std::string& what) {
-        const bool said = until([&] { return told(window).find(what) != std::string::npos; });
-        CHECK_MESSAGE(said, told(window));
-        return said;
-    }
-    bool runs(Id program) {
-        const auto* state = w.get<process::ProcessState>(program);
-        return state && state->doing == process::Doing::Running;
-    }
-    // Everything there is to know when a picture doesn't come.
-    std::string why(Id window) {
-        const auto* state = w.get<process::ProcessState>(w.parent(w.get<dv::StreamSink>(window)->stream));
-        return told(window) + "; the program: " + (state ? state->why : "not started") + "; " + std::to_string(pictures.came()) + " frames came, " + std::to_string(pictures.taken()) + " taken";
-    }
-};
-
-} // namespace
+using namespace program_rig;
 
 TEST_CASE("program pictures: a window is a unit for each pixel in its own colours, comes also when wired long after it was drawn, and goes with its wire") {
     Rig r;
@@ -322,9 +166,11 @@ TEST_CASE("program pictures: a window that a GPU draws is read where it lies") {
     if (!process::test::can_export()) return;
     std::mutex mu;
     process::Fd sent;
-    Rig r(1, settings(), [&](Id, bool, process::Fd channel) {
-        const std::lock_guard lock(mu);
-        sent = std::move(channel);
+    Rig r(1, settings(), [&](process::Windows& windows) {
+        windows.frames = [&](Id, bool, process::Fd channel) {
+            const std::lock_guard lock(mu);
+            sent = std::move(channel);
+        };
     });
     process::LaunchSpec spec = r.window(kShow);
     spec.env = {"WLR_RENDERER=gles2", "WLR_RENDERER_FORCE_SOFTWARE=1", "WLR_SCENE_DISABLE_DIRECT_SCANOUT=1"};

@@ -18,6 +18,7 @@
 #include "davinci/lib/surface_stream.hpp"
 #include "davinci/process/display.hpp"
 #include "davinci/process/fd.hpp"
+#include "davinci/process/keeper.hpp"
 #include "gpu.hpp"
 #include "picture.hpp"
 
@@ -40,6 +41,8 @@ public:
         // Whether they are sent now, because a view shows them.
         bool seen = false;
         PictureStream settings;
+        // The most pictures a second that whoever sees them can show.
+        float rate = 60;
     };
     using OpenStream = std::function<std::unique_ptr<Records>(Id stream)>;
     using OpenGpu = std::function<Gpu(const std::string& shaders)>;
@@ -52,6 +55,8 @@ public:
 
     // Reads the frames of a program that has just started, from the display's channel or the hook's. Any thread.
     void read(From from, process::Fd channel);
+    // What dv.processes needs of them.
+    process::Windows windows();
 
     // The streams that show programs from now on, by their entity; with each step, and it waits for nothing.
     void follow(const std::map<uint64_t, Show>& shows, float steps_a_second, uint64_t step, const OpenStream& open_stream);

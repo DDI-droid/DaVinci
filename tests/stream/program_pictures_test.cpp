@@ -80,8 +80,8 @@ struct OneStream {
         device = gpu.device.get();
         return gpu;
     }
-    void follow(const PictureStream& settings, uint64_t step) {
-        const std::map<uint64_t, stream::ProgramPictures::Show> shows{{kStream, {.from = from, .min = {}, .max = {}, .seen = true, .settings = settings}}};
+    void follow(const PictureStream& settings, uint64_t step, float shown_at = 60) {
+        const std::map<uint64_t, stream::ProgramPictures::Show> shows{{kStream, {.from = from, .min = {}, .max = {}, .seen = true, .settings = settings, .rate = shown_at}}};
         pictures.follow(shows, float(kStepsASecond), step, [this](Id) { return std::make_unique<ToWritten>(written); });
     }
     size_t records() {
@@ -113,7 +113,7 @@ struct OneStream {
 
 // A Vulkan program under the hook.
 struct Hooked : OneStream {
-    BoardRig b{test_world(0, size_t(1) << 30), Rig::settings(), [this](Id of, bool hook, process::Fd channel) { pictures.read({of, hook}, std::move(channel)); }};
+    BoardRig b{test_world(0, size_t(1) << 30), Rig::settings(), pictures.windows()};
     process::LaunchSpec spec;
 
     explicit Hooked(const std::string& script) : spec(b.shell(script, "hook.log")) {
@@ -197,18 +197,21 @@ TEST_CASE("program pictures: what a program's Vulkan hook takes goes into a stre
     h.check_nothing_invalid();
 }
 
-TEST_CASE("program pictures: a program's video goes at the rate code wrote, also above the steps'") {
+TEST_CASE("program pictures: a program's video goes at the rate code wrote, or else at that of the display that shows it, also above the steps'") {
     if (!can_export()) return;
     Hooked h("exec " DV_VK_PRESENT_PROBE " 6000 4 336699+");
-    const PictureStream settings{.encoder = true, .video_rate = 2 * kStepsASecond};
+    PictureStream settings{.encoder = true};
+    float shown_at = kStepsASecond;
+    SUBCASE("code wrote one") { settings.video_rate = 2 * kStepsASecond; }
+    SUBCASE("the display's") { shown_at = 2 * kStepsASecond; }
     uint64_t step = 1;
-    h.follow(settings, step);
+    h.follow(settings, step, shown_at);
     REQUIRE_MESSAGE(h.b.until([&] { return h.video_pictures() > 0; }, 60s), h.why());
 
     const size_t before = h.video_pictures();
     constexpr size_t kSteps = 2 * kStepsASecond;
     for (size_t i = 0; i < kSteps; ++i) {
-        h.follow(settings, ++step);
+        h.follow(settings, ++step, shown_at);
         std::this_thread::sleep_for(std::chrono::duration<double>(1.0 / kStepsASecond));
     }
     const size_t pictures = h.video_pictures() - before;

@@ -40,6 +40,8 @@ constexpr uint32_t kColourValue = 0x336699;
 constexpr uint32_t kColourMask = 0x00FFFFFF;
 constexpr int kAppCode = 7;
 constexpr size_t kKeptFrames = 4;
+// Longer than a second finger waits to be one of two that scroll.
+constexpr auto kOneFinger = 200ms;
 // What the test app asks for in its modes (tests/compositor/client.cpp).
 constexpr double kHintX = 11, kHintY = 22;
 constexpr double kRegionLow = 10, kRegionHigh = 50;
@@ -126,6 +128,7 @@ struct Rig {
     bool acknowledge = true;
     bool closed = false;
     std::vector<display::ReceivedFrame> frames;
+    size_t came = 0;
     std::vector<display::ReceivedCursor> cursors;
     std::vector<display::PointerState> pointers;
     std::vector<display::TextInputState> texts;
@@ -165,6 +168,7 @@ struct Rig {
     void keep(display::Message&& m) {
         if (auto* f = std::get_if<display::ReceivedFrame>(&m)) {
             if (acknowledge) send_message(display, display::FrameDone{{display::Kind::FrameDone, sizeof(display::FrameDone)}, f->frame.sequence});
+            ++came;
             frames.push_back(std::move(*f));
             if (frames.size() > kKeptFrames) frames.erase(frames.begin());
         } else if (auto* c = std::get_if<display::ReceivedCursor>(&m)) {
@@ -201,6 +205,10 @@ struct Rig {
             if (Clock::now() > deadline) return false;
             sup->poll(10, events);
         }
+    }
+
+    void run_for(std::chrono::milliseconds time) {
+        until([] { return false; }, time);
     }
 
     bool until_printed(const std::string& line) {
@@ -427,6 +435,55 @@ TEST_CASE("compositor: native multitouch reaches the app, contacts of one instan
     CHECK(r.until_printed("touch-cancel"));
 }
 
+TEST_CASE("compositor: over an app that doesn't listen for touch a finger is its mouse, and so is one that code says is") {
+    const std::string pressed = "button " + std::to_string(BTN_LEFT) + " 1", released = "button " + std::to_string(BTN_LEFT) + " 0";
+    const char* app = "mouse";
+    display::TouchAs as = display::TouchAs::Either;
+    SUBCASE("it doesn't listen") {}
+    SUBCASE("code says so") {
+        app = "show";
+        as = display::TouchAs::Mouse;
+    }
+    Rig r({app, kColour});
+    REQUIRE(r.until_printed("mapped 320x200"));
+    display::Touch down = touch(display::TouchPhase::Down, 1, 100, 80);
+    down.as = as;
+    send_message(r.display, down);
+    REQUIRE(r.until_printed(pressed));
+    CHECK(r.printed("pointer-enter 100.0 80.0"));
+    send_message(r.display, touch(display::TouchPhase::Move, 1, 110, 90));
+    CHECK(r.until_printed("motion 110.0 90.0"));
+    CHECK_FALSE(r.printed(released));
+    send_message(r.display, touch(display::TouchPhase::Up, 1, 110, 90));
+    CHECK(r.until_printed(released));
+    CHECK(r.output().find("touch-") == std::string::npos);
+}
+
+TEST_CASE("compositor: a finger that only taps clicks where it came down") {
+    Rig r({"mouse", kColour});
+    REQUIRE(r.until_printed("mapped 320x200"));
+    send_message(r.display, touch(display::TouchPhase::Down, 1, 100, 80));
+    send_message(r.display, touch(display::TouchPhase::Up, 1, 100, 80));
+    CHECK(r.until_printed("button " + std::to_string(BTN_LEFT) + " 0"));
+    CHECK(r.output().find("pointer-enter 100.0 80.0\nbutton " + std::to_string(BTN_LEFT) + " 1\n") != std::string::npos);
+}
+
+TEST_CASE("compositor: two fingers over an app that doesn't listen for touch scroll as they move, and click nothing") {
+    Rig r({"mouse", kColour});
+    REQUIRE(r.until_printed("mapped 320x200"));
+    send_message(r.display, touch(display::TouchPhase::Down, 1, 100, 80));
+    send_message(r.display, touch(display::TouchPhase::Down, 2, 140, 80));
+    send_message(r.display, touch(display::TouchPhase::Move, 1, 100, 60, true));
+    send_message(r.display, touch(display::TouchPhase::Move, 2, 140, 60));
+    CHECK(r.until_printed("axis 0 10.0"));
+    CHECK(r.printed("axis-source " + std::to_string(uint32_t(display::AxisSource::Finger))));
+    send_message(r.display, touch(display::TouchPhase::Up, 1, 100, 60));
+    send_message(r.display, touch(display::TouchPhase::Up, 2, 140, 60));
+    CHECK(r.until_printed("axis-stop 0"));
+    r.run_for(kOneFinger);
+    CHECK(r.output().find("button") == std::string::npos);
+}
+
 TEST_CASE("compositor: scrolling reaches the app by wheel steps and by finger") {
     Rig r({"show", kColour});
     REQUIRE(r.until_printed("mapped 320x200"));
@@ -619,6 +676,44 @@ TEST_CASE("compositor: a resize out of range is ignored and one in range changes
         resized = f->frame.width == uint32_t(kResizedWidth) && f->frame.height == uint32_t(kResizedHeight);
     }
     CHECK(resized);
+    CHECK(r.sup->state(r.h) == State::Running);
+}
+
+TEST_CASE("compositor: the output shows as many frames a second as the node says") {
+    Rig r({"animate", kColour});
+    REQUIRE(r.until([&] { return r.came > 10; }));
+    const auto in_a_second = [&] {
+        const size_t before = r.came;
+        r.run_for(1s);
+        return double(r.came - before);
+    };
+    const double at_60 = in_a_second();
+    display::Resize faster;
+    faster.width = kWidth;
+    faster.height = kHeight;
+    faster.rate = 120;
+    send_message(r.display, faster);
+    r.run_for(100ms);
+    const double at_120 = in_a_second();
+    MESSAGE(at_60 << " frames in a second, then " << at_120);
+    CHECK(at_120 > 1.6 * at_60);
+    CHECK(r.output().find("resized") == std::string::npos);
+}
+
+TEST_CASE("compositor: an app that is busy for a while keeps its display, and then gets every move it missed") {
+    constexpr int kMoves = 10000;
+    Rig r({"busy", kColour});
+    REQUIRE(r.until_printed("mapped 320x200"));
+    display::PointerMotion m;
+    m.y = 50;
+    for (int i = 0; i <= kMoves; ++i) {
+        m.x = i % kWidth;
+        send_message(r.display, m);
+    }
+    m.x = 123;
+    m.y = 45;
+    send_message(r.display, m);
+    CHECK(r.until_printed("motion 123.0 45.0"));
     CHECK(r.sup->state(r.h) == State::Running);
 }
 
