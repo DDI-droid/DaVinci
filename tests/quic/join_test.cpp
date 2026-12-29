@@ -52,8 +52,10 @@ struct FullBoard {
         line.limit(1000000, std::chrono::milliseconds(5));
         open();
         xe = join(forest, x);
+        const LinkId link = link_to_x();
         forest.machines.clear();
         x.stop();
+        REQUIRE(forest.until([&] { return main.network->epoch(link) == 0; }));
         World& w = *main.world;
         if (looks_at) {
             dv::ViewState view;
@@ -79,6 +81,7 @@ struct FullBoard {
         forest.machines.push_back(&x);
     }
     World& xw() { return *x.world; }
+    LinkId link_to_x() { return main.network->link_of(dv::machines::end_to(*main.world, dv::kMainMachine, xe)); }
     // Steps as often as an iPad does, until it holds.
     template <class Predicate> bool until(Predicate&& done) {
         const auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(kJoinMs);
@@ -157,10 +160,138 @@ TEST_CASE("sync: an iPad that opens a full board asks for none of the payloads t
 
 TEST_CASE("sync: an iPad that opens a full board over a slow line is sent hardly more than the board") {
     WholeBoard b;
-    const auto line = b.main.stack->link_stats(b.main.network->link_of(dv::machines::end_to(*b.main.world, dv::kMainMachine, b.xe)));
+    const auto line = b.main.stack->link_stats(b.link_to_x());
     REQUIRE(line);
     // A shape is 400 bytes of outline and about 130 of its own.
     CHECK(line->bytes_sent < uint64_t(b.shapes) * 900);
+}
+
+TEST_CASE("sync: the small payloads of a full board come several to a record") {
+    WholeBoard b;
+    // Seven records of 64 KB hold them.
+    CHECK(b.x.sync->payload_records() < 15);
+}
+
+TEST_CASE("sync: the board itself comes before most of what its entities show") {
+    FullBoard b({}, 10000, WholeBoard::shipped());
+    b.joined();
+    // The nearest come beside it.
+    CHECK(b.x.sync->payload_records() < 3);
+}
+
+TEST_CASE("sync: an iPad gets no more small payloads at once than it takes in within a few frames, however fast the line") {
+    FullBoard b({}, kShapes, WholeBoard::shipped());
+    b.line.limit(100000000, std::chrono::milliseconds(0));
+    b.open();
+    uint64_t before = 0, most = 0;
+    CHECK(b.until([&] {
+        const uint64_t now = b.x.sync->payload_records();
+        most = std::max(most, now - before);
+        before = now;
+        return b.all_here() == b.shapes;
+    }));
+    CHECK(most < 6);
+}
+
+TEST_CASE("sync: small payloads don't wait for a big one in front of them") {
+    FullBoard b({}, 1000, WholeBoard::shipped());
+    World& w = *b.main.world;
+    const std::vector<std::byte> big = bytes(2 * 1024 * kKiB, 3);
+    const dv::Hash128 h = w.payloads().put(big.data(), big.size(), w.step_number());
+    w.set(w.create(b.xe, dv::Placement{}), Shape{h});
+    b.forest.run(2);
+    b.joined();
+    CHECK(b.until([&] { return b.all_here() == b.shapes; }));
+    CHECK(!b.xw().payloads().get(h));
+    CHECK(b.until([&] { return b.xw().payloads().get(h) != nullptr; }));
+}
+
+TEST_CASE("sync: a payload that several entities name comes with the nearest of them") {
+    FullBoard b((kShapes - 1) * kApart);
+    World& w = *b.main.world;
+    dv::Placement far_end;
+    far_end.pos.x = (kShapes - 1) * kApart;
+    w.set(w.create(b.xe, far_end), Shape{b.outlines[0]});
+    b.forest.run(2);
+    b.joined();
+    CHECK(b.until([&] { return b.here(0); }));
+    CHECK(b.all_here() < kShapes / 4);
+}
+
+TEST_CASE("sync: an iPad whose connection breaks while a full board comes gets the rest once it is back, and nothing twice") {
+    uint64_t unbroken = 0;
+    {
+        WholeBoard whole;
+        unbroken = whole.x.sync->payload_records();
+    }
+    FullBoard b({}, 1000, WholeBoard::shipped());
+    b.joined();
+    REQUIRE(b.all_here() < b.shapes / 2);
+    const LinkId link = b.link_to_x();
+    const uint64_t connections = b.main.stack->link_stats(link)->connections;
+    REQUIRE(QuicStackTesting::break_connection(*b.main.stack, link));
+    CHECK(b.until([&] { return b.all_here() == b.shapes; }));
+    CHECK(b.main.stack->link_stats(link)->connections == connections + 1);
+    CHECK(b.x.sync->held() == 0);
+    // What its own code reads may come by itself.
+    CHECK(b.x.sync->payload_records() <= unbroken + b.x.sync->asks());
+}
+
+TEST_CASE("sync: a payload that came with others sends only its new bytes when it grows") {
+    Two t;
+    World& w = t.w();
+    std::vector<Id> shapes;
+    std::vector<std::vector<std::byte>> outlines;
+    const auto show = [&](size_t i) {
+        const std::vector<std::byte>& outline = outlines[i];
+        w.set(shapes[i], Shape{w.payloads().put(outline.data(), outline.size(), w.step_number())});
+    };
+    const auto shown = [&] {
+        for (size_t i = 0; i < shapes.size(); ++i) {
+            const Shape* s = t.xw().alive(shapes[i]) ? t.xw().get<Shape>(shapes[i]) : nullptr;
+            const dv::PayloadBytes* outline = s ? t.xw().payloads().get(s->outline) : nullptr;
+            if (!outline || !(*outline == std::span<const std::byte>(outlines[i]))) return false;
+        }
+        return true;
+    };
+    for (int i = 0; i < 10; ++i) {
+        shapes.push_back(w.create(t.xe));
+        outlines.push_back(outline_of(i));
+        show(size_t(i));
+    }
+    REQUIRE(t.forest.until(shown));
+    for (int time = 0; time < 3; ++time) {
+        const uint64_t before = t.x.sync->payload_bytes();
+        for (size_t i = 0; i < shapes.size(); ++i) {
+            outlines[i].insert(outlines[i].end(), 20, std::byte(time));
+            show(i);
+        }
+        REQUIRE(t.forest.until(shown));
+        CHECK(t.x.sync->payload_bytes() - before == 20 * shapes.size());
+    }
+}
+
+TEST_CASE("sync: a payload that grows while a full board still comes isn't asked for either") {
+    FullBoard b;
+    World& w = *b.main.world;
+    dv::Placement far_end;
+    far_end.pos.x = kShapes * kApart;
+    const Id shape = w.create(b.xe, far_end);
+    std::vector<std::byte> outline = outline_of(kShapes);
+    const auto show = [&] { w.set(shape, Shape{w.payloads().put(outline.data(), outline.size(), w.step_number())}); };
+    show();
+    b.forest.run(2);
+    b.joined();
+    for (int time = 0; time < 20; ++time) {
+        outline.insert(outline.end(), 20, std::byte(time));
+        show();
+        b.forest.run(1);
+    }
+    CHECK(b.until([&] {
+        const Shape* s = b.xw().alive(shape) ? b.xw().get<Shape>(shape) : nullptr;
+        return s && s->outline == dv::content_hash(outline.data(), outline.size());
+    }));
+    CHECK(b.x.sync->asks() < 10);
 }
 
 TEST_CASE("sync: a payload that doesn't come is asked for again, each time after twice as long, and goes in once the other side has it") {

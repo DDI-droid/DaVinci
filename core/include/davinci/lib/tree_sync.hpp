@@ -105,6 +105,8 @@ public:
     bool caught_up() const { return caught_up_; }
     // Payload bytes that arrived here, past the bases they extend.
     uint64_t payload_bytes() const { return payload_bytes_; }
+    // Records of payloads that arrived here.
+    uint64_t payload_records() const { return payload_records_; }
     // Asks the other side for a payload this world lacks.
     void want(Hash128 h);
     // Returns once the session file is on disk.
@@ -419,7 +421,7 @@ private:
     // A machine: types the main node gave no number, each reported once.
     std::unordered_set<TypeId> unnumbered_;
     std::unordered_set<Hash128, Hash128Hash> over_limit_;
-    uint64_t payload_bytes_ = 0, asks_ = 0;
+    uint64_t payload_bytes_ = 0, payload_records_ = 0, asks_ = 0;
     ValueSteps value_steps_;
     ChangeIndex changes_;
     // The main node's next number for each device as this run began, from its save: every id below it it had, so one absent and not held back is deleted.

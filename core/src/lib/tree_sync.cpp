@@ -650,7 +650,10 @@ TreeSync::Peer* TreeSync::peer_by_machine(uint64_t machine) {
 }
 
 void TreeSync::arrive(Peer& p, const net::Arrival& a) {
-    if (a.channel & kPayloadChannels) return on_payload(p, a.bytes);
+    if (a.channel & kPayloadChannels) {
+        ++payload_records_;
+        return on_payload(p, a.bytes);
+    }
     const std::vector<std::byte>& b = a.bytes;
     size_t off = 0;
     while (b.size() - off >= kHeaderBytes) {
