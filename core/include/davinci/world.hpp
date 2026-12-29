@@ -684,6 +684,8 @@ public:
         uint16_t agent = 0;
         // The one it belongs to, if any.
         Id entity;
+        // The machine whose tree it is for, if not this one's.
+        Id machine;
         // Observe.
         Hears hears = Hears::Event;
         TypeDesc type;

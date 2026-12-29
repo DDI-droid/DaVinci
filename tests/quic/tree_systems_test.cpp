@@ -8,6 +8,7 @@
 #include "davinci/lib/board.hpp"
 #include "davinci/lib/media.hpp"
 #include "davinci/lib/tree_systems.hpp"
+#include "davinci/lib/wires.hpp"
 #include "davinci/save.hpp"
 #include "forest.hpp"
 #include "scratch_dir.hpp"
@@ -38,6 +39,7 @@ Names running(World& w, const Names& names) {
 struct Party {
     Machine machine;
     dv::board::Library library{*machine.world};
+    dv::wires::Wires wires{*machine.world, *machine.network};
 
     explicit Party(const std::string& name, const Machine& main, dv::MachineKind kind = dv::MachineKind::IPad) : machine(joining(name, kind, main)) { library.open(); }
     World& w() { return *machine.world; }
@@ -53,7 +55,7 @@ struct Node {
 };
 
 // Something in an iPad's tree that dv.lifetime there takes away when its time is over; it isn't on the board, whose things every iPad has.
-Id short_lived(World& main, Id ipad, uint64_t steps) { return main.create(ipad, dv::life::Lifetime{main.board_step() + steps}); }
+Id short_lived(World& w, Id ipad, uint64_t steps) { return w.create(ipad, dv::life::Lifetime{w.board_step() + steps}); }
 
 double x_of(World& w, Id id) {
     const dv::WorldPlacement* at = w.alive(id) ? w.get<dv::WorldPlacement>(id) : nullptr;
@@ -86,13 +88,15 @@ TEST_CASE("tree systems: a machine starts with the network and sync only; the re
     CHECK(runs(pad.w(), "dv.held"));
     node.w().system("dv.held", [](World&) {});
     CHECK_FALSE(runs(node.w(), "dv.held"));
+    CHECK(main.w().system(dv::Machine{other}, "dv.held"));
+    CHECK(forest.until([&] { return runs(node.w(), "dv.held"); }));
 
     // Each over its own tree.
     const Id short_here = short_lived(main.w(), ipad, 20), child = main.w().create(dv::machines::board_of(main.w(), ipad), at_x(7));
     REQUIRE(forest.until([&] { return x_of(pad.w(), child) == 7; }));
     CHECK(forest.until([&] { return !pad.w().alive(short_here) && !main.w().alive(short_here); }));
     CHECK_FALSE(node.w().alive(child));
-    CHECK(main.w().systems(dv::Machine{other}).size() == on_nodes.size());
+    CHECK(main.w().systems(dv::Machine{other}).size() == on_nodes.size() + 1);
 }
 
 TEST_CASE("tree systems: a system that is switched off for one iPad runs on the other, and stays off when the iPad and then the main node start again, until it is switched on") {
@@ -161,21 +165,23 @@ TEST_CASE("tree systems: an iPad's systems run on while its connection is down, 
     REQUIRE(forest.until([&] { return x_of(pad.w(), moving) == 1; }));
 
     pad.machine.stack->pause();
-    main.w().enable_system(dv::Machine{ipad}, kDerive, false);
+    main.w().enable_system(dv::Machine{ipad}, kLifetime, false);
     for (int i = 2; i < 30; ++i) {
         pad.w().set(moving, at_x(i));
+        const Id gone = short_lived(pad.w(), ipad, 0);
         forest.step();
         CHECK(x_of(pad.w(), moving) == i);
+        CHECK_FALSE(pad.w().alive(gone));
     }
     pad.machine.stack->unpause();
-    REQUIRE(forest.until([&] { return !runs(pad.w(), kDerive); }));
-    pad.w().set(moving, at_x(100));
+    REQUIRE(forest.until([&] { return !runs(pad.w(), kLifetime); }));
+    const Id kept = short_lived(pad.w(), ipad, 0);
     forest.run(5);
-    CHECK(x_of(pad.w(), moving) == 29);
+    CHECK(pad.w().alive(kept));
 
-    // Started again, it takes in what changed without it.
-    main.w().enable_system(dv::Machine{ipad}, kDerive, true);
-    CHECK(forest.until([&] { return x_of(pad.w(), moving) == 100; }));
+    // Started again, it takes in what came without it.
+    main.w().enable_system(dv::Machine{ipad}, kLifetime, true);
+    CHECK(forest.until([&] { return !pad.w().alive(kept); }));
 }
 
 TEST_CASE("tree systems: how often an iPad's system runs goes there with it, and what the iPad's own code changes in its list is the main node's too") {
