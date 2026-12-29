@@ -647,7 +647,7 @@ bool Renderer::make_room(SceneBuffer& b, uint64_t bytes) {
     bytes = align_up(std::max<uint64_t>(bytes, 1), kWorldDataAlign);
     if (b.next && bytes > b.next_capacity) d_.destroy(std::exchange(b.next, kNoHandle));
     if (!b.next && bytes > b.capacity / 8 * 7) {
-        b.next_capacity = std::max(kLeastSceneBuffer, align_up(bytes + bytes / 2, kWorldDataAlign));
+        b.next_capacity = std::max<uint64_t>(kLeastSceneBuffer, align_up(bytes + bytes / 2, kWorldDataAlign));
         b.next = d_.create_buffer({b.next_capacity, kUseStorage});
         b.copied = 0;
     }
