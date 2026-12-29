@@ -144,7 +144,7 @@ if(slang_FOUND)
 
   # The node compiles the scene for its iPads at start, from the shader sources beside it.
   if(TARGET davinci-node)
-    target_link_libraries(davinci-node PRIVATE dv_shader_compiler)
+    target_link_libraries(davinci-node PRIVATE dv_shader_compiler dv_stream)
     target_compile_definitions(davinci-node PRIVATE DV_SHADER_COMPILER=1)
     # The programs CI hands out carry Slang's libraries beside them.
     set_target_properties(davinci-node PROPERTIES BUILD_RPATH "$ORIGIN")
@@ -152,7 +152,8 @@ if(slang_FOUND)
     add_custom_target(dv_node_shaders
       COMMAND ${CMAKE_COMMAND} -E make_directory $<TARGET_FILE_DIR:davinci-node>/shaders
       COMMAND ${CMAKE_COMMAND} -E copy_if_different ${PROJECT_SOURCE_DIR}/shaders/davinci.slang ${PROJECT_SOURCE_DIR}/shaders/scene.slang
-              ${PROJECT_SOURCE_DIR}/shaders/scene_cull.slang ${PROJECT_SOURCE_DIR}/shaders/scene_data.slang ${PROJECT_SOURCE_DIR}/shaders/video.slang ${DV_HB_GPU_SHADERS}
+              ${PROJECT_SOURCE_DIR}/shaders/scene_cull.slang ${PROJECT_SOURCE_DIR}/shaders/scene_data.slang ${PROJECT_SOURCE_DIR}/shaders/surface.slang
+              ${PROJECT_SOURCE_DIR}/shaders/video.slang ${DV_HB_GPU_SHADERS}
               $<TARGET_FILE_DIR:davinci-node>/shaders
       VERBATIM)
     add_dependencies(davinci-node dv_node_shaders)

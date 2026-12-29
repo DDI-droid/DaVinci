@@ -55,6 +55,12 @@ endif()
 if(TARGET dv_shader_compiler)
   target_compile_definitions(dv_code_process_tests PRIVATE DV_NODE_SCENE=1)
 endif()
+# ... and draws for them what RenderOn puts on it.
+if(TARGET dv_stream)
+  target_sources(dv_code_process_tests PRIVATE node_draws_test.cpp)
+  target_link_libraries(dv_code_process_tests PRIVATE dv_stream)
+  target_compile_definitions(dv_code_process_tests PRIVATE DV_SHADERS_DIR="${PROJECT_SOURCE_DIR}/shaders" DV_HARFBUZZ_DIR="${PROJECT_SOURCE_DIR}/third_party/harfbuzz/src")
+endif()
 target_compile_definitions(dv_code_process_tests PRIVATE DV_TEST_CODE_PROCESS="$<TARGET_FILE:dv_agent_test_code_process>" DV_AGENT_PROCESS_BIN="$<TARGET_FILE:davinci-agent-process>" DV_TEST_ASYNC_SYSTEM="$<TARGET_FILE:dv_agent_test_async_system>"
                                                   DV_CLANG_CLI="$<TARGET_FILE:davinci-clang>" DV_NODE="$<TARGET_FILE:davinci-node>"
                                                   DV_ASSETS_DIR="${PROJECT_SOURCE_DIR}/assets" DV_TESTS_DIR="${PROJECT_SOURCE_DIR}/tests"
