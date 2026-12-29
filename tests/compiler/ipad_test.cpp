@@ -98,6 +98,18 @@ TEST_CASE("for an iPad: code can use what earlier snippets define, and is compil
     CHECK(now->ipad.components.front().fields.size() == 2);
 }
 
+TEST_CASE("for an iPad: a function and a lambda in a namespace of the agent's own go there") {
+    const std::unique_ptr<Compiler> compiler = open_compiler();
+    const Code code = compiled(*compiler, std::string(kHeaders) + "namespace game {\n" + kFalls + "namespace {\n" + kFall + "}\n" +
+                                              "static void give(dv::World& w, dv::Machine ipad) {\n"
+                                              "    w.system(ipad, \"fall\", fall);\n"
+                                              "    w.system(ipad, \"faster\", [](dv::World& w) { w.query<Falls>().each([](dv::Id, Falls& f) { f.speed += 1; }); });\n"
+                                              "}\n}\n" + on_main_node("    game::give(w, ipad);\n"));
+    CHECK(code.ipad.names == Strings{"fall", "faster"});
+    CHECK(components(code).size() == 1);
+    CHECK(is_webassembly(code.ipad.module));
+}
+
 TEST_CASE("for an iPad: code that can't go there is refused, with the reason and the place") {
     const std::unique_ptr<Compiler> compiler = open_compiler();
     const auto refused = [&](const std::string& source, const Strings& said) {
@@ -107,6 +119,10 @@ TEST_CASE("for an iPad: code that can't go there is refused, with the reason and
     };
     refused(std::string(kFalls) + kFall + "void put(dv::World& w, const char* name) {\n    w.system(dv::Machine{dv::Id(7)}, name, fall);\n}\n", {"snippet-", ":7:", "string literal"});
     refused(std::string(kFalls) + kFall + on_main_node("    w.system(ipad, \"fall\", fall);\n    w.replace_system(ipad, \"fall\", [](dv::World&) {});\n"), {":9:", "by the same name"});
+    refused("static void put(dv::World& w, void (*code)(dv::World&)) {\n    w.system(dv::Machine{dv::Id(7)}, \"some\", code);\n}\n", {"snippet-", ":5:", "a function by its name"});
+    refused("static void put(dv::World& w, dv::Machine ipad) {\n    constexpr float kFast = 2;\n    w.system(ipad, \"fast\", [](dv::World& w) {\n"
+            "        w.query<dv::Placement>().each([](dv::Id, dv::Placement& p) { p.pos.y -= kFast; });\n    });\n}\n",
+            {"for an iPad", "a lambda can't use what the function around it declares", "kFast", "snippet-", ":7:"});
     refused("static void stop(dv::World& w) {\n    w.remove_system(\"fall\");\n}\n" + on_main_node("    w.system(ipad, \"stop\", stop);\n"), {"for an iPad", "remove_system", "snippet-", ":5:"});
     refused("struct Count { long n = 0; };\nstatic void count(dv::World& w) { w.query<Count>().each([](dv::Id, Count& c) { ++c.n; }); }\n" + on_main_node("    w.system(ipad, \"count\", count);\n"),
             {"for an iPad", "Count", "int64_t"});
