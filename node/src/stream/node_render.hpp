@@ -29,12 +29,13 @@ private:
         std::unique_ptr<render::VulkanDevice> device;
         std::unique_ptr<Encoders> encoders;
         std::optional<render::Compiled> surface_shader;
-        std::string why;
+        std::string why, no_video;
     };
 
     static Gpu open(const std::string& shaders);
     void step();
     void begin();
+    std::string undrawn(Id id) const;
     void tell(const std::vector<Id>& here);
 
     World& w_;
@@ -48,8 +49,8 @@ private:
     std::optional<Gpu> gpu_;
     std::unique_ptr<Pictures> pictures_;
     MissedSteps missed_;
-    // What stands on entities that aren't drawn, by the entity.
-    std::unordered_map<uint64_t, const char*> told_;
+    // Why entities get no picture, as it stands on them, by the entity.
+    std::unordered_map<uint64_t, std::string> told_;
 };
 
 } // namespace dv::stream

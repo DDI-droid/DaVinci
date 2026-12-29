@@ -1,6 +1,7 @@
 #include "pictures.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstring>
 #include <map>
@@ -79,7 +80,7 @@ std::vector<Id> drawn_on_node(World& w) {
 const char* unwired(World& w, Id id) {
     const StreamSink* sink = w.get<StreamSink>(id);
     if (!sink) return "it is drawn on the main node, but has no StreamSink, so its picture goes nowhere: create an entity with a StreamSource under the main node, and name it in a StreamSink here";
-    if (!w.has<StreamSource>(sink->stream)) return "it is drawn on the main node, but its StreamSink names no entity with a StreamSource, so its picture goes nowhere";
+    if (!w.has<StreamSource>(sink->stream)) return kNoSource;
     if (!machines::in_own_tree(w, sink->stream)) return "it is drawn on the main node, but the stream its StreamSink names is in another machine's tree: its StreamSource has to be under the main node, where the picture is made";
     return nullptr;
 }
@@ -102,31 +103,41 @@ Pictures::~Pictures() {
     device_.destroy(target_);
 }
 
-const Picture* Pictures::picture(Id id) const {
+const Pictures::Drawn* Pictures::drawn(Id id) const {
     const StreamSink* sink = w_.get<StreamSink>(id);
     const auto it = sink ? drawn_.find(sink->stream.v) : drawn_.end();
-    return it == drawn_.end() ? nullptr : it->second.picture.get();
+    return it == drawn_.end() || it->second.leaving ? nullptr : &it->second;
+}
+
+const Picture* Pictures::picture(Id id) const {
+    const Drawn* d = drawn(id);
+    return d ? d->picture.get() : nullptr;
+}
+
+std::string Pictures::failure(Id id) const {
+    const Drawn* d = drawn(id);
+    return d ? d->failed : std::string();
 }
 
 void Pictures::tell(Id id, const std::string& why) { w_.report("entity %llu is not drawn here: %s", (unsigned long long)id.v, why.c_str()); }
 
 // One the GPU has no room for waits and leaves the others alone; without a GPU nothing is drawn any more.
 void Pictures::fail(Id id, Drawn& d, const std::string& why) {
-    if (!std::exchange(d.failed, true)) tell(id, why);
+    if (std::exchange(d.failed, why).empty()) tell(id, why);
     d.failed_at = w_.step_number();
-    stopped_ = device_.lost();
+    if (device_.lost()) stopped_ = "the main node's GPU is gone: " + why;
 }
 
-// Any change to an entity but its place may change what it looks like, and so may a payload it waited for; drawing it shows whether it did.
+// Any change to an entity may change what it looks like, but for its place and what the machines write of its picture; so may a payload it waited for.
 void Pictures::note_changes() {
     if (drawn_.empty()) return;
     std::unordered_map<uint64_t, Drawn*> of;
     for (auto& [stream, d] : drawn_) of[d.id.v] = &d;
     for (const Id id : w_.payloads().reached())
         if (const auto it = of.find(id.v); it != of.end()) it->second->changed = true;
-    const TypeId place = w_.type<Placement>(), placed = w_.type<WorldPlacement>();
+    const std::array beside{w_.type<Placement>(), w_.type<WorldPlacement>(), w_.type<StreamState>(), w_.type<StreamEnd>(), w_.type<PictureState>(), w_.type<RenderFailure>()};
     const auto changed = [&](Id id, TypeId type) {
-        if (type == place || type == placed) return;
+        if (std::find(beside.begin(), beside.end(), type) != beside.end()) return;
         if (const auto it = of.find(id.v); it != of.end()) it->second->changed = true;
     };
     for (const Change& c : w_.step_changes()) changed(c.id, c.type);
@@ -180,13 +191,17 @@ void Pictures::look_again() {
 }
 
 void Pictures::render() {
-    if (stopped_) return;
+    if (!stopped_.empty()) return;
     // What shows each stream, by the stream.
     std::map<uint64_t, std::vector<Id>> here;
     for (const Id id : drawn_on_node(w_))
         if (!unwired(w_, id)) here[w_.get<StreamSink>(id)->stream.v].push_back(id);
     note_changes();
-    std::erase_if(drawn_, [&](const auto& d) { return !here.contains(d.first); });
+    std::erase_if(drawn_, [&](auto& known) {
+        Drawn& d = known.second;
+        d.leaving = d.leaving || !here.contains(known.first);
+        return d.leaving && d.picture->end();
+    });
     if (here.empty()) return;
     const std::vector<View> all = views();
     for (const auto& [stream, shown] : here) consider(stream, shown, all);
@@ -210,7 +225,7 @@ void Pictures::consider(uint64_t stream, const std::vector<Id>& shown, const std
     const WorldPlacement* placed = w_.get<WorldPlacement>(id);
     if (!placed) return;
     const WorldPlacement& at = *placed;
-    if (stopped_ || !(at.bmax.x > at.bmin.x) || !(at.bmax.y > at.bmin.y) || !(at.scale.x > 0) || !(at.scale.y > 0)) return;
+    if (!stopped_.empty() || !(at.bmax.x > at.bmin.x) || !(at.bmax.y > at.bmin.y) || !(at.scale.x > 0) || !(at.scale.y > 0)) return;
     const float rate = steps_per_second(w_);
     const PictureStream settings = settings_of(w_, id);
     const std::optional<View> seen = seen_by(all, shown, at);
@@ -218,9 +233,10 @@ void Pictures::consider(uint64_t stream, const std::vector<Id>& shown, const std
     const View& view = seen ? *seen : all.front();
     const uint64_t step = w_.step_number();
     Drawn& d = drawn_[stream];
+    if (d.leaving) return;
     d.changed |= std::exchange(d.id, id) != id;
     d.seen = step;
-    if (d.failed && double(step - d.failed_at) < kTryAgainSeconds * rate) return;
+    if (!d.failed.empty() && double(step - d.failed_at) < kTryAgainSeconds * rate) return;
     if (!d.picture) d.picture = std::make_unique<Picture>(device_, *passes_, config_.encoders, config_.open_stream(w_, id));
     d.picture->listen();
     if (const std::string problem = d.picture->problem(); !problem.empty()) w_.report("%s", problem.c_str());
@@ -266,7 +282,7 @@ double Pictures::density_for(const Drawn& d, const Part& part, const View& view,
 
 // When it failed or looks different, when it has another density than it should by now, or when the view shows more than it has.
 bool Pictures::needs_surface(Drawn& d, const Look& look, const WorldPlacement& at, const View& view, bool seen, const Sending& how) const {
-    if (d.failed || !d.picture->pixels() || !same(d.look, look)) return true;
+    if (!d.failed.empty() || !d.picture->pixels() || !same(d.look, look)) return true;
     const uint64_t step = w_.step_number();
     if (differ(view.density(), d.wanted)) {
         d.wanted = view.density();
@@ -337,7 +353,7 @@ void Pictures::draw(Id id, Drawn& d, const WorldPlacement& at, const Sending& ho
     const bool plain = w_.has<RenderDescription>(id) && r.refused.size() == 1 && r.scene_items && !waits;
     if (!r.refused.empty() && !plain) {
         // Nothing half drawn goes out; a payload that arrives or a change brings it back here.
-        device_.submit(nullptr);
+        device_.send({}, nullptr);
         if (!r.refused.front().loading && !std::exchange(d.refused, true)) tell(id, r.refused.front().reason);
         return;
     }
@@ -345,12 +361,12 @@ void Pictures::draw(Id id, Drawn& d, const WorldPlacement& at, const Sending& ho
     d.step = w_.step_number();
     if (why.empty() && d.picture->take(target_, d.step, how, &why)) {
         ++drawings_;
-        d.failed = false;
+        d.failed.clear();
         return;
     }
     // What was recorded of it goes nowhere.
-    device_.submit(nullptr);
-    fail(id, d, why);
+    device_.send({}, nullptr);
+    fail(id, d, why.empty() ? "the GPU took nothing of it" : why);
 }
 
 bool Pictures::uses_time(Id id) {

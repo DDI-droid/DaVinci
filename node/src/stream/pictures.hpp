@@ -30,6 +30,8 @@ struct PicturesConfig {
 std::vector<Id> drawn_on_node(World& w);
 // Why the picture of an entity that RenderOn puts on this node has no way out, or null. Only code wires it: with a StreamSink that names a stream of this node.
 const char* unwired(World& w, Id id);
+// The same for an entity that shows a stream which isn't there, whoever makes its pictures.
+inline constexpr const char* kNoSource = "its StreamSink names no entity with a StreamSource, so no picture can come: wire it to a stream that is there";
 
 class Pictures {
 public:
@@ -46,6 +48,10 @@ public:
 
     // The picture an entity shows, or null while it has none.
     const Picture* picture(Id id) const;
+    // Why an entity's picture could not be drawn or kept on the GPU the last time, or nothing.
+    std::string failure(Id id) const;
+    // Why nothing is drawn any more, or nothing.
+    const std::string& stopped() const { return stopped_; }
     uint64_t drawings() const { return drawings_; }
 
 private:
@@ -77,7 +83,10 @@ private:
         // The density a view asks for, and since which step.
         float wanted = 0;
         uint64_t wanted_since = 0;
-        bool changed = true, animated = false, refused = false, failed = false;
+        bool changed = true, animated = false, refused = false;
+        // Nothing shows it any more; it goes once its picture has ended.
+        bool leaving = false;
+        std::string failed;
         // The last steps it was drawn at, was in a view, and could not be drawn.
         uint64_t step = 0, seen = 0, failed_at = 0;
         // The steps in which a change waited for room, for its turn or for the last surface to be out.
@@ -98,6 +107,7 @@ private:
     void draw(Id id, Drawn& d, const WorldPlacement& at, const Sending& how);
     bool make_target(uint32_t width, uint32_t height);
     bool uses_time(Id id);
+    const Drawn* drawn(Id id) const;
     void tell(Id id, const std::string& why);
     void fail(Id id, Drawn& d, const std::string& why);
 
@@ -113,7 +123,7 @@ private:
     render::DeviceHandle target_ = render::kNoHandle;
     uint32_t target_width_ = 0, target_height_ = 0;
     uint64_t drawings_ = 0;
-    bool stopped_ = false;
+    std::string stopped_;
 };
 
 } // namespace dv::stream

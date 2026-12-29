@@ -70,6 +70,11 @@ Picture::~Picture() {
     drop_buffers();
 }
 
+bool Picture::end() {
+    thread_.request_stop();
+    return ended_.load(std::memory_order_acquire);
+}
+
 void Picture::listen() {
     const std::vector<uint64_t> lost = records_->lost();
     const bool beginning = records_->beginning_wanted();
@@ -303,6 +308,7 @@ void Picture::run(std::stop_token stop) {
         if (playing_ && Clock::now() - encoded_at_ >= kKeepEncoder) stop_playing();
     }
     stop_playing();
+    ended_.store(true, std::memory_order_release);
 }
 
 void Picture::stop_playing() {

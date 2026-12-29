@@ -33,10 +33,9 @@ private:
     streams::Producer to_;
 };
 
-RenderFailure failure(World& w, Id id, const char* why) {
-    const RenderDescription* drawn_by = w.get<RenderDescription>(id);
-    RenderFailure f{drawn_by ? drawn_by->description.lo : 0, {}};
-    std::strncpy(f.why, why, sizeof(f.why) - 1);
+RenderFailure no_picture(const std::string& why) {
+    RenderFailure f;
+    std::strncpy(f.why, why.c_str(), sizeof(f.why) - 1);
     return f;
 }
 
@@ -56,8 +55,7 @@ NodeRender::Gpu NodeRender::open(const std::string& shaders) {
     std::ifstream file(shaders + "/surface.slang");
     const std::string source{std::istreambuf_iterator<char>(file), {}};
     gpu.surface_shader = render::SlangCompiler({shaders}).compile("surface", source, &gpu.why);
-    std::string no_encoder;
-    gpu.encoders = open_nvenc(gpu.device->uuid(), &no_encoder);
+    gpu.encoders = open_nvenc(gpu.device->uuid(), &gpu.no_video);
     return gpu;
 }
 
@@ -83,18 +81,31 @@ void NodeRender::begin() {
         pictures_ = Pictures::make(w_, order_, std::move(config), &gpu_->why);
     }
     if (!pictures_) w_.report("the main node draws nothing for the iPads: %s", gpu_->why.c_str());
+    else if (!gpu_->encoders) w_.report("the main node sends its pictures exactly and never as video: %s", gpu_->no_video.c_str());
 }
 
-// Why an entity isn't drawn here is said on it once, and taken off when that no longer holds.
+// Why an entity that this node is to draw has no picture, or nothing; without a GPU no wire helps.
+std::string NodeRender::undrawn(Id id) const {
+    if (gpu_ && !pictures_) return gpu_->why;
+    if (pictures_ && !pictures_->stopped().empty()) return pictures_->stopped();
+    if (const char* why = unwired(w_, id)) return why;
+    return pictures_ ? pictures_->failure(id) : std::string();
+}
+
+// Why an entity gets no picture is said on it once, and taken off when that no longer holds; why its description failed stays.
 void NodeRender::tell(const std::vector<Id>& here) {
-    const char* no_gpu = gpu_ && !pictures_ ? gpu_->why.c_str() : nullptr;
-    std::unordered_map<uint64_t, const char*> now;
+    std::unordered_map<uint64_t, std::string> now;
     for (const Id id : here)
-        if (const char* why = no_gpu ? no_gpu : unwired(w_, id)) now[id.v] = why;
-    for (const auto& [id, why] : told_)
-        if (!now.contains(id) && w_.alive(Id(id))) w_.remove<RenderFailure>(Id(id));
+        if (std::string why = undrawn(id); !why.empty()) now[id.v] = std::move(why);
+    w_.query<const RenderOn, const StreamSink>().each([&](Id id, const RenderOn& on, const StreamSink& sink) {
+        if (on.method == RenderMethod::Process && !w_.has<StreamSource>(sink.stream)) now[id.v] = kNoSource;
+    });
+    for (const auto& [id, why] : told_) {
+        const RenderFailure* stands = now.contains(id) || !w_.alive(Id(id)) ? nullptr : w_.get<RenderFailure>(Id(id));
+        if (stands && !stands->description) w_.remove<RenderFailure>(Id(id));
+    }
     for (const auto& [id, why] : now)
-        if (const auto told = told_.find(id); told == told_.end() || told->second != why) w_.set(Id(id), failure(w_, Id(id), why));
+        if (const auto told = told_.find(id); told == told_.end() || told->second != why) w_.set(Id(id), no_picture(why));
     told_ = std::move(now);
 }
 
