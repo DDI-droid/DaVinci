@@ -24,7 +24,7 @@ struct PictureStream {
     float exact_rate = 10;
     // The video's bits a second; 0 chooses them by its size.
     uint32_t bits_per_second = 0;
-    // The most pictures a second of the video; 0 is one with each step.
+    // The most pictures a second of the video; 0 is one with each step. What dv.render draws has no more than that, while a program's frames come by themselves and may have more.
     float video_rate = 0;
     // The most pixels along a side of it while something moves in it, which the iPad scales up; 0 is as many as the view shows.
     uint32_t video_side = 0;

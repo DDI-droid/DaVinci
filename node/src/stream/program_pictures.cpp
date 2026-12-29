@@ -207,7 +207,9 @@ void ProgramPictures::show(Shown& s) {
     s.looked = now;
     s.picture->listen();
     if (std::string problem = s.picture->problem(); !problem.empty()) report(std::move(problem));
-    const Sending how = sending(s.show.settings, steps_a_second_, uint64_t(s.steps));
+    Sending how = sending(s.show.settings, steps_a_second_, uint64_t(s.steps));
+    // A program draws by itself and not with the steps, so the rate that code wrote is the video's.
+    if (s.show.settings.video_rate > 0) how.rate = std::max(s.show.settings.video_rate, kLeastRate);
     const auto source = sources_.find(s.show.from);
     Source* from = source == sources_.end() || !source->second.newest || !source->second.broken.empty() ? nullptr : &source->second;
     // What one frame failed at, the next one tries again.
