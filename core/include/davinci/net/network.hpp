@@ -62,7 +62,7 @@ public:
     void wake() override { stack_.wake(); }
     // The main node is reached at another address from now on, "host:port#key"; false, and nothing changes, unless the key is the one it had.
     bool set_main_endpoint(const std::string& endpoint);
-    // The same for where the main node's board listens. On another port than before, its connection ends, and the addresses in the tree don't count until the board there has given its own.
+    // The same for where the main node's board listens. On another port than before, a connection to the old one ends, and the addresses in the tree don't count until the board there has given its own.
     bool open_board_at(const std::string& endpoint);
     // Empty unless the network cannot run, such as a main node whose machine element is taken.
     const std::string& error() const { return error_; }

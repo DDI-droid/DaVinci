@@ -126,9 +126,12 @@ bool Network::set_main_endpoint(const std::string& endpoint) {
 bool Network::open_board_at(const std::string& endpoint) {
     const std::string before = port_of(main_endpoint_);
     if (!set_main_endpoint(endpoint)) return false;
-    if (port_of(main_endpoint_) == before) return true;
+    const std::string port = port_of(main_endpoint_);
+    if (port == before) return true;
     board_moved_ = true;
-    if (!main_link_) return true;
+    // The board calls the machines it knew, so it may have found this one already.
+    const auto stats = stack_.link_stats(main_link_);
+    if (!stats || port_of(stats->peer_path) == port) return true;
     // With new sockets, as another board at the old port goes on calling this machine where it heard it.
     stack_.pause();
     forget(main_link_);
