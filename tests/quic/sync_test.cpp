@@ -1453,6 +1453,68 @@ TEST_CASE("sync: the hash check makes a machine's tree match the main node's cop
     CHECK(note_of(w, behind) == 60);
 }
 
+TEST_CASE("sync: while the main node hasn't read a machine's delete, the hash check repairs nothing, but finds what is wrong in what the machine keeps hidden") {
+    Start main_start;
+    main_start.sync.timing.summary_every = 5;
+    Two t(std::move(main_start));
+    World& w = t.w();
+    World& xw = t.xw();
+    const Id box = make(w, t.xe, 1), other = make(w, t.xe, 2), pulse = make(w, t.xe, 0);
+    REQUIRE(t.forest.until([&] { return note_of(xw, box) == 1 && note_of(xw, other) == 2 && note_of(xw, pulse) == 0; }));
+
+    // Each side sends a step at most every 240 steps, the machine some 60 after the main node.
+    w.set(t.xe, dv::SyncRate{0.25f});
+    REQUIRE(t.forest.until([&] { return xw.get<dv::SyncRate>(t.xe) != nullptr; }));
+    t.forest.run(250);
+    const uint64_t told = xw.board_step();
+    REQUIRE(t.forest.until([&] { return xw.board_step() != told; }));
+    t.forest.run(60);
+    xw.set(pulse, Note{1});
+    REQUIRE(t.forest.until([&] { return note_of(w, pulse) == 1; }));
+
+    const uint64_t repairs = t.x.sync->repairs();
+    xw.destroy(box);
+    REQUIRE(w.set_parent(other, box));
+    REQUIRE(t.forest.until([&] { return t.x.sync->hidden() == 1; }));
+    t.forest.run(20);
+    CHECK(t.x.sync->hidden() == 1);
+    CHECK(w.alive(box));
+    CHECK(t.x.sync->repairs() == repairs);
+
+    write_unsent(w, {t.xe.device(), dv::sync::kSyncAgent}, other, 20);
+    CHECK(t.forest.until([&] { return t.x.sync->repairs() > repairs; }));
+    CHECK(t.x.sync->hidden() == 1);
+    CHECK(t.x.sync->repairs() == repairs + 1);
+    // The delete is refused over what the main node moved in, and both come back.
+    CHECK(t.forest.until([&] { return xw.alive(box) && xw.parent(other) == box && note_of(xw, other) == 20; }));
+    CHECK(t.x.sync->hidden() == 0);
+}
+
+TEST_CASE("sync: an answer to the hash check never holds a change the machine hasn't been told") {
+    Start main_start;
+    main_start.sync.timing.summary_every = 5;
+    Two t(std::move(main_start));
+    World& w = t.w();
+    World& xw = t.xw();
+    const Id shape = make(w, t.xe, 1);
+    REQUIRE(t.forest.until([&] { return note_of(xw, shape) == 1; }));
+    // The main node sends a step every 60 steps.
+    w.set(t.xe, dv::SyncRate{1.f});
+    REQUIRE(t.forest.until([&] { return xw.get<dv::SyncRate>(t.xe) != nullptr; }));
+    // The change comes at another point of the check each time.
+    for (int later = 0; later < 20; ++later) {
+        CAPTURE(later);
+        const uint64_t told = xw.board_step();
+        REQUIRE(t.forest.until([&] { return xw.board_step() != told; }));
+        write_unsent(w, {t.xe.device(), dv::sync::kSyncAgent}, shape, 1000 + later);
+        t.forest.run(later);
+        const uint64_t at = w.step_number();
+        w.set(shape, Note{later});
+        REQUIRE(t.forest.until([&] { return note_of(xw, shape) == later; }));
+        CHECK(xw.board_step() >= at);
+    }
+}
+
 TEST_CASE("sync: while the hash check mends a thousand things, changes go on arriving with every step, both ways") {
     constexpr int kThings = 1000, kMostBehind = 8;
     Two t;

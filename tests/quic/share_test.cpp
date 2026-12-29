@@ -561,6 +561,32 @@ TEST_CASE("sync: sharing: an entity deleted on one iPad is gone from all with wh
     }
 }
 
+TEST_CASE("sync: sharing: however often the hash check runs, it finds nothing to repair while one iPad deletes what another moves something into") {
+    for (const uint32_t every : {2u, 3u, 5u, 13u}) {
+        CAPTURE(every);
+        Start options;
+        options.sync.timing.summary_every = every;
+        Shared s(3, std::move(options));
+        Pad& a = s.pad(0);
+        Pad& b = s.pad(1);
+        for (int time = 0; time < 10; ++time) {
+            CAPTURE(time);
+            const Id box = s.make(a, Paint{1, 1, 1}), inside = s.make(b, Paint{2, 2, 2}, s.at(b, box)), other = s.make(a, Paint{3, 3, 3});
+            const std::vector<Id> boxes = s.all_of(box), others = s.all_of(other);
+            // The check is at another point of its round each time.
+            s.forest.run(time % int(every));
+            a.w().destroy(box);
+            b.w().write<Paint>(s.at(b, inside))->red = 20;
+            REQUIRE(b.w().set_parent(s.at(b, other), s.at(b, box)));
+            REQUIRE(s.until_among({&b}, [&] { return s.w().parent(other) == box; }));
+            REQUIRE(s.forest.until([&] { return s.nowhere(boxes) && s.nowhere(others); }));
+            s.forest.run(int(4 * every));
+            for (const auto& p : s.pads) REQUIRE(p->m.sync->repairs() == 0);
+        }
+        s.settle();
+    }
+}
+
 TEST_CASE("sync: sharing: what an iPad moves into something and deletes with it in one step is gone from all") {
     Shared s(2);
     World& w = s.pad(0).w();
