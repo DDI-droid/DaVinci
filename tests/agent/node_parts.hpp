@@ -5,6 +5,7 @@
 #include <vector>
 
 #include "agent_board.hpp"
+#include "davinci/lib/tree_systems.hpp"
 #include "davinci/lib/wires.hpp"
 #include "davinci/save.hpp"
 #include "pairing.hpp"
@@ -35,6 +36,11 @@ inline Names order_of(World& w, Names names) {
     for (const std::string& name : names) w.remove_system("before " + name);
     MESSAGE(joined(ran));
     return ran;
+}
+
+// Starts what an iPad's tree brings when it joins, for one that never does.
+inline void start_systems(World& w) {
+    for (const std::string& name : tree_systems::davincis(MachineKind::IPad)) w.system(name);
 }
 
 // A main node's parts, each opened when the test says so.

@@ -56,7 +56,7 @@ Names on_a_main_node() {
     all = both(all, all_run("system", Phase::Systems, {"dv.connection_ends", "dv.streams", "dv.lifetime", "dv.text.layout", "dv.ink.shape", "dv.video.clock", "dv.load", "dv.running"}));
     all = both(all, all_run("system", Phase::Observers, {"dv.sync.stamp", "dv.code_process.observers", "dv.share"}));
     all = both(all, all_run("system", Phase::Publish, {"dv.payloads", "dv.text.changed", "dv.derive", "dv.save", "dv.sync.send", "dv.send_events", "dv.streams.changed"}));
-    all = both(all, all_run("observer", Phase::Observers, {"dv.parent_gone", "dv.order", "dv.pairing", "dv.step_rate", "dv.let_go", "dv.ask_anew", "dv.unask", "dv.processes.input", "dv.processes.asked"}));
+    all = both(all, all_run("observer", Phase::Observers, {"dv.parent_gone", "dv.order", "dv.pairing", "dv.step_rate", "dv.let_go", "dv.ask_anew", "dv.unask", "on_join_ipad", "on_join_node", "dv.processes.input", "dv.processes.asked"}));
 #if DV_NODE_SCENE
     all = both(all, all_run("observer", Phase::Observers, {"dv.scene"}));
 #endif
@@ -71,6 +71,9 @@ Names on_an_ipad() {
     all = both(all, all_run("observer", Phase::Observers, {"dv.parent_gone", "dv.order", "dv.held", "dv.ink.cut.apply"}));
     return sorted(all);
 }
+
+// What runs on it before the main node has put the rest into its tree.
+const Names kFromTheStart = {"dv.network", "dv.sync", "dv.receive_events", "dv.load", "dv.running", "dv.payloads", "dv.sync.send", "dv.send_events"};
 
 // Prints DaVinci's library, a line each.
 const std::string kPrintLibrary = R"cpp(
@@ -143,7 +146,7 @@ TEST_CASE("library: a main node's systems run in the same order after each was s
     CHECK(joined(order_of(w, kNodeOrder)) == joined(order));
 }
 
-TEST_CASE("library: an iPad has everything of DaVinci's in it by name, and each runs again in its place once it is stopped and started") {
+TEST_CASE("library: an iPad has everything of DaVinci's in it by name, of which only the network and sync run before it joins; each runs again in its place once it is stopped and started") {
     quic_test::Machine pad = quic_test::joining("library-pad", MachineKind::IPad, "127.0.0.1:9#" + std::string(64, 'a'));
     World& w = *pad.world;
     board::Library library(w);
@@ -154,6 +157,11 @@ TEST_CASE("library: an iPad has everything of DaVinci's in it by name, and each 
     input::Router router(w, library.picking(), w.create());
     input::install(router, holds);
     ink_input::install(router, holds);
+    Names running;
+    for (const World::LibraryInfo& s : w.library())
+        if (s.runs) running.push_back(s.name);
+    CHECK(joined(sorted(running)) == joined(sorted(kFromTheStart)));
+    start_systems(w);
     CHECK(joined(library_lines(w)) == joined(on_an_ipad()));
     const Names order = order_of(w, kPadOrder);
 
