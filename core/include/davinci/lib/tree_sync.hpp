@@ -294,7 +294,7 @@ private:
     void on_bucket_data(Peer& p, Reader& r);
     bool lacks_base(std::span<const std::byte> payload);
     void take_in(Peer& p);
-    void on_small_payloads(Peer& p, std::span<const std::byte> bytes);
+    size_t on_small_payloads(Peer& p, std::span<const std::byte> bytes);
     void on_payload(Peer& p, std::span<const std::byte> bytes, bool with_others);
     bool lacks(Hash128 h, Delivery d);
     void ask(Peer& p, Hash128 h, Hash128 base);

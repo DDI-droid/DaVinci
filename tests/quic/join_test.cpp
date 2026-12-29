@@ -246,7 +246,7 @@ TEST_CASE("sync: payloads of 20 KB, three to a record, take an iPad few steps") 
         ++steps;
         return b.all_here() == b.shapes;
     }));
-    CHECK(steps < 50);
+    CHECK(steps < 30);
 }
 
 TEST_CASE("sync: the main node takes in all the small payloads that came from an iPad, in that step") {
