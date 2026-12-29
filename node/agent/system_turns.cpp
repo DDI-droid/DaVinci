@@ -353,7 +353,7 @@ void SystemTurns::start(uint32_t thread, std::span<const SystemToRun> systems) {
     host_.start(thread, kRunSystem, systems.size_bytes());
 }
 
-// Each turn has the first systems that are ready, or need only those before them in it, until it's worth one; a thread without a turn gets the next as soon as there is something for it.
+// A thread without a turn gets the first system that is ready. One that is worth a turn has it alone; to a shorter one come others that are ready, or need only those in it, until together they are worth one.
 void SystemTurns::run(std::span<QuerySystem* const> group, const Needs& needs) {
     if (!host_.attached()) return;
     const auto system = [&](uint32_t i) { return static_cast<Known*>(group[i]); };
@@ -367,38 +367,24 @@ void SystemTurns::run(std::span<QuerySystem* const> group, const Needs& needs) {
 
     const auto fill = [&](uint32_t thread) {
         const auto ready = [&](uint32_t before) { return at[before] == kDone || at[before] == thread; };
+        std::vector<SystemToRun> systems;
         uint64_t took = 0;
         for (uint32_t i = 0; i < group.size() && took < kWorthTurn; ++i) {
             if (at[i] != kWaits || !std::ranges::all_of(needs[i], ready)) continue;
+            if (!systems.empty() && system(i)->took >= kWorthTurn) continue;
             at[i] = thread;
             turns[thread].push_back(i);
             took += system(i)->took;
+            const Entry& e = systems_.at(system(i)->name);
+            systems.push_back({e.behavior, e.queries});
         }
-        return took;
+        return systems;
     };
     const auto hand_out = [&] {
-        std::vector<uint32_t> filled;
         for (uint32_t thread = 0; thread < turns.size(); ++thread) {
             if (!turns[thread].empty()) continue;
-            const uint64_t took = fill(thread);
-            if (turns[thread].empty()) break;
-            if (took >= kWorthTurn || filled.empty()) {
-                filled.push_back(thread);
-                continue;
-            }
-            // Too little for a turn of its own goes with the one before it.
-            for (const uint32_t i : std::exchange(turns[thread], {})) {
-                at[i] = filled.back();
-                turns[filled.back()].push_back(i);
-            }
-            break;
-        }
-        for (const uint32_t thread : filled) {
-            std::vector<SystemToRun> systems;
-            for (const uint32_t i : turns[thread]) {
-                const Entry& e = systems_.at(system(i)->name);
-                systems.push_back({e.behavior, e.queries});
-            }
+            const std::vector<SystemToRun> systems = fill(thread);
+            if (systems.empty()) return;
             start(thread, systems);
         }
     };
