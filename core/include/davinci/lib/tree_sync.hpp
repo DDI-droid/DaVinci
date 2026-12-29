@@ -176,7 +176,7 @@ private:
         std::unordered_map<Hash128, std::weak_ptr<const void>, Hash128Hash> has;
         // This side's asks of this step.
         FrameWriter asks;
-        // The step in which the last payload waited for came.
+        // The step in which the last payload came that no code here had fetched.
         uint64_t heard = 0;
         // The last step that named one that came unasked; what was named before it and isn't here was passed over.
         uint64_t passed = 0;
