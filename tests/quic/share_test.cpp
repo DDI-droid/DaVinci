@@ -342,6 +342,29 @@ TEST_CASE("sync: sharing: a stroke drawn on one iPad shows on the others while i
     s.settle();
 }
 
+TEST_CASE("sync: sharing: however often the hash check runs, it finds nothing to repair while a stroke is drawn") {
+    const std::vector<ink::Sample> points = pen(180);
+    for (const uint32_t every : {2u, 3u, 5u, 13u}) {
+        CAPTURE(every);
+        Start options;
+        options.sync.timing.summary_every = every;
+        Shared s(3, std::move(options));
+        World& w = s.pad(0).w();
+        for (int time = 0; time < 5; ++time) {
+            CAPTURE(time);
+            const Id stroke = ink::begin(w, ink::Brush{}, ink::Pen{}, Placement{}, s.pad(0).board);
+            for (size_t i = 0; i < points.size(); i += 6) {
+                ink::add(w, stroke, std::span<const ink::Sample>(points).subspan(i, 6));
+                s.forest.run(1);
+            }
+            ink::end(w, stroke);
+            s.forest.run(int(4 * every));
+            for (const auto& p : s.pads) CHECK(p->m.sync->repairs() == 0);
+        }
+        s.settle();
+    }
+}
+
 TEST_CASE("sync: sharing: two iPads that change different fields of one component before hearing of each other both keep theirs, on every iPad") {
     Shared s(3);
     const Id box = s.make(s.pad(0), Paint{1, 1, 1});

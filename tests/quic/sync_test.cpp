@@ -1515,6 +1515,36 @@ TEST_CASE("sync: an answer to the hash check never holds a change the machine ha
     }
 }
 
+TEST_CASE("sync: what LiveSync carries is no repair while it changes, but what is wrong in the rest of the entity is") {
+    Start main_start;
+    main_start.sync.timing.summary_every = 5;
+    Two t(std::move(main_start));
+    World& w = t.w();
+    World& xw = t.xw();
+    const Id ball = make(w, t.xe, 1);
+    w.set(ball, dv::Placement{});
+    // Its place goes ten times a second, and rounded.
+    const dv::TypeId place = w.type<dv::Placement>();
+    dv::live_sync(w, ball, 10, 0.5f, std::span<const dv::TypeId>(&place, 1));
+    REQUIRE(t.forest.until([&] { return note_of(xw, ball) == 1 && xw.get<dv::LiveSync>(ball); }));
+    dv::Placement at;
+    const auto roll = [&](int steps) {
+        for (int i = 0; i < steps; ++i) {
+            at.pos.x += 0.3;
+            w.set(ball, at);
+            t.forest.run(1);
+        }
+    };
+    roll(120);
+    CHECK(xw.get<dv::Placement>(ball)->pos.x > 0);
+    CHECK(t.x.sync->repairs() == 0);
+
+    write_unsent(w, {t.xe.device(), dv::sync::kSyncAgent}, ball, 2);
+    roll(120);
+    CHECK(note_of(xw, ball) == 2);
+    CHECK(t.x.sync->repairs() == 1);
+}
+
 TEST_CASE("sync: while the hash check mends a thousand things, changes go on arriving with every step, both ways") {
     constexpr int kThings = 1000, kMostBehind = 8;
     Two t;
