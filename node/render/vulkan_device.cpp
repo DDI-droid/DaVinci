@@ -1,7 +1,7 @@
 #include "vulkan_device.hpp"
 #include "vulkan_sync.hpp"
 
-#include <vulkan/vulkan.h>
+#include <volk.h>
 
 #include <algorithm>
 #include <atomic>
@@ -330,6 +330,10 @@ VulkanDevice::Impl::~Impl() {
 }
 
 bool VulkanDevice::Impl::create_instance(bool validation, std::string* error) {
+    if (volkInitialize() != VK_SUCCESS) {
+        if (error) *error = "this machine has no Vulkan: libvulkan.so.1 is missing";
+        return false;
+    }
     VkApplicationInfo app{VK_STRUCTURE_TYPE_APPLICATION_INFO};
     app.pApplicationName = "davinci-node";
     app.pEngineName = "DaVinci";
@@ -358,9 +362,10 @@ bool VulkanDevice::Impl::create_instance(bool validation, std::string* error) {
     info.enabledExtensionCount = uint32_t(extensions.size());
     info.ppEnabledExtensionNames = extensions.data();
     if (VkResult r = vkCreateInstance(&info, nullptr, &instance); r != VK_SUCCESS) {
-        if (error) *error = vk_error("vkCreateInstance", r);
+        if (error) *error = r == VK_ERROR_INCOMPATIBLE_DRIVER ? "this machine has no driver for Vulkan" : vk_error("vkCreateInstance", r);
         return false;
     }
+    volkLoadInstance(instance);
     if (!validate) return true;
     VkDebugUtilsMessengerCreateInfoEXT m{VK_STRUCTURE_TYPE_DEBUG_UTILS_MESSENGER_CREATE_INFO_EXT};
     m.messageSeverity = VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT | VK_DEBUG_UTILS_MESSAGE_SEVERITY_WARNING_BIT_EXT;
