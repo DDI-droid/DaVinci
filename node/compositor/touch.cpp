@@ -2,6 +2,8 @@
 
 #include <linux/input-event-codes.h>
 
+#include <utility>
+
 namespace dv::compositor {
 
 namespace display = dv::process::display;
@@ -15,8 +17,7 @@ bool Touch::start(Server& server, Pointer& pointer) {
     server_ = &server;
     pointer_ = &pointer;
     second_finger_ = wl_event_loop_add_timer(server.loop, [](void* self) {
-        auto* touch = static_cast<Touch*>(self);
-        touch->press(touch->came_ms_ + kSecondFingerMs);
+        static_cast<Touch*>(self)->press();
         return 0;
     }, this);
     return second_finger_ != nullptr;
@@ -66,6 +67,7 @@ void Touch::cancel(int32_t id) {
 
 void Touch::mouse_down(const display::Touch& t) {
     fingers_[t.id] = {t.x, t.y};
+    early_.clear();
     if (mouse_ == Mouse::Free) {
         mouse_ = Mouse::Waits;
         came_ms_ = t.time_ms;
@@ -88,11 +90,12 @@ void Touch::mouse_change(const display::Touch& t) {
         scroll.dx = (finger.x - t.x) / fingers;
         scroll.dy = (finger.y - t.y) / fingers;
         finger = {t.x, t.y};
+        if (mouse_ == Mouse::Waits) early_.push_back(t);
         if (mouse_ == Mouse::Pressed) pointer_->move(t.x, t.y, t.time_ms);
         if (scrolls && (scroll.dx != 0 || scroll.dy != 0)) pointer_->axis(scroll);
         return;
     }
-    if (t.phase == display::TouchPhase::Up) press(t.time_ms);
+    if (t.phase == display::TouchPhase::Up) press();
     if (mouse_ == Mouse::Pressed) pointer_->press(BTN_LEFT, false, t.time_ms);
     fingers_.erase(t.id);
     // A scroll of no distance ends it.
@@ -100,13 +103,12 @@ void Touch::mouse_change(const display::Touch& t) {
     if (fingers_.empty()) mouse_ = Mouse::Free;
 }
 
-// Where the finger came down, and then to where it is by now.
-void Touch::press(uint32_t time_ms) {
+// When and where the finger came down, and then along every place it was at since.
+void Touch::press() {
     if (mouse_ != Mouse::Waits) return;
     mouse_ = Mouse::Pressed;
-    pointer_->press(BTN_LEFT, true, time_ms);
-    const Point at = fingers_.begin()->second;
-    pointer_->move(at.x, at.y, time_ms);
+    pointer_->press(BTN_LEFT, true, came_ms_);
+    for (const display::Touch& t : std::exchange(early_, {})) pointer_->move(t.x, t.y, t.time_ms);
 }
 
 } // namespace dv::compositor
