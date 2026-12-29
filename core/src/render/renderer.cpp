@@ -832,7 +832,7 @@ void Renderer::compile(const std::shared_ptr<Compiled>& c, Id entity) {
                 0};
     };
     // Its address names it among what is under way, as another renderer may have the same compiled.
-    if (Payloads& payloads = w_.payloads(); payloads.loader) payloads.loader->compute({uint64_t(reinterpret_cast<uintptr_t>(c.get())), 0}, entity, work);
+    if (Payloads& payloads = w_.payloads(); payloads.loader) payloads.loader->compile({uint64_t(reinterpret_cast<uintptr_t>(c.get())), 0}, entity, work);
     else work().finish(w_);
 }
 

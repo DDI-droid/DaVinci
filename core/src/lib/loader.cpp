@@ -250,14 +250,13 @@ void Loader::Pool::put_in_order(std::unique_lock<std::mutex>& g) {
     wake_.notify_all();
 }
 
-// dv.load as it runs: the threads of both pools, and the block that says when it last took and handed in something.
+// dv.load as it runs: the threads of all pools, and the block that says when it last took and handed in something.
 class Loader::Run final : public AsyncRun {
 public:
     explicit Run(std::shared_ptr<Loader> loader) : loader_(std::move(loader)), block_(new CopyBlock) {
         loader_->block_ = block_.get();
         loader_->hand_over();
-        loader_->reading_->start();
-        loader_->computing_->start();
+        for (Pool* pool : loader_->pools()) pool->start();
     }
     ~Run() override {
         loader_->stop();
@@ -266,9 +265,9 @@ public:
     CopyBlock& block() override { return *block_; }
     bool gone(std::string&) override {
         if (block_->stop.load() == Stop::No) return false;
-        loader_->reading_->ask_to_stop();
-        loader_->computing_->ask_to_stop();
-        return loader_->reading_->stopped() && loader_->computing_->stopped();
+        const std::array<Pool*, 3> pools = loader_->pools();
+        for (Pool* pool : pools) pool->ask_to_stop();
+        return std::all_of(pools.begin(), pools.end(), [](const Pool* pool) { return pool->stopped(); });
     }
     bool end() override { return false; }
 
@@ -277,7 +276,8 @@ private:
     std::unique_ptr<CopyBlock> block_;
 };
 
-Loader::Loader(World& w) : w_(w), reading_(std::make_unique<Pool>(kReaders)), computing_(std::make_unique<Pool>(computing_threads())) {}
+Loader::Loader(World& w)
+    : w_(w), reading_(std::make_unique<Pool>(kReaders)), computing_(std::make_unique<Pool>(computing_threads())), compiling_(std::make_unique<Pool>(1)) {}
 Loader::~Loader() = default;
 
 void Loader::install(World& w) {
@@ -296,8 +296,8 @@ void Loader::remove(World& w) {
 }
 
 void Loader::stop() {
-    reading_->stop();
-    computing_->stop();
+    for (Pool* pool : pools()) pool->ask_to_stop();
+    for (Pool* pool : pools()) pool->stop();
 }
 
 void Loader::read(Hash128 h, Id entity) {
@@ -321,18 +321,24 @@ bool Loader::reads(Hash128 h) const { return reading_->under_way(h); }
 
 void Loader::compute(Hash128 key, Id entity, Work work) { computing_->ask(key, entity, std::move(work)); }
 
-bool Loader::idle() const { return reading_->idle() && computing_->idle(); }
+void Loader::compile(Hash128 key, Id entity, Work work) { compiling_->ask(key, entity, std::move(work)); }
+
+bool Loader::idle() const {
+    const std::array<Pool*, 3> all = pools();
+    return std::all_of(all.begin(), all.end(), [](const Pool* pool) { return pool->idle(); });
+}
 
 void Loader::hand_over() {
     if (idle()) return;
     const std::vector<Area> seen = views(w_);
-    const bool read = reading_->hand_over(w_, seen), compute = computing_->hand_over(w_, seen);
-    if (block_ && (read || compute)) block_->last_pull.store(w_.step_number());
+    bool any = false;
+    for (Pool* pool : pools()) any |= pool->hand_over(w_, seen);
+    if (block_ && any) block_->last_pull.store(w_.step_number());
 }
 
 void Loader::step() {
     hand_over();
-    for (Pool* pool : {reading_.get(), computing_.get()})
+    for (Pool* pool : pools())
         for (Done& done : pool->take()) {
             done.finish(w_);
             if (block_) block_->last_push.store(w_.step_number());

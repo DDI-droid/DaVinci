@@ -1,5 +1,6 @@
 #pragma once
 #include <exception>
+#include <array>
 #include <functional>
 #include <memory>
 #include <string>
@@ -11,7 +12,7 @@ namespace dv {
 
 struct CopyBlock;
 
-// dv.load, an asynchronous system of DaVinci's own: it reads files, decodes pictures and reads models on threads of this process, only what it's asked for, so it needs no copy of the ECS.
+// dv.load, an asynchronous system of DaVinci's own: it reads files, decodes pictures, reads models and has shaders compiled on threads of this process, only what it's asked for, so it needs no copy of the ECS.
 class Loader {
 public:
     // What a job hands in: `finish` runs in a step, and one step takes only so many `bytes`.
@@ -46,6 +47,8 @@ public:
     bool reads(Hash128 h) const;
     // Runs `work` beside the steps. While `key` is under way, another entity that asks for it only adds its place.
     void compute(Hash128 key, Id entity, Work work);
+    // The same for a shader, which waits for no picture.
+    void compile(Hash128 key, Id entity, Work work);
 
     // Gives the threads what was asked for, with where its entities are now.
     void hand_over();
@@ -58,10 +61,11 @@ private:
     class Pool;
     class Run;
     void stop();
+    std::array<Pool*, 3> pools() const { return {reading_.get(), computing_.get(), compiling_.get()}; }
 
     World& w_;
-    // For what mostly waits, and for what computes, so neither holds up the other.
-    std::unique_ptr<Pool> reading_, computing_;
+    // For what mostly waits, for what computes, and for shaders, so none holds up another.
+    std::unique_ptr<Pool> reading_, computing_, compiling_;
     // dv.load's, while it runs.
     CopyBlock* block_ = nullptr;
 };
