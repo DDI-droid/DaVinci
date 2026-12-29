@@ -20,7 +20,7 @@ struct Timing {
     uint32_t summary_every = 60;
     // Steps the main node remembers deletes for, so a returning machine catches up without a snapshot.
     uint64_t catch_up_steps = 216000;
-    // Steps before a payload asked for, or announced and not arrived, is asked for again.
+    // Steps before a payload that hasn't come is late and asked for again; twice as many after each time.
     uint32_t pull_wait = 30;
     // Bytes a step record grows to before the next record of the same step starts.
     size_t record_bytes = size_t(64) << 10;
