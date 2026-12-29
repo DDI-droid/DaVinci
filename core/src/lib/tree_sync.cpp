@@ -289,7 +289,7 @@ TreeSync::TreeSync(World& w, net::Links& links, SyncConfig config) : w_(w), s_(w
         library_system(w_, "dv.share", [this](World&) { share_->run(); });
         tree_systems::open(w_);
     } else {
-        systems_ = std::make_unique<tree_systems::Follower>(w_);
+        systems_ = std::make_unique<tree_systems::Follower>(w_, config_.run_code);
         w_.follow_registry(true);
         s_.wire_mapped = true;
         main_ = std::make_unique<Peer>();
@@ -905,7 +905,7 @@ void TreeSync::send_types(Peer& p, FrameWriter& f) {
         const bool fresh = t >= p.types_sent, changed = s_.type(t).revision > p.registry_seen;
         if ((!fresh && !changed) || (s_.type(t).flags & kTypeDead)) continue;
         f.begin(Msg::TypeDef);
-        write_typedef(s_, t, f.w);
+        write_typedef(s_, t, f.w, /*source=*/false);
         f.end();
     }
     p.types_sent = s_.type_count();

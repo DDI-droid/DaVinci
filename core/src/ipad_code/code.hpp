@@ -1,5 +1,6 @@
 #pragma once
 #include <array>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <span>
@@ -42,6 +43,8 @@ public:
 
     const std::string name;
     std::string why;
+    // Told why, once a turn was the last.
+    std::function<void(const std::string& why)> ended;
 
     // For the calls.
     World& world;

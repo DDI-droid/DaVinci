@@ -48,6 +48,7 @@ DV_CALL(event_step) uint64_t event_step();
 DV_CALL(step_seconds) double step_seconds();
 DV_CALL(root) uint64_t root();
 DV_CALL(steps_per_second) float steps_per_second(float fallback);
+DV_CALL(own_steps_per_second) float own_steps_per_second(float fallback);
 
 DV_CALL(print) void print(const char* text, size_t length);
 [[noreturn]] DV_CALL(stop) void stop(const char* why, size_t length);

@@ -20,7 +20,7 @@ DV_FIELDS(bodies::Body, x, y, vx, vy, radius)
 inline void move_bodies(dv::World& w) {
     using namespace dv::bulk;
     using bodies::Body;
-    const float seconds = 1 / dv::steps_per_second(w);
+    const float seconds = 1 / dv::own_steps_per_second(w);
     w.query<Body>().each_chunk([seconds](size_t n, const dv::Id*, Body* b) {
         const F32 x = field(b, n, &Body::x), y = field(b, n, &Body::y), vx = field(b, n, &Body::vx), vy = field(b, n, &Body::vy), r = field(b, n, &Body::radius);
         add_s(vy, bodies::kGravity * seconds);

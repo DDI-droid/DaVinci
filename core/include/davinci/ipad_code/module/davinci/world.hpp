@@ -53,6 +53,11 @@ struct Handle {
     constexpr operator Id() const { return id; }
 };
 
+// The machine whose tree a call is about, by its entity.
+struct Machine {
+    Id id;
+};
+
 // An entity's children, in no fixed order.
 class Kids {
 public:
@@ -249,6 +254,11 @@ public:
     // For DaVinci's own code; agents' code uses send().
     template <class E> void emit(Id id, const E& e) = delete;
 
+    // For the main node's functions beside the iPad's in one snippet: only they put systems into a machine's tree.
+    template <class... Rest> void system(Machine, Rest&&...) { on_the_main_node(); }
+    template <class... Rest> void replace_system(Machine, Rest&&...) { on_the_main_node(); }
+    template <class E, class... Rest> void on(Machine, Rest&&...) { on_the_main_node(); }
+
     uint16_t device() const { return uint16_t(calls::device()); }
     uint64_t step_number() const { return calls::step_number(); }
     uint64_t board_step() const { return calls::board_step(); }
@@ -256,6 +266,7 @@ public:
     double step_seconds() const { return calls::step_seconds(); }
 
 private:
+    [[noreturn]] static void on_the_main_node() { fatal("only the main node puts systems into a machine's tree"); }
     World() = default;
     friend World& the_world();
 };
@@ -272,6 +283,7 @@ struct ParentGone {
 
 inline Id root(World&) { return Id(calls::root()); }
 inline float steps_per_second(World&, float fallback) { return calls::steps_per_second(fallback); }
+inline float own_steps_per_second(World&, float fallback) { return calls::own_steps_per_second(fallback); }
 
 } // namespace dv
 

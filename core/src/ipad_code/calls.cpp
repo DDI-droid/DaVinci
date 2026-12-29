@@ -242,6 +242,7 @@ uint64_t event_step(Code& c) { return c.world.event_step(); }
 double step_seconds(Code& c) { return c.world.step_seconds(); }
 Id root(Code& c) { return dv::root(c.world); }
 float steps_per_second(Code& c, float fallback) { return dv::steps_per_second(c.world, fallback); }
+float own_steps_per_second(Code& c, float fallback) { return dv::own_steps_per_second(c.world, fallback); }
 
 void print(Code& c, std::string_view text) { c.world.report("%s: %.*s", c.name.c_str(), int(text.size()), text.data()); }
 void stop(Code&, std::string_view why) { throw Stop{std::string(why)}; }
@@ -313,7 +314,7 @@ std::span<const dv_wasm_call> calls() {
         DV_OFFER(query), DV_OFFER(next), DV_OFFER(count),
         DV_OFFER(value), DV_OFFER(missing), DV_OFFER(has), DV_OFFER(set), DV_OFFER(add), DV_OFFER(remove), DV_OFFER(send),
         DV_OFFER(create), DV_OFFER(copy), DV_OFFER(twin), DV_OFFER(destroy), DV_OFFER(alive), DV_OFFER(parent), DV_OFFER(set_parent), DV_OFFER(kids),
-        DV_OFFER(device), DV_OFFER(step_number), DV_OFFER(board_step), DV_OFFER(event_step), DV_OFFER(step_seconds), DV_OFFER(root), DV_OFFER(steps_per_second),
+        DV_OFFER(device), DV_OFFER(step_number), DV_OFFER(board_step), DV_OFFER(event_step), DV_OFFER(step_seconds), DV_OFFER(root), DV_OFFER(steps_per_second), DV_OFFER(own_steps_per_second),
         DV_OFFER_AT(Always, print), DV_OFFER_AT(Always, stop),
         DV_OFFER_BULK(add, bulk::add), DV_OFFER_BULK(sub, bulk::sub), DV_OFFER_BULK(mul, bulk::mul), DV_OFFER_BULK(div, bulk::div),
         DV_OFFER_BULK(add_s, bulk::add_s), DV_OFFER_BULK(scale, bulk::scale), DV_OFFER_BULK(axpy, bulk::axpy), DV_OFFER_BULK(clamp, bulk::clamp),

@@ -4,6 +4,7 @@
 #include <set>
 
 #include "davinci/bytes.hpp"
+#include "davinci/lib/tree_systems.hpp"
 #include "davinci/payloads.hpp"
 
 namespace dv::render {
@@ -293,12 +294,13 @@ std::optional<Shader> decode_shader(std::span<const std::byte> bytes, std::strin
 
 bool may_name_payloads(std::span<const std::byte> start) {
     const uint32_t magic = Reader(start).u32();
-    return magic == kDescriptionMagic || magic == kShaderMagic;
+    return magic == kDescriptionMagic || magic == kShaderMagic || tree_systems::is_list(start);
 }
 
 std::vector<Hash128> named_payloads(std::span<const std::byte> bytes) {
     std::vector<Hash128> out;
     if (!may_name_payloads(bytes)) return out;
+    if (tree_systems::is_list(bytes)) return tree_systems::code_in(bytes);
     const auto add = [&](Hash128 h) {
         if (h) out.push_back(h);
     };

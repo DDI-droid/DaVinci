@@ -107,11 +107,13 @@ void Code::turn(const char* function, std::initializer_list<uint64_t> args) {
     module_.reset();
     pairs = {};
     world.report("%s was switched off: %s", name.c_str(), why.c_str());
+    if (ended) ended(why);
 }
 
 std::string add(World& w, const std::string& name, std::span<const std::byte> wasm, const Place& place, Author author,
-                std::function<void(const std::string& why)>) {
+                std::function<void(const std::string& why)> ended) {
     const auto code = std::make_shared<Code>(w, name);
+    code->ended = std::move(ended);
     if (!code->load(wasm)) return code->why;
     const auto found = std::ranges::find(code->entries, name, &Code::Entry::name);
     if (found == code->entries.end()) return "the code has no system or observer named " + name;

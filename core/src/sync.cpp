@@ -207,7 +207,7 @@ TypeId upgrade(const Store& s, TypeId t, const void*& data, std::vector<std::byt
     return to;
 }
 
-void write_typedef(const Store& s, TypeId t, Writer& w) {
+void write_typedef(const Store& s, TypeId t, Writer& w, bool source) {
     const TypeInfo& ti = s.type(t);
     w.u32(t);
     w.str(ti.name.view());
@@ -216,7 +216,7 @@ void write_typedef(const Store& s, TypeId t, Writer& w) {
     w.u32(ti.align);
     w.u32(ti.flags);
     w.u8(uint8_t(ti.storage));
-    w.str(ti.source.p ? ti.source.view() : std::string_view{});
+    w.str(source && ti.source.p ? ti.source.view() : std::string_view{});
     w.u32(uint32_t(ti.fields.size()));
     for (const FieldInfo& f : ti.fields) {
         w.str(f.name.view());
