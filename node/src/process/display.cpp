@@ -44,17 +44,26 @@ std::optional<uint64_t> buffer_size(int fd, bool shared_memory) {
     return uint64_t(end);
 }
 
+bool same_file(int a, int b) {
+    struct stat of_a {}, of_b {};
+    return ::fstat(a, &of_a) == 0 && ::fstat(b, &of_b) == 0 && of_a.st_dev == of_b.st_dev && of_a.st_ino == of_b.st_ino;
+}
+
 Error check(const ReceivedFrame& r) {
     const Frame& f = r.frame;
     if (f.width == 0 || f.height == 0 || f.width > kMaxDimension || f.height > kMaxDimension) return "frame size out of range";
     if (!known_format(f.format)) return "unknown frame format";
     const uint32_t most_planes = f.shared_memory ? 1 : kMaxPlanes;
     if (f.planes < 1 || f.planes > most_planes || r.fds.size() != f.planes) return "frame planes do not match its fds";
-    uint64_t row = uint64_t(f.width) * kBytesPerPixel;
-    if (f.strides[0] < row) return "frame stride too small";
-    auto size = buffer_size(r.fds[0].get(), f.shared_memory != 0);
-    if (!size) return "frame fd is not the buffer it claims";
-    if (uint64_t(f.offsets[0]) + uint64_t(f.strides[0]) * f.height > *size) return "frame buffer smaller than the frame";
+    for (uint32_t p = 0; p < f.planes; ++p) {
+        // The first plane has the pixels; how many rows the others have only the driver knows.
+        const uint32_t row = p ? 1 : f.width * kBytesPerPixel, rows = p ? 1 : f.height;
+        if (f.strides[p] < row) return "frame stride too small";
+        const auto size = buffer_size(r.fds[p].get(), f.shared_memory != 0);
+        if (!size) return "frame fd is not the buffer it claims";
+        if (!same_file(r.fds[0].get(), r.fds[p].get())) return "frame planes are not in one buffer";
+        if (uint64_t(f.offsets[p]) + uint64_t(f.strides[p]) * rows > *size) return "frame buffer smaller than the frame";
+    }
     bool damage_inside = f.damage_x >= 0 && f.damage_y >= 0 && f.damage_width >= 0 && f.damage_height >= 0 &&
                          uint64_t(f.damage_x) + uint64_t(f.damage_width) <= f.width &&
                          uint64_t(f.damage_y) + uint64_t(f.damage_height) <= f.height;

@@ -408,7 +408,7 @@ int run_board(const Args& args, const dv::node_process::Tell& tell) {
         std::fprintf(stderr, "cannot compile the scene the iPads draw with: %s\n", shader_error.c_str());
         return 1;
     }
-    stream::NodeRender node_render(*world, library.order(), record_streams, beside("shaders"), scene->cull, scene->draw, &program_pictures);
+    stream::NodeRender node_render(*world, library.order(), record_streams, beside("shaders"), scene->cull, scene->draw, program_pictures);
 #else
     std::fprintf(stderr, "this davinci-node is built without Slang, so iPads get no scene and draw nothing\n");
 #endif

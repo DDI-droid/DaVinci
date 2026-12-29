@@ -62,7 +62,7 @@ RenderFailure no_picture(const std::string& why) {
 } // namespace
 
 NodeRender::NodeRender(World& w, const order::Index& order, streams::Streams& streams, std::string shaders, Hash128 scene_cull, Hash128 scene_draw,
-                       ProgramPictures* programs)
+                       ProgramPictures& programs)
     : w_(w), order_(order), streams_(streams), shaders_(std::move(shaders)), scene_cull_(scene_cull), scene_draw_(scene_draw), programs_(programs), missed_(w) {
     library_system(w_, kSystem, [this](World&) { step(); });
 }
@@ -75,8 +75,7 @@ void NodeRender::step() {
     const std::vector<Id> here = drawn_on_node(w_);
     if (!here.empty() && !std::exchange(asked_, true)) opening_ = std::async(std::launch::async, open_gpu, shaders_);
     if (opening_.valid() && opening_.wait_for(std::chrono::seconds(0)) == std::future_status::ready) begin();
-    if (programs_) follow_programs();
-    tell(here);
+    tell(here, follow_programs());
     if (missed_(w_) && pictures_) pictures_->look_again();
     if (pictures_) pictures_->render();
 }
@@ -96,17 +95,21 @@ void NodeRender::begin() {
     if (const std::string& problem = pictures_ ? gpu_->no_video : gpu_->why; !problem.empty()) w_.report("%s", problem.c_str());
 }
 
-// Each stream that shows a program has the settings and the place of the one with the lowest id of all that show it.
-void NodeRender::follow_programs() {
+// Has the streams sent that show a program, and gives why the others don't.
+NodeRender::Reasons NodeRender::follow_programs() {
+    Reasons out;
     std::map<uint64_t, std::vector<Id>> shown;
-    w_.query<const RenderOn, const StreamSink>().each([&](Id id, const RenderOn& on, const StreamSink& sink) {
-        if (!by_program(on.method) || !machines::in_own_tree(w_, sink.stream)) return;
-        if (unshown(id, on.method == RenderMethod::VulkanHook).empty()) shown[sink.stream.v].push_back(id);
+    w_.query<const RenderOn>().each([&](Id id, const RenderOn& on) {
+        if (!by_program(on.method)) return;
+        if (std::string why = unshown(id, on.method == RenderMethod::VulkanHook); !why.empty()) out[id.v] = std::move(why);
+        else if (const Id stream = w_.get<StreamSink>(id)->stream; machines::in_own_tree(w_, stream)) shown[stream.v].push_back(id);
     });
     const std::vector<View> all = shown.empty() ? std::vector<View>() : views(w_);
     std::map<uint64_t, ProgramPictures::Show> shows;
+    std::unordered_map<uint64_t, Id> followed;
     for (const auto& [stream, by] : shown) {
-        const Id first = *std::min_element(by.begin(), by.end());
+        const auto was = followed_.find(stream);
+        const Id first = followed[stream] = made_for(by, was == followed_.end() ? Id{} : was->second);
         ProgramPictures::Show& show = shows[stream];
         show.from = {w_.parent(Id(stream)), w_.get<RenderOn>(first)->method == RenderMethod::VulkanHook};
         show.settings = settings_of(w_, first);
@@ -114,11 +117,26 @@ void NodeRender::follow_programs() {
             show.min = {b->min.x, b->min.y};
             show.max = {b->max.x, b->max.y};
         }
-        const Vec2 window = programs_->size(show.from).value_or(Vec2{});
+        const Vec2 window = programs_.size(show.from).value_or(Vec2{});
         show.seen = show.settings.unseen ? !all.empty() : std::any_of(by.begin(), by.end(), [&](Id id) { return seen(w_, all, id, window); });
     }
-    programs_->follow(shows, steps_per_second(w_), w_.step_number(), [this](Id stream) { return into(stream); });
-    for (const std::string& problem : programs_->problems()) w_.report("%s", problem.c_str());
+    followed_ = std::move(followed);
+    programs_.follow(shows, steps_per_second(w_), w_.step_number(), [this](Id stream) { return into(stream); });
+    for (const std::string& problem : programs_.problems()) w_.report("%s", problem.c_str());
+    for (const auto& [stream, by] : shown)
+        if (const std::string why = programs_.failure(stream); !why.empty())
+            for (const Id id : by) out[id.v] = why;
+    return out;
+}
+
+// Read once for each launch spec; nothing while its payload isn't here.
+const NodeRender::Sends* NodeRender::sends(Hash128 launch) {
+    if (const auto known = launches_.find(launch); known != launches_.end()) return &known->second;
+    const PayloadBytes* bytes = w_.payloads().held(launch, w_.step_number());
+    const auto spec = bytes ? process::launch_spec(*bytes) : std::nullopt;
+    if (!spec) return nullptr;
+    const auto is_hook = [](const process::Channel& c) { return c.name == process::hook::kChannelName; };
+    return &(launches_[launch] = {spec->display.width > 0, std::any_of(spec->channels.begin(), spec->channels.end(), is_hook)});
 }
 
 // Why an entity that this node is to draw has no picture, or nothing; without a GPU no wire helps.
@@ -130,7 +148,7 @@ std::string NodeRender::undrawn(Id id) const {
 }
 
 // Why an entity shows no picture of a program, as far as the board tells it.
-std::string NodeRender::unshown(Id id, bool hook) const {
+std::string NodeRender::unshown(Id id, bool hook) {
     const StreamSink* sink = w_.get<StreamSink>(id);
     if (!sink) return "its picture is a program's, but it has no StreamSink, so none comes: create an entity with a StreamSource under the program, and name it in a StreamSink here";
     if (!w_.has<StreamSource>(sink->stream)) return kNoSource;
@@ -142,27 +160,16 @@ std::string NodeRender::unshown(Id id, bool hook) const {
     const auto* state = w_.get<process::ProcessState>(program);
     if (!state && asked->wanted != process::Wanted::Running) return "its program has not been started";
     if (state && state->doing == process::Doing::Ended) return ended(*state);
-    const PayloadBytes* launch = w_.payloads().held(asked->launch, w_.step_number());
-    const auto spec = launch ? process::launch_spec(*launch) : std::nullopt;
-    if (!spec) return {};
-    const auto is_hook = [](const process::Channel& c) { return c.name == process::hook::kChannelName; };
-    if (hook && std::none_of(spec->channels.begin(), spec->channels.end(), is_hook)) return "its program's launch spec has no Vulkan hook, which would take its pictures";
-    if (!hook && !spec->display.width) return "its program's launch spec has no display, so it shows no window: give it a size";
+    const Sends* has = sends(asked->launch);
+    if (has && hook && !has->hook) return "its program's launch spec has no Vulkan hook, which would take its pictures";
+    if (has && !hook && !has->window) return "its program's launch spec has no display, so it shows no window: give it a size";
     return {};
 }
 
 // Why an entity gets no picture is said on it once, and taken off when that no longer holds; why its description failed stays.
-void NodeRender::tell(const std::vector<Id>& here) {
-    std::unordered_map<uint64_t, std::string> now;
+void NodeRender::tell(const std::vector<Id>& here, Reasons now) {
     for (const Id id : here)
         if (std::string why = undrawn(id); !why.empty()) now[id.v] = std::move(why);
-    w_.query<const RenderOn>().each([&](Id id, const RenderOn& on) {
-        if (!by_program(on.method)) return;
-        std::string why = unshown(id, on.method == RenderMethod::VulkanHook);
-        const StreamSink* sink = w_.get<StreamSink>(id);
-        if (why.empty() && programs_ && sink) why = programs_->failure(sink->stream.v);
-        if (!why.empty()) now[id.v] = std::move(why);
-    });
     for (const auto& [id, why] : told_) {
         const RenderFailure* stands = now.contains(id) || !w_.alive(Id(id)) ? nullptr : w_.get<RenderFailure>(Id(id));
         if (stands && !stands->description) w_.remove<RenderFailure>(Id(id));

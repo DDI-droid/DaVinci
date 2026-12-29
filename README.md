@@ -157,7 +157,19 @@ w.set(window, dv::RenderOn{dv::RenderMethod::Process});
 w.set(window, dv::PictureStream{.encoder = true});            // as video, when the main node has an encoder
 ```
 
-Without that nothing is sent, and the program runs on. When no picture comes, the entity says why in its `RenderFailure`.
+Without that nothing is sent, and the program runs on. When no picture can come, the entity says why in its `RenderFailure`; that a program
+just hasn't drawn anything yet, it doesn't say.
+
+On a machine with an NVIDIA GPU and no display, a Vulkan program can't show its pictures in a window. There DaVinci's Vulkan hook takes them from the program
+itself. Agents' code adds it to the launch spec before the program starts, by the full path of the file `VkLayer_davinci_hook.json` beside `davinci-node`:
+
+```cpp
+#include "davinci/lib/vulkan_hook.hpp"
+
+dv::process::hook::add(spec, "/home/you/davinci-node-linux-x64/VkLayer_davinci_hook.json");
+w.set(window, dv::RenderOn{dv::RenderMethod::VulkanHook});    // in place of Process; the other wires are the same
+```
+
 Stopping the node stops its programs: each gets SIGTERM, and what is left of it is killed after the grace its launch spec sets, 10 seconds if it sets none.
 The board is saved before that wait, and the terminal says how long it can take.
 If the board process crashes, its programs end at once. Nothing starts a program again by itself; agents' code does.

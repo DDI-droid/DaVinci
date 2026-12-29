@@ -644,7 +644,8 @@ TEST_CASE("node draws: one change is one drawing, though the machines go on writ
     dv::streams::Streams streams(w, *main.network);
     dv::render::Compiled cull = compiled("scene_cull"), draw = compiled("scene");
     const dv::Hash128 scene_cull = dv::render::store(w, cull), scene_draw = dv::render::store(w, draw);
-    stream::NodeRender render(w, library.order(), streams, DV_SHADERS_DIR, scene_cull, scene_draw);
+    stream::ProgramPictures programs(DV_SHADERS_DIR);
+    stream::NodeRender render(w, library.order(), streams, DV_SHADERS_DIR, scene_cull, scene_draw, programs);
 
     quic_test::Machine pad = quic_test::joining("draws-pad", dv::MachineKind::IPad, main);
     World& there = *pad.world;
@@ -697,7 +698,8 @@ TEST_CASE("node draws: dv.render is in DaVinci's library for as long as the node
     dv::board::Library library(w);
     library.open();
     dv::streams::Streams streams(w, *main.network);
-    auto render = std::make_unique<stream::NodeRender>(w, library.order(), streams, "", dv::Hash128{}, dv::Hash128{});
+    stream::ProgramPictures programs("");
+    auto render = std::make_unique<stream::NodeRender>(w, library.order(), streams, "", dv::Hash128{}, dv::Hash128{}, programs);
     REQUIRE(w.in_library("dv.render"));
     w.stop_system("dv.render");
     render.reset();

@@ -76,10 +76,16 @@ private:
         render::DeviceHandle texture = render::kNoHandle;
         uint64_t used = 0;
     };
+    // What frames come on: the compositor's channel, or one of a process under the hook.
+    struct Connection {
+        process::Fd channel;
+        // The number of the newest frame on it.
+        uint64_t newest = 0;
+    };
     struct Source {
         // The hook's, on which every process that presents brings a connection of its own.
         process::Fd shared;
-        std::vector<process::Fd> connections;
+        std::vector<Connection> connections;
         std::optional<process::display::ReceivedFrame> newest;
         // Counts the frames of all programs, so no two have the same.
         uint64_t frame = 0;
@@ -107,7 +113,7 @@ private:
         // The frame it has, and whether another waits for its turn or for room.
         uint64_t frame = 0;
         bool waits = false;
-        // When the next one may go out.
+        // When the next one may go out, or one that failed is tried again.
         Clock::time_point turn{}, looked = Clock::now();
         // The time as the switching rule counts it, in steps; none passes while a frame waits.
         double steps = 0;
@@ -118,7 +124,7 @@ private:
     void hear();
     void open();
     void read(Source& from);
-    bool read_message(Source& from, process::Fd& connection);
+    bool read_message(Source& from, Connection& connection);
     void give_back(Source& from);
     void show(Shown& s);
     void take(Shown& s, Source& from, const Sending& how);

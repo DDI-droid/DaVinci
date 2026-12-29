@@ -72,10 +72,16 @@ target_link_libraries(dv_volk PRIVATE ${CMAKE_DL_LIBS})
 
 # The Vulkan hook layer (davinci/process/hook.hpp): needs only the Vulkan headers; its manifest sits beside it.
 add_library(VkLayer_davinci_hook MODULE vkhook/capture.cpp vkhook/connection.cpp vkhook/dispatch.cpp vkhook/layer.cpp)
-target_include_directories(VkLayer_davinci_hook PRIVATE include)
+target_include_directories(VkLayer_davinci_hook PRIVATE include ${PROJECT_SOURCE_DIR}/core/include)
 target_include_directories(VkLayer_davinci_hook SYSTEM PRIVATE ${vulkan_headers_SOURCE_DIR}/include)
 target_link_libraries(VkLayer_davinci_hook PRIVATE Threads::Threads dv_warnings)
 set_target_properties(VkLayer_davinci_hook PROPERTIES PREFIX lib CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)
+# It is loaded into programs with a C++ library of their own, so only the Vulkan loader's way in is seen from outside.
+file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/hook-exports.map "{ global: vkNegotiateLoaderLayerInterfaceVersion; local: *; };\n")
+target_link_options(VkLayer_davinci_hook PRIVATE LINKER:--version-script,${CMAKE_CURRENT_BINARY_DIR}/hook-exports.map)
+if(DV_CARRY_LIBRARIES)
+  target_link_options(VkLayer_davinci_hook PRIVATE -static-libstdc++ -static-libgcc)
+endif()
 file(GENERATE OUTPUT $<TARGET_FILE_DIR:VkLayer_davinci_hook>/VkLayer_davinci_hook.json
      INPUT ${CMAKE_CURRENT_SOURCE_DIR}/vkhook/VkLayer_davinci_hook.json.in)
 
