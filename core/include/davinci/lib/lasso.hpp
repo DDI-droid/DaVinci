@@ -46,12 +46,12 @@ struct SelectionDrag {
     Vec2d from, to;
 };
 
-// Screen points from what is selected to the frame around it.
-constexpr double kFrameMargin = 12;
+// The lasso of a view, whichever tool is in use; the usual one while the view has none.
+Lasso lasso_of(World& w, Id view);
 
 // Where an entity is, as WorldPlacement says or as it is drawn.
 using PlaceOf = std::function<const WorldPlacement*(Id)>;
-// The frame around what a view has selected, on the board; empty when that is nothing.
+// The frame around what a view has selected, on the board; empty when that is nothing, or without dv.selection, which would drag it.
 Box2 selection_frame(World& w, Id viewer, double zoom, const PlaceOf& place);
 
 // Whether this touch may move what the iPad has selected: it is inside the frame, and a finger's or the lasso's Pencil's.
