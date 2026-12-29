@@ -32,10 +32,10 @@ void put_set(Writer& w, Id id, TypeId t, bool has_value, std::span<const std::by
 Registered registered(World::SystemAsk& a) {
     using Kind = World::SystemAsk::Kind;
     Registered r;
-    const uint64_t behavior = a.code ? Behaviors::get().behavior(a.code) : 0;
+    const uint64_t behavior = Behaviors::get().behavior(a.code.at), queries = Behaviors::get().behavior(reinterpret_cast<void*>(a.code.queries));
     if (a.kind == Kind::Observe || a.kind == Kind::RemoveObserver)
         r.observers.push_back({std::move(a.name), behavior, std::move(a.type), a.hears, a.entity, a.existing, a.kind == Kind::RemoveObserver, a.machine});
-    else r.systems.push_back({std::move(a.name), behavior, a.kind, a.how_often, a.agent, a.on, a.entity, std::move(a.place), a.asynchronous, a.machine});
+    else r.systems.push_back({std::move(a.name), behavior, a.kind, a.how_often, a.agent, a.on, a.entity, std::move(a.place), a.asynchronous, a.machine, queries});
     return r;
 }
 

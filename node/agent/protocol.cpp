@@ -138,6 +138,7 @@ void put_registered(Writer& w, const Registered& m) {
         put_place(w, s.place);
         w.u8(s.asynchronous);
         w.id(s.machine);
+        w.u64(s.queries);
     }
     w.var(m.observers.size());
     for (const ObserverEntry& o : m.observers) put_observer(w, o);
@@ -165,6 +166,7 @@ Registered get_registered(Reader& r) {
         s.place = get_place(r);
         s.asynchronous = r.u8() != 0;
         s.machine = r.id();
+        s.queries = r.u64();
     }
     m.observers.resize(count_of(r));
     for (ObserverEntry& o : m.observers) o = get_observer(r);
@@ -411,20 +413,60 @@ bool decode(std::span<const std::byte> b, CompileResult& m) {
     return finished(r);
 }
 
-std::vector<std::byte> encode(const SystemOutcome& m) {
+std::vector<std::byte> encode(const SystemsToRun& m) {
     Writer w;
-    w.str(m.error);
-    w.bytes(m.commands.data(), m.commands.size());
-    w.str(m.output);
+    for (const SystemToRun& s : m) {
+        w.u64(s.behavior);
+        w.u64(s.queries);
+        w.id(s.entity);
+        w.u8(s.once);
+        w.u8(s.alone);
+    }
     return std::move(w.buf());
 }
 
-bool decode(std::span<const std::byte> b, SystemOutcome& m) {
+bool decode(std::span<const std::byte> b, SystemsToRun& m) {
     Reader r = reader_of(b);
-    m.error = r.str();
-    std::pair<const std::byte*, size_t> commands = r.bytes();
-    if (!r.failed()) m.commands.assign(commands.first, commands.first + commands.second);
-    m.output = r.str();
+    while (!r.done()) {
+        const uint64_t behavior = r.u64(), queries = r.u64();
+        const Id entity = r.id();
+        const bool once = r.u8() != 0, alone = r.u8() != 0;
+        m.push_back({behavior, queries, entity, once, alone});
+    }
+    return finished(r);
+}
+
+std::vector<std::byte> encode(const SystemOutcomes& m) {
+    Writer w;
+    for (const SystemOutcome& s : m) {
+        w.str(s.error);
+        w.bytes(s.commands.data(), s.commands.size());
+        w.str(s.output);
+        w.u64(s.took);
+        w.u8(s.takes.has_value());
+        if (!s.takes) continue;
+        put_numbers(w, s.takes->reads);
+        put_numbers(w, s.takes->writes);
+        w.u8(s.takes->commands);
+    }
+    return std::move(w.buf());
+}
+
+bool decode(std::span<const std::byte> b, SystemOutcomes& m) {
+    Reader r = reader_of(b);
+    while (!r.done()) {
+        SystemOutcome& s = m.emplace_back();
+        s.error = r.str();
+        const std::span<const std::byte> commands = bytes_of(r);
+        s.commands.assign(commands.begin(), commands.end());
+        s.output = r.str();
+        s.took = r.u64();
+        if (!r.u8()) continue;
+        s.takes.emplace();
+        get_numbers(r, s.takes->reads);
+        get_numbers(r, s.takes->writes);
+        s.takes->commands = r.u8() != 0;
+    }
     return finished(r);
 }
 

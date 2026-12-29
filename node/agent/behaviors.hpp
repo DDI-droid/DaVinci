@@ -58,8 +58,11 @@ public:
     // The behavior of a function that a snippet defines, the same in every process; 0 for any other.
     uint64_t behavior(void* function);
 
-    // Runs a system's code, with the entity it belongs to, or an observer's, with whom it hears of and what; false when this process has none by that number.
-    bool run(uint64_t behavior, World& w, Id id = {}, const void* value = nullptr);
+    // The code that runs by that number, none when this process has none; for one that takes queries and that a turn handed in, with what makes a system of it.
+    PlainCode code(uint64_t behavior, uint64_t queries = 0);
+    // Runs a system's code, with the entity it belongs to, or an observer's, with whom it hears of and what; false for none.
+    static bool run(const PlainCode& code, World& w, Id id = {}, const void* value = nullptr);
+    bool run(uint64_t behavior, World& w, Id id = {}, const void* value = nullptr) { return run(code(behavior), w, id, value); }
 
 private:
     struct StagedSystem {

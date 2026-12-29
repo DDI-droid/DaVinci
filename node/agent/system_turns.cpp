@@ -17,6 +17,8 @@ namespace {
 
 constexpr double kNsPerSecond = 1e9;
 constexpr double kNsPerMs = 1e6;
+// Work that makes up for a turn of its own on another thread, on CI's x86-64 and arm64 machines (bench/agent/handoff.cpp).
+constexpr uint64_t kWorthTurn = 50000;
 
 Author agent_author(uint16_t agent) { return Author{kLocalDevice, agent}; }
 
@@ -39,6 +41,24 @@ World::Place place_of(const std::vector<World::SystemInfo>& all, size_t i) {
 }
 
 } // namespace
+
+struct SystemTurns::Known final : QuerySystem {
+    Known(SystemTurns& of, const std::string& its_name, const SystemOutcome& first) : turns(of), name(its_name), takes(*first.takes), took(first.took) {}
+    Elsewhere* elsewhere() override { return &turns; }
+    void apply(World& w) override {
+        if (!out) return w.still_due();
+        turns.finish(name, false, *std::exchange(out, std::nullopt));
+    }
+    void take(World&) override { access_ = takes; }
+
+    SystemTurns& turns;
+    const std::string name;
+    const SystemAccess takes;
+    // The nanoseconds of its last run.
+    uint64_t took;
+    // What came of the run that isn't applied yet; none when it didn't run.
+    std::optional<SystemOutcome> out;
+};
 
 SystemTurns::SystemTurns(World& w, Host& host, Telling& telling) : w_(w), host_(host), telling_(telling) {
     on_async_news(
@@ -74,7 +94,7 @@ void SystemTurns::open(const KeptSystem& k) {
         host_.tell(k.agent, "system " + k.name + " is not back: " + (k.replaced ? "the board has none of that name now" : "the board has another of that name now"));
         return;
     }
-    systems_[k.name] = Entry{.behavior = k.behavior, .agent = k.agent, .entity = k.entity, .placed = k.place != World::Place{}, .asynchronous = k.asynchronous};
+    systems_[k.name] = Entry{.behavior = k.behavior, .queries = k.queries, .agent = k.agent, .entity = k.entity, .placed = k.place != World::Place{}, .asynchronous = k.asynchronous};
     if (k.asynchronous) run_beside(k.name);
     else if (k.replaced) w_.replace_system(k.name, turn_of(k.name), agent_author(k.agent));
     else w_.agent_system(k.name, turn_of(k.name), k.how_often, agent_author(k.agent), k.place, k.entity);
@@ -94,8 +114,16 @@ void SystemTurns::run_in_agent_process(const std::string& name, const std::strin
 
 void SystemTurns::start_again(const std::set<uint64_t>& behaviors) {
     forget_ended();
-    for (const auto& [name, e] : systems_)
-        if (e.asynchronous && behaviors.contains(e.behavior) && !host_.disabled(e.behavior)) run_beside(name);
+    for (auto& [name, e] : systems_) {
+        if (!behaviors.contains(e.behavior) || host_.disabled(e.behavior)) continue;
+        if (e.asynchronous) run_beside(name);
+        else forget(name, e);
+    }
+}
+
+// It runs alone once more, and tells what it takes.
+void SystemTurns::forget(const std::string& name, Entry& e) {
+    if (std::exchange(e.known, nullptr)) w_.replace_system(name, turn_of(name));
 }
 
 // What an asynchronous system handed in about the systems, as if its author had.
@@ -163,7 +191,7 @@ void SystemTurns::start(const SystemEntry& s, uint16_t agent) {
     if (!beside.empty() && !w_.has_system(beside) && !w_.in_library(beside))
         refuse("there is no system named " + beside + ", so " + name + " runs " + (s.place.before ? "last" : "first") + " in Systems");
     host_.allow(s.behavior);
-    systems_[name] = Entry{.behavior = s.behavior, .agent = agent, .entity = s.entity, .placed = s.place != World::Place{}, .awaited = s.awaited(), .asynchronous = s.asynchronous};
+    systems_[name] = Entry{.behavior = s.behavior, .queries = s.queries, .agent = agent, .entity = s.entity, .placed = s.place != World::Place{}, .awaited = s.awaited(), .asynchronous = s.asynchronous};
     if (s.asynchronous) return run_beside(name);
     w_.agent_system(name, turn_of(name), s.how_often, agent_author(agent), s.place, s.entity);
     answer_awaited();
@@ -192,7 +220,7 @@ void SystemTurns::replace(const SystemEntry& s, uint16_t agent) {
     host_.allow(s.behavior);
     Entry& e = systems_[s.name];
     if (e.awaited) host_.once_ran(e.behavior, "system " + s.name + " was replaced before it ran\n");
-    e = Entry{.behavior = s.behavior, .agent = agent, .entity = e.entity, .placed = e.placed, .asynchronous = e.asynchronous};
+    e = Entry{.behavior = s.behavior, .queries = s.queries, .agent = agent, .entity = e.entity, .placed = e.placed, .asynchronous = e.asynchronous};
     if (e.asynchronous) return run_beside(s.name);
     settings_.erase(s.name);
     w_.replace_system(s.name, turn_of(s.name), agent_author(agent));
@@ -204,6 +232,7 @@ void SystemTurns::set_how_often(const SystemEntry& s, uint16_t agent) {
         return refuse("system " + s.name + " is DaVinci's own and goes on running; only an agent's code for it, handed in with replace_system, can run once");
     if (const auto e = systems_.find(s.name); e != systems_.end() && e->second.asynchronous)
         return refuse("system " + s.name + " is asynchronous and runs until it returns, so it has no how often to set");
+    else if (e != systems_.end() && s.how_often.once) forget(s.name, e->second);
     note_setting(s.name, agent);
     w_.set_how_often(s.name, s.how_often);
 }
@@ -257,7 +286,8 @@ void SystemTurns::answer_awaited() {
 void SystemTurns::loaded(const Registered& loaded) {
     forget_ended();
     const std::set<uint64_t> here = loaded.behaviors();
-    for (const auto& [name, e] : systems_) {
+    for (auto& [name, e] : systems_) {
+        forget(name, e);
         const bool found = here.contains(e.behavior);
         if (!found) host_.tell(e.agent, "system " + name + ": its code no longer loads, so it is off until replace_system hands in code that does");
         w_.set_crashed(name, !found || host_.disabled(e.behavior));
@@ -276,6 +306,7 @@ std::vector<KeptSystem> SystemTurns::kept() const {
         k.agent = e == systems_.end() ? set->second.agent : e->second.agent;
         if (e != systems_.end()) {
             k.behavior = e->second.behavior;
+            k.queries = e->second.queries;
             k.replaced = w_.in_library(s.name);
             k.asynchronous = e->second.asynchronous;
             if (e->second.placed) k.place = place_of(all, i);
@@ -297,19 +328,14 @@ void SystemTurns::run(const std::string& name) {
     if (!host_.attached()) return w_.still_due();
     Entry& e = systems_.at(name);
     const bool once = w_.runs_once();
-    Writer call;
-    call.u64(e.behavior);
-    call.u8(once);
-    call.id(e.entity);
-    std::memcpy(host_.message().data(), call.buf().data(), call.size());
-    const uint64_t began = Turns::clock_ns();
-    const Waited end = host_.call(kRunSystem, call.size());
-    if (end == Waited::Answered) {
-        if (const std::string told = e.slow ? std::string() : too_long(w_, Turns::clock_ns() - began); !told.empty()) {
-            e.slow = true;
-            host_.tell(e.agent, "system " + name + " " + told);
-        }
-        return finish(name, once, host_.answer());
+    start(0, {{e.behavior, e.queries, e.entity, once, true}});
+    uint32_t thread = 0;
+    if (host_.wait(thread) == Waited::Answered) {
+        const SystemOutcome out = std::move(outcomes(1)[0]);
+        finish(name, once, out);
+        if (!out.takes || once) return;
+        e.known = std::make_shared<Known>(*this, name, out);
+        return w_.replace_system(name, std::shared_ptr<QuerySystem>(e.known));
     }
     if (once) {
         e.awaited = false;
@@ -317,7 +343,97 @@ void SystemTurns::run(const std::string& name) {
         return;
     }
     w_.still_due();
-    if (host_.disabled(e.behavior)) crashed(e.behavior, "crashed or ran past its deadline");
+    switch_off(name);
+}
+
+void SystemTurns::start(uint32_t thread, const SystemsToRun& systems) {
+    const std::vector<std::byte> call = encode(systems);
+    std::memcpy(host_.message(thread).data(), call.data(), call.size());
+    host_.start(thread, kRunSystem, call.size());
+}
+
+SystemOutcomes SystemTurns::outcomes(size_t n) const {
+    SystemOutcomes all;
+    if (!decode(host_.answer(), all) || all.size() != n) all.assign(n, {.error = "the code process answered its turn with something unreadable"});
+    return all;
+}
+
+// Each turn has the first systems that are ready, or need only those before them in it, until it's worth one; a thread without a turn gets the next as soon as there is something for it.
+void SystemTurns::run(std::span<QuerySystem* const> group, const Needs& needs) {
+    if (!host_.attached()) return;
+    const auto system = [&](uint32_t i) { return static_cast<Known*>(group[i]); };
+    // Where each is: with none of these, in the turn of that thread.
+    constexpr uint32_t kWaits = ~0u, kDone = kWaits - 1;
+    std::vector<uint32_t> at(group.size(), kWaits);
+    // One that has other code since the step planned this group waits for the next.
+    for (uint32_t i = 0; i < group.size(); ++i)
+        if (!group[i] || systems_.at(system(i)->name).known.get() != system(i)) at[i] = kDone;
+    std::vector<std::vector<uint32_t>> turns(host_.threads());
+
+    const auto fill = [&](uint32_t thread) {
+        const auto ready = [&](uint32_t before) { return at[before] == kDone || at[before] == thread; };
+        uint64_t took = 0;
+        for (uint32_t i = 0; i < group.size() && took < kWorthTurn; ++i) {
+            if (at[i] != kWaits || !std::ranges::all_of(needs[i], ready)) continue;
+            at[i] = thread;
+            turns[thread].push_back(i);
+            took += system(i)->took;
+        }
+        return took;
+    };
+    const auto hand_out = [&] {
+        std::vector<uint32_t> filled;
+        for (uint32_t thread = 0; thread < turns.size(); ++thread) {
+            if (!turns[thread].empty()) continue;
+            const uint64_t took = fill(thread);
+            if (turns[thread].empty()) break;
+            if (took >= kWorthTurn || filled.empty()) {
+                filled.push_back(thread);
+                continue;
+            }
+            // Too little for a turn of its own goes with the one before it.
+            for (const uint32_t i : std::exchange(turns[thread], {})) {
+                at[i] = filled.back();
+                turns[filled.back()].push_back(i);
+            }
+            break;
+        }
+        for (const uint32_t thread : filled) {
+            SystemsToRun systems;
+            for (const uint32_t i : turns[thread]) {
+                const Entry& e = systems_.at(system(i)->name);
+                systems.push_back({e.behavior, e.queries});
+            }
+            start(thread, systems);
+        }
+    };
+
+    for (;;) {
+        if (host_.attached()) hand_out();
+        if (std::ranges::all_of(turns, [](const auto& t) { return t.empty(); })) return;
+        uint32_t thread = 0;
+        const bool answered = host_.wait(thread) == Waited::Answered;
+        const std::vector<uint32_t> ran = std::exchange(turns[thread], {});
+        if (answered) {
+            SystemOutcomes all = outcomes(ran.size());
+            for (size_t k = 0; k < ran.size(); ++k) {
+                at[ran[k]] = kDone;
+                system(ran[k])->took = all[k].took;
+                system(ran[k])->out = std::move(all[k]);
+            }
+            continue;
+        }
+        // Those before the one that ended the code process have run; it and those after it have not.
+        const size_t begun = std::min(host_.begun(), ran.size());
+        for (size_t k = 0; k + 1 < begun; ++k) system(ran[k])->out.emplace();
+        if (begun) switch_off(system(ran[begun - 1])->name);
+        return;
+    }
+}
+
+void SystemTurns::switch_off(const std::string& name) {
+    const uint64_t code = behavior(name);
+    if (host_.disabled(code)) crashed(code, "crashed or ran past its deadline");
 }
 
 // Every system that runs this code is off, and its agent hears so.
@@ -330,18 +446,20 @@ void SystemTurns::crashed(uint64_t behavior, const std::string& how) {
 }
 
 // What the system left is applied at its place in the step, then its author hears what is new: what it printed, or what went wrong.
-void SystemTurns::finish(const std::string& name, bool once, std::span<const std::byte> answer) {
-    SystemOutcome out;
-    if (!decode(answer, out)) out.error = "the code process answered its turn with something unreadable";
+void SystemTurns::finish(const std::string& name, bool once, const SystemOutcome& out) {
     Entry& e = systems_.at(name);
     const uint16_t agent = e.agent;
+    if (const std::string told = e.slow ? std::string() : too_long(w_, out.took); !told.empty()) {
+        e.slow = true;
+        host_.tell(agent, "system " + name + " " + told);
+    }
     const uint64_t behavior = e.behavior;
     const bool ran_once = std::exchange(e.awaited, false) || once;
     const std::string before = std::exchange(e.printed, out.output);
     // It can take this very system away.
     const CommandsApplied applied = apply_commands(w_, out.commands, [&](const Registered& asked) { host_.on_asked(asked, agent); });
-    if (!applied.error.empty() && out.error.empty()) out.error = "its commands stopped at " + applied.error;
-    const std::string wrong = applied.reported + (out.error.empty() ? "" : out.error + "\n");
+    const std::string error = !applied.error.empty() && out.error.empty() ? "its commands stopped at " + applied.error : out.error;
+    const std::string wrong = applied.reported + (error.empty() ? "" : error + "\n");
     if (ran_once) {
         const std::string said = out.output + wrong;
         if (!host_.once_ran(behavior, said)) telling_.say(agent, "system " + name + " ran once", said);

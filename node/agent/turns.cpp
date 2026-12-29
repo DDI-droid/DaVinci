@@ -7,6 +7,7 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <array>
 #include <cerrno>
 #include <climits>
 #include <cstring>
@@ -42,33 +43,24 @@ void raise_signal(TurnSignal& s, uint32_t value) {
     if (s.sleepers.load(std::memory_order_seq_cst)) futex_wake(&s.seq);
 }
 
-bool spin_for(const TurnSignal& s, uint32_t target, uint32_t spin_ns) {
-    if (s.seq.load(std::memory_order_acquire) == target) return true;
+template <class F> bool spin_until(F&& there, uint32_t spin_ns) {
+    if (there()) return true;
     uint64_t until = Turns::clock_ns() + spin_ns;
     do {
         for (uint32_t i = 0; i < kSpinBatch; ++i) {
             cpu_relax();
-            if (s.seq.load(std::memory_order_acquire) == target) return true;
+            if (there()) return true;
         }
     } while (Turns::clock_ns() < until);
     return false;
 }
 
-// Sleeps, unless the signal is already at target, until it is raised or its waiter woken, or `timeout_ns` (0: never) passes.
-void sleep_once(TurnSignal& s, uint32_t target, uint64_t timeout_ns) {
+// Sleeps, unless what it waits for is there, until the signal is raised or its waiter woken, or `timeout_ns` (0: never) passes.
+template <class F> void sleep_unless(F&& there, TurnSignal& s, uint64_t timeout_ns) {
     s.sleepers.fetch_add(1, std::memory_order_seq_cst);
-    uint32_t cur = s.seq.load(std::memory_order_seq_cst);
-    if (cur != target) futex_wait(&s.seq, cur, timeout_ns);
+    const uint32_t now = s.seq.load(std::memory_order_seq_cst);
+    if (!there()) futex_wait(&s.seq, now, timeout_ns);
     s.sleepers.fetch_sub(1, std::memory_order_seq_cst);
-}
-
-// Sleeps until the signal reaches target; each `check_ns` asks `carry_on`, and gives up when it says no.
-bool sleep_for(TurnSignal& s, uint32_t target, uint64_t check_ns, const std::function<bool()>& carry_on) {
-    for (;;) {
-        sleep_once(s, target, check_ns);
-        if (s.seq.load(std::memory_order_acquire) == target) return true;
-        if (!carry_on()) return s.seq.load(std::memory_order_acquire) == target;
-    }
 }
 
 } // namespace
@@ -79,16 +71,23 @@ uint64_t Turns::clock_ns() {
     return uint64_t(t.tv_sec) * kNsPerSecond + uint64_t(t.tv_nsec);
 }
 
-Turns::Turns(Block* b, size_t mapped, int fd, size_t capacity, WaitSettings wait)
-    : b_(b), mapped_(mapped), fd_(fd), capacity_(capacity), wait_(wait) {}
-
-Turns::~Turns() {
-    munmap(b_, mapped_);
-    close(fd_);
+Turns::Memory::~Memory() {
+    munmap(at, bytes);
+    close(fd);
 }
 
-std::unique_ptr<Turns> Turns::create(size_t capacity, WaitSettings wait, std::string* error) {
-    size_t total = Block::header() + capacity;
+Turns::Turns(std::shared_ptr<const Memory> memory, uint32_t thread, size_t capacity, WaitSettings wait)
+    : memory_(std::move(memory)), index_(thread), first_(reinterpret_cast<Block*>(memory_->at)), b_(reinterpret_cast<Block*>(memory_->at + thread * Block::whole(capacity))), capacity_(capacity),
+      wait_(wait), number_(b_->answered.load(std::memory_order_acquire)) {}
+
+std::unique_ptr<Turns> Turns::all(const std::shared_ptr<const Memory>& memory, uint32_t threads, size_t capacity, WaitSettings wait) {
+    auto first = std::unique_ptr<Turns>(new Turns(memory, 0, capacity, wait));
+    for (uint32_t i = 1; i < threads; ++i) first->others_.push_back(std::unique_ptr<Turns>(new Turns(memory, i, capacity, wait)));
+    return first;
+}
+
+std::unique_ptr<Turns> Turns::create(size_t capacity, WaitSettings wait, std::string* error, uint32_t threads) {
+    const size_t total = threads * Block::whole(capacity);
     int fd = memfd_create("davinci-turns", MFD_CLOEXEC);
     if (fd < 0 || ftruncate(fd, off_t(total)) != 0) {
         if (error) *error = std::string("turns: cannot make shared memory: ") + std::strerror(errno);
@@ -101,10 +100,14 @@ std::unique_ptr<Turns> Turns::create(size_t capacity, WaitSettings wait, std::st
         close(fd);
         return nullptr;
     }
-    auto* b = new (p) Block();
-    b->capacity = capacity;
-    b->wait = wait;
-    return std::unique_ptr<Turns>(new Turns(b, total, fd, capacity, wait));
+    const std::shared_ptr<const Memory> memory(new Memory{static_cast<std::byte*>(p), total, fd});
+    for (uint32_t i = 0; i < threads; ++i) {
+        auto* b = new (memory->at + i * Block::whole(capacity)) Block();
+        b->capacity = capacity;
+        b->wait = wait;
+        b->threads = threads;
+    }
+    return all(memory, threads, capacity, wait);
 }
 
 std::unique_ptr<Turns> Turns::map(int fd, std::string* error) {
@@ -119,36 +122,59 @@ std::unique_ptr<Turns> Turns::map(int fd, std::string* error) {
         return nullptr;
     }
     auto* b = static_cast<Block*>(p);
-    if (b->magic != Block::kMagic || Block::header() + b->capacity != size_t(st.st_size)) {
+    if (b->magic != Block::kMagic || b->threads * Block::whole(b->capacity) != size_t(st.st_size)) {
         munmap(p, size_t(st.st_size));
         if (error) *error = "turns: the handed block is not a turn block";
         return nullptr;
     }
     // A call already made before this mapping is the next one to answer.
-    auto t = std::unique_ptr<Turns>(new Turns(b, size_t(st.st_size), fd, b->capacity, b->wait));
-    t->seen_ = b->to_board_process.seq.load(std::memory_order_acquire);
-    return t;
+    return all(std::shared_ptr<const Memory>(new Memory{static_cast<std::byte*>(p), size_t(st.st_size), fd}), b->threads, b->capacity, b->wait);
 }
 
 std::span<std::byte> Turns::message() { return {b_->data(), capacity_}; }
 
-Waited Turns::call(uint32_t kind, size_t bytes, const std::function<bool()>& alive, uint64_t until) {
+void Turns::start(uint32_t kind, size_t bytes, uint64_t until) {
     DV_CHECK(bytes <= capacity_, "turns: a %zu-byte call does not fit %zu bytes", bytes, capacity_);
     b_->kind = kind;
     b_->bytes = bytes;
-    uint32_t n = b_->to_code_process.seq.load(std::memory_order_relaxed) + 1;
-    raise_signal(b_->to_code_process, n);
-    bool answered = spin_for(b_->to_board_process, n, wait_.turn_spin_ns);
-    bool gone = false;
-    if (!answered) {
-        std::function<bool()> carry_on = [&] {
-            gone = !alive() || faulted() != Faulted::None;
-            return !gone && clock_ns() < until;
-        };
-        answered = sleep_for(b_->to_board_process, n, wait_.check_ns, carry_on);
+    number_ = b_->to_code_process.seq.load(std::memory_order_relaxed) + 1;
+    until_ = until;
+    raise_signal(b_->to_code_process, number_);
+}
+
+bool Turns::out() const { return b_->answered.load(std::memory_order_seq_cst) != b_->to_code_process.seq.load(std::memory_order_seq_cst); }
+
+bool Turns::others_out(const Turns& mine) const {
+    return (&mine != this && out()) || std::ranges::any_of(others_, [&](const auto& t) { return t.get() != &mine && t->out(); });
+}
+
+Waited Turns::call(uint32_t kind, size_t bytes, const std::function<bool()>& alive, uint64_t until) {
+    start(kind, bytes, until);
+    size_t which = 0;
+    return wait(std::array{this}, which, alive);
+}
+
+Waited Turns::wait(std::span<Turns* const> out, size_t& which, const std::function<bool()>& alive) {
+    const auto find = [&](auto&& what) {
+        const auto at = std::ranges::find_if(out, what);
+        if (at != out.end()) which = size_t(at - out.begin());
+        return at != out.end();
+    };
+    const auto answered = [&] { return find([](const Turns* t) { return t->b_->answered.load(std::memory_order_seq_cst) == t->number_; }); };
+    const WaitSettings& settings = out[0]->wait_;
+    for (bool there = spin_until(answered, settings.turn_spin_ns); !there; there = answered()) {
+        sleep_unless(answered, out[0]->first_->to_board_process, settings.check_ns);
+        if (answered()) break;
+        which = 0;
+        const bool gone = find([](const Turns* t) { return t->faulted() != Faulted::None; }) || !alive();
+        const bool overdue = !gone && find([now = clock_ns()](const Turns* t) { return now >= t->until_; });
+        if ((gone || overdue) && !answered()) return gone ? Waited::Gone : Waited::Overdue;
     }
-    if (!answered) return gone ? Waited::Gone : Waited::Overdue;
-    // Read once, then checked: the code process may write these at any time.
+    return out[which]->take_answer();
+}
+
+// Read once, then checked: the code process may write these at any time.
+Waited Turns::take_answer() {
     answer_kind_ = b_->kind;
     uint64_t got = b_->bytes;
     uint32_t continues = b_->continues;
@@ -166,14 +192,15 @@ void Turns::wake() {
 }
 
 uint32_t Turns::next() {
-    uint32_t n = seen_ + 1;
-    bool called = spin_for(b_->to_code_process, n, wait_.spin_ns);
-    while (!called) {
-        sleep_once(b_->to_code_process, n, 0);
+    ++number_;
+    const auto called = [&] { return b_->to_code_process.seq.load(std::memory_order_seq_cst) == number_; };
+    bool there = spin_until(called, wait_.spin_ns);
+    while (!there) {
+        sleep_unless(called, b_->to_code_process, 0);
         // Woken by the call, or early for one soon to come.
-        called = spin_for(b_->to_code_process, n, wait_.awake_ns);
+        there = spin_until(called, wait_.awake_ns);
     }
-    seen_ = n;
+    first_->all_answered.load(std::memory_order_acquire);
     return b_->kind;
 }
 
@@ -184,7 +211,12 @@ void Turns::reply(uint32_t kind, size_t bytes, bool continues) {
     b_->kind = kind;
     b_->bytes = bytes;
     b_->continues = continues;
-    raise_signal(b_->to_board_process, seen_);
+    first_->all_answered.fetch_add(1, std::memory_order_release);
+    b_->answered.store(number_, std::memory_order_seq_cst);
+    TurnSignal& board = first_->to_board_process;
+    if (!board.sleepers.load(std::memory_order_seq_cst)) return;
+    board.seq.fetch_add(1, std::memory_order_seq_cst);
+    futex_wake(&board.seq);
 }
 
 void Turns::set_running(uint64_t behavior) { b_->running.store(behavior, std::memory_order_release); }

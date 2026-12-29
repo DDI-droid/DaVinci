@@ -1,5 +1,6 @@
 #pragma once
 #include <cstdint>
+#include <optional>
 #include <set>
 #include <span>
 #include <string>
@@ -71,7 +72,7 @@ constexpr uint32_t kUnknownCall = 0xFFFFFFFFu;
 constexpr uint32_t kContinueCall = 0xFFFFFFFEu;
 // The turn that brings what agents' code's world says of the board's systems (World::Mirrored); its answer is empty.
 constexpr uint32_t kShowSystems = 0xFFFFFFFDu;
-// The turn that runs one system of agent code, named by its behavior (u64), whether it runs once (u8), and the entity it belongs to.
+// The turn that runs systems of agent code one after another (SystemsToRun).
 constexpr uint32_t kRunSystem = 0xFFFFFFFCu;
 // What the turn thread adds to the behavior it names while that runs once: it never runs again, so a crash disables nothing.
 constexpr uint64_t kOnceAction = uint64_t(1) << 63;
@@ -101,6 +102,8 @@ struct SystemEntry {
     bool asynchronous = false;
     // The machine whose tree it is for; none for the main node.
     Id machine;
+    // The behavior of what makes a system of its code, if a turn handed that in and it takes queries.
+    uint64_t queries = 0;
     bool operator==(const SystemEntry&) const = default;
     // Whether the answer to its snippet waits for it: code that runs once, now.
     bool awaited() const { return ask == Ask::Add && how_often == dv::once(); }
@@ -184,6 +187,8 @@ struct KeptSystem {
     // Its neighbour, for one that agents' code placed.
     World::Place place;
     bool asynchronous = false;
+    // As in its SystemEntry.
+    uint64_t queries = 0;
     bool operator==(const KeptSystem&) const = default;
 };
 
@@ -315,12 +320,24 @@ struct CompileResult {
     Registered registered;
 };
 
-// A kRunSystem turn's answer: why the system did not finish (empty if it did), its commands, and what it printed.
+// The call of a kRunSystem turn: each system's code and the entity it belongs to. One that runs once, or that nothing is known of yet, has the turn alone.
+struct SystemToRun {
+    uint64_t behavior = 0, queries = 0;
+    Id entity;
+    bool once = false, alone = false;
+};
+using SystemsToRun = std::vector<SystemToRun>;
+
+// What came of each of them: why it did not finish (empty if it did), its commands, what it printed and how many nanoseconds it took.
 struct SystemOutcome {
     std::string error;
     std::vector<std::byte> commands;
     std::string output;
+    uint64_t took = 0;
+    // From one that takes queries and had the turn alone, once the board has all their types: what it reads and writes.
+    std::optional<SystemAccess> takes;
 };
+using SystemOutcomes = std::vector<SystemOutcome>;
 
 // The Clang CLI's status question; each agent has its own place in the notices.
 struct AskRequest {
@@ -338,13 +355,15 @@ std::vector<std::byte> encode(const LoadResult& m);
 std::vector<std::byte> encode(const CompileRequest& m);
 std::vector<std::byte> encode(const CompileResult& m);
 std::vector<std::byte> encode(const StatusReport& m);
-std::vector<std::byte> encode(const SystemOutcome& m);
+std::vector<std::byte> encode(const SystemsToRun& m);
+std::vector<std::byte> encode(const SystemOutcomes& m);
 std::vector<std::byte> encode(const ObserverRound& m);
 std::vector<std::byte> encode(const ObserversOutcome& m);
 std::vector<std::byte> encode(const World::Mirrored& m);
 bool decode(std::span<const std::byte> b, World::Mirrored& m);
 bool decode(std::span<const std::byte> b, AskRequest& m);
-bool decode(std::span<const std::byte> b, SystemOutcome& m);
+bool decode(std::span<const std::byte> b, SystemsToRun& m);
+bool decode(std::span<const std::byte> b, SystemOutcomes& m);
 bool decode(std::span<const std::byte> b, ObserverRound& m);
 bool decode(std::span<const std::byte> b, ObserversOutcome& m);
 

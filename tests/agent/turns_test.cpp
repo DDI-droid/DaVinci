@@ -9,11 +9,13 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+#include <atomic>
 #include <chrono>
 #include <climits>
 #include <cstdlib>
 #include <cstring>
 #include <thread>
+#include <vector>
 
 #include "agent/turns.hpp"
 #include "agent/turns_block.hpp"
@@ -43,7 +45,8 @@ Turns::Block* raw_block(int fd) {
 void answer_raw(Turns::Block* b, uint32_t seen, uint64_t bytes) {
     b->bytes = bytes;
     b->continues = 0;
-    b->to_board_process.seq.store(seen, std::memory_order_seq_cst);
+    b->answered.store(seen, std::memory_order_seq_cst);
+    b->to_board_process.seq.fetch_add(1, std::memory_order_seq_cst);
     syscall(SYS_futex, reinterpret_cast<uint32_t*>(&b->to_board_process.seq), FUTEX_WAKE, INT_MAX, nullptr, nullptr, 0);
 }
 
@@ -249,6 +252,52 @@ TEST_CASE("turns: settings the code process overwrites in shared memory change n
     before = std::chrono::steady_clock::now();
     CHECK(t->call(kSilent, 0, [&] { return c.alive(); }) == Waited::Overdue);
     CHECK(std::chrono::steady_clock::now() - before < kShortDeadline * 10);
+}
+
+TEST_CASE("turns: each thread answers its own turn, and the board process hears of whichever is done first") {
+    WaitSettings wait;
+    SUBCASE("awake") {}
+    SUBCASE("asleep at once") { wait = {.spin_ns = 0, .turn_spin_ns = 0}; }
+    constexpr uint32_t kThreads = 3;
+    const auto board = Turns::create(kCapacity, wait, nullptr, kThreads);
+    REQUIRE(board);
+    REQUIRE(board->threads() == kThreads);
+    const auto code = Turns::map(board->fd(), nullptr);
+    REQUIRE(code);
+    REQUIRE(code->threads() == kThreads);
+    // A thread answers with what it was sent, plus one, once the last thread whose turn is to end before its own has answered.
+    std::atomic<uint32_t> answered{0};
+    std::vector<std::thread> threads;
+    for (uint32_t i = 0; i < kThreads; ++i)
+        threads.emplace_back([&, i] {
+            for (Turns& t = code->thread(i); t.next() != kDie;) {
+                const std::byte place = t.request()[0];
+                while (answered % kThreads != uint32_t(place)) std::this_thread::yield();
+                t.message()[0] = std::byte(uint8_t(place) + 1);
+                t.reply(kAdd, 1);
+            }
+            code->thread(i).reply(kDie, 0);
+        });
+    const auto alive = [] { return true; };
+    for (uint32_t round = 0; round < 300; ++round) {
+        std::vector<Turns*> out;
+        for (uint32_t i = 0; i < kThreads; ++i) {
+            Turns& t = board->thread(i);
+            t.message()[0] = std::byte((i + round) % kThreads);
+            t.start(kAdd, 1, Turns::clock_ns() + uint64_t(10'000'000'000));
+            out.push_back(&t);
+        }
+        for (uint32_t place = 0; place < kThreads; ++place) {
+            size_t which = 0;
+            REQUIRE(Turns::wait(out, which, alive) == Waited::Answered);
+            REQUIRE((out[which]->index() + round) % kThreads == place);
+            REQUIRE(out[which]->answer()[0] == std::byte(place + 1));
+            out.erase(out.begin() + ptrdiff_t(which));
+            ++answered;
+        }
+    }
+    for (uint32_t i = 0; i < kThreads; ++i) CHECK(board->thread(i).call(kDie, 0, alive) == Waited::Answered);
+    for (std::thread& t : threads) t.join();
 }
 
 TEST_CASE("turns: a fault the code process records ends the wait at once, even while it is still alive") {

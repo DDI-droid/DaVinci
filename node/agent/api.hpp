@@ -14,8 +14,8 @@ using dv::every;
 using dv::once;
 using dv::once_after;
 
-// A system: fn runs as one turn in the systems' order, every step unless how_often says otherwise. A name that is taken is refused, with a notice.
-void system(std::string name, SystemFn fn, HowOften how_often = {});
+// A system: fn(World&) takes one turn in the systems' order, every step unless how_often says otherwise. One that takes only queries, as fn(Query<Pos, const Vel>, Commands&), runs beside others that don't write what it uses. A name that is taken is refused, with a notice.
+void system(std::string name, SystemCode fn, HowOften how_often = {});
 
 // A system of one entity, which it is given in the call and goes away with.
 void system(Id entity, std::string name, EntityFn fn, HowOften how_often = {});
@@ -24,15 +24,15 @@ void system(Id entity, std::string name, EntityFn fn, HowOften how_often = {});
 void system(std::string name, SystemFn fn, Asynchronous);
 
 // The same in the tree of a machine, where a name is one system or one observer. For an iPad the code is compiled to WebAssembly too, so its name is a string literal.
-void system(Machine machine, std::string name, SystemFn fn, HowOften how_often = {});
+void system(Machine machine, std::string name, SystemCode fn, HowOften how_often = {});
 void system(Machine machine, std::string name, SystemFn fn, Asynchronous);
-void replace_system(Machine machine, std::string name, SystemFn fn);
+void replace_system(Machine machine, std::string name, SystemCode fn);
 
 // A system without a name that runs once, in the step its snippet arrives in; what it prints comes back with the snippet's answer.
-void once(SystemFn fn);
+void once(SystemCode fn);
 
 // New code for a system that is there: it keeps its place and its settings. A few of DaVinci's own can't be changed; the notice says why.
-void replace_system(std::string name, SystemFn fn);
+void replace_system(std::string name, SystemCode fn);
 
 void set_how_often(std::string name, HowOften how_often);
 

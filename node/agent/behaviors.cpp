@@ -166,22 +166,25 @@ uint64_t Behaviors::of(void* function) const {
     return at == functions_.end() ? 0 : at->second;
 }
 
+PlainCode Behaviors::code(uint64_t behavior, uint64_t queries) {
+    std::lock_guard lock(mu_);
+    const auto found = running_.find(behavior);
+    if (found == running_.end() || !queries) return found == running_.end() ? PlainCode{} : found->second;
+    const auto makes = running_.find(queries);
+    if (makes == running_.end()) return {};
+    return {found->second.at, 0, reinterpret_cast<decltype(PlainCode::queries)>(makes->second.at)};
+}
+
 // What a value is only its code knows, which takes it by reference; here it is an address.
-bool Behaviors::run(uint64_t behavior, World& w, Id id, const void* value) {
-    PlainCode code;
-    {
-        std::lock_guard lock(mu_);
-        const auto found = running_.find(behavior);
-        if (found == running_.end()) return false;
-        code = found->second;
-    }
+bool Behaviors::run(const PlainCode& code, World& w, Id id, const void* value) {
+    if (!code.at) return false;
     if (code.takes == 1) reinterpret_cast<void (*)(World&)>(code.at)(w);
     else if (code.takes == 2) reinterpret_cast<void (*)(World&, Id)>(code.at)(w, id);
     else reinterpret_cast<void (*)(World&, Id, const void*)>(code.at)(w, id, value);
     return true;
 }
 
-void system(std::string name, SystemFn fn, HowOften how_often) { Behaviors::get().add_system(std::move(name), fn.plain(), how_often); }
+void system(std::string name, SystemCode fn, HowOften how_often) { Behaviors::get().add_system(std::move(name), fn.plain(), how_often); }
 
 void system(Id entity, std::string name, EntityFn fn, HowOften how_often) {
     Behaviors::get().add_system(std::move(name), fn.plain(), how_often, entity);
@@ -189,7 +192,7 @@ void system(Id entity, std::string name, EntityFn fn, HowOften how_often) {
 
 void system(std::string name, SystemFn fn, Asynchronous) { Behaviors::get().add_system(std::move(name), fn.plain(), asynchronous); }
 
-void system(Machine machine, std::string name, SystemFn fn, HowOften how_often) {
+void system(Machine machine, std::string name, SystemCode fn, HowOften how_often) {
     Behaviors::get().add_system(std::move(name), fn.plain(), how_often, {}, other(machine));
 }
 
@@ -197,9 +200,9 @@ void system(Machine machine, std::string name, SystemFn fn, Asynchronous) {
     Behaviors::get().add_system(std::move(name), fn.plain(), asynchronous, other(machine));
 }
 
-void replace_system(Machine machine, std::string name, SystemFn fn) { Behaviors::get().replace_system(std::move(name), fn.plain(), other(machine)); }
+void replace_system(Machine machine, std::string name, SystemCode fn) { Behaviors::get().replace_system(std::move(name), fn.plain(), other(machine)); }
 
-void replace_system(std::string name, SystemFn fn) { Behaviors::get().replace_system(std::move(name), fn.plain()); }
+void replace_system(std::string name, SystemCode fn) { Behaviors::get().replace_system(std::move(name), fn.plain()); }
 
 void set_how_often(std::string name, HowOften how_often) { Behaviors::get().set_how_often(std::move(name), how_often); }
 
