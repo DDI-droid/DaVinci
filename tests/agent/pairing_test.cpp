@@ -538,7 +538,7 @@ TEST_CASE("cluster link: what the node process heard but didn't answer is asked 
     CHECK(device->board_endpoint(7) == "127.0.0.1:7#" + again.cluster.stack().key());
 }
 
-TEST_CASE("cluster link: with an address where nothing answers it still finds the node process where it last reached it") {
+TEST_CASE("cluster link: with an address where nothing answers it still finds the node process where it was before") {
     Cluster cluster;
     Paired paired = cluster.list();
     auto front = std::make_unique<Front>(paired);
