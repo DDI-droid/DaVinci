@@ -1256,6 +1256,37 @@ TEST_CASE("node picture: no step waits for a picture that goes, and a new one be
     CHECK(anew.front().head.begins);
 }
 
+TEST_CASE("node picture: a change right after its entity is wired to another stream is drawn there, while the picture before it goes") {
+    if (!device()) return;
+    Stage s;
+    // Several, as which picture is looked at last is by chance.
+    std::vector<Id> spots;
+    for (int i = 0; i < 8; ++i) spots.push_back(s.spot({0, 0, 0}, {60, 60}));
+    s.step(2 * kStill);
+    const auto paint = [&](float red) {
+        Spot look;
+        look.ground = {red, 0, 0, 1};
+        for (const Id id : spots) s.w->set(id, look);
+    };
+    for (const Id id : spots) s.stream(id).takes_ms = 1000;
+    paint(0.5f);
+    s.w->step();
+    const Clock::time_point enough = Clock::now() + std::chrono::seconds(5);
+    while (!std::all_of(spots.begin(), spots.end(), [&](Id id) { return s.stream(id).taking.load(); })) {
+        REQUIRE(Clock::now() < enough);
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+
+    for (const Id id : spots) s.draw_on_node(id);
+    s.step();
+    std::vector<std::vector<uint8_t>> before;
+    for (const Id id : spots) before.push_back(s.pixels(id));
+    paint(1);
+    // One without an encoder has its turn some steps after the last.
+    s.step(2 * kStill);
+    for (size_t i = 0; i < spots.size(); ++i) CHECK(s.pixels(spots[i]) != before[i]);
+}
+
 TEST_CASE("node picture: what the machines write of a picture on its entity draws nothing") {
     if (!device()) return;
     Stage s;
