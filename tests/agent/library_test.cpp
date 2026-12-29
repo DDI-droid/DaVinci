@@ -60,6 +60,7 @@ Names on_a_main_node() {
     all = both(all, all_run("observer", Phase::Observers, {"dv.parent_gone", "dv.order", "dv.pairing", "dv.step_rate", "dv.let_go", "dv.ask_anew", "dv.unask", "on_join_ipad", "on_join_node", "dv.processes.input", "dv.processes.asked"}));
 #if DV_NODE_SCENE
     all = both(all, all_run("observer", Phase::Observers, {"dv.scene"}));
+    all = both(all, all_run("system", Phase::Publish, {"dv.render"}));
 #endif
     return sorted(all);
 }

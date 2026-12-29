@@ -26,9 +26,12 @@ struct PicturesConfig {
     std::function<std::unique_ptr<Records>(World&, Id)> open_stream;
 };
 
+// Why the picture of an entity that RenderOn puts on this node has no way out, or null. Only code wires it: with a StreamSink that names a stream of this node.
+const char* unwired(World& w, Id id);
+
 class Pictures {
 public:
-    // Installs dv.render as the last system of a step; nothing, and why, when the GPU cannot run it.
+    // Nothing, and why, when the GPU cannot run it.
     static std::unique_ptr<Pictures> make(World& w, const order::Index& order, PicturesConfig config, std::string* why);
     ~Pictures();
     Pictures(const Pictures&) = delete;

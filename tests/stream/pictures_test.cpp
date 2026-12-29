@@ -10,6 +10,7 @@
 
 #include "davinci/lib/ink.hpp"
 #include "davinci/lib/media.hpp"
+#include "davinci/net/streams.hpp"
 #include "davinci/render/world_data.hpp"
 #include "slow_files.hpp"
 #include "stage.hpp"
@@ -356,6 +357,51 @@ TEST_CASE("node picture: of an entity larger than the view, what the view shows 
     CHECK(f.shown().rgba == s.pixels(id));
 }
 
+TEST_CASE("node picture: what two iPads show of one stream is one picture, of all that either shows and as sharp as the closer one needs it") {
+    if (!device()) return;
+    Stage s;
+    const Id id = s.spot({}, {4000, 100});
+    s.look_at({-1000, 0, 0});
+    s.step();
+    const Id other = s.w->create(Id{}), view = s.w->create(other), display = s.w->create(other);
+    const auto look = [&](double x, float zoom) {
+        ViewState v;
+        v.camera = {x, 0, 0};
+        v.zoom = zoom;
+        s.w->set(view, v);
+    };
+    look(-700, 2);
+    Screen screen;
+    screen.size = {256, 192};
+    s.w->set(display, screen);
+    s.w->set(display, ScreenView{view});
+    const Id copy = s.w->create(other);
+    s.w->set(copy, *s.w->get<Placement>(id));
+    s.w->set(copy, *s.w->get<Bounds>(id));
+    s.w->set(copy, StreamSink{s.w->get<StreamSink>(id)->stream});
+    s.w->set(copy, RenderOn{RenderMethod::NodeEncode});
+    s.step(12);
+    CHECK(s.pictures->picture(copy) == s.pictures->picture(id));
+    Follower f{RawDecoder{}};
+    f.follow(s.stream(id));
+    REQUIRE(f.exact());
+    CHECK(f.shown().surface.min.x <= -1128);
+    CHECK(f.shown().surface.max.x >= -636);
+    const auto density = [&] { return float(f.shown().surface.width) / (f.shown().surface.max.x - f.shown().surface.min.x); };
+    CHECK(density() == doctest::Approx(2).epsilon(0.01));
+
+    look(1900, 8);
+    s.step(12);
+    f.follow(s.stream(id));
+    REQUIRE(f.exact());
+    CHECK(f.shown().surface.max.x >= 1900);
+    CHECK(f.shown().surface.width <= surface::kMaxSide);
+    CHECK(density() > 2);
+    const uint64_t drawings = s.pictures->drawings();
+    s.step(12);
+    CHECK(s.pictures->drawings() == drawings);
+}
+
 TEST_CASE("node picture: a lost video picture is repaired by the next one, without a new beginning") {
     if (!device()) return;
     RawEncoders encoders;
@@ -517,7 +563,7 @@ TEST_CASE("node picture: ink drawn on the node is the ink of the board's scene")
     brush.streamline = 0;
     brush.color = {0, 0, 0, 1};
     const Id id = ink::create(*s.w, path, brush, {}, {}, s.lib.root());
-    s.w->set(id, RenderOn{RenderMethod::NodeEncode});
+    s.draw_on_node(id);
     s.step(3);
     Follower f{RawDecoder{}};
     f.follow(s.stream(id));
@@ -545,7 +591,7 @@ TEST_CASE("node picture: an entity the node can't draw by its description goes o
     const Id id = ink::create(*s.w, path, brush, {}, {}, s.lib.root()), spot = s.spot({0, 60, 0}, {60, 60});
     // Its shader reads a Spot, which the ink has none of.
     s.w->set(id, RenderDescription{s.w->get<RenderDescription>(spot)->description});
-    s.w->set(id, RenderOn{RenderMethod::NodeEncode});
+    s.draw_on_node(id);
     s.step(2 * kStill);
     Follower f{RawDecoder{}};
     f.follow(s.stream(id));
@@ -994,7 +1040,7 @@ TEST_CASE("node picture: a payload that arrives draws only what lacked one") {
     s.w->set(ink, Placement{});
     s.w->set(ink, *elsewhere.w->get<Bounds>(drawn));
     s.w->set(ink, stroke);
-    s.w->set(ink, RenderOn{RenderMethod::NodeEncode});
+    s.draw_on_node(ink);
     render::Description description = *render::get(*s.w, s.w->get<RenderDescription>(other)->description);
     description.passes[0].name = "another";
     s.w->set(other, RenderDescription{render::put(*elsewhere.w, description)});
@@ -1030,7 +1076,7 @@ TEST_CASE("node picture: an image is drawn once it is decoded, and one that chan
     };
     const std::vector<unsigned char> red = encoded({255, 0, 0, 255}), blue = encoded({0, 0, 255, 255});
     const Id shown = image::create(*s.w, red.data(), red.size(), Placement{}, s.lib.root());
-    s.w->set(shown, RenderOn{RenderMethod::NodeEncode});
+    s.draw_on_node(shown);
     s.w->set(shown, PictureStream{.exact_rate = 60});
     load_all(*s.w);
     s.step(2);
@@ -1215,12 +1261,29 @@ TEST_CASE("node picture: one the GPU has no room for is left out until it is sma
     CHECK(f.shown().surface.width == 1024);
 }
 
-TEST_CASE("node picture: dv.render leaves DaVinci's library with the pictures, also while it is stopped") {
+TEST_CASE("node picture: RenderOn alone draws and sends nothing; the picture goes into the stream that code wired, and stops with the wire, which stays as code made it") {
+    if (!device()) return;
     Stage s;
-    REQUIRE(s.w->in_library("dv.render"));
-    s.w->stop_system("dv.render");
-    s.pictures.reset();
-    CHECK_FALSE(s.w->in_library("dv.render"));
+    const Id id = s.spot({}, {60, 60}), wired = s.w->get<StreamSink>(id)->stream;
+    s.w->remove<StreamSink>(id);
+    s.step(3);
+    CHECK(s.pictures->drawings() == 0);
+    CHECK(stream::unwired(*s.w, id));
+    const Id nowhere = s.w->create(s.lib.root());
+    s.w->set(id, StreamSink{nowhere});
+    s.step(3);
+    CHECK(s.pictures->drawings() == 0);
+    CHECK(stream::unwired(*s.w, id));
+    s.w->set(id, StreamSink{wired});
+    CHECK_FALSE(stream::unwired(*s.w, id));
+    s.step();
+    CHECK(s.records(id).size() == 1);
+    s.w->remove<RenderOn>(id);
+    s.step();
+    CHECK_FALSE(s.pictures->picture(id));
+    REQUIRE(s.w->has<StreamSink>(id));
+    CHECK(s.w->get<StreamSink>(id)->stream == wired);
+    CHECK(s.w->has<StreamSource>(wired));
 }
 
 TEST_CASE("node picture: what a picture is drawn with stays, however many others the same step draws") {

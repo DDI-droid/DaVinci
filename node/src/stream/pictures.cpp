@@ -13,7 +13,6 @@ using namespace render;
 
 namespace {
 
-constexpr const char* kSystem = "dv.render";
 constexpr uint32_t kDrawnHere = 1u << uint32_t(RenderMethod::NodeEncode);
 // How far past each side of a view a picture too big for it goes, as a share of the view.
 constexpr double kMargin = 0.25;
@@ -61,6 +60,8 @@ uint32_t pixels(double units, double density) {
 
 } // namespace
 
+const char* unwired(World&, Id) { return nullptr; }
+
 Pictures::Pictures(World& w, const order::Index& order, PicturesConfig config)
     : w_(w), config_(std::move(config)), device_(*config_.device), renderer_(w, device_, order) {}
 
@@ -71,12 +72,10 @@ std::unique_ptr<Pictures> Pictures::make(World& w, const order::Index& order, Pi
     w.type<PictureStream>();
     if (p->config_.scene_draw)
         p->renderer_.set_scene(put(w, scene_description(p->config_.scene_cull, p->config_.scene_draw, p->renderer_.scene().kinds())));
-    library_system(w, kSystem, [self = p.get()](World&) { self->render(); });
     return p;
 }
 
 Pictures::~Pictures() {
-    w_.remove_system(kSystem);
     drawn_.clear();
     device_.destroy(target_);
 }

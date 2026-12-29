@@ -9,6 +9,7 @@
 #include <sstream>
 #include <thread>
 
+#include "davinci/net/streams.hpp"
 #include "test_world.hpp"
 
 namespace streamtest {
@@ -292,9 +293,11 @@ Stage::Stage(stream::Encoders* encoders, Vec2 screen) : w(test_world(0, size_t(1
     std::string why;
     pictures = stream::Pictures::make(*w, lib.order(), std::move(config), &why);
     REQUIRE_MESSAGE(pictures, why);
+    library_system(*w, "dv.render", [this](World&) { pictures->render(); });
 }
 
 Stage::~Stage() {
+    w->remove_system("dv.render");
     pictures.reset();
     CHECK(problems() == "");
     for (const std::string& r : reports) FAIL_CHECK("reported: " << r);
@@ -308,8 +311,15 @@ Id Stage::spot(Vec3d at, Vec2 size, const Spot& look) {
     w->set(id, Bounds{{-size.x / 2, -size.y / 2, 0}, {size.x / 2, size.y / 2, 0}});
     w->set(id, look);
     w->set(id, RenderDescription{description_});
-    w->set(id, RenderOn{RenderMethod::NodeEncode});
+    draw_on_node(id);
     return id;
+}
+
+void Stage::draw_on_node(Id id) {
+    const Id stream = w->create(lib.root());
+    w->set(stream, StreamSource{});
+    w->set(id, StreamSink{stream});
+    w->set(id, RenderOn{RenderMethod::NodeEncode});
 }
 
 void Stage::look_at(Vec3d camera, float zoom) {

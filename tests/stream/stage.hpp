@@ -127,6 +127,8 @@ public:
     explicit Stage(dv::stream::Encoders* encoders = nullptr, dv::Vec2 screen = {256, 192});
     ~Stage();
 
+    // Draws an entity on the node, into a stream of its own that is wired by hand.
+    void draw_on_node(dv::Id id);
     // An entity of this size around `at`, drawn by the node.
     dv::Id spot(dv::Vec3d at, dv::Vec2 size, const Spot& look = {});
     void look_at(dv::Vec3d camera, float zoom = 1);

@@ -6,6 +6,6 @@ FetchContent_Declare(nv_codec_headers
   SOURCE_SUBDIR _none)
 FetchContent_MakeAvailable(nv_codec_headers)
 
-add_library(dv_stream STATIC nvenc.cpp passes.cpp picture.cpp pictures.cpp squares.cpp)
+add_library(dv_stream STATIC node_render.cpp nvenc.cpp passes.cpp picture.cpp pictures.cpp squares.cpp)
 target_include_directories(dv_stream SYSTEM PRIVATE ${nv_codec_headers_SOURCE_DIR}/include)
 target_link_libraries(dv_stream PUBLIC dv_render_node PRIVATE dv_warnings ${CMAKE_DL_LIBS})
