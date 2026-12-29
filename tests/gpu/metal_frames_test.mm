@@ -245,11 +245,12 @@ std::vector<std::vector<std::byte>> film(MetalDevice& d, Handing handing) {
     Renderer r(*w, d, lib.order());
     r.set_scene(put(*w, scene_description(gpu::library_shader(*w, "scene_cull"), gpu::library_shader(*w, "scene"), r.scene().kinds())));
     const ViewParams view{{kBoardSide / 2.0, kBoardSide / 2.0, 0}, 1, {float(kBoardSide), float(kBoardSide)}, 1};
+    const std::vector<std::byte> file = image_file(64);
+    const Id image = image::create(*w, file.data(), file.size(), Placement{}, lib.root()), moved = line(*w, lib.root(), 0);
+    w->step();
     const DeviceHandle first = d.create_texture({kBoardSide, kBoardSide, kWorkingFormat, kUseAttachment});
     render_whole(*w, r, view, first, kBoardSide, kBoardSide);
     d.destroy(first);
-    const std::vector<std::byte> file = image_file(64);
-    const Id image = image::create(*w, file.data(), file.size(), Placement{}, lib.root()), moved = line(*w, lib.root(), 0);
     std::vector<DeviceHandle> targets;
     for (int frame = 0; frame < 6; ++frame) {
         if (frame == 3) w->destroy(image);
