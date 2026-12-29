@@ -12,6 +12,7 @@
 #include "davinci/save.hpp"
 #include "forest.hpp"
 #include "scratch_dir.hpp"
+#include "sync_rig.hpp"
 
 namespace quic_test {
 namespace {
@@ -41,7 +42,10 @@ struct Party {
     dv::board::Library library{*machine.world};
     dv::wires::Wires wires{*machine.world, *machine.network};
 
-    explicit Party(const std::string& name, const Machine& main, dv::MachineKind kind = dv::MachineKind::IPad) : machine(joining(name, kind, main)) { library.open(); }
+    explicit Party(const std::string& name, const Machine& main, dv::MachineKind kind = dv::MachineKind::IPad, Start start = {})
+        : machine(joining(name, kind, main, std::move(start))) {
+        library.open();
+    }
     World& w() { return *machine.world; }
 };
 
@@ -200,6 +204,35 @@ TEST_CASE("tree systems: how often an iPad's system runs goes there with it, and
         for (const World::SystemInfo& s : main.w().systems(dv::Machine{ipad})) listed.push_back(s.name);
         return listed == left;
     }));
+}
+
+TEST_CASE("tree systems: an iPad that opens a full board over a slow link has its list, and runs by it, before most of what the board names is there") {
+    constexpr int kThings = 200;
+    constexpr size_t kOutline = 10 * 1024;
+    Node main;
+    register_types(main.w());
+    Id ipad;
+    {
+        Party pad("systems-pad", main.machine);
+        Forest forest{main.machine, {&pad.machine}};
+        ipad = join(forest, pad.machine);
+    }
+    for (int i = 0; i < kThings; ++i) {
+        const std::vector<std::byte> outline = bytes(kOutline, uint8_t(i));
+        main.w().create(dv::machines::board_of(main.w(), ipad), Shape{main.w().payloads().put(outline.data(), outline.size(), main.w().step_number())});
+    }
+    main.w().step();
+
+    UdpRelay relay(address_of(*main.machine.stack));
+    relay.limit(1000000, std::chrono::milliseconds(5));
+    Start slow;
+    slow.main_address = relay.address();
+    Party pad("systems-pad", main.machine, dv::MachineKind::IPad, std::move(slow));
+    Forest forest{main.machine, {&pad.machine}};
+    CHECK(join(forest, pad.machine) == ipad);
+    CHECK(forest.until([&] { return runs(pad.w(), "dv.receive_events"); }));
+    const uint64_t came = pad.machine.sync->payload_bytes();
+    CHECK_MESSAGE(came < kThings * kOutline / 2, came << " bytes came before it");
 }
 
 } // namespace quic_test
