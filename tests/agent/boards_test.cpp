@@ -344,7 +344,9 @@ TEST_CASE("boards: one that has to be started is answered with \"it loads\" and 
     asking.link.pause();
     std::this_thread::sleep_for(100ms);
     asking.link.unpause();
-    const auto listens = asking.answer(ask);
+    // Asked anew it may still load, and say so again.
+    auto listens = asking.answer(ask);
+    while (listens && !listens->port && listens->why.empty()) listens = asking.answer(ask);
     REQUIRE_MESSAGE(listens, text_of(cluster.log));
     CHECK(listens->port != 0);
     CHECK_MESSAGE(listens->why.empty(), listens->why);
