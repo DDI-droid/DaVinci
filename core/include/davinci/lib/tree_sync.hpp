@@ -11,6 +11,7 @@
 #include <unordered_set>
 #include <vector>
 
+#include "davinci/ipad_code/ipad_code.hpp"
 #include "davinci/net/links.hpp"
 #include "davinci/session.hpp"
 
@@ -38,6 +39,8 @@ struct SyncConfig {
     uint64_t board = 0;
     // A machine's session file: who it is to the main node and the steps the main node has not saved; none keeps them in memory.
     std::string session_file;
+    // On an iPad: runs agents' code. Only an app with ipad_code in it has that.
+    decltype(&ipad_code::add) run_code = nullptr;
     Timing timing;
 };
 

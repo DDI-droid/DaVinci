@@ -52,6 +52,13 @@ struct Shader {
     std::vector<std::vector<std::byte>> payloads;
 };
 
+// What a snippet puts into the trees of iPads: its WebAssembly, the systems and observers in it by name, and the components of agents' code that they use.
+struct IPadCode {
+    std::vector<std::byte> module;
+    std::vector<std::string> names;
+    std::vector<TypeDesc> components;
+};
+
 // One snippet compiled.
 struct Code {
     // Which snippet it is, and which compile: the names it defines contain that number.
@@ -79,6 +86,7 @@ struct Code {
     std::vector<Shader> shaders;
     // Those of other snippets it can use: their inline functions can be in its own library.
     std::vector<Shader> used_shaders;
+    IPadCode ipad;
 };
 
 // A component on the board, and its layout_hash there.

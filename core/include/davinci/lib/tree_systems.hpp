@@ -28,6 +28,23 @@ const char* fixed(const std::string& name);
 // The main node's two observers that put them there when a machine joins the board for the first time, on_join_ipad and on_join_node.
 void install(World& w);
 
+// One of them, with what the machine needs to run an agent's own.
+struct Listed : World::SystemInfo {
+    // Its WebAssembly, a payload; none for one of DaVinci's own.
+    Hash128 code;
+    // The snippet of the board's session that brought it, and the step it was handed in, which tells it from the same code before it.
+    uint32_t snippet = 0;
+    uint64_t since = 0;
+    // What ended it on that machine, if it crashed there.
+    std::string why;
+};
+
+// Nothing while its bytes are on their way.
+std::optional<std::vector<Listed>> read(World& w, Hash128 list);
+// The list of a machine; why there is none to read or change is reported.
+std::optional<std::vector<Listed>> list(World& w, Id machine);
+void set_list(World& w, Id machine, const std::vector<Listed>& list);
+
 // Has every machine's list read from the board's files as it opens, so that none is still on its way when it is changed.
 void open(World& w);
 

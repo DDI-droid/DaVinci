@@ -109,7 +109,8 @@ void Code::turn(const char* function, std::initializer_list<uint64_t> args) {
     world.report("%s was switched off: %s", name.c_str(), why.c_str());
 }
 
-std::string add(World& w, const std::string& name, std::span<const std::byte> wasm, const Place& place, Author author) {
+std::string add(World& w, const std::string& name, std::span<const std::byte> wasm, const Place& place, Author author,
+                std::function<void(const std::string& why)>) {
     const auto code = std::make_shared<Code>(w, name);
     if (!code->load(wasm)) return code->why;
     const auto found = std::ranges::find(code->entries, name, &Code::Entry::name);

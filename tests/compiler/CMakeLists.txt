@@ -15,6 +15,7 @@ add_executable(dv_compiler_tests
   child_test.cpp
   compile_test.cpp
   error_test.cpp
+  ipad_test.cpp
   other_threads.cpp
   restart_test.cpp
   sessions_test.cpp

@@ -1,7 +1,9 @@
 // The systems of a machine's tree over real stacks: the main node puts them there, sync carries them, and they run on that machine, over that tree only.
 #include <algorithm>
+#include <functional>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -10,6 +12,7 @@
 #include "davinci/lib/tree_systems.hpp"
 #include "davinci/lib/wires.hpp"
 #include "davinci/net/streams.hpp"
+#include "davinci/payloads.hpp"
 #include "davinci/save.hpp"
 #include "forest.hpp"
 #include "scratch_dir.hpp"
@@ -21,6 +24,7 @@ namespace {
 using dv::Id;
 using dv::World;
 using dv::tree_systems::davincis;
+using dv::tree_systems::Listed;
 using Names = std::vector<std::string>;
 
 constexpr const char* kLifetime = "dv.lifetime";
@@ -72,6 +76,43 @@ dv::Placement at_x(double x) {
     dv::Placement at;
     at.pos.x = x;
     return at;
+}
+
+// Stands in for what runs WebAssembly: what the code says is what becomes of it.
+constexpr uint16_t kAgent = 3;
+std::string run_text(World& w, const std::string& name, std::span<const std::byte> code, const dv::ipad_code::Place& place, dv::Author author,
+                     std::function<void(const std::string&)> ended) {
+    const std::string text(reinterpret_cast<const char*>(code.data()), code.size());
+    if (text == "is broken") return "it is broken";
+    const bool before = !place.before.empty();
+    w.agent_system(name, World::SystemFn([text, ended](World&) { if (text == "ends") ended("it ended"); }), {}, author, World::Place{World::Phase::Systems, before ? place.before : place.after, before});
+    return {};
+}
+
+// On the main node: an agent's code in a machine's tree, new there or in the place of what has its name.
+void put_code(World& w, Id machine, const std::string& name, const std::string& text) {
+    std::vector<Listed> list = dv::tree_systems::list(w, machine).value();
+    auto s = std::find_if(list.begin(), list.end(), [&](const Listed& each) { return each.name == name; });
+    if (s == list.end()) s = list.insert(s, Listed{});
+    s->name = name;
+    s->code = w.payloads().put(text.data(), text.size(), w.step_number());
+    s->since = w.step_number();
+    s->author.agent = kAgent;
+    s->why.clear();
+    dv::tree_systems::set_list(w, machine, list);
+}
+
+std::string why_off(World& w, Id machine, const std::string& name) {
+    for (const Listed& s : dv::tree_systems::list(w, machine).value_or(std::vector<Listed>()))
+        if (s.name == name) return s.why;
+    return {};
+}
+
+Names agents_own(World& w) {
+    Names out;
+    for (const World::SystemInfo& s : w.systems())
+        if (s.author.agent == kAgent) out.push_back(s.name);
+    return out;
 }
 
 } // namespace
@@ -235,6 +276,44 @@ TEST_CASE("tree systems: an iPad that opens a full board over a slow link has it
     CHECK(forest.until([&] { return runs(pad.w(), "dv.receive_events"); }));
     const uint64_t came = pad.machine.sync->payload_bytes();
     CHECK_MESSAGE(came < kThings * kOutline / 2, came << " bytes came before it");
+}
+
+TEST_CASE("tree systems: agents' code runs on an iPad in the order of its list; what ends there is off on both sides with the reason, until other code takes its place") {
+    Node main;
+    Start start;
+    start.sync.run_code = &run_text;
+    Party pad("systems-pad", main.machine, dv::MachineKind::IPad, std::move(start)), plain("systems-plain", main.machine);
+    Forest forest{main.machine, {&pad.machine, &plain.machine}};
+    const Id ipad = join(forest, pad.machine), other = join(forest, plain.machine);
+    put_code(main.w(), ipad, "first", "runs");
+    put_code(main.w(), ipad, "second", "runs too");
+    REQUIRE(forest.until([&] { return agents_own(pad.w()) == Names{"first", "second"}; }));
+    CHECK(agents_own(plain.w()).empty());
+
+    for (const char* ends : {"ends", "is broken"}) {
+        put_code(main.w(), ipad, "first", ends);
+        REQUIRE(forest.until([&] { return !why_off(main.w(), ipad, "first").empty(); }));
+        CHECK(why_off(main.w(), ipad, "first") == (std::string(ends) == "ends" ? "it ended" : "it is broken"));
+        forest.run(20);
+        CHECK(agents_own(pad.w()) == Names{"second"});
+        put_code(main.w(), ipad, "first", "runs again");
+        CHECK(forest.until([&] { return agents_own(pad.w()) == Names{"first", "second"}; }));
+        CHECK(why_off(main.w(), ipad, "first").empty());
+    }
+    main.w().enable_system(dv::Machine{ipad}, "second", false);
+    CHECK(forest.until([&] { return agents_own(pad.w()) == Names{"first"}; }));
+    main.w().remove_system(dv::Machine{ipad}, "first");
+    CHECK(forest.until([&] { return agents_own(pad.w()).empty(); }));
+
+    // One in the place of DaVinci's own, which can be put back.
+    put_code(main.w(), ipad, kLifetime, "runs");
+    CHECK(forest.until([&] { return agents_own(pad.w()) == Names{kLifetime}; }));
+    main.w().remove_system(dv::Machine{ipad}, kLifetime);
+    CHECK(main.w().system(dv::Machine{ipad}, kLifetime));
+    CHECK(forest.until([&] { return agents_own(pad.w()).empty() && runs(pad.w(), kLifetime); }));
+
+    put_code(main.w(), other, "first", "runs");
+    CHECK(forest.until([&] { return why_off(main.w(), other, "first") == "this app can't run agents' code"; }));
 }
 
 } // namespace quic_test
