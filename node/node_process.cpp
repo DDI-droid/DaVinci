@@ -2,67 +2,38 @@
 
 #include <poll.h>
 #include <signal.h>
-#include <sys/prctl.h>
 #include <sys/signalfd.h>
-#include <sys/socket.h>
-#include <sys/wait.h>
 #include <unistd.h>
 
-#include <algorithm>
 #include <cerrno>
 #include <chrono>
 #include <cstdio>
 #include <cstring>
+#include <optional>
+#include <utility>
 
+#include "board_list.hpp"
+#include "board_processes.hpp"
+#include "cluster.hpp"
 #include "davinci/base.hpp"
-#include "davinci/process/supervisor.hpp"
+#include "pairing.hpp"
 
 namespace dv::node_process {
 
 namespace {
 
 using Clock = std::chrono::steady_clock;
-using std::chrono::milliseconds;
 
-// The first crash has no pause; crashes in a row have, doubling up to the longest. A board that ran that long starts anew.
-constexpr milliseconds kFirstPause{500}, kLongestPause{10000};
-// Past any pairing link.
-constexpr size_t kLongestText = 512;
-// What a shell adds to the signal that ended a program for its exit code.
-constexpr int kEndedBySignal = 128;
+// How often the node process looks for asks, which it can't wait for as it does for stops.
+constexpr int kLookEveryMs = 5;
+constexpr const char* kCannotOpen = "the main node cannot open this board; its log says why";
+constexpr const char* kNoSuchBoard = "the main node has no such board";
 
-// Whether a stop is asked for within the time given.
-bool stop_asked(int stops, milliseconds within) {
-    pollfd asked{stops, POLLIN, 0};
-    signalfd_siginfo signal;
-    return poll(&asked, 1, int(within.count())) > 0 && read(stops, &signal, sizeof(signal)) > 0;
-}
+std::string port_of(const std::string& address) { return address.substr(address.rfind(':') + 1); }
 
-// Hands on what the board process tells, and a stop to it, until it has ended; returns how it ended.
-int watch(pid_t board, int told, int stops, bool& stopping, const std::function<void(const std::string&)>& heard) {
-    for (;;) {
-        pollfd ready[2] = {{told, POLLIN, 0}, {stops, POLLIN, 0}};
-        poll(ready, 2, -1);
-        if (ready[1].revents && stop_asked(stops, milliseconds(0))) {
-            stopping = true;
-            kill(board, SIGTERM);
-        }
-        if (!ready[0].revents) continue;
-        char text[kLongestText];
-        const ssize_t n = recv(told, text, sizeof(text), 0);
-        if (n <= 0) break; // Its end is closed.
-        heard(std::string(text, size_t(n)));
-    }
-    int status = 0;
-    waitpid(board, &status, 0);
-    return status;
-}
-
-} // namespace
-
-int run(const std::function<int(const Tell&)>& board, const std::function<void(const std::string&)>& heard) {
-    // The node process reads its stops one at a time, so none is lost between two board processes.
-    sigset_t stop, before;
+// Reads the stops one at a time, for every thread that starts from now on.
+int stops_of_this_process() {
+    sigset_t stop;
     sigemptyset(&stop);
     sigaddset(&stop, SIGINT);
     sigaddset(&stop, SIGTERM);
@@ -70,42 +41,153 @@ int run(const std::function<int(const Tell&)>& board, const std::function<void(c
     struct sigaction hangup;
     sigaction(SIGHUP, nullptr, &hangup);
     if (hangup.sa_handler != SIG_IGN) sigaddset(&stop, SIGHUP);
-    sigprocmask(SIG_BLOCK, &stop, &before);
+    sigprocmask(SIG_BLOCK, &stop, nullptr);
     const int stops = signalfd(-1, &stop, SFD_CLOEXEC);
     DV_CHECK(stops >= 0, "node process: signalfd failed (%s)", std::strerror(errno));
-    const pid_t node = getpid();
+    return stops;
+}
 
-    for (milliseconds pause{0};;) {
-        int channel[2];
-        DV_CHECK(socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, channel) == 0, "node process: socketpair failed (%s)", std::strerror(errno));
-        const auto [told, tell] = channel;
-        const Clock::time_point started = Clock::now();
-        const pid_t pid = fork();
-        DV_CHECK(pid >= 0, "node process: cannot start the board process (%s)", std::strerror(errno));
-        if (pid == 0) {
-            close(told);
-            close(stops);
-            // When its node process is killed, the board saves and stops, as nobody would look after it.
-            prctl(PR_SET_PDEATHSIG, SIGTERM);
-            if (getppid() != node) raise(SIGTERM);
-            sigprocmask(SIG_SETMASK, &before, nullptr);
-            return board([to = tell](const std::string& text) { send(to, text.data(), text.size(), MSG_NOSIGNAL); });
+class NodeProcess {
+public:
+    explicit NodeProcess(const Settings& s)
+        : paired_(s.folder + "/" + kPaired), list_(s.folder + "/" + kBoards), processes_(s.command, s.port ? std::uint16_t(s.port + 1) : 0),
+          cluster_(s.identity, (s.all_interfaces ? "0.0.0.0:" : "127.0.0.1:") + std::to_string(s.port), paired_,
+                   [this](net::LinkId from, const net::Ask& ask) { answer(from, ask); }) {}
+
+    // False, once it has said why, when it can't.
+    bool start(const Settings& s) {
+        if (!paired_.read_now()) return cannot("read the list of paired devices " + s.folder + "/" + kPaired);
+        if (!list_.read()) return cannot("read the list of boards " + s.folder + "/" + kBoards);
+        if (!cluster_.stack().error().empty()) {
+            std::fprintf(stderr, "cannot start the network: %s\n", cluster_.stack().error().c_str());
+            return false;
         }
-        close(tell);
-        bool stopping = false;
-        const int status = watch(pid, told, stops, stopping, heard);
-        close(told);
-        if (WIFEXITED(status)) return WEXITSTATUS(status);
-        // Its programs run on in cgroups of their own.
-        process::kill_trees_left_behind();
-        if (stopping) return kEndedBySignal + WTERMSIG(status);
-
-        if (Clock::now() - started >= kLongestPause) pause = milliseconds(0);
-        std::fprintf(stderr, "the board process crashed (%s); starting it again from its save in %.1f s\n", strsignal(WTERMSIG(status)),
-                     std::chrono::duration<double>(pause).count());
-        if (stop_asked(stops, pause)) return 0;
-        pause = std::clamp(2 * pause, kFirstPause, kLongestPause);
+        if (s.all_interfaces) invite(s);
+        else std::puts("only this machine reaches its boards; to pair an iPad, start davinci-node with --all-interfaces");
+        std::fflush(stdout);
+        if (s.board.empty()) return true;
+        const Board board = list_.in_folder(s.board);
+        if (!open(board)) return cannot("put the board in " + s.board + " on the list " + s.folder + "/" + kBoards);
+        first_ = board.id;
+        return true;
     }
+
+    int run(int stops) {
+        for (pollfd asked{stops, POLLIN, 0}; ::poll(&asked, 1, kLookEveryMs) <= 0;) {
+            for (const BoardProcesses::Ended& ended : processes_.poll()) {
+                for (Opener& o : openers_)
+                    if (o.answer.board == ended.board) o.answer.why = kCannotOpen;
+                if (ended.board != first_) continue;
+                processes_.stop();
+                return ended.code;
+            }
+            answer_openers();
+            cluster_.poll();
+            if (invitation_) invitation_->poll();
+            if (Clock::now() < next_look_) continue;
+            next_look_ = Clock::now() + std::chrono::seconds(1);
+            paired_.refresh();
+            if (invitation_) invitation_->look();
+        }
+        return processes_.stop();
+    }
+
+private:
+    // A device that waits for a board that loads.
+    struct Opener {
+        net::LinkId device = 0;
+        net::Answer answer;
+    };
+
+    bool cannot(const std::string& what) const {
+        std::fprintf(stderr, "cannot %s: %s\n", what.c_str(), std::strerror(errno));
+        return false;
+    }
+
+    void invite(const Settings& s) {
+        const std::string listening = cluster_.stack().local_addresses().front(), key = cluster_.stack().key();
+        // A code goes to a terminal, never to a log.
+        const bool terminal = isatty(STDOUT_FILENO);
+        if (terminal && paired_.list().empty()) paired_.new_code();
+        const auto show = [this, terminal, key](const std::string& address) {
+            pairing::show_link(address.empty() ? std::string() : pairing::link(address, key, terminal ? paired_.code() : std::string()));
+        };
+        invitation_.emplace(paired_, key, s.folder + "/" + kSocket, [listening] { return pairing::reachable(listening); }, show,
+                            s.address.empty() ? std::string() : s.address + ":" + port_of(listening));
+    }
+
+    // Starts the board unless it runs, and keeps when it was opened; false if that isn't saved.
+    bool open(Board board) {
+        board.opened_ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+        if (!list_.put(board)) return false;
+        processes_.open(board.id, board.folder);
+        return true;
+    }
+
+    void answer(net::LinkId from, const net::Ask& ask) {
+        net::Answer answer{.number = ask.number, .board = ask.board};
+        const Board* known = list_.find(ask.board);
+        Board board = known ? *known : Board{};
+        const auto put_name = [&] {
+            board.name = ask.name;
+            if (!list_.put(board)) answer.why = not_saved();
+        };
+        switch (ask.kind) {
+        case net::Ask::Kind::Pair:
+        case net::Ask::Kind::List: break;
+        case net::Ask::Kind::Make:
+            board.id = ask.board;
+            board.folder = list_.folder_for(ask.board);
+            put_name();
+            break;
+        case net::Ask::Kind::Rename:
+            if (known) put_name();
+            else answer.why = kNoSuchBoard;
+            break;
+        case net::Ask::Kind::Open:
+            if (!known) answer.why = kNoSuchBoard;
+            else if (!open(board)) answer.why = not_saved();
+            else if (!(answer.port = processes_.port(ask.board))) openers_.push_back({from, answer});
+        }
+        send(from, std::move(answer));
+    }
+
+    static std::string not_saved() {
+        return errno == EINVAL ? "a board's name is one line that isn't empty" : std::string("the main node cannot save its list of boards: ") + std::strerror(errno);
+    }
+
+    // Tells who waits for a board where it listens, or why it never will.
+    void answer_openers() {
+        std::erase_if(openers_, [&](const Opener& o) {
+            net::Answer answer = o.answer;
+            answer.port = processes_.port(answer.board);
+            if (!answer.port && answer.why.empty()) return false;
+            send(o.device, std::move(answer));
+            return true;
+        });
+    }
+
+    void send(net::LinkId to, net::Answer answer) {
+        for (const Board& b : list_.boards()) answer.boards.push_back({b.id, b.name, b.opened_ms, processes_.port(b.id) != 0});
+        cluster_.answer(to, answer);
+    }
+
+    pairing::Paired paired_;
+    BoardList list_;
+    BoardProcesses processes_;
+    Cluster cluster_;
+    std::optional<pairing::Invitation> invitation_;
+    std::vector<Opener> openers_;
+    std::uint64_t first_ = 0;
+    Clock::time_point next_look_{};
+};
+
+} // namespace
+
+int run(const Settings& settings) {
+    const int stops = stops_of_this_process();
+    NodeProcess node(settings);
+    return node.start(settings) ? node.run(stops) : 1;
 }
 
 } // namespace dv::node_process

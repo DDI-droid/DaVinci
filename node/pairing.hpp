@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "davinci/framework.hpp"
+#include "davinci/net/cluster.hpp"
 #include "davinci/net/network.hpp"
 
 // How an iPad finds this main node and is let in: a link with its address, its key and a code, as text and as a QR code; and the first two over Bonjour.
@@ -20,32 +21,32 @@ struct Device {
     std::string key, kind, since;
 };
 
-// The devices paired with this main node, as last read from the file beside its key that every board uses; and the code that lets one more in, kept only in memory.
+// The devices paired with this main node, as last read from the file beside its key that every board process reads too; and the code that lets one more in, kept only in memory.
 class Paired final : public net::PairedDevices {
 public:
     using Clock = std::chrono::steady_clock;
 
     explicit Paired(std::string file, std::function<Clock::time_point()> now = Clock::now);
     std::vector<Device> list() const;
-    // Takes a device off the list; true once that is saved. A main node that runs closes its link within a second.
+    // Takes a device off the list; true once that is saved. A main node that runs closes its links within a second.
     bool remove(const std::string& key);
     // A new code for one device, in hex, good for fifteen minutes; it takes the place of the one before.
     std::string new_code();
     // The code that waits for a device; empty if none does.
     std::string code() const;
 
+    // Whether a code waits; from memory, also on the stack's key thread.
+    bool expects_one() const;
+    // Puts the device on the list if it shows the code that waits; true once that is saved.
+    bool pair(const std::string& key, MachineKind kind, const net::PairingCode& code);
+
     bool has(const std::string& key) const override;
-    bool expects_one() const override;
-    // Reads the list again; false, and it stays as it was, if that can't be done.
-    bool read_now();
+    bool read_now() override;
     // Also says when the code has ended unused.
     void refresh() override;
-    net::PairResult pair(const std::string& key, MachineKind kind, const net::PairingCode& code) override;
 
 private:
-    std::optional<std::vector<Device>> read() const;
     void know(std::vector<Device> devices);
-    bool save(const std::string& key, MachineKind kind, Clock::time_point until);
     bool change(const std::function<void(std::vector<Device>&)>& edit);
 
     std::string file_;
@@ -54,9 +55,8 @@ private:
     std::vector<Device> devices_;
     net::PairingCode code_{};
     std::atomic<Clock::time_point> until_{Clock::time_point::min()};
-    // The work with the file that runs beside the steps, and the key whose device is being saved; destroyed first, which waits for it.
-    std::string saving_;
-    std::future<bool> saved_, read_;
+    // The reading that runs beside the steps; destroyed first, which waits for it.
+    std::future<bool> read_;
 };
 
 // Where an iPad on this network reaches a node listening at `listening` ("ip:port"); for every interface, the address this machine's own traffic leaves from, or empty while it has none.
@@ -72,6 +72,11 @@ bool dialable(const std::string& host);
 
 // The text as a QR code for a terminal, black on white whatever the terminal's own colours.
 std::string qr_code(const std::string& text);
+
+// Prints a link that pairs an iPad, and its QR code on a terminal.
+void show_code(const std::string& link);
+// The same for a link that has a code, and else where paired iPads find this main node; empty while it has no address.
+void show_link(const std::string& link);
 
 // Answers Bonjour browsers looking for _davinci._udp on the address's network: the address, and a TXT record key=<the node's key>.
 class Advertiser {
@@ -94,22 +99,22 @@ private:
 // Where iPads find the main node: its Bonjour answers, and its links for whoever asks on `socket`, at the address `where` gives as this machine's addresses change; `show` gets each new address, empty while there is none. A `named` address is the links' instead, always.
 class Invitation {
 public:
-    Invitation(World& w, Paired& paired, std::string key, const std::string& socket, std::function<std::string()> where,
+    Invitation(Paired& paired, std::string key, const std::string& socket, std::function<std::string()> where,
                std::function<void(const std::string& address)> show, const std::string& named = {});
     ~Invitation();
     Invitation(const Invitation&) = delete;
     Invitation& operator=(const Invitation&) = delete;
-    // Follows the main node's Addresses, and answers who has asked; the system dv.pairing runs it as each step begins.
+    // Whether the address has changed; asked about once a second.
+    void look();
+    // Answers who has asked, without waiting.
     void poll();
 
 private:
     void move_to(const std::string& address);
     void answer();
 
-    World& w_;
     Paired& paired_;
     int asked_ = -1;
-    Addresses own_;
     std::string key_, address_, named_;
     std::function<std::string()> where_;
     std::function<void(const std::string& address)> show_;

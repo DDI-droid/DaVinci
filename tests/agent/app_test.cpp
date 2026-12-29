@@ -452,7 +452,7 @@ TEST_CASE("app: a new iPad gets in with the code davinci-node pair gives, once; 
     const auto joined = [](Pad& pad) { return pad.until([&] { return pad.machine.sync->joined() && pad.board() != Id{}; }); };
     // Turned away, it is told why and has nothing of the board.
     const auto turned_away = [](Pad& pad) {
-        return pad.until([&] { return pad.machine.network->not_paired(); }) && !pad.machine.network->machine() && pad.machine.sync->board() == 0;
+        return pad.until([&] { return pad.not_paired(); }) && !pad.machine.network->machine() && pad.machine.sync->board() == 0;
     };
     std::string code, key;
     {
@@ -482,7 +482,12 @@ TEST_CASE("app: a new iPad gets in with the code davinci-node pair gives, once; 
         REQUIRE_MESSAGE(joined(pad), text_of(log));
         const Run off = node_command("unpair " + key.substr(0, 12));
         CHECK_MESSAGE(off.code == 0, off.output);
+        // By the board, and by the node process.
         CHECK_MESSAGE(pad.until([&] { return pad.machine.network->not_paired(); }), text_of(log));
+        CHECK_MESSAGE(pad.until([&] {
+            pad.cluster.link.poll();
+            return pad.cluster.link.not_paired();
+        }), text_of(log));
     }
     {
         Pad back(known);

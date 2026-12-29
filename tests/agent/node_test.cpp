@@ -24,6 +24,7 @@
 #include "agent/protocol.hpp"
 #include "compiler/snippets.hpp"
 #include "node_support.hpp"
+#include "pad.hpp"
 
 using namespace node_run;
 
@@ -270,10 +271,12 @@ TEST_CASE("node: --address says what goes into the pairing link, with the port t
     const std::string board = dir.path + "/board", log = dir.path + "/node.log";
     {
         Node node(board, log, kCompileMs, {"--all-interfaces", "--address", "100.64.0.7"});
-        const std::string link = said(log, "find it at "), listening = said(log, "listening on 0.0.0.0");
-        const size_t hash = listening.find('#');
-        REQUIRE_MESSAGE(hash != std::string::npos, listening);
-        CHECK(link == "davinci://join?address=100.64.0.7" + listening.substr(0, hash) + "&key=" + listening.substr(hash + 1, 64));
+        const Pairing given = found_in(log);
+        CHECK(given.address.starts_with("100.64.0.7:"));
+        // It is the port where a device that isn't paired is turned away.
+        Asking here({"127.0.0.1" + given.address.substr(given.address.find(':')), given.key, {}});
+        CHECK(here.boards().empty());
+        CHECK_MESSAGE(here.link.not_paired(), here.link.problem());
         node.stop();
     }
     const std::string bad = "cannot put this into the pairing link: ";

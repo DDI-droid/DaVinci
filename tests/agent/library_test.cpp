@@ -53,7 +53,7 @@ using Phase = World::Phase;
 
 // Everything of DaVinci's that runs on a main node. A new system or observer goes in here, and so is started again below.
 Names on_a_main_node() {
-    Names all = all_run("system", Phase::Receive, {"dv.code_process", "dv.pairing", "dv.order.made", "dv.network", "dv.sync", "dv.receive_events", "dv.processes", "dv.devices"});
+    Names all = all_run("system", Phase::Receive, {"dv.code_process", "dv.order.made", "dv.network", "dv.sync", "dv.receive_events", "dv.processes", "dv.devices"});
     all = both(all, all_run("system", Phase::Systems, {"dv.connection_ends", "dv.streams", "dv.lifetime", "dv.text.layout", "dv.ink.shape", "dv.video.clock", "dv.load", "dv.running"}));
     all = both(all, all_run("system", Phase::Observers, {"dv.sync.stamp", "dv.code_process.observers", "dv.share"}));
     all = both(all, all_run("system", Phase::Publish, {"dv.payloads", "dv.text.changed", "dv.derive", "dv.save", "dv.sync.send", "dv.send_events", "dv.streams.changed"}));
@@ -135,7 +135,6 @@ TEST_CASE("library: a main node's systems run in the same order after each was s
     n.open_sync();
     n.open_wires();
     n.open_code_process();
-    n.open_pairing();
     const Names order = order_of(w, kNodeOrder);
     Names stopped;
     for (const World::SystemInfo& s : w.systems())

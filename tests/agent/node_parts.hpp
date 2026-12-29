@@ -8,7 +8,6 @@
 #include "davinci/lib/tree_systems.hpp"
 #include "davinci/lib/wires.hpp"
 #include "davinci/save.hpp"
-#include "pairing.hpp"
 #include "quic/forest.hpp"
 
 // The parts a main node and an iPad are made of, and the order their systems run in.
@@ -52,8 +51,6 @@ struct NodeParts {
     std::unique_ptr<save::Saver> saver;
     std::unique_ptr<wires::Wires> event_wires;
     std::unique_ptr<CodeProcessController> controller;
-    pairing::Paired paired{dir.path + "/paired"};
-    std::unique_ptr<pairing::Invitation> invitation;
 
     explicit NodeParts(bool saver_before_payloads = false) {
         quic_test::Start start;
@@ -68,7 +65,6 @@ struct NodeParts {
         main.world->system(World::Phase::Observers, "test.observers", [](World&) {});
     }
     ~NodeParts() {
-        invitation.reset();
         controller.reset();
         event_wires.reset();
         main.sync.reset();
@@ -91,14 +87,10 @@ struct NodeParts {
         controller = CodeProcessController::open(*shared, *main.world, library ? library->root() : kMainMachine, dir.path, test_settings(), &error);
         REQUIRE_MESSAGE(controller, error);
     }
-    void open_pairing() {
-        invitation = std::make_unique<pairing::Invitation>(*main.world, paired, main.stack->key(), dir.path + "/node.sock", [] { return std::string(); },
-                                                           [](const std::string&) {});
-    }
 };
 
 inline const Names kNodeOrder = {
-    "dv.code_process", "dv.pairing", "dv.order.made", "dv.network", "dv.sync", "dv.receive_events", "test.systems", "test.observers", "dv.sync.stamp",
+    "dv.code_process", "dv.order.made", "dv.network", "dv.sync", "dv.receive_events", "test.systems", "test.observers", "dv.sync.stamp",
     "dv.code_process.observers", "dv.share", "dv.payloads", "dv.text.changed", "dv.derive", "dv.save", "dv.sync.send", "dv.send_events",
 };
 inline const Names kPadOrder = {"dv.order.made", "dv.network", "dv.sync", "dv.receive_events", "dv.payloads", "dv.text.changed", "dv.derive", "dv.sync.send",

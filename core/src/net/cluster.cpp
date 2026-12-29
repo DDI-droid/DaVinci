@@ -18,6 +18,9 @@ template <class Message> std::optional<Message> if_whole(const Reader& in, Messa
     return in.failed() || !in.done() ? std::nullopt : std::optional(std::move(message));
 }
 
+// Past any answer that a link takes.
+constexpr std::uint64_t kLongestMessage = 1 << 20;
+
 PairingCode code_of(const std::string& hex) {
     PairingCode code{};
     for (std::size_t i = 0; i < code.size() && 2 * i + 2 <= hex.size(); ++i) std::from_chars(hex.data() + 2 * i, hex.data() + 2 * i + 2, code[i], 16);
@@ -74,6 +77,11 @@ std::optional<Answer> read_answer(std::span<const std::byte> bytes) {
     return if_whole(in, std::move(answer));
 }
 
+std::uint64_t new_board_id() {
+    std::random_device random;
+    return std::uint64_t(random()) << 32 | random();
+}
+
 bool send_message(Stack& stack, LinkId link, std::vector<std::byte> message) {
     const auto owner = std::make_shared<const std::vector<std::byte>>(std::move(message));
     Record record;
@@ -89,7 +97,7 @@ bool MessageReader::read(Stack& stack, LinkId link, const std::function<void(std
         if (result.code == ReceiveCode::UnknownLink) return false;
         for (std::size_t i = 0; i < result.fragments; ++i) {
             const RecordFragment fragment = std::move(fragments[i]);
-            if (fragment.record_size > longest_) return false;
+            if (fragment.record_size > kLongestMessage) return false;
             if (fragment.traffic != TrafficKind::Event) continue;
             if (fragment.first) message_.clear();
             if (fragment.payload) message_.insert(message_.end(), fragment.payload->bytes().begin(), fragment.payload->bytes().end());
@@ -115,7 +123,7 @@ std::uint32_t ClusterLink::ask(Ask ask) {
 }
 
 std::uint32_t ClusterLink::list() { return ask({.kind = Ask::Kind::List}); }
-std::uint32_t ClusterLink::make(std::string name) { return ask({.kind = Ask::Kind::Make, .name = std::move(name)}); }
+std::uint32_t ClusterLink::make(std::string name) { return ask({.kind = Ask::Kind::Make, .board = new_board_id(), .name = std::move(name)}); }
 std::uint32_t ClusterLink::rename(std::uint64_t board, std::string name) { return ask({.kind = Ask::Kind::Rename, .board = board, .name = std::move(name)}); }
 std::uint32_t ClusterLink::open(std::uint64_t board) { return ask({.kind = Ask::Kind::Open, .board = board}); }
 
@@ -124,7 +132,7 @@ std::optional<Answer> ClusterLink::poll() {
     reader_.read(stack_, link_, [this](std::span<const std::byte> bytes) {
         if (auto answer = read_answer(bytes)) take(std::move(*answer));
     });
-    if (connected_) send_asks();
+    for (Asked& a : asked_) a.sent = a.sent || (connected_ && send_message(stack_, link_, bytes_of(a.ask)));
     if (answers_.empty()) return std::nullopt;
     Answer next = std::move(answers_.front());
     answers_.pop_front();
@@ -137,28 +145,13 @@ void ClusterLink::hear_link() {
         count = stack_.poll_status(statuses);
         for (std::size_t i = 0; i < count; ++i) {
             const LinkStatusKind kind = statuses[i].kind;
-            const auto stats = stack_.link_stats(link_);
-            if (kind == LinkStatusKind::RecordFailed || !stats) continue;
+            if (kind == LinkStatusKind::RecordFailed) continue;
             connected_ = kind == LinkStatusKind::Up;
-            if (connected_) run_ = stats->peer_epoch;
-            if (kind == LinkStatusKind::Error && stats->key_refused) not_paired_ = true;
+            // The answers of the connection before may be lost.
+            if (connected_)
+                for (Asked& a : asked_) a.sent = false;
+            if (const auto stats = stack_.link_stats(link_); kind == LinkStatusKind::Error && stats && stats->key_refused) not_paired_ = true;
         }
-    }
-}
-
-// What an earlier run of the node process didn't answer is asked again, but for a new board, which it may have made.
-void ClusterLink::send_asks() {
-    for (auto at = asked_.begin(); at != asked_.end();) {
-        if (at->sent_to && at->sent_to != run_ && at->ask.kind == Ask::Kind::Make) {
-            answers_.push_back({.number = at->ask.number, .why = "the main node started again before it answered"});
-            at = asked_.erase(at);
-            continue;
-        }
-        if (at->sent_to != run_) {
-            if (!send_message(stack_, link_, bytes_of(at->ask))) return;
-            at->sent_to = run_;
-        }
-        ++at;
     }
 }
 

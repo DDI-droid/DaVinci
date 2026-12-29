@@ -31,7 +31,7 @@ struct Ask {
     enum class Kind : std::uint8_t { Pair, List, Make, Rename, Open };
     Kind kind = Kind::List;
     std::uint32_t number = 0; // Its answer has the same.
-    std::uint64_t board = 0; // To rename or to open.
+    std::uint64_t board = 0; // The one to rename or to open; for one to make its new id, so an ask that comes twice makes one board.
     std::string name; // Of the board to make or to rename.
     MachineKind machine = MachineKind::IPad; // Of the machine that pairs, and the code it shows.
     PairingCode code{};
@@ -39,7 +39,7 @@ struct Ask {
 
 struct Answer {
     std::uint32_t number = 0;
-    std::uint64_t board = 0; // The board that was made, renamed or opened.
+    std::uint64_t board = 0; // As it was asked.
     std::uint16_t port = 0; // Where an opened board listens; 0 while it still loads, and then a second answer follows.
     std::string why; // Why it wasn't done; empty if it was.
     std::vector<BoardInfo> boards; // The whole list.
@@ -51,24 +51,22 @@ std::vector<std::byte> bytes_of(const Answer& answer);
 std::optional<Ask> read_ask(std::span<const std::byte> bytes);
 std::optional<Answer> read_answer(std::span<const std::byte> bytes);
 
-inline constexpr std::size_t kLongestAsk = 1024, kLongestAnswer = std::size_t(1) << 20;
+std::uint64_t new_board_id();
 
-// Sends the message as an event of the link; false while the link can't take it.
+// Sends the message as an event of the link; false if the link can't take it now.
 bool send_message(Stack& stack, LinkId link, std::vector<std::byte> message);
 
 // Puts the messages together that arrive as a link's events.
 class MessageReader {
 public:
-    explicit MessageReader(std::size_t longest) : longest_(longest) {}
     // Hands on each that is whole; false once one is too long, or when the link is gone.
     bool read(Stack& stack, LinkId link, const std::function<void(std::span<const std::byte>)>& heard);
 
 private:
-    std::size_t longest_;
     std::vector<std::byte> message_;
 };
 
-// A machine's connection to a cluster, kept only in memory. What it asks waits until the cluster is reached, and each ask is answered under the number it gives.
+// A machine's connection to a cluster, kept only in memory. What it asks waits until the cluster is reached, goes again when that is reached anew, and is answered under the number it gives.
 class ClusterLink {
 public:
     // The cluster as its pairing link names it, "host:port#key", with the link's code in hex if it has one.
@@ -97,22 +95,19 @@ public:
 private:
     struct Asked {
         Ask ask;
-        LinkEpoch sent_to = 0;
+        bool sent = false;
     };
     std::uint32_t ask(Ask ask);
     void hear_link();
-    void send_asks();
     void take(Answer answer);
 
     std::string address_, key_;
     QuicStack stack_;
     LinkId link_ = 0;
     bool connected_ = false, not_paired_ = false;
-    // Names one run of the cluster's node process.
-    LinkEpoch run_ = 0;
     std::uint32_t last_number_;
     std::vector<Asked> asked_;
-    MessageReader reader_{kLongestAnswer};
+    MessageReader reader_;
     std::deque<Answer> answers_;
 };
 

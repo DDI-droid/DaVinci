@@ -504,7 +504,6 @@ namespace {
 // DaVinci's own systems outside Systems, in the order they run.
 constexpr std::pair<World::Phase, const char*> kLibraryOrder[] = {
     {World::Phase::Receive, "dv.code_process"},
-    {World::Phase::Receive, "dv.pairing"},
     {World::Phase::Receive, "dv.order.made"},
     {World::Phase::Receive, "dv.network"},
     {World::Phase::Receive, "dv.sync"},
