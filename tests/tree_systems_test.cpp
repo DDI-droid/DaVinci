@@ -157,6 +157,14 @@ TEST_CASE("tree systems: a turn that changes the list of no machine, as before a
     CHECK(m.told("is no machine"));
     w.remove_system(Machine{}, kClock);
     CHECK(m.told("is no machine"));
+    w.system(Machine{}, "mine", [](World&) {});
+    CHECK(m.told("is no machine"));
+    w.system(Machine{}, "mine", [](World&) {}, asynchronous);
+    CHECK(m.told("is no machine"));
+    w.replace_system(Machine{}, kClock, [](World&) {});
+    CHECK(m.told("is no machine"));
+    w.on<MachineArrived>(Machine{}, "mine", [](World&, Id, const MachineArrived&) {});
+    CHECK(m.told("is no machine"));
     w.set_deferred(false);
     CHECK(w.take_asks().empty());
 }
@@ -181,6 +189,20 @@ TEST_CASE("tree systems: whoever names a system that isn't there or is there alr
     CHECK(m.told("it is DaVinci's own"));
     CHECK_FALSE(info(w, ipad, kClock).on);
     CHECK(names_in(w, ipad) == davincis(MachineKind::IPad));
+}
+
+TEST_CASE("tree systems: whoever starts one of DaVinci's own by a name that an agent's system has there is told whose it is") {
+    Main m;
+    World& w = *m.w;
+    const Id ipad = m.join(1, MachineKind::IPad);
+    std::vector<tree_systems::Listed> list = tree_systems::list(w, ipad).value();
+    const auto clock = std::find_if(list.begin(), list.end(), [](const tree_systems::Listed& s) { return s.name == kClock; });
+    REQUIRE(clock != list.end());
+    clock->code = w.payloads().put("code", 4, w.step_number());
+    clock->author.agent = 7;
+    tree_systems::set_list(w, ipad, list);
+    CHECK_FALSE(w.system(Machine{ipad}, kClock));
+    CHECK(m.told("on: it is agent 7's"));
 }
 
 TEST_CASE("tree systems: what agents' code can't change on the main node it can't change for another machine, nor what that machine needs before its list is there; its author is told why") {
