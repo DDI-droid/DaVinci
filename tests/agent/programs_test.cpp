@@ -11,6 +11,7 @@
 #include <string>
 
 #include "node_support.hpp"
+#include "pad.hpp"
 
 using namespace node_run;
 using namespace std::chrono_literals;
@@ -138,6 +139,32 @@ TEST_CASE("node: when the board process crashes its program ends with it, though
     CHECK_MESSAGE(within(10s, [&] { return ended(program); }), text_of(log));
     // Without a pause the next board process would have ended it.
     CHECK_MESSAGE(text_of(log).find("starting it again from its save in 0.5 s") != std::string::npos, text_of(log));
+}
+
+TEST_CASE("node: programs run on two boards at once, and a crash of one board ends only its own") {
+    ScratchDir dir;
+    const Variable data("XDG_DATA_HOME", dir.path + "/data");
+    const std::string first = dir.path + "/first", log = dir.path + "/node.log", started[] = {dir.path + "/one", dir.path + "/two"};
+    Node node(first, log, kCompileMs, kForIPads);
+    Asking asking(pairing_in(log));
+    const std::uint64_t board = asking.make("Second");
+    REQUIRE_MESSAGE(!asking.open(board).empty(), text_of(log));
+    const std::string second = board_folder(dir.path + "/data", board);
+    REQUIRE_MESSAGE((attached(first) && attached(second)), text_of(log));
+    const bool runs = program_gets_to(first, "echo $$ > " + started[0] + "; exec sleep 1000", "runs");
+    CHECK(program_gets_to(second, "echo $$ > " + started[1] + "; exec sleep 1000", "runs") == runs);
+    if (!runs) return;
+    const pid_t one = pid_in(started[0]), two = pid_in(started[1]);
+    const std::vector<pid_t> boards = board_processes(node.pid);
+    REQUIRE(boards.size() == 2);
+    kill(boards[0], SIGSEGV);
+    CHECK_MESSAGE(within(10s, [&] { return ended(one); }), text_of(log));
+    CHECK_FALSE(ended(two));
+    CHECK_FALSE(ended(boards[1]));
+    const int status = node.stop();
+    CHECK(WIFEXITED(status));
+    CHECK(WEXITSTATUS(status) == 0);
+    CHECK(ended(two));
 }
 
 TEST_CASE("node: a stop leaves its program the time to end as it wants to") {

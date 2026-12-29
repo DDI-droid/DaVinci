@@ -20,6 +20,7 @@ add_executable(dv_code_process_tests
   app_test.cpp
   async_code_test.cpp
   async_test.cpp
+  boards_test.cpp
   calls_test.cpp
   changed_component_test.cpp
   cli_test.cpp
