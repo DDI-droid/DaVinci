@@ -13,6 +13,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <set>
 #include <string>
 #include <thread>
 #include <utility>
@@ -99,9 +100,22 @@ struct Args {
     }
 };
 
+// Every option some role reads.
+const std::set<std::string> kOptions = {
+    "role", "host", "port", "listen", "cert", "key", "verify", "peers", "scenario", "run-s", "connect-s", "cap-s", "signal-dir", "series",
+    "stamp-events", "probe", "cc", "cc-options", "train", "bypass", "gso", "gro", "first-window-mib", "handshake-ms", "event-hz", "baseline-s",
+    "bulk-mib", "second-mib", "total-bytes", "break-at", "attempts", "attempt-s", "events-dscp", "data-dscp"};
+
 Args parse(int argc, char** argv) {
     Args args;
-    for (int i = 1; i + 1 < argc; i += 2) args.values[argv[i] + 2] = argv[i + 1];
+    for (int i = 1; i < argc; i += 2) {
+        const std::string option = argv[i];
+        if (option.rfind("--", 0) != 0 || !kOptions.contains(option.substr(2)) || i + 1 == argc) {
+            std::fprintf(stderr, "quic_bench: %s is no option, or has no value\n", argv[i]);
+            std::exit(2);
+        }
+        args.values[option.substr(2)] = argv[i + 1];
+    }
     return args;
 }
 
