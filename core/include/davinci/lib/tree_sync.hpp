@@ -17,6 +17,9 @@
 namespace dv::share {
 class Share;
 }
+namespace dv::tree_systems {
+class Follower;
+}
 
 // Each machine's tree and the main node's copy kept the same over the star connection: the copy is the truth, a machine's tree that copy with its own changes not yet done.
 namespace dv::sync {
@@ -379,6 +382,8 @@ private:
     size_t stamped_changes_ = 0, stamped_ops_ = 0;
     // The main node: what dv.share does.
     std::unique_ptr<share::Share> share_;
+    // A machine: what runs there, as its tree says.
+    std::unique_ptr<tree_systems::Follower> systems_;
     // The snapshot being received, whose elements stay at Joined.
     std::unique_ptr<IdSet> snapshot_;
     bool types_changed_ = false, persist_dirty_ = false, caught_up_ = false;

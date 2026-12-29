@@ -19,6 +19,7 @@
 
 #include "davinci/lib/machines.hpp"
 #include "davinci/lib/share.hpp"
+#include "davinci/lib/tree_systems.hpp"
 #include "davinci/net/sources.hpp"
 #include "davinci/payloads.hpp"
 #include "davinci/step_reads.hpp"
@@ -276,7 +277,9 @@ TreeSync::TreeSync(World& w, net::Links& links, SyncConfig config) : w_(w), s_(w
         });
         share_ = std::make_unique<share::Share>(w_);
         library_system(w_, "dv.share", [this](World&) { share_->run(); });
+        tree_systems::open(w_);
     } else {
+        systems_ = std::make_unique<tree_systems::Follower>(w_);
         w_.follow_registry(true);
         s_.wire_mapped = true;
         main_ = std::make_unique<Peer>();
@@ -490,6 +493,7 @@ void TreeSync::step() {
         w_.rebind_types();
     }
     release_waiting();
+    if (systems_) systems_->follow(main_->machine);
     const uint64_t now = w_.step_number();
     for (Hash128 h : wants_) {
         if (w_.payloads().get(h)) continue;

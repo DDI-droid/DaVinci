@@ -155,6 +155,8 @@ TEST_CASE("tree systems: whoever names a system that isn't there, or an entity t
     CHECK(told("dv.sync"));
     w.remove_system(Machine{ipad}, "dv.nothing");
     CHECK(told("there is no system named dv.nothing"));
+    w.set_how_often(Machine{ipad}, kClock, once());
+    CHECK(told("can't be told to run once"));
     w.enable_system(Machine{machines::board_of(w, ipad)}, kClock, false);
     CHECK(told("is no machine"));
     CHECK(names_in(w, ipad) == davincis(MachineKind::IPad));

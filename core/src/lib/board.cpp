@@ -5,6 +5,7 @@
 #include "davinci/lib/ink_interact.hpp"
 #include "davinci/lib/input_device.hpp"
 #include "davinci/lib/loader.hpp"
+#include "davinci/lib/tree_systems.hpp"
 #include "davinci/lib/wires.hpp"
 #include "davinci/render/description.hpp"
 #include "davinci/save.hpp"
@@ -192,7 +193,10 @@ Id Library::open() {
     derive_bounds([](World& w) { return w.type<image::Image>(); }, image::bounds);
     derive_bounds([](World& w) { return w.type<model::Model>(); }, model::bounds);
     ink_input::register_hits(*picking_);
-    library_system(w_, "dv.derive", [this](World& w) { publish(w.step_changes(), w.step_ops()); });
+    library_system(w_, "dv.derive", [this, missed = MissedSteps(w_)](World& w) mutable {
+        if (missed(w)) update_all();
+        else publish(w.step_changes(), w.step_ops());
+    });
     installed_ = true;
     Loader::install(w_);
     w_.payloads().load_pushed();
