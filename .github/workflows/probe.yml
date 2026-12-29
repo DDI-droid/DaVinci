@@ -1,0 +1,25 @@
+name: probe
+on:
+  push: {}
+jobs:
+  probe:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: Toolchain
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
+          sudo apt-get update -qq -o Acquire::Retries=3
+          sudo apt-get install -y -qq ninja-build libssl-dev iproute2 iptables ethtool
+      - run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DDV_BUILD_TESTS=ON -DDV_BUILD_BENCH=ON -DDV_BUILD_NODE=OFF -DDV_BUILD_CODE_PROCESS=OFF -DDV_BUILD_QUIC=ON
+      - run: cmake --build build --target dv_quic_tests
+      - run: |
+          sudo sysctl -w net.core.rmem_max=33554432 net.core.wmem_max=33554432
+          python3 tests/quic/chance.py

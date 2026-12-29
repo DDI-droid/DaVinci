@@ -1003,6 +1003,27 @@ TEST_CASE("quic fit: the newest value of a latest-only key survives a lost datag
     CHECK(sink.standalone == sent);
 }
 
+TEST_CASE("old: the newest value of a latest-only key survives a lost datagram") {
+    Pair pair;
+    UdpRelay relay(address_of(*pair.server));
+    pair.dial_address = relay.address();
+    pair.connect();
+    pair.wait([] { return false; }, 300);
+    relay.drop_next(UdpRelay::From::Client, 150, 600);
+    SendResult sent;
+    REQUIRE(send_one(*pair.client, Pair::kLink, latest_record(3, 9, 200), &sent));
+    Sink& sink = pair.server_side->sink;
+    const bool arrived = pair.wait([&] { return sink.standalone >= 1; }, 10000);
+    const auto stats = pair.client->link_stats(Pair::kLink);
+    std::printf("FIT old_lost_datagram [%s] dropped=%d lost_by_transport=%llu arrived=%d\n", profile().tag.c_str(), relay.dropped(),
+                static_cast<unsigned long long>(stats->datagrams_lost), int(arrived));
+    CHECK(relay.dropped() == 1);
+    CHECK(stats->datagrams_lost >= 1);
+    CHECK(arrived);
+    CHECK(pair.wait([&] { return pair.client->link_stats(Pair::kLink)->held_records == 0; }, 5000));
+    CHECK(sink.standalone == 1);
+}
+
 TEST_CASE("quic fit: a latest-only value that arrived is not lost when the connection ends before it was read") {
     Pair pair;
     pair.connect();
