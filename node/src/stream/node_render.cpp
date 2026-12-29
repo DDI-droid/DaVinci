@@ -41,7 +41,7 @@ RenderFailure no_picture(const std::string& why) {
 
 } // namespace
 
-NodeRender::NodeRender(World& w, const order::Index& order, streams::Streams& streams, std::string shaders, Hash128 scene_cull, Hash128 scene_draw)
+NodeRender::NodeRender(World& w, const order::Index& order, streams::Streams& streams, std::string shaders, Hash128 scene_cull, Hash128 scene_draw, ProgramPictures*)
     : w_(w), order_(order), streams_(streams), shaders_(std::move(shaders)), scene_cull_(scene_cull), scene_draw_(scene_draw), missed_(w) {
     library_system(w_, kSystem, [this](World&) { step(); });
 }

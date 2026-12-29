@@ -32,7 +32,7 @@ SupervisorSettings with_python(SupervisorSettings settings) {
 
 } // namespace
 
-Processes::Processes(World& w, SupervisorSettings settings, const code_process::SharedWorld* shared)
+Processes::Processes(World& w, SupervisorSettings settings, const code_process::SharedWorld* shared, TakeFrames)
     : w_(w), keeper_(with_python(std::move(settings)), shared != nullptr), shared_(shared) {
     register_types(w);
     for (Id program : programs()) reset(program);
