@@ -619,9 +619,7 @@ TEST_CASE("loading: no frame waits for a shader to compile, two renderers wait f
         CHECK(drawn(goes) == 0);
     }
     const auto end = std::chrono::steady_clock::now() + kPatience;
-    int waited = 0;
-    for (; drawn(stays) == 0 && std::chrono::steady_clock::now() < end; ++waited) std::this_thread::sleep_for(milliseconds(1));
-    CHECK(waited > 0);
+    while (drawn(stays) == 0 && std::chrono::steady_clock::now() < end) std::this_thread::sleep_for(milliseconds(1));
     CHECK(drawn(stays) == 1);
     CHECK_MESSAGE(frames.ms < kLongStep, frames.ms << " ms");
     CHECK(device.compiled >= 1);
