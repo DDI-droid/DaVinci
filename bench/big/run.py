@@ -81,6 +81,7 @@ class Run:
         # What this run works on, so the one that was made stays as it is.
         self.dir = str(self.work / "open")
         self.settings = [f"records={args.records}"] if args.records else []
+        self.shaders = f"shaders={args.shaders}"
         self.loopback = args.net == "loopback"
         for name in ("main", "ipad", "second"):
             if not (self.work / f"{name}.pem").exists():
@@ -112,7 +113,7 @@ class Run:
 
     def main_node(self, *more: str) -> tuple[Program, str]:
         listen = "127.0.0.1:0" if self.loopback else f"{net.IP_SERVER}:{net.PORT}"
-        node = self.program(net.NS_SERVER, "main", self.dir, listen, *self.identity("main"), *self.settings, *more)
+        node = self.program(net.NS_SERVER, "main", self.dir, listen, *self.identity("main"), self.shaders, *self.settings, *more)
         endpoint = node.until("endpoint")
         if not endpoint:
             raise RuntimeError("the main node did not open the board")
@@ -120,10 +121,7 @@ class Run:
 
     def ipad(self, endpoint: str, name: str) -> Program:
         asks = [f"ask_again={self.args.ask_again}"] if self.args.ask_again else []
-        return self.program(net.NS_CLIENT, "ipad", self.dir, endpoint, *self.identity(name), *self.settings, *asks, *self.shaders())
-
-    def shaders(self) -> list[str]:
-        return [f"shaders={self.args.shaders}"] if self.args.shaders else []
+        return self.program(net.NS_CLIENT, "ipad", self.dir, endpoint, *self.identity(name), *self.settings, *asks)
 
     def both(self, label: str, seconds: float = 0) -> None:
         """What both sides measured since the last time, after so long."""
@@ -208,7 +206,7 @@ class Run:
         node.quit()
 
     def alone(self) -> None:
-        pad = Program([self.args.binary, "alone", self.dir, *self.shaders()], self.note)
+        pad = Program([self.args.binary, "alone", self.dir, self.shaders], self.note)
         if not pad.until("during", "loading"):
             return
         self.looks(pad)
@@ -232,7 +230,7 @@ class Run:
             if self.join():
                 if "work" in self.args.parts:
                     self.desk()
-                if self.args.shaders:
+                if "looks" in self.args.parts:
                     self.looks(self.pad)
                 self.away("back_soon", SHORT_AWAY, 1)
                 self.away("back_after_a_day", LONG_AWAY, 2, 1)
@@ -251,8 +249,8 @@ def main() -> None:
     parser.add_argument("--kind", default="handwriting", choices=["handwriting", "mixed", "photos"])
     parser.add_argument("--things", type=int, default=10000)
     parser.add_argument("--net", default="1gbit", choices=[*SPEEDS, "loopback"])
-    parser.add_argument("--parts", default="join,work", type=lambda s: s.split(","), help="of join, work, second, snapshot and alone")
-    parser.add_argument("--shaders", default="", help="the folder the GPU tests hand their shaders on in; for Metal")
+    parser.add_argument("--parts", default="join,work", type=lambda s: s.split(","), help="of join, work, looks, second, snapshot and alone")
+    parser.add_argument("--shaders", required=True, help="a folder with the scene's shaders, as the GPU tests hand them on")
     parser.add_argument("--records", type=int, default=0, help="records a link queues at a time, instead of the product's")
     parser.add_argument("--ask-again", type=int, default=0, help="steps until the iPad asks again for a payload that hasn't come, instead of the product's")
     parser.add_argument("--patience", type=float, default=300, help="seconds an iPad gets to have everything")

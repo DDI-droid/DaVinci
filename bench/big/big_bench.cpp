@@ -23,6 +23,7 @@
 #include "davinci/net/quic/quic_stack.hpp"
 #include "davinci/net/streams.hpp"
 #include "davinci/plan.hpp"
+#include "davinci/render/gpu_scene.hpp"
 #include "davinci/save.hpp"
 #include "measure.hpp"
 #include "show.hpp"
@@ -43,10 +44,10 @@ constexpr double kEraserRadius = 8, kHitRadius = 4;
 constexpr double kPanPointsASecond = 6000;
 constexpr const char* kUsage =
     "bench_big make DIR handwriting|mixed|photos THINGS MAIN.pem MAIN.key IPAD.pem IPAD.key\n"
-    "bench_big main DIR LISTEN MAIN.pem MAIN.key [catch_up=STEPS] [snapshot_every=STEPS] [records=N]\n"
-    "bench_big ipad DIR ENDPOINT IPAD.pem IPAD.key [shaders=DIR] [ask_again=STEPS] [records=N]\n"
-    "bench_big alone DIR [shaders=DIR]    the iPad's side on a board from the disk, without a main node\n"
-    "records: how many a link queues at a time; ask_again: steps until an iPad asks again for a payload that hasn't come\n";
+    "bench_big main DIR LISTEN MAIN.pem MAIN.key shaders=DIR [catch_up=STEPS] [snapshot_every=STEPS] [records=N]\n"
+    "bench_big ipad DIR ENDPOINT IPAD.pem IPAD.key [ask_again=STEPS] [records=N]\n"
+    "bench_big alone DIR shaders=DIR    the iPad's side on a board from the disk, without a main node\n"
+    "shaders: the scene's, as the GPU tests hand them on; records: how many a link queues at a time; ask_again: steps until an iPad asks again for a payload that hasn't come\n";
 
 using Words = std::vector<std::string>;
 
@@ -306,6 +307,7 @@ int run_main(const Words& args) {
     dv::sync::TreeSync tree_sync(w, network, sync_config(true, args));
     dv::wires::Wires wires(w, network);
     dv::streams::Streams streams(w, network);
+    share_scene(w, setting(args, "shaders"));
     const double sync_ms = lap();
     w.step();
     const double step_ms = lap();
@@ -400,12 +402,15 @@ struct Look {
 // What an iPad of the bench is once its world and library stand: it steps, draws and does what the Pencil does.
 class IPadSide {
 public:
-    IPadSide(World& w, dv::board::Library& library, const Plan& plan, const std::string& shaders) : w_(w), library_(library), plan_(plan), show_(open_show(w, library.order(), shaders)) {
+    IPadSide(World& w, dv::board::Library& library, const Plan& plan) : w_(w), library_(library), plan_(plan), show_(w, library.order()) {
         w_.system_after("dv.scene", kDraws, [this](World&) { draw(); });
     }
     ~IPadSide() { w_.remove_system(kDraws); }
     IPadSide(const IPadSide&) = delete;
     IPadSide& operator=(const IPadSide&) = delete;
+
+    // Whether the last frame had the board in it.
+    bool drawn() const { return drawn_; }
 
     // A step with its frame at the end, as the app has them; how long it took without the frame.
     double step() {
@@ -418,7 +423,7 @@ public:
 
     void stats(const std::string& during, const std::string& network = {}) {
         print("{\"case\":\"ipad\",\"during\":\"%s\",\"step\":%s,\"frame_cpu\":%s,\"frame_gpu\":%s,\"memory_mb\":%.0f,\"peak_mb\":%.0f,\"gpu_mb\":%.0f%s}", during.c_str(),
-              steps_.json().c_str(), frames_.json().c_str(), gpu_.json().c_str(), memory_mb(), memory_.take(), show_->gpu_mb(), network.c_str());
+              steps_.json().c_str(), frames_.json().c_str(), gpu_.json().c_str(), memory_mb(), memory_.take(), show_.gpu_mb(), network.c_str());
         steps_.clear();
         frames_.clear();
         gpu_.clear();
@@ -443,11 +448,12 @@ private:
 
     void draw() {
         const Clock::time_point began = Clock::now();
-        const Frame f = show_->frame(look_.next(plan_), std::chrono::duration<double>(began.time_since_epoch()).count());
+        const Frame f = show_.frame(look_.next(plan_), std::chrono::duration<double>(began.time_since_epoch()).count());
         frames_.add(f.cpu_ms);
         gpu_.add(f.gpu_ms);
-        if (!f.problem.empty() && f.problem != problem_) print("{\"case\":\"problem\",\"why\":\"%s\"}", f.problem.c_str());
+        if (!f.problem.empty() && f.problem != problem_) print("{\"case\":\"problem\",\"ms\":%.0f,\"why\":\"%s\"}", ms_since(began_), f.problem.c_str());
         problem_ = f.problem;
+        drawn_ = f.drawn;
         frame_ms_ = f.cpu_ms;
         drawing_ms_ = ms_since(began);
     }
@@ -510,14 +516,16 @@ private:
     dv::board::Library& library_;
     const Plan& plan_;
     MemoryPeak memory_;
-    std::unique_ptr<Show> show_;
+    Show show_;
     std::optional<Writing> writing_;
     Look look_;
     Random random_{11};
     Series steps_, frames_, gpu_;
     // The last frame: its CPU time, and all of the step it took.
     double frame_ms_ = 0, drawing_ms_ = 0;
+    bool drawn_ = false;
     std::string problem_;
+    const Clock::time_point began_ = Clock::now();
 };
 
 // What a joining iPad still lacks: its first view, then everything.
@@ -525,25 +533,42 @@ class Arriving {
 public:
     explicit Arriving(const Plan& plan) : plan_(plan), view_(plan.near.begin(), plan.near.begin() + long(plan.in_view)) {}
 
-    // After each frame; true once everything is there.
-    bool look(World& w, const dv::sync::TreeSync& sync, Clock::time_point dialled) {
+    // After each frame, which had the board in it or not; true once everything is there.
+    bool look(World& w, const dv::sync::TreeSync& sync, bool drawn, Clock::time_point dialled) {
         if (!sync.joined()) return false;
         if (joined_ < 0) print("{\"case\":\"joined\",\"ms\":%.0f}", joined_ = ms_since(dialled));
         const Id board = dv::machines::own_board(w);
+        if (pictured_ < 0) wait_for_shaders(w, board, dialled);
+        if (drawn && pictured_ < 0) print("{\"case\":\"picture\",\"ms\":%.0f,\"shaders_ms\":[%s]}", pictured_ = ms_since(dialled), shaders_ms_.c_str());
+        std::erase_if(view_, [&](Id id) { return shows(w, id); });
+        if (view_.empty() && drawn && shown_ < 0) print("{\"case\":\"view\",\"ms\":%.0f}", shown_ = ms_since(dialled));
         if (!board || w.kids(board).size() < plan_.kids) return false;
         if (!asked_) {
             asked_ = true;
             w.query<const dv::image::Image>().each([&](Id, const dv::image::Image& i) { images_.push_back(i.encoded); });
         }
         std::erase_if(images_, [&](dv::Hash128 h) { return w.payloads().has(h); });
-        std::erase_if(view_, [&](Id id) { return shows(w, id); });
-        if (view_.empty() && shown_ < 0) print("{\"case\":\"view\",\"ms\":%.0f}", shown_ = ms_since(dialled));
-        if (!view_.empty() || !images_.empty() || sync.held() || sync.wanted()) return false;
+        if (shown_ < 0 || !images_.empty() || sync.held() || sync.wanted()) return false;
         print("{\"case\":\"all\",\"ms\":%.0f,\"payload_mb\":%.1f}", ms_since(dialled), double(sync.payload_bytes()) / 1e6);
         return true;
     }
 
 private:
+    // When each of the scene's shaders came, its records and then the code they name.
+    void wait_for_shaders(World& w, Id board, Clock::time_point dialled) {
+        const auto* scene = board ? w.get<dv::render::SceneShaders>(board) : nullptr;
+        if (!scene) return;
+        if (!named_) {
+            named_ = true;
+            shaders_ = {scene->cull, scene->draw};
+            shaders_.insert(shaders_.end(), std::begin(scene->msl), std::end(scene->msl));
+        }
+        std::erase_if(shaders_, [&](dv::Hash128 h) {
+            const bool here = w.payloads().has(h);
+            if (here) shaders_ms_ += (shaders_ms_.empty() ? "" : ",") + std::to_string(int(ms_since(dialled)));
+            return here;
+        });
+    }
     static bool shows(World& w, Id id) {
         if (!w.alive(id) || !w.has<dv::WorldPlacement>(id)) return false;
         if (const auto* s = w.get<dv::ink::Stroke>(id)) return w.payloads().has(s->outline);
@@ -554,9 +579,10 @@ private:
 
     const Plan& plan_;
     std::vector<Id> view_;
-    std::vector<dv::Hash128> images_;
-    double joined_ = -1, shown_ = -1;
-    bool asked_ = false;
+    std::vector<dv::Hash128> images_, shaders_;
+    std::string shaders_ms_;
+    double joined_ = -1, pictured_ = -1, shown_ = -1;
+    bool named_ = false, asked_ = false;
 };
 
 int run_ipad(const Words& args) {
@@ -569,7 +595,7 @@ int run_ipad(const Words& args) {
     dv::wires::Wires wires(*w, network);
     dv::board::Library library(*w);
     library.open();
-    IPadSide ipad(*w, library, plan, setting(args, "shaders"));
+    IPadSide ipad(*w, library, plan);
     Arriving arriving(plan);
     bool here = false;
     uint64_t returns_with = 0;
@@ -577,7 +603,7 @@ int run_ipad(const Words& args) {
     Commands commands;
     for (Pace pace(kIPadHz);; pace.wait()) {
         ipad.step();
-        if (!here) here = arriving.look(*w, tree_sync, dialled);
+        if (!here) here = arriving.look(*w, tree_sync, ipad.drawn(), dialled);
         if (returns_with) {
             const Mark* mark = w->get<Mark>(plan.mark);
             if (mark && mark->times >= returns_with && tree_sync.joined() && !tree_sync.held() && !tree_sync.wanted()) {
@@ -616,7 +642,8 @@ int run_alone(const Words& args) {
     // In this world's own tree, where a Pencil's strokes are shaped.
     w.set_parent(board_of(w, plan), library.root());
     w.step();
-    IPadSide ipad(w, library, plan, setting(args, "shaders"));
+    share_scene(w, setting(args, "shaders"));
+    IPadSide ipad(w, library, plan);
     for (Pace pace(kIPadHz);; pace.wait()) {
         ipad.step();
         if (w.payloads().loader->idle()) break;
