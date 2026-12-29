@@ -300,7 +300,7 @@ private:
     void send_buckets(Peer& p);
     void on_bucket_data(Peer& p, Reader& r);
     Hash128 lacking_base(const net::Arrival& a);
-    void take_in(Peer& p);
+    void take_in(Peer& p, size_t at_most);
     size_t on_small_payloads(Peer& p, net::Arrival& a);
     void on_payload(Peer& p, net::Arrival& a, std::span<const std::byte> bytes);
     bool lacks(Hash128 h, Delivery d);
