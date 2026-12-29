@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "davinci/lib/board.hpp"
+#include "davinci/lib/loader.hpp"
 #include "davinci/net/limits.hpp"
 #include "scratch_dir.hpp"
 #include "sync_rig.hpp"
@@ -129,15 +130,15 @@ struct WholeBoard : FullBoard {
     }
 };
 
-// Slow files that keep all threads busy which work beside this world's steps, until it ends.
+// Keeps all threads busy that check payloads beside this world's steps, until it ends.
 struct BusyBeside {
     explicit BusyBeside(World& w) {
-        w.payloads().backing = [busy = busy](dv::Hash128, std::vector<std::byte>&) {
-            while (*busy) std::this_thread::sleep_for(std::chrono::milliseconds(1));
-            return false;
-        };
-        static uint64_t file = 0;
-        for (int i = 0; i < 32; ++i, ++file) w.payloads().held(dv::Hash128{file + 1, 1}, w.step_number());
+        static uint64_t job = 0;
+        for (int i = 0; i < 32; ++i)
+            w.payloads().loader->check({++job, 1}, [busy = busy] {
+                while (*busy) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                return dv::Loader::Done{[](World&) {}, 0};
+            });
     }
     ~BusyBeside() { end(); }
     void end() { *busy = false; }
@@ -465,7 +466,7 @@ TEST_CASE("sync: small payloads don't wait for a big one in front of them") {
 
 TEST_CASE("sync: a big payload is checked beside the steps; until it is, nobody asks for it again, also when it grows meanwhile") {
     Start start = WholeBoard::shipped();
-    start.sync.timing.pull_wait = 5;
+    start.sync.timing.pull_wait = 300;
     Two t(WholeBoard::shipped(), std::move(start));
     BusyBeside others(t.xw());
     t.forest.run(2);
@@ -479,18 +480,25 @@ TEST_CASE("sync: a big payload is checked beside the steps; until it is, nobody 
         t.w().set(shape, Shape{h});
         return h;
     };
+    // With steps a millisecond apart nothing is late while it is on its way.
+    const auto comes = [&](uint64_t records) {
+        return t.forest.until([&] {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            return t.x.sync->payload_records() == records;
+        });
+    };
     const uint64_t records = t.x.sync->payload_records();
     dv::Hash128 latest = show();
-    REQUIRE(t.forest.until([&] { return t.x.sync->payload_records() == records + 1; }));
+    REQUIRE(comes(records + 1));
     CHECK(!t.xw().payloads().get(latest));
     SUBCASE("it stays as it is") {}
     SUBCASE("it grows") {
         photo.insert(photo.end(), 20, std::byte(7));
         sent += 20;
         latest = show();
-        REQUIRE(t.forest.until([&] { return t.x.sync->payload_records() == records + 2; }));
+        REQUIRE(comes(records + 2));
     }
-    t.forest.run(100);
+    t.forest.run(400);
     CHECK(t.x.sync->held() == 1);
     CHECK(t.x.sync->asks() == asks);
     others.end();
@@ -505,7 +513,7 @@ TEST_CASE("sync: a big payload is checked beside the steps; until it is, nobody 
     photo.insert(photo.end(), 20, std::byte(9));
     const uint64_t came = t.x.sync->payload_records();
     latest = show();
-    REQUIRE(t.forest.until([&] { return t.x.sync->payload_records() == came + 1; }));
+    REQUIRE(comes(came + 1));
     CHECK(!t.xw().payloads().get(latest));
     again.end();
     CHECK(t.forest.until([&] { return t.xw().payloads().get(latest) != nullptr; }));
