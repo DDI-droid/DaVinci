@@ -195,6 +195,35 @@ TEST_CASE("render node picture: an entity that comes back keeps the node's pictu
     CHECK_FALSE(f.scene.picture(id));
 }
 
+TEST_CASE("render node picture: one that is let go stays until this device can draw the entity, and goes at once where there is nothing else to draw") {
+    Fixture f;
+    const Id id = f.entity(4), bare = f.w->create(f.lib.root());
+    f.w->set(bare, Placement{});
+    f.w->set(id, Look{4, 0});
+    for (const Id drawn : {id, bare}) {
+        f.draw_on(drawn, RenderMethod::NodeEncode);
+        f.scene.show_picture(drawn, picture());
+    }
+    f.step();
+    REQUIRE(f.as_picture(id));
+    REQUIRE(f.as_picture(bare));
+    for (const Id drawn : {id, bare}) f.scene.let_picture_go(drawn);
+    f.step();
+    CHECK(f.as_picture(id));
+    CHECK(f.scene.picture(id));
+    CHECK(f.items(bare).empty());
+    CHECK_FALSE(f.scene.picture(bare));
+
+    f.scene.show_picture(id, picture(2));
+    f.w->set(id, Look{4, 1});
+    f.step();
+    CHECK(f.as_picture(id));
+    f.scene.let_picture_go(id);
+    f.step();
+    CHECK(f.drawn_here(id));
+    CHECK_FALSE(f.scene.picture(id));
+}
+
 TEST_CASE("render node picture: an entity that nothing draws, or that is deleted, shows nothing") {
     Fixture f;
     const Id hidden = f.entity(1), gone = f.entity(2);

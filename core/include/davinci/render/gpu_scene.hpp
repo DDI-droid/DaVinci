@@ -105,6 +105,8 @@ public:
     // The picture an entity is drawn as; null once this device draws it itself again, which it does when RenderOn says so and all it needs is here.
     const NodePicture* picture(Id id) const;
     void drop_picture(Id id);
+    // Draws the entity's own look again, and the picture until that is made or there is none; one shown after this stays.
+    void let_picture_go(Id id);
     // Whether RenderOn says that this device draws the entity.
     bool belongs_here(Id id, uint32_t methods) const;
     // Whether it does: also one that a node draws, as long as there is no picture of it.
