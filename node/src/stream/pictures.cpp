@@ -86,16 +86,9 @@ const char* unwired(World& w, Id id) {
 }
 
 Pictures::Pictures(World& w, const order::Index& order, PicturesConfig config)
-    : w_(w), config_(std::move(config)), device_(*config_.device), renderer_(w, device_, order) {}
-
-std::unique_ptr<Pictures> Pictures::make(World& w, const order::Index& order, PicturesConfig config, std::string* why) {
-    std::unique_ptr<Pictures> p(new Pictures(w, order, std::move(config)));
-    p->passes_ = Passes::make(p->device_, std::move(p->config_.surface_shader), why);
-    if (!p->passes_) return nullptr;
+    : w_(w), config_(std::move(config)), device_(*config_.device), renderer_(w, device_, order) {
     w.type<PictureStream>();
-    if (p->config_.scene_draw)
-        p->renderer_.set_scene(put(w, scene_description(p->config_.scene_cull, p->config_.scene_draw, p->renderer_.scene().kinds())));
-    return p;
+    if (config_.scene_draw) renderer_.set_scene(put(w, scene_description(config_.scene_cull, config_.scene_draw, renderer_.scene().kinds())));
 }
 
 Pictures::~Pictures() {
@@ -238,7 +231,7 @@ void Pictures::consider(uint64_t stream, const std::vector<Id>& shown, const std
     d.changed |= std::exchange(d.id, id) != id;
     d.seen = step;
     if (!d.failed.empty() && double(step - d.failed_at) < kTryAgainSeconds * rate) return;
-    if (!d.picture) d.picture = std::make_unique<Picture>(device_, *passes_, config_.encoders, config_.open_stream(w_, id));
+    if (!d.picture) d.picture = std::make_unique<Picture>(device_, *config_.passes, config_.encoders, config_.open_stream(w_, id));
     d.picture->listen();
     if (const std::string problem = d.picture->problem(); !problem.empty()) w_.report("%s", problem.c_str());
 
@@ -350,12 +343,13 @@ void Pictures::draw(Id id, Drawn& d, const WorldPlacement& at, const Sending& ho
     d.changed = false;
     const bool waits = renderer_.scene().waits(id);
     std::string why = r.failed;
+    const bool to_come = std::any_of(r.refused.begin(), r.refused.end(), [](const Refusal& refused) { return refused.loading; });
     // One that can't be drawn by its description goes out with its plain look, once that is whole.
-    const bool plain = w_.has<RenderDescription>(id) && r.refused.size() == 1 && r.scene_items && !waits;
+    const bool plain = w_.has<RenderDescription>(id) && r.refused.size() == 1 && r.scene_items && !waits && !to_come;
     if (!r.refused.empty() && !plain) {
-        // Nothing half drawn goes out; a payload that arrives or a change brings it back here.
+        // Nothing half drawn goes out; what arrives, is decoded or is compiled brings it back here, and so does a change.
         device_.send({}, nullptr);
-        if (!r.refused.front().loading && !std::exchange(d.refused, true)) tell(id, r.refused.front().reason);
+        if (!to_come && !std::exchange(d.refused, true)) tell(id, r.refused.front().reason);
         return;
     }
     d.refused = false;

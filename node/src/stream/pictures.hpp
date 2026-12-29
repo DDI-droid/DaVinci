@@ -18,8 +18,7 @@ struct PicturesConfig {
     render::VulkanDevice* device = nullptr;
     // Null on a machine without a video encoder.
     Encoders* encoders = nullptr;
-    // shaders/surface.slang, compiled.
-    render::Compiled surface_shader;
+    std::unique_ptr<Passes> passes;
     // The scene's shaders, the ones every iPad draws text, ink and images with.
     Hash128 scene_cull, scene_draw;
     // The way into the stream the entity's StreamSink names; called once its picture is first drawn.
@@ -35,8 +34,7 @@ inline constexpr const char* kNoSource = "its StreamSink names no entity with a 
 
 class Pictures {
 public:
-    // Nothing, and why, when the GPU cannot run it.
-    static std::unique_ptr<Pictures> make(World& w, const order::Index& order, PicturesConfig config, std::string* why);
+    Pictures(World& w, const order::Index& order, PicturesConfig config);
     ~Pictures();
     Pictures(const Pictures&) = delete;
     Pictures& operator=(const Pictures&) = delete;
@@ -93,7 +91,6 @@ private:
         uint64_t waited = 0;
     };
 
-    Pictures(World& w, const order::Index& order, PicturesConfig config);
     void note_changes();
     std::vector<View> views();
     std::optional<View> seen_by(const std::vector<View>& all, const std::vector<Id>& shown, const WorldPlacement& at) const;
@@ -114,7 +111,6 @@ private:
     World& w_;
     PicturesConfig config_;
     render::VulkanDevice& device_;
-    std::unique_ptr<Passes> passes_;
     render::Renderer renderer_;
     // By the stream each goes into.
     std::unordered_map<uint64_t, Drawn> drawn_;

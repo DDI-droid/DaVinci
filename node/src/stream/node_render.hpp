@@ -28,7 +28,7 @@ private:
     struct Gpu {
         std::unique_ptr<render::VulkanDevice> device;
         std::unique_ptr<Encoders> encoders;
-        std::optional<render::Compiled> surface_shader;
+        std::unique_ptr<Passes> passes;
         std::string why, no_video;
     };
 
