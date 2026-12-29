@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cstdlib>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -44,8 +45,16 @@ struct ToWritten final : dv::stream::Records {
     Written& written;
 };
 
+// Leaves out the layer's check of an imported buffer's format: it reads a list of modifiers that lavapipe doesn't fill in, and the import reads the older list that it does.
+struct FormatCheckedByImport {
+    FormatCheckedByImport() { setenv(kFilter, "VUID-VkImageViewCreateInfo-None-02273", 1); }
+    ~FormatCheckedByImport() { unsetenv(kFilter); }
+    static constexpr const char* kFilter = "VK_KHRONOS_VALIDATION_MESSAGE_ID_FILTER";
+};
+
 // A Vulkan program under the hook whose frames go into one stream, on a GPU that the validation layer watches where CI asks for it, with a stand-in for NVENC.
 struct Hooked {
+    FormatCheckedByImport filter;
     Written written;
     const render::Compiled shader = streamtest::compiled(DV_SHADERS_DIR, "surface");
     std::atomic<const render::VulkanDevice*> device{nullptr};
