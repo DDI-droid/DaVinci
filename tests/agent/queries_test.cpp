@@ -226,7 +226,7 @@ TEST_CASE("agent system: of short ones that share a turn, the one that crashes i
     compile_as(b, 7, kMeet + R"cpp(
 system("first", [](Query<StepRate> q) { q.each([](Id, StepRate& r) { r.hz += 1; }); });
 system("boom", [](Query<SyncRate> q) { q.each([](Id, SyncRate& s) { if (++s.hz == 5) std::abort(); }); });
-system("last", [](Query<Placement> q) { q.each([](Id, Placement& p) { p.pos.x += 1; }); });
+system("last", [](Query<Placement, const SyncRate> q) { q.each([](Id, Placement& p, const SyncRate&) { p.pos.x += 1; }); });
 )cpp");
     REQUIRE(b.step_until([&] { return info_of(*b.world, "boom").crashed || b.b() > 5; }));
     CHECK(b.b() == 5);
@@ -248,7 +248,7 @@ TEST_CASE("agent system: one whose turn a crash took away runs as soon as the co
     QueryBoard b;
     compile_as(b, 7, kMeet + R"cpp(
 system("boom", [](Query<SyncRate> q) { q.each([](Id, SyncRate& s) { if (++s.hz == 2) std::abort(); }); }, every(200));
-system("seldom", [](Query<Placement> q) { q.each([](Id, Placement& p) { p.pos.x += 1; }); }, every(200));
+system("seldom", [](Query<Placement, const SyncRate> q) { q.each([](Id, Placement& p, const SyncRate&) { p.pos.x += 1; }); }, every(200));
 )cpp");
     for (int i = 0; b.b() < 2 && i < 100'000; ++i) b.world->step();
     REQUIRE(b.b() == 2);
