@@ -45,7 +45,7 @@ constexpr double kPanPointsASecond = 6000;
 constexpr const char* kUsage =
     "bench_big make DIR handwriting|mixed|centred|photos THINGS MAIN.pem MAIN.key IPAD.pem IPAD.key\n"
     "bench_big main DIR LISTEN MAIN.pem MAIN.key shaders=DIR [snapshot_every=STEPS] [records=N]\n"
-    "bench_big ipad DIR ENDPOINT IPAD.pem IPAD.key [ask_again=STEPS] [records=N]\n"
+    "bench_big ipad DIR ENDPOINT IPAD.pem IPAD.key [ask_again=STEPS] [records=N] [draws=no]\n"
     "bench_big alone DIR shaders=DIR    the iPad's side on a board from the disk, without a main node\n"
     "shaders: the scene's, as the GPU tests hand them on; records: how many a link queues at a time; ask_again: steps until an iPad asks again for a payload that hasn't come\n";
 
@@ -418,14 +418,18 @@ struct Look {
 // What an iPad of the bench is once its world and library stand: it steps, draws and does what the Pencil does.
 class IPadSide {
 public:
-    IPadSide(World& w, dv::board::Library& library, const Plan& plan) : w_(w), library_(library), plan_(plan), show_(w, library.order()) {
+    IPadSide(World& w, dv::board::Library& library, const Plan& plan, bool draws = true) : w_(w), library_(library), plan_(plan), drawn_(!draws) {
+        if (!draws) return;
+        show_.emplace(w, library.order());
         w_.system_after("dv.scene", kDraws, [this](World&) { draw(); });
     }
-    ~IPadSide() { w_.remove_system(kDraws); }
+    ~IPadSide() {
+        if (show_) w_.remove_system(kDraws);
+    }
     IPadSide(const IPadSide&) = delete;
     IPadSide& operator=(const IPadSide&) = delete;
 
-    // Whether the last frame had the board in it.
+    // Whether the last frame had the board in it; always, for one that never draws.
     bool drawn() const { return drawn_; }
 
     // A step with its frame at the end, as the app has them; how long it took without the frame.
@@ -439,7 +443,7 @@ public:
 
     void stats(const std::string& during, const std::string& network = {}) {
         print("{\"case\":\"ipad\",\"during\":\"%s\",\"step\":%s,\"frame_cpu\":%s,\"frame_gpu\":%s,\"memory_mb\":%.0f,\"peak_mb\":%.0f,\"gpu_mb\":%.0f%s}", during.c_str(),
-              steps_.json().c_str(), frames_.json().c_str(), gpu_.json().c_str(), memory_mb(), memory_.take(), show_.gpu_mb(), network.c_str());
+              steps_.json().c_str(), frames_.json().c_str(), gpu_.json().c_str(), memory_mb(), memory_.take(), show_ ? show_->gpu_mb() : 0, network.c_str());
         steps_.clear();
         frames_.clear();
         gpu_.clear();
@@ -464,7 +468,7 @@ private:
 
     void draw() {
         const Clock::time_point began = Clock::now();
-        const Frame f = show_.frame(look_.next(plan_), std::chrono::duration<double>(began.time_since_epoch()).count());
+        const Frame f = show_->frame(look_.next(plan_), std::chrono::duration<double>(began.time_since_epoch()).count());
         frames_.add(f.cpu_ms);
         gpu_.add(f.gpu_ms);
         if (!f.problem.empty() && f.problem != problem_) print("{\"case\":\"problem\",\"ms\":%.0f,\"why\":\"%s\"}", ms_since(began_), f.problem.c_str());
@@ -532,14 +536,14 @@ private:
     dv::board::Library& library_;
     const Plan& plan_;
     MemoryPeak memory_;
-    Show show_;
+    std::optional<Show> show_;
     std::optional<Writing> writing_;
     Look look_;
     Random random_{11};
     Series steps_, frames_, gpu_;
     // The last frame: its CPU time, and all of the step it took.
     double frame_ms_ = 0, drawing_ms_ = 0;
-    bool drawn_ = false;
+    bool drawn_;
     std::string problem_;
     const Clock::time_point began_ = Clock::now();
 };
@@ -631,7 +635,7 @@ int run_ipad(const Words& args) {
     dv::wires::Wires wires(*w, network);
     dv::board::Library library(*w);
     library.open();
-    IPadSide ipad(*w, library, plan);
+    IPadSide ipad(*w, library, plan, setting(args, "draws") != "no");
     Arriving arriving(plan);
     bool here = false;
     uint64_t returns_with = 0;

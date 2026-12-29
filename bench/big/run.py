@@ -7,6 +7,7 @@ import argparse
 import json
 import pathlib
 import queue
+import shlex
 import shutil
 import subprocess
 import sys
@@ -82,7 +83,7 @@ class Run:
         self.dir = str(self.work / "open")
         self.settings = [f"records={args.records}"] if args.records else []
         self.shaders = f"shaders={args.shaders}"
-        self.profiles = 0
+        self.programs = 0
         self.loopback = args.net == "loopback"
         for name in ("main", "ipad", "second"):
             if not (self.work / f"{name}.pem").exists():
@@ -90,7 +91,7 @@ class Run:
                                 str(self.work / f"{name}.key"), "-out", str(self.work / f"{name}.pem")], check=True, capture_output=True)
 
     def note(self, result: dict) -> None:
-        line = json.dumps(self.where | result)
+        line = json.dumps(self.where | {"at": round(time.monotonic(), 2)} | result)
         print(line, flush=True)
         with open(self.args.output, "a", encoding="utf-8") as out:
             out.write(line + "\n")
@@ -99,11 +100,9 @@ class Run:
         return [str(self.work / f"{name}.pem"), str(self.work / f"{name}.key")]
 
     def program(self, where: str, *args: str) -> Program:
-        profile = []
-        if self.args.profile:
-            self.profiles += 1
-            profile = ["perf", "record", "-q", "-e", "cpu-clock", "-F", "499", "-g", "-o", f"{self.args.profile}-{args[0]}-{self.profiles}.data", "--"]
-        return Program(([] if self.loopback else net.ns(where)) + profile + [self.args.binary, *args], self.note)
+        self.programs += 1
+        under = shlex.split(self.args.under.replace("{program}", f"{args[0]}-{self.programs}"))
+        return Program(([] if self.loopback else net.ns(where)) + under + [self.args.binary, *args], self.note)
 
     def make(self) -> None:
         if (self.made / "plan.txt").exists():
@@ -126,7 +125,8 @@ class Run:
 
     def ipad(self, endpoint: str, name: str) -> Program:
         asks = [f"ask_again={self.args.ask_again}"] if self.args.ask_again else []
-        return self.program(net.NS_CLIENT, "ipad", self.dir, endpoint, *self.identity(name), *self.settings, *asks)
+        blind = ["draws=no"] if self.args.blind else []
+        return self.program(net.NS_CLIENT, "ipad", self.dir, endpoint, *self.identity(name), *self.settings, *asks, *blind)
 
     def both(self, label: str, seconds: float = 0) -> None:
         """What both sides measured since the last time, after so long."""
@@ -271,7 +271,8 @@ def main() -> None:
     parser.add_argument("--things", type=int, default=10000)
     parser.add_argument("--net", default="1gbit", choices=[*SPEEDS, "loopback"])
     parser.add_argument("--parts", default="join,work,away", type=lambda s: s.split(","), help="of join, work, looks, away, second, snapshot and alone")
-    parser.add_argument("--profile", default="", help="where to write what each program spends its time on, as perf records it: the beginning of a file's name")
+    parser.add_argument("--under", default="", help="a command that both programs run under, such as a profiler; {program} in it is replaced by a name of each")
+    parser.add_argument("--blind", action="store_true", help="the iPad has its whole tree and draws nothing")
     parser.add_argument("--shaders", required=True, help="a folder with the scene's shaders, as the GPU tests hand them on")
     parser.add_argument("--records", type=int, default=0, help="records a link queues at a time, instead of the product's")
     parser.add_argument("--watch", type=int, default=0, help="seconds between notes of what both sides have waiting while the iPad joins")
