@@ -332,6 +332,30 @@ TEST_CASE("boards: an iPad whose board listens on another port after a restart, 
     CHECK(strokes(pad) == 2);
 }
 
+TEST_CASE("boards: an iPad that its board has found again after a restart, on another port, keeps that connection once it is told the port") {
+    const Cluster cluster;
+    const std::vector<std::string> fixed = {"--all-interfaces", "--port", std::to_string(free_ports(3))};
+    std::optional<Node> node(std::in_place, "", cluster.log, kCompileMs, fixed);
+    Asking asking(pairing_in(cluster.log), kAsker);
+    const std::uint64_t first = asking.make("First");
+    Pad pad(pairing_in(cluster.log), {}, 0, kOne, nullptr, first);
+    draw(pad, 1);
+    const int before = port_in(pad.cluster.open(first));
+    const std::uint64_t run = pad.machine.sync->run();
+    node->stop();
+    const auto taken = hold(before);
+    REQUIRE(taken);
+    pad.draw();
+    node.emplace("", cluster.log, kCompileMs, fixed);
+
+    const std::string now = pad.cluster.open(first);
+    REQUIRE(port_in(now) != before);
+    REQUIRE(pad.until([&] { return pad.machine.sync->run() != run && pad.machine.sync->joined(); }));
+    REQUIRE(pad.machine.network->open_board_at(now));
+    draw(pad, 1);
+    CHECK(strokes(pad) == 3);
+}
+
 TEST_CASE("boards: one that has to be started is answered with \"it loads\" and then with its port, also when the iPad is away in between") {
     const Cluster cluster;
     const Node node({}, cluster.log, kCompileMs, kForIPads);
