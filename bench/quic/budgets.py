@@ -40,10 +40,11 @@ CPU_BASELINES = ROOT / "bench" / "quic" / "cpu_baselines.json"
 CPU_BOUND = "the recorded commit on the same machine + 10%"
 # Rounds the CPU comparison takes after GATE_ROUNDS, where one round varies by 6% or more on some machines: 7 rounds called equal builds 10% apart about 1 time in 65.
 EXTRA_CPU_ROUNDS = {"wifi": 8, "lan1g": 16, "lan1g_8peers": 16, "shaped50_rtt150": 8}
-D4_RULE = ("D4 (user, 2026-12-18): no regression per CPU model. The commit bench/quic/cpu_baselines.json names is built in the same job and takes turns with "
-           "this one on the same machine; our cost may be at most 10% over that commit's. So every CPU model is judged, a slow drift over many changes counts, and "
-           "no figure from another machine is needed: ten runs of one head differed by 14.5% between machines of one model. The named commit moves only in a "
-           "pull request of its own that lists each check's change against the old one, and never to get past a red check.")
+D4_RULE = ("D4 (2026-12-18): no regression per CPU model, at most 10%, a limit only the user changes. The coordinator's way of measuring it (2026-12-27): the commit "
+           "bench/quic/cpu_baselines.json names is built in the same job and takes turns with this one on the same machine. So every CPU model is judged, a slow "
+           "drift over many changes counts, and no figure from another machine is needed: ten runs of one head differed by 14.5% between machines of one model. "
+           "Only the coordinator moves the named commit, and only when it no longer builds or when a change made a check cheaper. That pull request shows for every "
+           "check main against the old commit, from a run made before the move, and the total since 5b958cc6; a total above +10% needs the user's yes.")
 # Each check, and how far ours may trail plain picoquic on it: milliseconds on a delay, a fraction of plain picoquic's goodput.
 GATE_METRICS = (("event_p50_added_ms", "<=", "the links' median event p50 over each link's own baseline", {"tolerance_ms": 0.1}),
                 ("steady_p99_ms", "<=", "the worst link's absolute event p99 in the steady part of the bulk", {"tolerance_ms": 0.1}),
@@ -491,7 +492,7 @@ def render() -> str:
         if row.was:
             new = f"{row.tier}, {row.op} {show_bound(row)}, {row.aggregate}"
             lines.append(f"| `{row.id}` | {escape(row.was)} | {escape(new)} | {escape(row.derivation)} |")
-    lines += ["", "## Budget changes in the rebuild", "", "Approved by the user as listed (2026-12-17).", "", "| Id | Old | New | Reason |", "|---|---|---|---|"]
+    lines += ["", "## Budget changes in the rebuild", "", "Approved by the user as listed (2026-12-17), except the CPU rows: they follow D4 as their reasons say.", "", "| Id | Old | New | Reason |", "|---|---|---|---|"]
     for identifier, old, new, reason in REBUILD:
         lines.append(f"| `{identifier}` | {escape(old)} | {escape(new)} | {escape(reason)} |")
     return "\n".join(lines) + "\n"
