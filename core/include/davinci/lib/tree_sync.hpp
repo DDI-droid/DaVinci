@@ -121,6 +121,8 @@ private:
     struct PayloadOut {
         Hash128 hash, base;
         net::ChannelId channel = 0;
+        // Lives until its last byte has left.
+        std::shared_ptr<const void> leaving;
     };
     // A step on its way in: its sender's step, how far the sender had applied this side's steps, and how far that was saved.
     struct StepIn {
@@ -166,9 +168,18 @@ private:
         // Live elements: the step of their last change and the live components that changed.
         std::unordered_map<uint64_t, std::pair<uint64_t, std::vector<TypeId>>> settling;
         std::deque<std::shared_ptr<const std::vector<std::byte>>> unsent;
+        // Payloads to send, first those the other side asked for.
         std::deque<PayloadOut> payloads;
+        size_t asked_for = 0;
         std::vector<Hash128> offered;
-        std::unordered_set<Hash128, Hash128Hash> has;
+        // Payloads the other side has or is getting; one with a live token is still on its way out.
+        std::unordered_map<Hash128, std::weak_ptr<const void>, Hash128Hash> has;
+        // This side's asks of this step.
+        FrameWriter asks;
+        // The step in which the last payload waited for came.
+        uint64_t heard = 0;
+        // The last step that named one that came unasked; what was named before it and isn't here was passed over.
+        uint64_t passed = 0;
         std::unordered_map<Hash128, net::ChannelId, Hash128Hash> chains;
         size_t types_sent = 0;
         uint64_t registry_seen = 0;
@@ -182,9 +193,13 @@ private:
         Mark mark;
         uint64_t join = 0;
     };
-    // A payload asked for: the step it last was, and whether code here reads it, rather than only a value or a held change naming it.
+    // A payload that isn't here.
     struct Want {
+        // The step it was last asked for, or named by what brings it; 0 to ask now.
         uint64_t at = 0;
+        // Steps from then until it is late.
+        uint64_t wait = 0;
+        // Whether code here reads it, rather than only a value or a held change naming it.
         bool read = false;
     };
     // A held change: the step it came in, the first it may be from when that step stood for several, the main-node step it was made with, and on a machine how it applies.
@@ -263,7 +278,8 @@ private:
     void on_payload(Peer& p, const std::vector<std::byte>& bytes);
     bool lacks(Hash128 h, Delivery d);
     void ask(Peer& p, Hash128 h, Hash128 base);
-    void push(Peer& p, Hash128 h, Hash128 base);
+    void ask_for_late();
+    void push(Peer& p, Hash128 h, Hash128 base, bool asked_for);
 
     // The main node: reading a machine's steps, judging each change against the main node's own.
     void read_step(Peer& p, StepIn& s);
