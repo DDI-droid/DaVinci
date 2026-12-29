@@ -607,7 +607,8 @@ std::optional<std::string> Supervisor::spawn(Proc& p, const LaunchSpec& spec) {
     p.pidfd = std::move(started.pidfd);
     p.pid = started.pid;
     report_write.reset();
-    auto why = read_report(report_read.get(), settings_.launch_wait, spec.display != DisplaySize{});
+    const bool has_display = spec.display != DisplaySize{};
+    auto why = read_report(report_read.get(), has_display ? settings_.display_wait : settings_.launch_wait, has_display);
     if (why) {
         // davinci-launch exits right after reporting; one that never answered is killed.
         p.group->kill();

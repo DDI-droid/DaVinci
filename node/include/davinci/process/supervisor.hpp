@@ -69,6 +69,8 @@ struct SupervisorSettings {
     std::chrono::milliseconds drain_wait{5000};
     // How long a launch waits for davinci-launch to start the app or report why it could not.
     std::chrono::milliseconds launch_wait{5000};
+    // The same for a program with a display, whose compositor first loads the machine's graphics driver, seconds from a cold disk.
+    std::chrono::milliseconds display_wait{30000};
 };
 
 // Names under the delegated root.
