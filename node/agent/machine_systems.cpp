@@ -71,8 +71,9 @@ std::string MachineSystems::put(const New& n, uint16_t agent) {
     if (const char* why = tree_systems::fixed_there(n.name)) return std::string("agents' code can't change it: ") + why;
     if (const std::string why = tree_systems::not_in_tree(n.name); !there && !why.empty() && is_davincis(w_, n.name)) return why;
     if (replaces && !there) return "there is none of that name to replace";
-    if (n.replaces && hears) return "there is no system named " + n.name + " there to replace: it is " + (s->code ? "an observer" : "one of DaVinci's observers");
-    if (there && !replaces) return "the name is taken there by " + whose(*s, agent) + "; give this one another name" + (hears ? "" : ", or change that one with replace_system");
+    const std::string away = "take that one away first with w.remove_system(ipad, \"" + n.name + "\")";
+    if (n.replaces && hears) return "there is no system named " + n.name + " there to replace: it is " + (s->code ? "an observer; " + away : "one of DaVinci's observers");
+    if (there && !replaces) return "the name is taken there by " + whose(*s, agent) + "; give this one another name, or " + (hears || n.observer ? away : "change that one with replace_system");
     const auto code = compiled(n);
     if (!code) return "it was not compiled for an iPad: its code is a function or a lambda of a snippet, named where the call stands";
     const Hash128 stored = store(code->second);
@@ -93,11 +94,11 @@ std::string MachineSystems::put(const New& n, uint16_t agent) {
     return {};
 }
 
-// The newest snippet that has this function by this name. A lambda has no name of its own, and only the snippet it stands in can have handed it in.
+// The newest snippet that has this function by this name; one at rest isn't compiled again for new fields. A lambda has no name of its own, and only the snippet it stands in can have handed it in.
 std::optional<std::pair<uint32_t, compiler::IPadCode>> MachineSystems::compiled(const New& n) const {
     const std::vector<KeptSnippet>& all = host_.session().snippets;
     const auto newest = [&](uint64_t behavior, auto&& also) {
-        return std::find_if(all.rbegin(), all.rend(), [&](const KeptSnippet& s) { return !s.code.empty() && contains(s.on_ipads, std::pair(n.name, behavior)) && also(s); });
+        return std::find_if(all.rbegin(), all.rend(), [&](const KeptSnippet& s) { return !s.rests && !s.code.empty() && contains(s.on_ipads, std::pair(n.name, behavior)) && also(s); });
     };
     if (!n.behavior) return std::nullopt;
     auto from = newest(n.behavior, [](const KeptSnippet&) { return true; });
