@@ -30,8 +30,8 @@ constexpr double kApart = 100;
 // Outlines in a record of 64 KB, each with its length and 40 bytes about it.
 constexpr int kInRecord = 148;
 
-std::vector<std::byte> outline_of(int shape) {
-    std::vector<std::byte> out = bytes(400, 1);
+std::vector<std::byte> outline_of(int shape, size_t size = 400) {
+    std::vector<std::byte> out = bytes(size, 1);
     std::memcpy(out.data(), &shape, sizeof(shape));
     return out;
 }
@@ -50,7 +50,7 @@ struct FullBoard {
     // By their places along the row.
     std::vector<dv::Hash128> outlines = std::vector<dv::Hash128>(size_t(shapes));
 
-    explicit FullBoard(std::optional<double> looks_at = {}, int count = kShapes, Start start = {}) : shapes(count), tune(start.tune), main(main_with_types(std::move(start))) {
+    explicit FullBoard(std::optional<double> looks_at = {}, int count = kShapes, Start start = {}, size_t outline_bytes = 400) : shapes(count), tune(start.tune), main(main_with_types(std::move(start))) {
         line.limit(1000000, std::chrono::milliseconds(5));
         open();
         xe = join(forest, x);
@@ -71,7 +71,7 @@ struct FullBoard {
             dv::Placement place;
             place.pos.x = at * kApart;
             const Id shape = w.create(xe, place);
-            const std::vector<std::byte> outline = outline_of(at);
+            const std::vector<std::byte> outline = outline_of(at, outline_bytes);
             outlines[size_t(at)] = w.payloads().put(outline.data(), outline.size(), w.step_number());
             w.set(shape, Shape{outlines[size_t(at)]});
         }
@@ -211,12 +211,14 @@ TEST_CASE("sync: an app that starts again is sent nothing that waited for the on
 
 // A line that brings small payloads faster than an iPad takes them in.
 struct FastLine : FullBoard {
-    FastLine() : FullBoard({}, 10000, WholeBoard::shipped()) { line.limit(100000000, std::chrono::milliseconds(0)); }
+    explicit FastLine(int count = 10000, size_t outline_bytes = 400) : FullBoard({}, count, WholeBoard::shipped(), outline_bytes) {
+        line.limit(100000000, std::chrono::milliseconds(0));
+    }
     // Records of them that wait on the iPad.
     int waiting() { return int(x.sync->payload_records()) - all_here() / kInRecord; }
 };
 
-TEST_CASE("sync: small payloads come as fast as the line brings them, and an iPad takes in one record of them each step") {
+TEST_CASE("sync: small payloads come as fast as the line brings them, and an iPad takes in only so many each step") {
     FastLine b;
     b.open();
     int before = 0, most = 0, waited = 0;
@@ -234,6 +236,43 @@ TEST_CASE("sync: small payloads come as fast as the line brings them, and an iPa
     const auto sent = b.main.stack->link_stats(b.link_to_x());
     REQUIRE(sent);
     CHECK(sent->bytes_sent < uint64_t(b.shapes) * 700);
+}
+
+TEST_CASE("sync: payloads of 20 KB, three to a record, take an iPad few steps") {
+    FastLine b(300, 20000);
+    b.joined();
+    int steps = 0;
+    CHECK(b.until([&] {
+        ++steps;
+        return b.all_here() == b.shapes;
+    }));
+    CHECK(steps < 50);
+}
+
+TEST_CASE("sync: the main node takes in all the small payloads that came from an iPad, in that step") {
+    constexpr int kDrawn = 400;
+    Two t(WholeBoard::shipped(), WholeBoard::shipped());
+    std::vector<Id> shapes;
+    for (int i = 0; i < kDrawn; ++i) shapes.push_back(t.xw().create(t.xe));
+    REQUIRE(t.forest.until([&] { return t.w().alive(shapes.back()); }));
+    std::vector<dv::Hash128> outlines;
+    for (int i = 0; i < kDrawn; ++i) {
+        const std::vector<std::byte> outline = outline_of(i);
+        outlines.push_back(t.xw().payloads().put(outline.data(), outline.size(), t.xw().step_number()));
+        t.xw().set(shapes[size_t(i)], Shape{outlines.back()});
+    }
+    const LinkId link = t.main.network->link_of(dv::machines::end_to(t.w(), dv::kMainMachine, t.xe));
+    const uint64_t before = t.main.sync->payload_records();
+    REQUIRE(wait_until(
+        [&] {
+            t.xw().step();
+            return t.main.stack->link_stats(link)->inbound_bytes > kDrawn * 440;
+        },
+        kJoinMs));
+    t.w().step();
+    const int records = int(t.main.sync->payload_records() - before);
+    REQUIRE(records > 1);
+    CHECK(std::count_if(outlines.begin(), outlines.end(), [&](dv::Hash128 h) { return t.w().payloads().get(h) != nullptr; }) == std::min(records * kInRecord, kDrawn));
 }
 
 TEST_CASE("sync: what the main node makes shows on an iPad while small payloads still wait there") {
