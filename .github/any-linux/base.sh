@@ -40,6 +40,23 @@ gather_headers() {
     cp -r "$BASE/$TRIPLE/sysroot/usr/include" "$headers/c"
 }
 
+# What agents' code for an iPad is compiled with: the C and the C++ library for WebAssembly, as Ubuntu 24.04 has them for LLVM 18.
+gather_webassembly() {
+    local headers=$BASE/headers licenses=$BASE/licenses downloads package
+    downloads=$(mktemp -d)
+    (cd "$downloads" && apt-get download -qq libc++-18-dev-wasm32 libc++abi-18-dev-wasm32 libclang-rt-18-dev-wasm32 wasi-libc)
+    for package in "$downloads"/*.deb; do dpkg-deb -x "$package" "$downloads/all"; done
+    mkdir -p "$headers/wasm/include" "$headers/wasm/lib" "$headers/clang/lib" "$licenses"
+    cp -rL "$downloads/all/usr/include/wasm32-wasi" "$headers/wasm/include"
+    # Clang finds the C++ library beside the C library's folder.
+    mv "$headers/wasm/include/wasm32-wasi/c++" "$headers/wasm/include"
+    cp -rL "$downloads/all/usr/lib/wasm32-wasi" "$headers/wasm/lib"
+    cp -rL "$downloads/all/usr/lib/llvm-18/lib/clang/18/lib/wasi" "$headers/clang/lib"
+    cp "$downloads/all/usr/share/doc/wasi-libc/copyright" "$licenses/wasi-libc-copyright"
+    cp "$downloads/all/usr/share/doc/libc++-18-dev-wasm32/copyright" "$licenses/libc++-for-webassembly-copyright"
+    rm -r "$downloads"
+}
+
 # The release the iPad app is built with; without the machine's openssl.cnf, which belongs to another OpenSSL.
 build_openssl() {
     local version source
@@ -74,5 +91,6 @@ gather_licenses() {
 
 unpack_packages
 gather_headers
+gather_webassembly
 build_openssl
 gather_licenses

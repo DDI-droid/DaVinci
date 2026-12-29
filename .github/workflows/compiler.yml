@@ -25,7 +25,7 @@ jobs:
         run: |
           sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
           sudo apt-get update -qq -o Acquire::Retries=3
-          sudo apt-get install -y -qq ninja-build llvm-18-dev libclang-18-dev libclang-cpp18-dev libclang-common-18-dev liblld-18-dev zlib1g-dev libzstd-dev
+          sudo apt-get install -y -qq ninja-build llvm-18-dev libclang-18-dev libclang-cpp18-dev libclang-common-18-dev liblld-18-dev zlib1g-dev libzstd-dev libc++-18-dev-wasm32 libclang-rt-18-dev-wasm32 wasi-libc
       - name: Configure
         run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DDV_WERROR=ON -DDV_BUILD_BENCH=OFF
       - name: Build
@@ -48,7 +48,7 @@ jobs:
         run: |
           sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
           sudo apt-get update -qq -o Acquire::Retries=3
-          sudo apt-get install -y -qq ninja-build llvm-18-dev libclang-18-dev libclang-cpp18-dev libclang-common-18-dev liblld-18-dev zlib1g-dev libzstd-dev clang-18 libclang-rt-18-dev
+          sudo apt-get install -y -qq ninja-build llvm-18-dev libclang-18-dev libclang-cpp18-dev libclang-common-18-dev liblld-18-dev zlib1g-dev libzstd-dev clang-18 libclang-rt-18-dev libc++-18-dev-wasm32 libclang-rt-18-dev-wasm32 wasi-libc
       # With GCC 13's and 14's ASan, a child forked beside other threads can wait forever for a lock of its allocator.
       - name: Configure
         run: >

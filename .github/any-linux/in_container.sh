@@ -25,3 +25,6 @@ for snippet in hello look; do
 done
 cat hello.out
 [ "$(cat hello.out)" = "$(cat /any-linux/hello.txt)" ] || { echo "that is not what hello.txt expects"; exit 1; }
+"$programs/davinci-clang" --board board /any-linux/ipad.cpp > ipad.out 2>&1 || true
+cat ipad.out
+grep -q "this is no iPad" ipad.out || { echo "code for an iPad did not compile"; exit 1; }
