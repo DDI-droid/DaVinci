@@ -247,12 +247,28 @@ int make(const Words& args) {
     const Clock::time_point began = Clock::now();
     const Plan plan = fill(*w, board, args.at(2), std::stoull(args.at(3)), [&] { w->step(); });
     const double filled = ms_since(began);
+    // Where the iPad looked last, as its app leaves it.
+    dv::ViewState view;
+    view.camera = {plan.middle.x, plan.middle.y, 0};
+    w->set(w->create(w->parent(board)), view);
+    w->step();
     dv::save::Saver saver(*w, dir, kBoardId);
     saver.flush();
     plan.save(dir);
     print("{\"case\":\"made\",\"kind\":\"%s\",\"things\":%zu,\"in_view\":%zu,\"fill_ms\":%.0f,\"save_ms\":%.0f,\"memory_mb\":%.0f,\"payloads\":%zu,\"payload_mb\":%.1f}", plan.kind.c_str(),
           plan.things, plan.in_view, filled, ms_since(began) - filled, memory_mb(), w->payloads().count(), double(w->payloads().bytes()) / 1e6);
     return 0;
+}
+
+uint64_t clock_us() { return uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(Clock::now().time_since_epoch()).count()); }
+
+// Whether the main node has what an iPad made as it joined; it says how long that took.
+bool has_own_work(World& w) {
+    uint64_t made = 0;
+    w.query<const Mark>().each([&](Id, const Mark& m) { made = std::max(made, m.times); });
+    if (made < 1000000) return false;
+    print("{\"case\":\"own_work\",\"ms\":%.0f}", double(clock_us() - made) / 1000);
+    return true;
 }
 
 double disk_mb(const std::string& dir) {
@@ -316,7 +332,7 @@ int run_main(const Words& args) {
     print("{\"endpoint\":\"%s\"}", endpoint(stack).c_str());
 
     const Clock::time_point loading = Clock::now();
-    bool loaded_all = false;
+    bool loaded_all = false, own_work = false;
     const std::string snapshot = newest_snapshot(dir);
     Clock::time_point snapshot_began = Clock::now();
     const uint64_t snapshot_at = snapshot_every ? w.step_number() + snapshot_every : 0;
@@ -333,6 +349,7 @@ int run_main(const Words& args) {
         const Clock::time_point step = Clock::now();
         w.step();
         steps.add(ms_since(step));
+        if (!own_work) own_work = has_own_work(w);
         if (!loaded_all && w.payloads().loader->idle()) {
             print("{\"case\":\"loaded\",\"ms\":%.0f,\"step\":%s,\"memory_mb\":%.0f,\"payloads\":%zu,\"payload_mb\":%.1f}", ms_since(loading), steps.json().c_str(), memory_mb(),
                   w.payloads().count(), double(w.payloads().bytes()) / 1e6);
@@ -535,8 +552,11 @@ public:
     // After each frame, which had the board in it or not; true once everything is there.
     bool look(World& w, const dv::sync::TreeSync& sync, bool drawn, Clock::time_point dialled) {
         if (!sync.joined()) return false;
-        if (joined_ < 0) print("{\"case\":\"joined\",\"ms\":%.0f}", joined_ = ms_since(dialled));
         const Id board = dv::machines::own_board(w);
+        if (joined_ < 0) {
+            print("{\"case\":\"joined\",\"ms\":%.0f}", joined_ = ms_since(dialled));
+            w.set(w.create(board), Mark{clock_us()});
+        }
         if (pictured_ < 0) wait_for_shaders(w, board, dialled);
         if (drawn && pictured_ < 0) print("{\"case\":\"picture\",\"ms\":%.0f,\"shaders_ms\":[%s]}", pictured_ = ms_since(dialled), shaders_ms_.c_str());
         std::erase_if(view_, [&](Id id) { return shows(w, id); });

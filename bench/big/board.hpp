@@ -16,7 +16,7 @@ struct AgentNote {
     uint32_t pad = 0;
 };
 
-// On one entity of the board: how often the main node said it is done with a change.
+// On one entity of the board: how often the main node said it is done with a change. On what an iPad makes as it joins: when it did, in microseconds of the clock both read.
 struct Mark {
     uint64_t times = 0;
 };
