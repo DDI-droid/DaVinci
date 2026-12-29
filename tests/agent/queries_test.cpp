@@ -215,6 +215,20 @@ system("b", [](Query<SyncRate> q) { const bool same = ran_on.load() == std::this
     CHECK(b.step_until([&] { return b.b() >= shared + 10; }));
 }
 
+TEST_CASE("agent system: a short one shares the turn of a long one when no other is long, as another thread would save nothing") {
+    const std::string shorter = "system(\"short\", [](Query<StepRate> q) { ran_on = std::this_thread::get_id(); q.each([](Id, StepRate& r) { r.hz += 1; }); });\n";
+    const std::string longer = "system(\"long\", [](Query<SyncRate> q) { work(1); const bool same = ran_on.load() == std::this_thread::get_id(); q.each([&](Id, SyncRate& s) { s.hz += same; }); });\n";
+    std::string both;
+    SUBCASE("the short one first") { both = shorter + longer; }
+    SUBCASE("the long one first") { both = longer + shorter; }
+    QueryBoard b;
+    compile_as(b, 7, kMeet + "std::atomic<std::thread::id> ran_on;\n" + both);
+    // Each has its first turn alone, and the long one may see where the short one ran a step before.
+    steps(b, 3);
+    const float shared = b.b();
+    CHECK(b.step_until([&] { return b.b() >= shared + 10; }));
+}
+
 TEST_CASE("agent system: one that first used a component on another thread, in the turn before that got another field, never asks for the old ones again") {
     QueryBoard b;
     compile_as(b, 7, kMeet + R"cpp(
