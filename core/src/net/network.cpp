@@ -58,6 +58,8 @@ std::string lowercase(std::string text) {
     return text;
 }
 
+std::string port_of(const std::string& endpoint) { return endpoint.substr(endpoint.rfind(':') + 1); }
+
 Id machine_with(World& w, const std::string& key) {
     std::array<uint8_t, 32> bytes{};
     return bytes_of(key, bytes.data(), bytes.size()) ? machines::find(w, bytes) : Id{};
@@ -121,7 +123,14 @@ bool Network::set_main_endpoint(const std::string& endpoint) {
     return true;
 }
 
-bool Network::open_board_at(const std::string& endpoint) { return set_main_endpoint(endpoint); }
+bool Network::open_board_at(const std::string& endpoint) {
+    const std::string before = port_of(main_endpoint_);
+    if (!set_main_endpoint(endpoint)) return false;
+    if (port_of(main_endpoint_) == before) return true;
+    if (main_link_) forget(main_link_);
+    board_moved_ = true;
+    return true;
+}
 
 LinkId Network::link_of(Id end) const {
     const auto found = ends_.find(end.v);
@@ -345,8 +354,11 @@ void Network::reconcile(World& w) {
             end.key = hex_of(c->key, sizeof(c->key));
             end.dial = c->dials != 0;
             end.endpoints = machines::endpoints(*c);
-            if (c->peer == kMainMachine && !main_endpoint_.empty() && std::find(end.endpoints.begin(), end.endpoints.end(), main_endpoint_) == end.endpoints.end())
-                end.endpoints.push_back(main_endpoint_);
+            if (c->peer == kMainMachine && !main_endpoint_.empty()) {
+                const auto at_its_port = [port = port_of(main_endpoint_)](const std::string& endpoint) { return port_of(endpoint) == port; };
+                if (board_moved_ && std::none_of(end.endpoints.begin(), end.endpoints.end(), at_its_port)) end.endpoints.clear();
+                if (std::find(end.endpoints.begin(), end.endpoints.end(), main_endpoint_) == end.endpoints.end()) end.endpoints.push_back(main_endpoint_);
+            }
             end.link = QuicStack::reach_link(end.key, end.dial);
             if (!end.link) continue;
             if (c->peer == kMainMachine) to_main = end.link;
