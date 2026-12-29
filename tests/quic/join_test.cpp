@@ -1,8 +1,11 @@
 // An iPad that opens a full board: what it asks for, what comes first, and that its own work goes out meanwhile.
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstring>
+#include <memory>
 #include <optional>
+#include <string>
 #include <thread>
 #include <vector>
 
@@ -124,6 +127,22 @@ struct WholeBoard : FullBoard {
         start.sync.timing.summary_every = 5;
         return start;
     }
+};
+
+// Slow files that keep all threads busy which work beside this world's steps, until it ends.
+struct BusyBeside {
+    explicit BusyBeside(World& w) {
+        w.payloads().backing = [busy = busy](dv::Hash128, std::vector<std::byte>&) {
+            while (*busy) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            return false;
+        };
+        for (uint64_t i = 1; i <= 32; ++i) w.payloads().held(dv::Hash128{i, i}, w.step_number());
+    }
+    ~BusyBeside() { end(); }
+    void end() { *busy = false; }
+
+private:
+    std::shared_ptr<std::atomic<bool>> busy = std::make_shared<std::atomic<bool>>(true);
 };
 
 // An iPad that frees bytes nothing names after ten steps, and shows a shape.
@@ -297,6 +316,30 @@ TEST_CASE("sync: what the main node makes shows on an iPad while small payloads 
     CHECK(b.waiting() > 0);
 }
 
+TEST_CASE("sync: what the main node makes while a full board comes shows on an iPad ahead of the rest of the board, also as it grows") {
+    FullBoard b({}, 10000, WholeBoard::shipped());
+    bool on_the_ipad = false;
+    SUBCASE("while the rest waits on the main node") {}
+    SUBCASE("while the rest waits on the iPad") { on_the_ipad = true; }
+    if (on_the_ipad) b.line.limit(100000000, std::chrono::milliseconds(0));
+    b.joined();
+    if (on_the_ipad) REQUIRE(b.until([&] { return int(b.x.sync->payload_records()) >= b.shapes / kInRecord; }));
+    REQUIRE(b.all_here() < b.shapes / 4);
+    World& w = *b.main.world;
+    const Id fresh = w.create(b.xe, dv::Placement{});
+    std::vector<std::byte> outline = outline_of(b.shapes);
+    for (int version = 0; version < 3; ++version) {
+        outline.insert(outline.end(), 20, std::byte(version));
+        const dv::Hash128 h = w.payloads().put(outline.data(), outline.size(), w.step_number());
+        w.set(fresh, Shape{h});
+        CHECK(b.until([&] {
+            const Shape* s = b.xw().alive(fresh) ? b.xw().get<Shape>(fresh) : nullptr;
+            return s && s->outline == h;
+        }));
+    }
+    CHECK(b.all_here() < b.shapes / 2);
+}
+
 TEST_CASE("sync: a payload that grows goes on showing while its first version is still on its way, lost at first") {
     FullBoard b({}, 1, WholeBoard::shipped());
     b.line.limit(10000000, std::chrono::milliseconds(75));
@@ -375,6 +418,57 @@ TEST_CASE("sync: small payloads don't wait for a big one in front of them") {
     CHECK(b.until([&] { return b.all_here() == b.shapes; }));
     CHECK(!b.xw().payloads().get(h));
     CHECK(b.until([&] { return b.xw().payloads().get(h) != nullptr; }));
+}
+
+TEST_CASE("sync: a big payload is checked beside the steps; until it is, nobody asks for it again, also when it grows meanwhile") {
+    Start start = WholeBoard::shipped();
+    start.sync.timing.pull_wait = 5;
+    Two t(WholeBoard::shipped(), std::move(start));
+    BusyBeside others(t.xw());
+    t.forest.run(2);
+
+    const uint64_t before = t.x.sync->payload_bytes(), asks = t.x.sync->asks();
+    std::vector<std::byte> photo = bytes(kMiB, 3);
+    size_t sent = photo.size();
+    const Id shape = make(t.w(), t.xe, 1);
+    const auto show = [&] {
+        const dv::Hash128 h = t.w().payloads().put(photo.data(), photo.size(), t.w().step_number());
+        t.w().set(shape, Shape{h});
+        return h;
+    };
+    const uint64_t records = t.x.sync->payload_records();
+    dv::Hash128 latest = show();
+    REQUIRE(t.forest.until([&] { return t.x.sync->payload_records() == records + 1; }));
+    CHECK(!t.xw().payloads().get(latest));
+    SUBCASE("it stays as it is") {}
+    SUBCASE("it grows") {
+        photo.insert(photo.end(), 20, std::byte(7));
+        sent += 20;
+        latest = show();
+        REQUIRE(t.forest.until([&] { return t.x.sync->payload_records() == records + 2; }));
+    }
+    t.forest.run(100);
+    CHECK(t.x.sync->held() == 1);
+    CHECK(t.x.sync->asks() == asks);
+    others.end();
+    CHECK(t.forest.until([&] { return t.x.sync->held() == 0; }));
+    REQUIRE(t.xw().get<Shape>(shape));
+    CHECK(t.xw().get<Shape>(shape)->outline == latest);
+    CHECK(t.x.sync->payload_bytes() - before == sent);
+}
+
+TEST_CASE("sync: a big payload whose bytes aren't the ones its hash names is reported, and never here") {
+    Two t(WholeBoard::shipped(), WholeBoard::shipped());
+    std::vector<std::string> reports;
+    t.w().on_error = [&](const std::string& m) { reports.push_back(m); };
+    const std::vector<std::byte> claimed = bytes(kMiB, 5), sent = bytes(kMiB, 6);
+    const dv::Hash128 h = dv::content_hash(claimed.data(), claimed.size());
+    dv::Writer record;
+    for (uint64_t v : {h.lo, h.hi, uint64_t(0), uint64_t(0), uint64_t(0)}) record.u64(v);
+    record.raw(sent.data(), sent.size());
+    send_raw(t.forest, t.x, dv::sync::kPayloadChannels | 7, std::move(record.buf()));
+    CHECK(t.forest.until([&] { return std::any_of(reports.begin(), reports.end(), [](const std::string& m) { return m.find("arrived damaged") != std::string::npos; }); }));
+    CHECK(!t.w().payloads().get(h));
 }
 
 TEST_CASE("sync: a payload that several entities name comes with the nearest of them") {
