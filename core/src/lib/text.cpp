@@ -1,5 +1,6 @@
 #include "davinci/lib/text.hpp"
 #include "davinci/lib/machines.hpp"
+#include "davinci/lib/tree_systems.hpp"
 
 #include "davinci/payloads.hpp"
 #include "text_fonts.hpp"
@@ -54,6 +55,10 @@ void note_changes(World& w, std::span<const Change> changes, std::span<const Log
             pending.insert(o.op.id.v);
 }
 
+void note_all(World& w, Pending& pending) {
+    w.query<const Text>().each([&](Id id, const Text&) { pending.insert(id.v); });
+}
+
 // The pending texts of this world's own tree that need it are laid out; one whose layout, words or font aren't here yet is reached once they are.
 void lay_out_pending(World& w, Pending& pending) {
     for (uint64_t v : std::exchange(pending, {})) {
@@ -78,12 +83,13 @@ bool set_language(Style& s, std::string_view bcp47) {
 bool install(World& w) {
     if (w.in_library("dv.text.layout")) return false;
     auto pending = std::make_shared<Pending>();
-    w.query<const Text>().each([&](Id id, const Text&) { pending->insert(id.v); });
+    note_all(w, *pending);
     w.system("dv.text.layout", [pending](World& w) {
         note_changes(w, w.step_changes(), w.step_ops(), *pending);
         lay_out_pending(w, *pending);
     });
-    library_system(w, "dv.text.changed", [pending](World& w) {
+    library_system(w, "dv.text.changed", [pending, missed = MissedSteps(w)](World& w) mutable {
+        if (missed(w)) note_all(w, *pending);
         note_changes(w, w.step_changes(), w.step_ops(), *pending);
         for (Id id : w.payloads().reached()) pending->insert(id.v);
     });

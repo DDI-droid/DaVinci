@@ -1,6 +1,5 @@
 #pragma once
 #include <cstdint>
-#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -25,7 +24,7 @@ std::vector<std::string> davincis(MachineKind kind);
 // The main node's two observers that put them there when a machine joins the board for the first time, on_join_ipad and on_join_node.
 void install(World& w);
 
-// Reads every machine's list from the board's files, before its first step.
+// Has every machine's list read from the board's files as it opens, so that none is still on its way when it is changed.
 void open(World& w);
 
 // On a machine: makes what runs there be what the list in its tree says.
@@ -33,7 +32,7 @@ class Follower {
 public:
     // Until the list is here none of them runs, also not one that is added later.
     explicit Follower(World& w);
-    void follow();
+    void follow(Id machine);
 
 private:
     World& w_;

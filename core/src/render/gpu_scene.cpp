@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <utility>
 
+#include "davinci/lib/tree_systems.hpp"
 #include "davinci/payloads.hpp"
 #include "davinci/render/world_data.hpp"
 #include "ranges.hpp"
@@ -28,7 +29,10 @@ void ItemBuilder::image(Vec4 rect, Vec4 color) {
 }
 
 GpuScene::GpuScene(World& w, const order::Index& order) : w_(w), order_index_(order), pools_(std::make_unique<Pools>()) {
-    const auto follow = [this](World& w) { observe(w.step_changes(), w.step_ops()); };
+    auto follow = [this, missed = MissedSteps(w_)](World& w) mutable {
+        if (missed(w)) started_ = false;
+        observe(w.step_changes(), w.step_ops());
+    };
     const bool first = !w_.in_library(system_);
     for (int n = 2; w_.in_library(system_); ++n) system_ = "dv.scene." + std::to_string(n);
     if (first) library_system(w_, system_, follow);
