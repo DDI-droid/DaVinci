@@ -35,7 +35,7 @@ constexpr size_t kOrderedShare = 16, kLeastOrdered = 64;
 // Ordering again takes at most about a tenth of one thread.
 constexpr int kBetweenOrders = 10;
 
-// Readers mostly wait for the disk; what computes takes a quarter of the cores, from 1 to 4.
+// Readers mostly wait for the disk; decoding and compiling take a quarter of the cores each, from 1 to 4.
 constexpr unsigned kReaders = 4;
 unsigned computing_threads() { return std::clamp(std::thread::hardware_concurrency() / 4, 1u, 4u); }
 
@@ -277,7 +277,7 @@ private:
 };
 
 Loader::Loader(World& w)
-    : w_(w), reading_(std::make_unique<Pool>(kReaders)), computing_(std::make_unique<Pool>(computing_threads())), compiling_(std::make_unique<Pool>(1)) {}
+    : w_(w), reading_(std::make_unique<Pool>(kReaders)), computing_(std::make_unique<Pool>(computing_threads())), compiling_(std::make_unique<Pool>(computing_threads())) {}
 Loader::~Loader() = default;
 
 void Loader::install(World& w) {
