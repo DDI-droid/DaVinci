@@ -238,15 +238,20 @@ TEST_CASE("sync: small payloads come as fast as the line brings them, and an iPa
     CHECK(sent->bytes_sent < uint64_t(b.shapes) * 700);
 }
 
-TEST_CASE("sync: payloads of 20 KB, three to a record, take an iPad few steps") {
+TEST_CASE("sync: an iPad takes in 64 payloads a step, also of 20 KB, when that many wait") {
     FastLine b(300, 20000);
     b.joined();
-    int steps = 0;
-    CHECK(b.until([&] {
-        ++steps;
-        return b.all_here() == b.shapes;
-    }));
-    CHECK(steps < 30);
+    const LinkId link = b.x.network->main_link();
+    // The 32 records that can be under way hold 96 of them.
+    REQUIRE(wait_until(
+        [&] {
+            b.main.world->step();
+            return b.x.stack->link_stats(link)->inbound_bytes > 95 * 20000;
+        },
+        kJoinMs));
+    const int before = b.all_here();
+    b.xw().step();
+    CHECK(b.all_here() - before >= 64);
 }
 
 TEST_CASE("sync: the main node takes in all the small payloads that came from an iPad, in that step") {
