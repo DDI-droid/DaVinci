@@ -105,19 +105,23 @@ inline std::string own_memory(pid_t pid) {
     return {};
 }
 
+// The main node's program; CI sets DV_ARCHIVE to try the programs that are released, which find one another.
+inline std::string node_program() {
+    const char* archive = std::getenv("DV_ARCHIVE");
+    return archive ? archive + std::string("/davinci-node") : std::string(DV_NODE);
+}
+
 // davinci-node, with the board in this directory opened unless it is empty, with the real code process and under a hard open-files limit if given.
 struct Node {
     pid_t pid = 0;
     Node(const std::string& board, const std::string& log, const std::string& compile_ms = kCompileMs, std::vector<std::string> extra = {},
-         const std::string& open_files = {}) {
+         const std::string& open_files = {}, const std::string& program = node_program()) {
         posix_spawn_file_actions_t fa;
         posix_spawn_file_actions_init(&fa);
         posix_spawn_file_actions_addopen(&fa, 1, log.c_str(), O_WRONLY | O_CREAT | O_APPEND, 0644);
         posix_spawn_file_actions_adddup2(&fa, 1, 2);
-        std::vector<std::string> args = {DV_NODE, "--port", "0", "--code-process-compile-ms", compile_ms, "--code-process-memory-mb", kMemoryMb};
-        // CI sets DV_ARCHIVE to try the programs that are released, which find one another.
-        if (const char* archive = std::getenv("DV_ARCHIVE")) args.front() = archive + std::string("/davinci-node");
-        else args.insert(args.end(), {"--code-process", DV_CODE_PROCESS_BIN});
+        std::vector<std::string> args = {program, "--port", "0", "--code-process-compile-ms", compile_ms, "--code-process-memory-mb", kMemoryMb};
+        if (!std::getenv("DV_ARCHIVE")) args.insert(args.end(), {"--code-process", DV_CODE_PROCESS_BIN});
         if (!board.empty()) args.insert(args.end(), {"--board", board});
         args.insert(args.end(), extra.begin(), extra.end());
         // The shell sets both limits, then becomes the node, keeping its pid.
@@ -194,6 +198,12 @@ struct Variable {
         else unsetenv(name.c_str());
     }
 };
+
+inline size_t count_of(const std::string& text, const std::string& part) {
+    size_t n = 0;
+    for (size_t at = text.find(part); at != std::string::npos; at = text.find(part, at + 1)) ++n;
+    return n;
+}
 
 // What a pairing link says after `name=`; empty if it doesn't have it.
 inline std::string part_of(const std::string& link, const std::string& name) {
