@@ -784,6 +784,9 @@ void TreeSync::on_join(Peer& p, Reader& r) {
     send_types(p, f);
     begin_step(p, f, at);
     write_state(p, f);
+    // The list of what runs there goes ahead of everything that its tree names.
+    const TreeSystems* systems = s_.alive(p.machine) ? w_.get<TreeSystems>(p.machine) : nullptr;
+    if (systems && systems->list && p.has.insert(systems->list).second) p.offered.push_back(systems->list);
     if (catching_up) catch_up(p, f, since);
     else snapshot(p, f);
     f.begin(Msg::End);
