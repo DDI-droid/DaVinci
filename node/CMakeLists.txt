@@ -1,3 +1,12 @@
+# A program's C++ library is linked in and hidden: a graphics driver loaded into it must find the machine's own, as Slang does.
+function(dv_hide_carried_libraries program)
+  if(DV_CARRY_LIBRARIES)
+    file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/exports-nothing.map "{ local: *; };\n")
+    target_link_options(${program} PRIVATE -static-libstdc++ -static-libgcc LINKER:--version-script,${CMAKE_CURRENT_BINARY_DIR}/exports-nothing.map)
+    set_target_properties(${program} PROPERTIES BUILD_WITH_INSTALL_RPATH ON)
+  endif()
+endfunction()
+
 # The node keeps machines in sync over QUIC, so it is built with the QUIC transport (DV_BUILD_QUIC).
 if(TARGET dv_quic)
   # What an iPad pairs with: the link, its QR code (qrcodegen) and Bonjour (mdns.h), both as submodules.
@@ -14,12 +23,8 @@ if(TARGET dv_quic)
 
   add_executable(davinci-node main.cpp node_process.cpp)
   target_link_libraries(davinci-node PRIVATE dv_devices dv_pairing dv_process dv_quic dv_core dv_warnings)
-  # Its C++ library is linked in and hidden: a graphics driver loaded into the node must find the machine's own, as Slang does.
-  if(DV_CARRY_LIBRARIES)
-    file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/exports-nothing.map "{ local: *; };\n")
-    target_link_options(davinci-node PRIVATE -static-libstdc++ -static-libgcc LINKER:--version-script,${CMAKE_CURRENT_BINARY_DIR}/exports-nothing.map)
-    set_target_properties(davinci-node PROPERTIES BUILD_WITH_INSTALL_RPATH ON INSTALL_RPATH "$ORIGIN")
-  endif()
+  dv_hide_carried_libraries(davinci-node)
+  set_target_properties(davinci-node PROPERTIES INSTALL_RPATH "$ORIGIN")
 endif()
 
 # Each part is built when what it needs is there; nothing here stops the parts after it.
@@ -84,7 +89,8 @@ if(DV_BUILD_COMPOSITOR)
     src/process/display.cpp
   )
   target_include_directories(davinci-compositor PRIVATE include)
-  target_link_libraries(davinci-compositor PRIVATE dv_wlroots dv_warnings)
+  target_link_libraries(davinci-compositor PRIVATE dv_wlroots ${CMAKE_DL_LIBS} dv_warnings)
+  dv_hide_carried_libraries(davinci-compositor)
 endif()
 
 # With agents' code, the node runs a code process and an agent process per board and serves the Clang CLI.

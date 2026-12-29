@@ -21,7 +21,7 @@ unpack_packages() {
     for package in "$downloads"/*.conda; do
         name=$(basename "$package" .conda)
         mkdir -p "$BASE/packages/$name"
-        unzip -p "$package" "pkg-$name.tar.zst" | tar --zstd -x -C "$BASE"
+        unzip -p "$package" "pkg-$name.tar.zst" | tar --zstd -x -C "$BASE" --transform "s|^info/|packages/$name/info/|"
         unzip -p "$package" "info-$name.tar.zst" | tar --zstd -x -C "$BASE/packages/$name"
     done
     rm -r "$downloads"
