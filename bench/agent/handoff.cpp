@@ -27,12 +27,22 @@ struct Load {
     uint64_t spent_ns = 0;
     uint64_t first_at = 0;
 };
+// What the systems that take queries write: two that write the same one clash.
+template <int> struct Own {
+    double value = 0;
+};
 } // namespace bench
 DV_FIELDS(bench::Body, pos, vel)
 DV_FIELDS(bench::Load, work_ns, spent_ns, first_at)
+DV_FIELDS(bench::Own<0>, value)
+DV_FIELDS(bench::Own<1>, value)
+DV_FIELDS(bench::Own<2>, value)
+DV_FIELDS(bench::Own<3>, value)
 
 // What the paced steps' snippets call in the code process: registers agent systems `from` up to `to`.
 extern "C" void bench_add_systems(uint64_t load, int from, int to);
+// ... and n systems of this kind, the numbers of Kind.
+extern "C" void bench_add_kind(int kind, int n);
 
 namespace {
 
@@ -183,6 +193,27 @@ template <bool kFirst> void take_turn(World& w) {
     l->spent_ns += now_ns() - begin;
 }
 
+// A step's systems on several threads: those that take the World, those that take queries, and A long, B short and C long after B.
+enum Kind : int { kWorld, kQueries, kChain };
+
+void take_world(World& w) {
+    w.query<bench::Own<0>, const bench::Load>().each([](Id, bench::Own<0>& own, const bench::Load& l) { work_for(l.work_ns), ++own.value; });
+}
+
+template <int kOwn> void take_queries(Query<bench::Own<kOwn>, const bench::Load> q) {
+    q.each([](Id, bench::Own<kOwn>& own, const bench::Load& l) { work_for(l.work_ns), ++own.value; });
+}
+
+void short_one(Query<bench::Own<1>> q) {
+    q.each([](Id, bench::Own<1>& own) { ++own.value; });
+}
+
+void after_the_short_one(Query<bench::Own<2>, const bench::Own<1>, const bench::Load> q) {
+    q.each([](Id, bench::Own<2>& own, const bench::Own<1>& before, const bench::Load& l) { work_for(l.work_ns), own.value += before.value; });
+}
+
+std::string name_of(int system) { return "bench.system" + std::to_string(system); }
+
 // The CPU time a process has used, all threads; 0 is this one.
 double cpu_us(pid_t pid) {
     clockid_t clock;
@@ -194,15 +225,14 @@ double cpu_us(pid_t pid) {
 // A board as the node opens it: the library's systems, then agent code's, in a world shared with its code process.
 class PacedBoard {
 public:
-    PacedBoard(int place, const std::string& agent_program, const WaitSettings& wait) : dir_("paced-board-" + std::to_string(place)) {
+    PacedBoard(int place, const std::string& agent_program, const WaitSettings& wait, uint32_t threads = HostSettings{}.threads) : dir_("paced-board-" + std::to_string(place)) {
         std::string error;
         shared_ = SharedWorld::create(0, WorldPlace{WorldPlace::kDefaultAddress + size_t(place) * kPacedReserve, kPacedReserve}, &error);
         if (!shared_) fail(error);
         world_ = shared_->make_world();
         library_ = std::make_unique<board::Library>(*world_);
         Id root = library_->open();
-        load_ = world_->create(root);
-        world_->set(load_, bench::Load{});
+        load_ = world_->create(root, bench::Load{}, bench::Own<0>{}, bench::Own<1>{}, bench::Own<2>{}, bench::Own<3>{});
         world_->system("bench.ahead", [this](World&) {
             uint64_t begin = now_ns();
             work_for(ahead_ns_);
@@ -214,6 +244,7 @@ public:
         s.program = "/proc/self/exe";
         s.agent_program = agent_program;
         s.wait = wait;
+        s.threads = threads;
         controller_ = CodeProcessController::open(*shared_, *world_, root, dir_, s, &error);
         if (!controller_) fail(error);
         host().on_compiled = [this, before = host().on_compiled](const CompileResult& r) {
@@ -225,11 +256,25 @@ public:
     }
 
     void add_systems(int from, int to) {
-        compiled_ = false;
-        host().compile("extern \"C\" void bench_add_systems(unsigned long load, int from, int to);\nbench_add_systems(" + std::to_string(load_.v) + "ul, " +
-                           std::to_string(from) + ", " + std::to_string(to) + ");\n",
-                       0);
-        step_until([this] { return compiled_; });
+        run_code("extern \"C\" void bench_add_systems(unsigned long load, int from, int to);\nbench_add_systems(" + std::to_string(load_.v) + "ul, " +
+                 std::to_string(from) + ", " + std::to_string(to) + ");\n");
+    }
+
+    // The microseconds of a step with these systems, which work this long.
+    Quantiles steps_with(Kind kind, int n, uint64_t work_us) {
+        run_code("extern \"C\" void bench_add_kind(int kind, int n);\nbench_add_kind(" + std::to_string(kind) + ", " + std::to_string(n) + ");\n");
+        world_->write<bench::Load>(load_)->work_ns = work_us * kNsPerUs;
+        std::vector<double> took;
+        auto next = std::chrono::steady_clock::now();
+        for (int i = 0; i < kPacedWarmup + kPacedSteps; ++i) {
+            const uint64_t begin = now_ns();
+            step();
+            if (i >= kPacedWarmup) took.push_back(double(now_ns() - begin) / 1000.0);
+            next += kStepTime;
+            std::this_thread::sleep_until(next);
+        }
+        for (int i = 0; i < n; ++i) world_->remove_system(name_of(i));
+        return quantiles(took);
     }
 
     Costs measure(const Asked& a) {
@@ -262,6 +307,11 @@ public:
     }
 
 private:
+    void run_code(const std::string& source) {
+        compiled_ = false;
+        host().compile(source, 0);
+        step_until([this] { return compiled_; });
+    }
     Host& host() { return controller_->host(); }
     const bench::Load& load() { return *world_->get<bench::Load>(load_); }
     void step() { world_->step(); }
@@ -338,6 +388,45 @@ void measure_paced(const std::string& agent_program, bool all) {
     }
 }
 
+// What more threads give a step whose systems don't all clash; as many boards take turns within each repeat.
+void measure_threads(const std::string& agent_program) {
+    struct Row {
+        const char* name;
+        Kind kind;
+        int systems;
+        uint64_t work_us;
+    };
+    constexpr Row kRows[] = {{"none", kWorld, 0, 0},
+                             {"1 short, takes the World", kWorld, 1, 0},
+                             {"1 short, takes queries", kQueries, 1, 0},
+                             {"100 short, take the World", kWorld, 100, 0},
+                             {"100 short, take queries", kQueries, 100, 0},
+                             {"2 of 0.1 ms, take queries", kQueries, 2, 100},
+                             {"4 of 0.1 ms, take queries", kQueries, 4, 100},
+                             {"2 of 5 ms, take queries", kQueries, 2, 5000},
+                             {"4 of 5 ms, take queries", kQueries, 4, 5000},
+                             {"A 5 ms, B short, C 5 ms after B", kChain, 3, 5000}};
+    constexpr uint32_t kThreads[] = {1, 2, 4};
+    std::vector<std::unique_ptr<PacedBoard>> boards;
+    for (const uint32_t threads : kThreads) boards.push_back(std::make_unique<PacedBoard>(int(boards.size()), agent_program, WaitSettings{}, threads));
+    std::printf("Microseconds of a step, median (lowest-highest) of %d repeats of %d steps at 60 a second.\n\n| systems |", kRepeats, kPacedSteps);
+    for (const uint32_t threads : kThreads) std::printf(" %u threads p50 | %u threads p99 |", threads, threads);
+    std::printf("\n|---|---|---|---|---|---|---|\n");
+    for (const Row& row : kRows) {
+        std::vector<std::vector<double>> p50(boards.size()), p99(boards.size());
+        for (int r = 0; r < kRepeats; ++r)
+            for (size_t i = 0; i < boards.size(); ++i) {
+                const Quantiles q = boards[i]->steps_with(row.kind, row.systems, row.work_us);
+                p50[i].push_back(q.p50);
+                p99[i].push_back(q.p99);
+            }
+        std::printf("| %s |", row.name);
+        for (size_t i = 0; i < boards.size(); ++i) std::printf(" %s | %s |", median_and_range(p50[i]).c_str(), median_and_range(p99[i]).c_str());
+        std::printf("\n");
+        std::fflush(stdout);
+    }
+}
+
 std::unique_ptr<Host> attached_host(SharedWorld& shared, const std::string& agent_program, WaitSettings wait) {
     HostSettings s;
     s.program = "/proc/self/exe";
@@ -364,12 +453,29 @@ extern "C" void bench_add_systems(uint64_t load, int from, int to) {
     for (int i = from; i < to; ++i) dv::code_process::system("bench.turn" + std::to_string(i), i == 0 ? take_turn<true> : take_turn<false>);
 }
 
+extern "C" void bench_add_kind(int kind, int n) {
+    using dv::code_process::system;
+    if (kind == kChain) {
+        system(name_of(0), take_queries<0>);
+        system(name_of(1), short_one);
+        return system(name_of(2), after_the_short_one);
+    }
+    for (int i = 0; i < n; ++i) {
+        if (kind == kWorld) system(name_of(i), take_world);
+        else if (i % 4 == 0) system(name_of(i), take_queries<0>);
+        else if (i % 4 == 1) system(name_of(i), take_queries<1>);
+        else if (i % 4 == 2) system(name_of(i), take_queries<2>);
+        else system(name_of(i), take_queries<3>);
+    }
+}
+
 int main(int argc, char** argv) {
-    bool paced = false, all = false;
+    bool paced = false, all = false, threads = false;
     for (int i = 1; i < argc; ++i) {
         if (std::strcmp(argv[i], "--world") == 0) run_as_code_process(argc, argv);
         if (std::strcmp(argv[i], "--paced") == 0) paced = true;
         if (std::strcmp(argv[i], "--all") == 0) all = true;
+        if (std::strcmp(argv[i], "--threads") == 0) threads = true;
     }
     std::string agent_program;
     int iters = 20000;
@@ -377,8 +483,9 @@ int main(int argc, char** argv) {
         if (std::strcmp(argv[i], "--agent-process") == 0) agent_program = argv[i + 1];
         if (std::strcmp(argv[i], "--steps") == 0) iters = std::atoi(argv[i + 1]);
     }
-    if (paced) {
-        measure_paced(agent_program, all);
+    if (paced || threads) {
+        if (paced) measure_paced(agent_program, all);
+        if (threads) measure_threads(agent_program);
         return 0;
     }
     std::string error;
