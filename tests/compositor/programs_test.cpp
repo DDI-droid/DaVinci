@@ -26,6 +26,14 @@ SupervisorSettings with_compositor(const std::string& compositor = DV_COMPOSITOR
     return settings;
 }
 
+// A compositor that takes a second longer, as on a machine that loads its graphics driver from a cold disk.
+SupervisorSettings with_slow_driver(const ScratchDir& scripts) {
+    SupervisorSettings settings = with_compositor(scripts.path + "/slow-compositor");
+    std::ofstream(settings.compositor) << "#!/bin/sh\nsleep 1\nexec " << DV_COMPOSITOR << " \"$@\"\n";
+    std::filesystem::permissions(settings.compositor, std::filesystem::perms::owner_all);
+    return settings;
+}
+
 struct WindowRig : BoardRig {
     explicit WindowRig(SupervisorSettings settings = with_compositor()) : BoardRig(test_world(0, size_t(1) << 30), std::move(settings)) {}
 
@@ -118,6 +126,16 @@ TEST_CASE("programs: what a launcher left running keeps its display when the lau
     CHECK(b.reaches(program, Doing::Ended));
 }
 
+TEST_CASE("programs: an X11 launcher's display ends with the window that it left open, though Xwayland still runs") {
+    constexpr auto kSoon = 5s;
+    WindowRig b;
+    LaunchSpec spec = b.window(std::string("exec ") + DV_TEST_X11_CLIENT + " launcher 336699", "x11-launcher.log");
+    spec.outlives_main = true;
+    const Id program = b.program(spec);
+    REQUIRE(b.says(spec, "configured 640x360\n"));
+    CHECK(b.until([&] { return b.state(program) && b.state(program)->doing == Doing::Ended; }, kSoon));
+}
+
 TEST_CASE("programs: one with a window that can't start says why") {
     LaunchSpec spec;
     spec.argv = {"/nonexistent/dv-no-such-program"};
@@ -128,7 +146,7 @@ TEST_CASE("programs: one with a window that can't start says why") {
     };
     for (const Case& c : {Case{DV_COMPOSITOR, "cannot run /nonexistent/dv-no-such-program: No such file"},
                           Case{"/nonexistent/dv-no-compositor", "cannot run /nonexistent/dv-no-compositor: No such file"},
-                          Case{"/bin/false", "cannot start its display"}}) {
+                          Case{"/bin/false", "cannot start its display, which needs the machine's libEGL.so.1"}}) {
         WindowRig b(with_compositor(c.compositor));
         const Id program = b.program(spec);
         REQUIRE(b.reaches(program, Doing::Ended));
@@ -139,15 +157,23 @@ TEST_CASE("programs: one with a window that can't start says why") {
 
 TEST_CASE("programs: a graphics driver that loads slowly doesn't end a launch, as the wait for a display is one of its own") {
     ScratchDir scripts;
-    SupervisorSettings settings = with_compositor(scripts.path + "/slow-compositor");
-    std::ofstream(settings.compositor) << "#!/bin/sh\nsleep 1\nexec " << DV_COMPOSITOR << " \"$@\"\n";
-    std::filesystem::permissions(settings.compositor, std::filesystem::perms::owner_all);
+    SupervisorSettings settings = with_slow_driver(scripts);
     settings.launch_wait = 200ms;
     WindowRig b(settings);
     const LaunchSpec spec = b.window("exec " + kShow, "slow.log");
     const Id program = b.program(spec);
     CHECK(b.says(spec, kMapped));
     REQUIRE(b.reaches(program, Doing::Running));
+}
+
+TEST_CASE("programs: one whose display doesn't start in time says so") {
+    ScratchDir scripts;
+    SupervisorSettings settings = with_slow_driver(scripts);
+    settings.display_wait = 200ms;
+    WindowRig b(settings);
+    const Id program = b.program(b.window("exec " + kShow, "late.log"));
+    REQUIRE(b.reaches(program, Doing::Ended));
+    CHECK(std::string(b.state(program)->why) == "its display did not start in time");
 }
 
 TEST_CASE("programs: channels, preloads and limits reach a program with a window, and its compositor gets no preload") {

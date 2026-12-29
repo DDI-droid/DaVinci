@@ -25,6 +25,8 @@ target_link_libraries(dv_test_wayland_client PRIVATE dv_test_xdg_shell)
 add_executable(dv_test_x11_client x11_client.cpp)
 target_link_libraries(dv_test_x11_client PRIVATE xcb dv_warnings)
 
+add_library(dv_driver_probe SHARED driver_probe.cpp)
+
 add_executable(dv_compositor_tests ../main.cpp compositor_test.cpp programs_test.cpp)
 target_link_libraries(dv_compositor_tests PRIVATE dv_process dv_doctest dv_warnings)
 target_include_directories(dv_compositor_tests PRIVATE ${PROJECT_SOURCE_DIR}/tests)
@@ -32,10 +34,11 @@ target_compile_definitions(dv_compositor_tests PRIVATE
   DV_PROCESS_LAUNCHER="$<TARGET_FILE:davinci-launch>"
   DV_PROCESS_PROBE="$<TARGET_FILE:dv_process_probe>"
   DV_PRELOAD_PROBE="$<TARGET_FILE:dv_preload_probe>"
+  DV_DRIVER_PROBE="$<TARGET_FILE:dv_driver_probe>"
   DV_COMPOSITOR="$<TARGET_FILE:davinci-compositor>"
   DV_TEST_CLIENT="$<TARGET_FILE:dv_test_wayland_client>"
   DV_TEST_X11_CLIENT="$<TARGET_FILE:dv_test_x11_client>")
-add_dependencies(dv_compositor_tests davinci-compositor dv_test_wayland_client dv_test_x11_client davinci-launch dv_process_probe dv_preload_probe)
+add_dependencies(dv_compositor_tests davinci-compositor dv_test_wayland_client dv_test_x11_client davinci-launch dv_process_probe dv_preload_probe dv_driver_probe)
 
 # A Vulkan app presenting through the compositor under the hook layer, where the node built the layer.
 if(TARGET VkLayer_davinci_hook)

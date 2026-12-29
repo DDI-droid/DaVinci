@@ -628,7 +628,7 @@ jobs:
         run: |
           sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
           sudo apt-get update -qq -o Acquire::Retries=3
-          sudo apt-get install -y -qq ninja-build avahi-daemon avahi-utils zbar-tools pkg-config bison libegl1 libgles2 libgbm1 xkb-data mesa-vulkan-drivers
+          sudo apt-get install -y -qq ninja-build avahi-daemon avahi-utils zbar-tools pkg-config bison libegl1 libgles2 libgbm1 xkb-data xwayland libxcb1-dev mesa-vulkan-drivers
           pipx install meson==1.7.0
       - name: Slang
         run: |
@@ -651,6 +651,7 @@ jobs:
       - name: Build
         run: |
           cmake --build build -j 4 --target davinci-node davinci-launch davinci-compositor davinci-clang davinci-code-process davinci-agent-process dv_python_package dv_code_process_tests dv_agent_shader_tests dv_test_wayland_client
+          c++ -std=c++20 tests/compositor/x11_client.cpp -lxcb -o build/tests/compositor/dv_test_x11_client
           cp -P "$RUNNER_TEMP"/slang/lib/libslang*.so* build/node
           cp -P "$RUNNER_TEMP"/slang/lib/libslang*.so* build/node/agent_process
           mkdir build/node/agent/lib
@@ -700,8 +701,8 @@ jobs:
           ls -l "$PROGRAMS" "$PROGRAMS.tar.gz"
       - name: Every file asks only for what a glibc 2.28 system has
         run: python3 .github/any-linux/check_archive.py "$PROGRAMS"
-      - name: The archive's node runs a Python program for agents' code, which reads its exit code, and a program with a window
-        run: XDG_RUNTIME_DIR="/run/user/$(id -u)" bash .github/any-linux/run_program.sh "$PROGRAMS" build/tests/compositor/dv_test_wayland_client
+      - name: The archive's node runs a Python program for agents' code, which reads its exit code, and programs with a window
+        run: XDG_RUNTIME_DIR="/run/user/$(id -u)" bash .github/any-linux/run_program.sh "$PROGRAMS" build/tests/compositor
       - name: The Python package loads in Python 3.9 on a system with glibc 2.28
         run: |
           docker run --rm -v "$PWD/$PROGRAMS/python:/python:ro" -e PYTHONPATH=/python almalinux:8 sh -c \
