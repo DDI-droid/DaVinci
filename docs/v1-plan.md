@@ -725,8 +725,9 @@ adopted into the doc (rev 151); the sync rebuild builds them.
     `query.par_each(f)` splits one big loop. The main node gives its systems the cores that the two pools beside the steps
     leave, and wakes another thread only for 50 us of work; an iPad keeps to one thread. A system starts as soon as those
     it needs are done. Agents' systems that take queries have turns at the same time, on threads of the code process, but
-    not beside DaVinci's own: on one thread, and on another for each 50 us of work beside the longest system. With several,
-    a system of 50 us or more has a turn of its own, and shorter ones share one up to that; with one, all share a turn.
+    not beside DaVinci's own: on one thread, and on another for each 50 us of work beside the longest chain of systems that
+    wait for each other. A system of 50 us or more has a turn of its own, and shorter ones share one up to that; with less
+    than 50 us beside the longest system, all share one.
   - A name belongs to one system. `system` with a taken name is refused, and its author is told who has it.
     `replace_system(name, fn)` gives a system new code, which runs from the next time it is due: it keeps its place, how
     often it runs and whether it is on, and its author is the new code's. Agent code can replace one of DaVinci's own
