@@ -51,5 +51,4 @@ private:
 } // namespace dv
 
 DV_FIELDS(dv::TreeSystems, list)
-DV_DELIVERY(dv::TreeSystems, ::dv::Delivery::Pushed, list)
 DV_SPARSE(dv::TreeSystems)

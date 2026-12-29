@@ -1,0 +1,24 @@
+name: probe
+on:
+  push: {}
+jobs:
+  probe:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - run: python3 .github/one_line_comments.py
+      - name: Toolchain
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
+          sudo apt-get update -qq -o Acquire::Retries=3
+          sudo apt-get install -y -qq ninja-build libssl-dev llvm-18-dev libclang-18-dev libclang-cpp18-dev libclang-common-18-dev liblld-18-dev zlib1g-dev libzstd-dev
+      - run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DDV_WERROR=ON -DDV_BUILD_BENCH=OFF -DDV_BUILD_CODE_PROCESS=OFF -DDV_BUILD_QUIC=ON
+      - name: Build
+        run: cmake --build build --target dv_quic_tests
+      - name: Network buffers
+        run: sudo sysctl -w net.core.rmem_max=33554432 net.core.wmem_max=33554432
+      - name: Over the network
+        run: for i in 1 2 3; do ./build/tests/quic/dv_quic_tests --duration=true -tc='tree systems*' || true; done
