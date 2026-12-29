@@ -127,8 +127,12 @@ bool Network::open_board_at(const std::string& endpoint) {
     const std::string before = port_of(main_endpoint_);
     if (!set_main_endpoint(endpoint)) return false;
     if (port_of(main_endpoint_) == before) return true;
-    if (main_link_) forget(main_link_);
     board_moved_ = true;
+    if (!main_link_) return true;
+    // With new sockets, as another board at the old port goes on calling this machine where it heard it.
+    stack_.pause();
+    forget(main_link_);
+    stack_.unpause();
     return true;
 }
 
