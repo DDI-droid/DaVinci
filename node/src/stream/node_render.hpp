@@ -6,6 +6,7 @@
 #include <unordered_map>
 #include <vector>
 
+#include "davinci/lib/tree_systems.hpp"
 #include "davinci/net/streams.hpp"
 #include "pictures.hpp"
 
@@ -44,6 +45,7 @@ private:
     bool asked_ = false;
     std::optional<Gpu> gpu_;
     std::unique_ptr<Pictures> pictures_;
+    MissedSteps missed_;
     // What stands on entities that aren't drawn, by the entity.
     std::unordered_map<uint64_t, const char*> told_;
 };

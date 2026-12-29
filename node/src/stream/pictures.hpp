@@ -22,10 +22,12 @@ struct PicturesConfig {
     render::Compiled surface_shader;
     // The scene's shaders, the ones every iPad draws text, ink and images with.
     Hash128 scene_cull, scene_draw;
-    // Where an entity's records go; called once it is drawn for the first time.
+    // The way into the stream the entity's StreamSink names; called once its picture is first drawn.
     std::function<std::unique_ptr<Records>(World&, Id)> open_stream;
 };
 
+// The entities that RenderOn puts on this node.
+std::vector<Id> drawn_on_node(World& w);
 // Why the picture of an entity that RenderOn puts on this node has no way out, or null. Only code wires it: with a StreamSink that names a stream of this node.
 const char* unwired(World& w, Id id);
 
@@ -37,10 +39,12 @@ public:
     Pictures(const Pictures&) = delete;
     Pictures& operator=(const Pictures&) = delete;
 
-    // What dv.render runs, for code that replaces it.
+    // What dv.render runs: draws each picture some view shows into its stream, once for all entities that show the same stream.
     void render();
+    // After steps that render() missed, whose changes it did not see.
+    void look_again();
 
-    // An entity's picture, or null while it has none.
+    // The picture an entity shows, or null while it has none.
     const Picture* picture(Id id) const;
     uint64_t drawings() const { return drawings_; }
 
@@ -62,6 +66,8 @@ private:
         Vec2d min, max;
     };
     struct Drawn {
+        // The one drawn, of those that show the stream.
+        Id id;
         std::unique_ptr<Picture> picture;
         Look look;
         Part part;
@@ -81,9 +87,10 @@ private:
     Pictures(World& w, const order::Index& order, PicturesConfig config);
     void note_changes();
     std::vector<View> views();
-    const View* seen_by(const std::vector<View>& all, Id id, const WorldPlacement& at) const;
-    void consider(Id id, const WorldPlacement& at, const std::vector<View>& all);
-    void let_go(Id id, float rate);
+    std::optional<View> seen_by(const std::vector<View>& all, const std::vector<Id>& shown, const WorldPlacement& at) const;
+    Id drawn_of(uint64_t stream, const std::vector<Id>& shown) const;
+    void consider(uint64_t stream, const std::vector<Id>& shown, const std::vector<View>& all);
+    void let_go(uint64_t stream, float rate);
     Part part_for(const WorldPlacement& at, const View& view) const;
     double density_for(const Drawn& d, const Part& part, const View& view, const Sending& how) const;
     bool needs_surface(Drawn& d, const Look& look, const WorldPlacement& at, const View& view, bool seen, const Sending& how) const;
@@ -99,6 +106,7 @@ private:
     render::VulkanDevice& device_;
     std::unique_ptr<Passes> passes_;
     render::Renderer renderer_;
+    // By the stream each goes into.
     std::unordered_map<uint64_t, Drawn> drawn_;
     std::unordered_map<Hash128, bool, Hash128Hash> timed_;
     // Every drawing goes through this one texture, one after another.
