@@ -679,6 +679,25 @@ TEST_CASE("compositor: a resize out of range is ignored and one in range changes
     CHECK(r.sup->state(r.h) == State::Running);
 }
 
+TEST_CASE("compositor: the app's picture stays when its output takes another rate or size") {
+    Rig r({"show", kColour});
+    const auto coloured = [](const display::ReceivedFrame& f) { return (centre_pixel(f) & kColourMask) == kColourValue; };
+    REQUIRE(r.until([&] { return !r.frames.empty() && coloured(r.frames.back()); }));
+    r.frames.clear();
+    display::Resize m;
+    m.width = kWidth;
+    m.height = kHeight;
+    SUBCASE("rate") { m.rate = 120; }
+    SUBCASE("size") {
+        m.width = kResizedWidth;
+        m.height = kResizedHeight;
+    }
+    send_message(r.display, m);
+    const auto next = r.next_frame();
+    REQUIRE(next);
+    CHECK(coloured(*next));
+}
+
 TEST_CASE("compositor: the output shows as many frames a second as the node says") {
     Rig r({"animate", kColour});
     REQUIRE(r.until([&] { return r.came > 10; }));
