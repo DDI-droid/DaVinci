@@ -208,12 +208,12 @@ dv::net::QuicIdentity identity_of(const std::string& name) {
     return {identity.certificate, identity.key};
 }
 
-// The node process on the network, which answers each ask with an empty list, and the devices that dial it.
+// The node process on the network, which answers each ask with an empty list unless it is to stay silent, and the devices that dial it.
 struct Front {
-    explicit Front(Paired& paired)
-        : cluster(identity_of("paired-main"), "127.0.0.1:0", paired, [this](dv::net::LinkId from, const dv::net::Ask& ask) {
+    explicit Front(Paired& paired, bool answers = true)
+        : cluster(identity_of("paired-main"), "127.0.0.1:0", paired, [this, answers](dv::net::LinkId from, const dv::net::Ask& ask) {
               asked.push_back(ask);
-              cluster.answer(from, {.number = ask.number});
+              if (answers) cluster.answer(from, {.number = ask.number});
           }) {}
     // A device that shows this code, if any, and asks for the list.
     std::unique_ptr<dv::net::ClusterLink> device(const std::string& name, const std::string& code = {}) {
@@ -500,6 +500,68 @@ TEST_CASE("pairing: over QUIC, a device that another program takes off the list 
     MESSAGE("turned away after " << took << " ms");
     CHECK(took < 2000);
     CHECK(forest.until([&] { return device.network->not_paired(); }));
+}
+
+TEST_CASE("cluster link: an ask that was on its way when the iPad went away is answered once it is back") {
+    Cluster cluster;
+    Paired paired = cluster.list();
+    Front front(paired);
+    const auto device = front.device("paired-a", paired.new_code());
+    REQUIRE(front.lets_in(*device));
+    const std::uint32_t ask = device->list();
+    CHECK_FALSE(device->poll());
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    device->pause();
+    CHECK(front.asked.back().number != ask);
+    device->unpause();
+    std::optional<dv::net::Answer> answer;
+    CHECK(front.until([&] { return (answer = device->poll()).has_value(); }));
+    REQUIRE(answer);
+    CHECK(answer->number == ask);
+}
+
+TEST_CASE("cluster link: what the node process heard but didn't answer is asked again once that has started again, also at another address") {
+    Cluster cluster;
+    Paired paired = cluster.list();
+    auto silent = std::make_unique<Front>(paired, false);
+    const auto device = silent->device("paired-a", paired.new_code());
+    REQUIRE(silent->until([&] { return !device->poll() && silent->asked.size() == 2; }));
+    const std::uint32_t ask = silent->asked.back().number;
+    silent.reset();
+    Front again(paired);
+    device->set_address(again.address().substr(0, again.address().find('#')));
+    std::optional<dv::net::Answer> answer;
+    CHECK(again.until([&] {
+        answer = device->poll();
+        return answer && answer->number == ask;
+    }));
+    CHECK(device->board_endpoint(7) == "127.0.0.1:7#" + again.cluster.stack().key());
+}
+
+TEST_CASE("cluster link: a message that goes on past the size it named is refused, and takes no memory past that") {
+    // Hands out the same bytes of one message again and again.
+    struct Endless final : dv::net::Stack {
+        dv::net::IntentResult apply(const dv::net::LinkIntent&) override { return dv::net::IntentResult::Accepted; }
+        std::size_t poll_status(std::span<dv::net::LinkStatus>) override { return 0; }
+        dv::net::SendResult send(dv::net::LinkId, std::span<const dv::net::Record>) override { return {}; }
+        dv::net::ReceiveResult receive(dv::net::LinkId, std::span<dv::net::RecordFragment> into) override {
+            dv::net::ReceiveResult result;
+            for (; result.fragments < into.size() && sent < 1000; ++result.fragments, ++sent) {
+                dv::net::RecordFragment& fragment = into[result.fragments] = {};
+                fragment.traffic = dv::net::TrafficKind::Event;
+                fragment.record_offset = 1;
+                fragment.record_size = 100;
+                fragment.payload = payload;
+            }
+            return result;
+        }
+        const std::shared_ptr<const std::vector<std::byte>> bytes = std::make_shared<const std::vector<std::byte>>(60);
+        const dv::net::BufferHandle payload = std::make_shared<const dv::net::Buffer>(bytes, std::span<const std::byte>(*bytes));
+        int sent = 0;
+    } stack;
+    dv::net::MessageReader reader;
+    CHECK_FALSE(reader.read(stack, 1, [](std::span<const std::byte>) { FAIL("it isn't a whole message"); }));
+    CHECK(stack.sent < 1000);
 }
 
 TEST_CASE("pairing: the link carries the address, the key and a code when there is one, and a node on every interface gives an address of this machine") {

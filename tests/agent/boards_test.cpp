@@ -6,13 +6,17 @@
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
+#include <filesystem>
 #include <fstream>
+#include <memory>
 #include <optional>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "davinci/lib/ink.hpp"
 #include "davinci/lib/machines.hpp"
+#include "davinci/net/quic/udp.hpp"
 #include "davinci/payloads.hpp"
 #include "davinci/render/gpu_scene.hpp"
 #include "davinci/render/shader.hpp"
@@ -58,6 +62,31 @@ quic_test::Machine pad_at(const std::string& name, const std::string& endpoint) 
     quic_test::Start start;
     start.tune = [](dv::net::QuicConfig& config) { config.limits = dv::net::default_limits(); };
     return quic_test::joining(name, dv::MachineKind::IPad, endpoint, std::move(start));
+}
+
+// Why this ask isn't done, once the main node says so.
+std::string refusal(Asking& asking, std::uint32_t number) {
+    std::optional<dv::net::Answer> answer;
+    do answer = asking.answer(number);
+    while (answer && answer->why.empty() && !answer->port);
+    REQUIRE(answer);
+    return answer->why;
+}
+
+// This UDP port of the machine, or any for 0, held; null while another program has it.
+std::unique_ptr<dv::net::quic::UdpSocket> hold(int port) {
+    sockaddr_storage at{};
+    std::string error;
+    REQUIRE(dv::net::quic::parse_address("0.0.0.0:" + std::to_string(port), at));
+    return dv::net::quic::UdpSocket::open(at, {}, &error);
+}
+
+int port_in(const std::string& endpoint) { return std::stoi(endpoint.substr(endpoint.rfind(':') + 1)); }
+
+// Leaves the folder with a save that can't be read.
+void spoil(const std::string& folder) {
+    std::filesystem::create_directories(folder);
+    std::ofstream(folder + "/snap-09999999999999999999.dvs") << "no snapshot";
 }
 
 const dv::net::BoardInfo* named(const std::vector<dv::net::BoardInfo>& boards, const std::string& name) {
@@ -217,6 +246,96 @@ TEST_CASE("boards: one that crashes leaves the other alone, and comes back with 
     CHECK(asking.open(first) == where);
 }
 
+TEST_CASE("boards: the one named with --board leaves the others alone too, when it can't be opened again after a crash") {
+    const Cluster cluster;
+    const std::string house = cluster.dir.path + "/house";
+    const Node node(house, cluster.log, kCompileMs, kForIPads);
+    Asking asking(pairing_in(cluster.log), kAsker);
+    REQUIRE_MESSAGE(!asking.open_last().empty(), text_of(cluster.log));
+    const pid_t crashing = board_process(node.pid);
+    Pad pad(pairing_in(cluster.log), {}, 0, kOne, nullptr, asking.make("Second"));
+    draw(pad, 1);
+    const std::uint64_t run = pad.machine.sync->run();
+
+    spoil(house);
+    kill(crashing, SIGSEGV);
+    REQUIRE_MESSAGE(within(kPatience, [&] { return count_of(text_of(cluster.log), "cannot load the board in " + house) == 1; }), text_of(cluster.log));
+    pad.run(200);
+    CHECK_FALSE(ended(node.pid));
+    CHECK(pad.machine.sync->joined());
+    CHECK(pad.machine.sync->run() == run);
+    const std::vector<dv::net::BoardInfo> boards = asking.boards();
+    REQUIRE(named(boards, "house"));
+    CHECK(refusal(asking, asking.link.open(named(boards, "house")->id)).find("cannot open this board") != std::string::npos);
+}
+
+TEST_CASE("boards: a code that waits for an iPad goes on waiting when a board crashes") {
+    const Cluster cluster;
+    const Node node(cluster.dir.path + "/house", cluster.log, kCompileMs, kForIPads);
+    const Pairing pairing = pairing_in(cluster.log);
+    const pid_t crashing = next_board_process(node.pid);
+    REQUIRE(crashing > 0);
+    kill(crashing, SIGSEGV);
+    REQUIRE_MESSAGE(next_board_process(node.pid, crashing) > 0, text_of(cluster.log));
+    Asking asking(pairing, kOne);
+    CHECK(asking.boards().size() == 1);
+    CHECK_FALSE(asking.open_last().empty());
+}
+
+TEST_CASE("boards: each listens on the next port after the node process's that is free, past one that another program holds") {
+    const Cluster cluster;
+    std::unique_ptr<dv::net::quic::UdpSocket> taken;
+    for (int tries = 0; !taken || !hold(taken->port() - 1); ++tries) {
+        REQUIRE(tries < 100);
+        taken = hold(0);
+    }
+    const Node node({}, cluster.log, kCompileMs, {"--all-interfaces", "--port", std::to_string(taken->port() - 1)});
+    Asking asking(pairing_in(cluster.log), kAsker);
+    const std::string first = asking.open(asking.make("First")), second = asking.open(asking.make("Second"));
+    REQUIRE_MESSAGE(!first.empty(), text_of(cluster.log));
+    REQUIRE_MESSAGE(!second.empty(), text_of(cluster.log));
+    CHECK(port_in(first) > taken->port());
+    CHECK(port_in(second) > port_in(first));
+}
+
+TEST_CASE("boards: one that has to be started is answered with \"it loads\" and then with its port, also when the iPad is away in between") {
+    const Cluster cluster;
+    const Node node({}, cluster.log, kCompileMs, kForIPads);
+    Asking asking(pairing_in(cluster.log), kAsker);
+    const std::uint32_t ask = asking.link.open(asking.make("First"));
+    const auto loads = asking.answer(ask);
+    REQUIRE(loads);
+    CHECK(loads->port == 0);
+    CHECK_MESSAGE(loads->why.empty(), loads->why);
+    asking.link.pause();
+    std::this_thread::sleep_for(100ms);
+    asking.link.unpause();
+    const auto listens = asking.answer(ask);
+    REQUIRE_MESSAGE(listens, text_of(cluster.log));
+    CHECK(listens->port != 0);
+    CHECK_MESSAGE(listens->why.empty(), listens->why);
+}
+
+TEST_CASE("boards: one whose process can't be started is said in the log and to who asked, and the node process goes on with the others") {
+    const Cluster cluster;
+    const std::string program = node_program() + "-once";
+    std::filesystem::remove(program);
+    std::filesystem::create_hard_link(node_program(), program);
+    const Node node({}, cluster.log, kCompileMs, kForIPads, {}, program);
+    Asking asking(pairing_in(cluster.log), kAsker);
+    const std::uint64_t second = asking.make("Second");
+    REQUIRE_FALSE(asking.open(asking.make("First")).empty());
+    std::filesystem::remove(program);
+    CHECK(refusal(asking, asking.link.open(second)).find("cannot open this board") != std::string::npos);
+    CHECK_MESSAGE(count_of(text_of(cluster.log), "cannot start the board process") == 1, text_of(cluster.log));
+    CHECK_FALSE(ended(node.pid));
+    CHECK(board_processes(node.pid).size() == 1);
+
+    std::filesystem::create_hard_link(node_program(), program);
+    CHECK_FALSE(asking.open(second).empty());
+    std::filesystem::remove(program);
+}
+
 TEST_CASE("boards: a device that isn't paired gets no list and opens nothing, not at a board's own address either") {
     const Cluster cluster;
     const Node node({}, cluster.log, kCompileMs, kForIPads);
@@ -340,11 +459,8 @@ TEST_CASE("boards: what can't be done is said, and the main node goes on: a name
     const Node node({}, cluster.log, kCompileMs, kForIPads);
     Asking asking(pairing_in(cluster.log));
     const auto refused = [&](std::uint32_t number, const std::string& why) {
-        std::optional<dv::net::Answer> answer;
-        do answer = asking.answer(number);
-        while (answer && answer->why.empty() && !answer->port);
-        REQUIRE(answer);
-        CHECK_MESSAGE(answer->why.find(why) != std::string::npos, answer->why);
+        const std::string said = refusal(asking, number);
+        CHECK_MESSAGE(said.find(why) != std::string::npos, said);
     };
     const std::uint64_t board = asking.make("First");
     for (const std::string& name : {std::string(), std::string("two\nlines")}) {
@@ -353,8 +469,7 @@ TEST_CASE("boards: what can't be done is said, and the main node goes on: a name
     }
     refused(asking.link.rename(board + 1, "Other"), "no such board");
     refused(asking.link.open(board + 1), "no such board");
-    std::filesystem::create_directories(cluster.folder(board));
-    std::ofstream(cluster.folder(board) + "/snap-00000000000000000001.dvs") << "no snapshot";
+    spoil(cluster.folder(board));
     refused(asking.link.open(board), "cannot open this board");
 
     const std::vector<dv::net::BoardInfo> boards = asking.boards();

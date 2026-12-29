@@ -31,12 +31,6 @@ const std::string kOnlyHere = "only this machine reaches its boards; to pair an 
 
 bool has_world(pid_t pid) { return text_of("/proc/" + std::to_string(pid) + "/maps").find("davinci-world") != std::string::npos; }
 
-size_t count_of(const std::string& text, const std::string& part) {
-    size_t n = 0;
-    for (size_t at = text.find(part); at != std::string::npos; at = text.find(part, at + 1)) ++n;
-    return n;
-}
-
 // What stands between the two texts, each time they are in the log.
 std::vector<std::string> each_said(const std::string& log, const std::string& before, const std::string& after) {
     const std::string text = text_of(log);
