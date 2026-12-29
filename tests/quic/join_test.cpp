@@ -241,6 +241,14 @@ TEST_CASE("sync: small payloads come as fast as the line brings them, and an iPa
 TEST_CASE("sync: an iPad takes in 64 payloads a step, also of 20 KB, when that many wait") {
     FastLine b(300, 20000);
     b.joined();
+    // What opened the board is taken in first: only the iPad steps, until its link is empty.
+    REQUIRE(wait_until(
+        [&] {
+            b.xw().step();
+            return b.main.stack->link_stats(b.link_to_x())->held_records == 0;
+        },
+        kJoinMs));
+    for (int i = 0; i < 5; ++i) b.xw().step();
     const LinkId link = b.x.network->main_link();
     // The 32 records that can be under way hold 96 of them.
     REQUIRE(wait_until(
