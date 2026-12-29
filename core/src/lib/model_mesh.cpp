@@ -28,6 +28,8 @@ struct Head {
     IndexedDraw solid, see_through;
     // The word each begins at.
     uint32_t materials = 0, vertices = 0;
+    // How far it reaches from its origin along each axis.
+    Vec3 reach;
 };
 constexpr uint32_t kIndices = sizeof(Head) / sizeof(uint32_t);
 
@@ -50,13 +52,14 @@ struct Material {
     // Where each picture lies on the texture: x, y, width and height, which is 0 where there is none.
     float pictures[kSlots][4] = {};
 };
-static_assert(sizeof(Head) == 48 && sizeof(Vertex) == 28 && sizeof(Material) == 96);
+static_assert(sizeof(Head) == 60 && sizeof(Vertex) == 28 && sizeof(Material) == 96);
 
 // The mesh's bytes are a multiple of this, as a GPU buffer's are, so it goes there without another copy.
 constexpr size_t kWhole = 16;
 // The shader works out the normals of a vertex that has none.
 constexpr uint32_t kNoNormal = 0x80008000;
 constexpr const char* kUnreadable = "can't be read as glTF";
+constexpr const char* kElsewhere = "keeps buffers or pictures in other files, which aren't here; a .glb has all in one";
 
 struct Closed {
     void operator()(cgltf_data* gl) const { cgltf_free(gl); }
@@ -99,6 +102,8 @@ std::vector<float> floats(const cgltf_accessor* from, cgltf_size width) {
     if (cgltf_accessor_unpack_floats(from, out.data(), out.size()) != out.size()) out.clear();
     return out;
 }
+
+bool lies_elsewhere(const char* uri) { return uri && !std::string_view(uri).starts_with("data:"); }
 
 using Decoded = std::unique_ptr<void, void (*)(void*)>;
 
@@ -147,6 +152,7 @@ private:
     std::vector<const cgltf_image*> images_;
     std::vector<Shown> shown_;
     std::vector<Decoded> decoded_;
+    bool lacks_picture_ = false;
     Vec3 min_{FLT_MAX, FLT_MAX, FLT_MAX}, max_{-FLT_MAX, -FLT_MAX, -FLT_MAX};
 };
 
@@ -167,6 +173,7 @@ void Maker::take_material(const cgltf_material& from, uint32_t material) {
 void Maker::take_picture(const cgltf_texture_view& from, uint32_t material, Slot slot) {
     const cgltf_image* image = from.texture ? from.texture->image : nullptr;
     if (!image) return;
+    lacks_picture_ |= lies_elsewhere(image->uri);
     const bool colours = slot != kMetalRough;
     size_t i = 0;
     while (i < images_.size() && (images_[i] != image || pictures_[i].colours != colours)) ++i;
@@ -214,10 +221,9 @@ void Maker::take(const cgltf_node& node) {
 
 Made Maker::done() {
     Made made;
-    if (solid_.empty() && see_through_.empty()) {
-        made.problem = "has no triangles";
-        return made;
-    }
+    if (lacks_picture_) made.problem = kElsewhere;
+    else if (solid_.empty() && see_through_.empty()) made.problem = "has no triangles";
+    if (!made.problem.empty()) return made;
     made.pictures = render::pack_model_pictures(pictures_);
     for (const Shown& s : shown_) {
         const render::ModelPicture& p = pictures_[s.picture];
@@ -238,6 +244,7 @@ Made Maker::done() {
     head.see_through.indices = uint32_t(see_through_.size());
     head.materials = add(see_through_);
     head.vertices = add(materials_);
+    head.reach = {std::max(-min_.x, max_.x), std::max(-min_.y, max_.y), std::max(-min_.z, max_.z)};
     add(vertices_);
     made.mesh.resize((made.mesh.size() + kWhole - 1) / kWhole * kWhole);
     std::memcpy(made.mesh.data(), &head, sizeof(head));
@@ -254,9 +261,7 @@ Made Maker::done() {
 std::string problem_of(cgltf_data& gl, size_t size) {
     for (cgltf_size i = 0; i < gl.extensions_required_count; ++i)
         if (const std::string needed = gl.extensions_required[i]; needed.find("compression") != needed.npos) return "needs " + needed + ", which can't be read here";
-    const auto elsewhere = [](const auto& part) { return part.uri && !std::string_view(part.uri).starts_with("data:"); };
-    if (std::any_of(gl.buffers, gl.buffers + gl.buffers_count, elsewhere) || std::any_of(gl.images, gl.images + gl.images_count, elsewhere))
-        return "keeps buffers or pictures in other files, which aren't here; a .glb has all in one";
+    if (std::any_of(gl.buffers, gl.buffers + gl.buffers_count, [](const cgltf_buffer& b) { return lies_elsewhere(b.uri); })) return kElsewhere;
     // cgltf_validate multiplies these without a look at how large they are.
     const auto fits = [&](const cgltf_accessor& a) { return a.count <= size && a.stride <= size && a.sparse.count <= size; };
     const cgltf_options options{};

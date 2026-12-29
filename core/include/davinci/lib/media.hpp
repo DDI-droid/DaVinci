@@ -39,6 +39,9 @@ struct Model {
     uint32_t triangles = 0;
 };
 
+// How each reason begins that goes once the model has a file that can be drawn.
+inline constexpr const char* kItsFile = "its file ";
+
 void register_types(World& w);
 // From a glTF file that has all in one (.glb, or embedded), upright and with its front to the viewer, a unit of it one point; no entity when its bytes are no glTF.
 Id create(World& w, const void* data, size_t n, const Placement& at = {}, Id parent = {});

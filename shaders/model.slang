@@ -1,8 +1,8 @@
 // Draws a model's mesh, which core/src/lib/model_mesh.cpp made of its file: solid parts first, then see-through ones, seen straight on.
 import davinci;
 
-// Where the mesh says its materials and its vertices begin, and how many words each takes.
-static const uint kMaterialsAt = 10, kVerticesAt = 11, kMaterialWords = 24, kVertexWords = 7;
+// Where the mesh says its materials and its vertices begin and how far it reaches along each axis, and how many words each of them takes.
+static const uint kMaterialsAt = 10, kVerticesAt = 11, kReachAt = 12, kMaterialWords = 24, kVertexWords = 7;
 static const uint kNoNormal = 0x80008000u;
 // Which of a material's pictures, by the word its place begins at.
 static const uint kBase = 12, kMetalRough = 16, kEmissive = 20;
@@ -52,8 +52,8 @@ Varyings model_vertex(uint index : SV_VertexID) {
     Varyings o;
     o.seen = from_camera(view, e, local);
     o.position = clip_position(view, o.seen);
-    // Nearer is less; nothing of the model is farther from its origin than its box's farthest corner.
-    float reach = length(max(abs(e.bmin.xyz), abs(e.bmax.xyz)) * e.scale.xyz);
+    // Nearer is less; the box may already be another file's.
+    float reach = length(four(kReachAt).xyz * e.scale.xyz);
     o.position.z = 0.5 + 0.499 * rotate(e.rot, local * e.scale.xyz).z / max(reach, 1.0e-20);
     o.normal = rotate(e.rot, normal_of(mesh[at + 3]) / e.scale.xyz);
     o.uv = asfloat(uint2(mesh[at + 4], mesh[at + 5]));
