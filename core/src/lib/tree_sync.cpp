@@ -765,6 +765,7 @@ void TreeSync::on_join(Peer& p, Reader& r) {
     p.payloads.clear();
     p.asked_for = 0;
     p.asks.w.clear();
+    p.buckets.clear();
     p.heard = p.passed = 0;
     p.offered.clear();
     p.has.clear();
@@ -1358,6 +1359,16 @@ void TreeSync::hide(Id id, Id parent) {
         value_steps_.forget(*it);
         s_.destroy(*it);
     }
+}
+
+// The entity as this machine has it, in its tree or hidden; 0 when it has none.
+uint64_t TreeSync::hash_kept(Id id) {
+    if (s_.alive(id)) return hash_element(w_, id, scratch_);
+    const auto hid = hidden_.find(id.v);
+    if (hid == hidden_.end()) return 0;
+    uint64_t sum = content_hash(&hid->second.parent, sizeof(Id)).lo;
+    for (const auto& [wire, value] : hid->second.values) sum += content_hash(value.data(), value.size()).lo * (2 * uint64_t(wire) + 1);
+    return sum;
 }
 
 void TreeSync::keep_hidden(Id id, TypeId wire, const std::vector<std::byte>* value) {
@@ -2163,14 +2174,21 @@ void TreeSync::on_group_hashes(Peer& p, Reader& r) {
     answer_group(r, p.sums, p.check);
 }
 
-// Each bucket asked for, whole: the main node's copy of every element of the machine's tree in it, after how far it read the machine's steps.
 void TreeSync::on_want_buckets(Peer& p, Reader& r) {
     const uint32_t n = r.u32();
-    FrameWriter& f = p.check;
-    write_state(p, f);
-    for (uint32_t i = 0; i < n && !r.failed(); ++i) {
+    for (uint32_t i = 0; i < n; ++i) {
         const uint32_t b = r.u32();
         if (r.failed() || b >= kBuckets) break;
+        p.buckets.push_back(b);
+    }
+}
+
+// Each bucket asked for, whole: the main node's copy of every entity of the machine's tree in it, after how far it read the machine's steps. It goes once the machine was told every change in it.
+void TreeSync::send_buckets(Peer& p) {
+    if (p.buckets.empty()) return;
+    FrameWriter f;
+    write_state(p, f);
+    for (const uint32_t b : std::exchange(p.buckets, {})) {
         std::vector<Id> ids;
         index_.each(b, w_, [&](Id id) {
             if (in_tree(p, id)) ids.push_back(id);
@@ -2181,10 +2199,12 @@ void TreeSync::on_want_buckets(Peer& p, Reader& r) {
         for (Id id : ids) {
             each_component(w_, id, [&](TypeId t, const void* v, size_t) { offer(p, s_.type(t), v); });
             encode_element(w_, id, f.w, config_.timing.zero_run);
-            if (!p.structure.count(id.v)) p.held.set(id, true);
+            p.held.set(id, true);
         }
         f.end();
     }
+    queue(p, f);
+    drain(p);
 }
 
 // The machine makes a bucket match the main node's copy, except its own changes the main node had not read and elements held for payloads.
@@ -2198,9 +2218,9 @@ void TreeSync::on_bucket_data(Peer& p, Reader& r) {
         skip_element(r);
         got.insert(id.v);
         if (waiting_.count(id.v)) continue;
-        const uint64_t before = s_.alive(id) ? hash_element(w_, id, scratch_) : 0;
+        const uint64_t before = hash_kept(id);
         take_element(p, element, p.applied, p.mark.of(id), true);
-        if (!s_.alive(id) || hash_element(w_, id, scratch_) != before) ++repairs_;
+        if (hash_kept(id) != before) ++repairs_;
     }
     std::vector<Id> gone;
     index_.each(b, w_, [&](Id id) {
@@ -2295,7 +2315,9 @@ void TreeSync::publish() {
             note(*p, changes, ops);
             send(*p);
             // What still waits to go differs there, and would only be sent twice.
-            if (now - p->summary_at >= config_.timing.summary_every && p->unsent.empty() && p->payloads.empty()) send_summary(*p);
+            if (!p->unsent.empty() || !p->payloads.empty() || !p->structure.empty() || !p->values.idle() || !p->answers.empty()) continue;
+            send_buckets(*p);
+            if (now - p->summary_at >= config_.timing.summary_every) send_summary(*p);
         }
         if (sweep) changes_.forget_before(now > config_.timing.catch_up_steps ? now - config_.timing.catch_up_steps : 0);
     } else {

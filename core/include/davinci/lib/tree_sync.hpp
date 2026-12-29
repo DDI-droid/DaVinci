@@ -191,6 +191,8 @@ private:
         BucketSums sums;
         // The hash check's answers to the record being read.
         FrameWriter check;
+        // On the main node, the buckets the machine asked for.
+        std::vector<uint32_t> buckets;
         StepIn in;
         // On the main node, entities whose state answers a refused change.
         std::unordered_set<uint64_t> answers;
@@ -279,6 +281,7 @@ private:
     void on_want_group(Peer& p, Reader& r);
     void on_group_hashes(Peer& p, Reader& r);
     void on_want_buckets(Peer& p, Reader& r);
+    void send_buckets(Peer& p);
     void on_bucket_data(Peer& p, Reader& r);
     void on_payload(Peer& p, const std::vector<std::byte>& bytes);
     bool lacks(Hash128 h, Delivery d);
@@ -323,6 +326,7 @@ private:
     void apply_kept();
     void delete_kept();
     void hide(Id id, Id parent);
+    uint64_t hash_kept(Id id);
     void keep_hidden(Id id, TypeId wire, const std::vector<std::byte>* value);
     void show(Id id);
     void show_hidden();
