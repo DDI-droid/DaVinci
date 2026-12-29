@@ -9,6 +9,7 @@
 #include <cstring>
 #include <memory>
 
+#include "../lib/model_mesh.hpp"
 #include "davinci/render/colour.hpp"
 #include "davinci/render/gpu_scene.hpp"
 
@@ -95,24 +96,23 @@ Pixels halve(const Pixels& from, uint8_t* to, size_t row) {
     return half;
 }
 
-// The picture and its halves; the shader finds them in the same places.
-bool decode(const PlacedPicture& p, std::span<const std::byte> encoded, GpuData& out) {
+// The picture and its halves, where the shader looks for them; its place stays white when it can't be decoded.
+void decode(const PlacedPicture& p, std::span<const std::byte> encoded, GpuData& out) {
     int width = 0, height = 0, channels = 0;
     const std::unique_ptr<stbi_uc, void (*)(void*)> decoded(
         stbi_load_from_memory(reinterpret_cast<const stbi_uc*>(encoded.data()), int(encoded.size()), &width, &height, &channels, int(kPixel)), stbi_image_free);
-    if (!decoded) return false;
+    if (!decoded) return;
     Pixels from{decoded.get(), size_t(width) * kPixel, uint32_t(width), uint32_t(height)};
     // The texture is read as sRGB, so plain numbers are written as if they were light.
     if (!p.colours)
         for (size_t i = 0; i < from.row * from.height; ++i) from.at[i] = srgb().code(float(from.at[i]) / 255);
     while (from.width > p.width || from.height > p.height) from = halve(from, from.at, from.row);
-    if (from.width != p.width || from.height != p.height) return false;
+    if (from.width != p.width || from.height != p.height) return;
     const size_t row = size_t(out.width) * kPixel;
     const auto at = [&](uint32_t x, uint32_t y) { return reinterpret_cast<uint8_t*>(out.bytes.data()) + y * row + size_t(x) * kPixel; };
     for (uint32_t y = 0; y < p.height; ++y) std::memcpy(at(p.x, p.y + y), from.at + y * from.row, size_t(p.width) * kPixel);
     from = {at(p.x, p.y), row, p.width, p.height};
     for (uint32_t level = 1; p.width >> level && p.height >> level; ++level) from = halve(from, at(p.x + p.width, p.y + p.height - (p.height >> (level - 1))), row);
-    return true;
 }
 
 } // namespace
@@ -151,10 +151,9 @@ Description model_description(Hash128 shader) {
     return d;
 }
 
-Hash128 model_look(World& w, Id id) {
-    const model::Model* m = w.get<model::Model>(id);
+Hash128 models_look(World& w) {
     Hash128 look;
-    if (m && m->mesh) w.query<const SceneShaders>().each([&](Id, const SceneShaders& s) { look = s.models; });
+    w.query<const SceneShaders>().each([&](Id, const SceneShaders& s) { look = s.models; });
     return look;
 }
 
@@ -188,11 +187,13 @@ std::vector<std::byte> pack_model_pictures(std::span<ModelPicture> pictures) {
             p.height = std::max(p.height / 2, 1u);
         }
     }
-    PicturesHead head{1, 1, uint32_t(pictures.size())};
+    const auto read = [](const ModelPicture& p) { return p.width != 0; };
+    PicturesHead head{1, 1, uint32_t(std::count_if(pictures.begin(), pictures.end(), read))};
     std::vector<PlacedPicture> placed;
-    size_t end = sizeof(head) + pictures.size() * sizeof(PlacedPicture);
+    size_t end = sizeof(head) + head.count * sizeof(PlacedPicture);
     for (size_t i = 0; i < pictures.size(); ++i) {
         ModelPicture& p = pictures[i];
+        if (!read(p)) continue;
         p.x = uint32_t(places[i].x);
         p.y = uint32_t(places[i].y);
         head.width = std::max(head.width, p.x + uint32_t(places[i].w));
@@ -204,12 +205,23 @@ std::vector<std::byte> pack_model_pictures(std::span<ModelPicture> pictures) {
     std::memcpy(out.data(), &head, sizeof(head));
     if (!placed.empty()) std::memcpy(out.data() + sizeof(head), placed.data(), placed.size() * sizeof(PlacedPicture));
     out.reserve(end);
-    for (const ModelPicture& p : pictures) out.insert(out.end(), p.encoded.begin(), p.encoded.end());
+    for (const ModelPicture& p : pictures)
+        if (read(p)) out.insert(out.end(), p.encoded.begin(), p.encoded.end());
     return out;
 }
 
+bool model_mesh_view(std::span<const std::byte> payload, GpuData& out, std::string& error) {
+    if (!model::whole(payload)) {
+        error = "the model's mesh can't be read";
+        return false;
+    }
+    out.kind = Kind::Buffer;
+    out.bytes.assign(payload.begin(), payload.end());
+    return true;
+}
+
 bool model_pictures_view(std::span<const std::byte> payload, GpuData& out, std::string& error) {
-    error = "a picture of the model can't be read";
+    error = "the model's pictures can't be read";
     PicturesHead head;
     if (payload.size() < sizeof(head)) return false;
     std::memcpy(&head, payload.data(), sizeof(head));
@@ -219,13 +231,15 @@ bool model_pictures_view(std::span<const std::byte> payload, GpuData& out, std::
     out.format = Format::RGBA8Srgb;
     out.width = head.width;
     out.height = head.height;
-    out.bytes.assign(size_t(head.width) * head.height * kPixel, std::byte{0});
+    // White, which leaves a material as its numbers say it is.
+    out.bytes.assign(size_t(head.width) * head.height * kPixel, std::byte{0xFF});
     for (uint32_t i = 0; i < head.count; ++i) {
         PlacedPicture p;
         std::memcpy(&p, after.data() + i * sizeof(p), sizeof(p));
-        const bool inside = p.width <= kMostSide && uint64_t(p.x) + p.width + p.width / 2 <= head.width && uint64_t(p.y) + p.height <= head.height &&
-                            uint64_t(p.at) + p.bytes <= payload.size();
-        if (!inside || (p.width && !decode(p, payload.subspan(p.at, p.bytes), out))) return false;
+        const bool inside = p.width && p.height && p.width <= kMostSide && uint64_t(p.x) + p.width + p.width / 2 <= head.width &&
+                            uint64_t(p.y) + p.height <= head.height && uint64_t(p.at) + p.bytes <= payload.size();
+        if (!inside) return false;
+        decode(p, payload.subspan(p.at, p.bytes), out);
     }
     error.clear();
     return true;

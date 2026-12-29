@@ -27,9 +27,11 @@ bool bounds(World& w, Id id, Bounds& out);
 
 namespace dv::model {
 
-// All but the file is empty until the machine that made the model has read it, beside its steps; the others get what it made of it, and never the file. Another file is set with the rest empty.
+// The machine that made the model reads its file, beside its steps; the others get what it made of it, and never the file.
 struct Model {
     Hash128 file;
+    // The file that the rest is made of: none at first, and the one before until another is read.
+    Hash128 made_of;
     // Its triangles and materials, and their pictures, as shaders/model.slang reads them.
     Hash128 mesh, pictures;
     Vec3 bmin, bmax;
@@ -38,9 +40,9 @@ struct Model {
 };
 
 void register_types(World& w);
-// From a binary glTF (.glb) or a glTF with embedded buffers, upright and with its front to the viewer; a unit of the file is one point. Returns no entity if the bytes begin like neither.
+// From a glTF file that has all in one (.glb, or embedded), upright and with its front to the viewer, a unit of it one point; no entity when its bytes are no glTF.
 Id create(World& w, const void* data, size_t n, const Placement& at = {}, Id parent = {});
-// The box around its meshes; false until the file has been read, which this asks for on the machine that made the model.
+// The box around its meshes; false while it has none. On the machine that made the model this also asks for its file to be read.
 bool bounds(World& w, Id id, Bounds& out);
 
 } // namespace dv::model
@@ -88,7 +90,7 @@ void register_types(World& w);
 } // namespace dv::life
 
 DV_FIELDS(dv::image::Image, encoded, width, height, channels, pad)
-DV_FIELDS(dv::model::Model, file, mesh, pictures, bmin, bmax, meshes, triangles)
+DV_FIELDS(dv::model::Model, file, made_of, mesh, pictures, bmin, bmax, meshes, triangles)
 DV_FIELDS(dv::video::Video, source, width, height, duration, anchor_position, anchor_step, rate, playing, loop, anchor_hz)
 DV_FIELDS(dv::life::Lifetime, expires_step, action, pad)
 DV_SPARSE(dv::life::Lifetime)

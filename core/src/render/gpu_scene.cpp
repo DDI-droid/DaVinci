@@ -7,6 +7,7 @@
 #include <utility>
 
 #include "davinci/lib/board.hpp"
+#include "davinci/lib/media.hpp"
 #include "davinci/lib/tree_systems.hpp"
 #include "davinci/payloads.hpp"
 #include "davinci/render/world_data.hpp"
@@ -99,9 +100,9 @@ void GpuScene::set_plain(Id id, bool on) {
     if (on ? plain_.insert(id.v).second : plain_.erase(id.v) != 0) to_make_.insert(id.v);
 }
 
-// An entity with a description of its own is drawn by it, and here only while it shows its plain look.
+// An entity with a description of its own, or a model with the library's, is drawn by it, and here only while it shows its plain look.
 bool GpuScene::drawn_here(Id id) const {
-    if (w_.has<RenderDescription>(id) && !plain_.count(id.v)) return false;
+    if ((w_.has<RenderDescription>(id) || w_.has<model::Model>(id)) && !plain_.count(id.v)) return false;
     return !w_.has<Root>(id) && draws(id, methods_);
 }
 

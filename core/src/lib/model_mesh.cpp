@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cfloat>
 #include <cmath>
+#include <cstddef>
 #include <cstdlib>
 #include <cstring>
 #include <memory>
@@ -19,6 +20,7 @@ namespace {
 
 struct IndexedDraw {
     uint32_t indices = 0, instances = 1, first = 0, vertex_offset = 0, first_instance = 0;
+    bool operator==(const IndexedDraw&) const = default;
 };
 
 // How the mesh begins; its indices, its materials and its vertices follow.
@@ -27,6 +29,7 @@ struct Head {
     // The word each begins at.
     uint32_t materials = 0, vertices = 0;
 };
+constexpr uint32_t kIndices = sizeof(Head) / sizeof(uint32_t);
 
 struct Vertex {
     Vec3 at;
@@ -53,6 +56,7 @@ static_assert(sizeof(Head) == 48 && sizeof(Vertex) == 28 && sizeof(Material) == 
 constexpr size_t kWhole = 16;
 // The shader works out the normals of a vertex that has none.
 constexpr uint32_t kNoNormal = 0x80008000;
+constexpr const char* kUnreadable = "can't be read as glTF";
 
 struct Closed {
     void operator()(cgltf_data* gl) const { cgltf_free(gl); }
@@ -107,7 +111,7 @@ std::span<const std::byte> encoded_picture(const cgltf_image& image, std::vector
     const std::string_view uri = image.uri ? image.uri : "";
     constexpr std::string_view kText = ";base64,";
     const size_t at = uri.find(kText);
-    if (!uri.starts_with("data:") || at == uri.npos) return {};
+    if (at == uri.npos) return {};
     std::string_view text = uri.substr(at + kText.size());
     while (text.ends_with('=')) text.remove_suffix(1);
     void* bytes = nullptr;
@@ -211,7 +215,7 @@ void Maker::take(const cgltf_node& node) {
 Made Maker::done() {
     Made made;
     if (solid_.empty() && see_through_.empty()) {
-        made.problem = "its file has no triangles";
+        made.problem = "has no triangles";
         return made;
     }
     made.pictures = render::pack_model_pictures(pictures_);
@@ -228,7 +232,7 @@ Made Maker::done() {
     Head head;
     made.mesh.reserve(sizeof(head) + (solid_.size() + see_through_.size()) * sizeof(uint32_t) + materials_.size() * sizeof(Material) + vertices_.size() * sizeof(Vertex) + kWhole);
     made.mesh.resize(sizeof(head));
-    head.solid.first = sizeof(head) / sizeof(uint32_t);
+    head.solid.first = kIndices;
     head.solid.indices = uint32_t(solid_.size());
     head.see_through.first = add(solid_);
     head.see_through.indices = uint32_t(see_through_.size());
@@ -246,6 +250,21 @@ Made Maker::done() {
     return made;
 }
 
+// What keeps a file that parsed from being read, or empty.
+std::string problem_of(cgltf_data& gl, size_t size) {
+    for (cgltf_size i = 0; i < gl.extensions_required_count; ++i)
+        if (const std::string needed = gl.extensions_required[i]; needed.find("compression") != needed.npos) return "needs " + needed + ", which can't be read here";
+    const auto elsewhere = [](const auto& part) { return part.uri && !std::string_view(part.uri).starts_with("data:"); };
+    if (std::any_of(gl.buffers, gl.buffers + gl.buffers_count, elsewhere) || std::any_of(gl.images, gl.images + gl.images_count, elsewhere))
+        return "keeps buffers or pictures in other files, which aren't here; a .glb has all in one";
+    // cgltf_validate multiplies these without a look at how large they are.
+    const auto fits = [&](const cgltf_accessor& a) { return a.count <= size && a.stride <= size && a.sparse.count <= size; };
+    const cgltf_options options{};
+    const bool sound = std::all_of(gl.accessors, gl.accessors + gl.accessors_count, fits) && cgltf_load_buffers(&options, &gl, nullptr) == cgltf_result_success &&
+                       cgltf_validate(&gl) == cgltf_result_success;
+    return sound ? "" : kUnreadable;
+}
+
 } // namespace
 
 Made make(std::span<const std::byte> file) {
@@ -254,20 +273,35 @@ Made make(std::span<const std::byte> file) {
     const bool is_gltf = cgltf_parse(&options, file.data(), file.size(), &parsed) == cgltf_result_success;
     const Gltf gl(parsed);
     Made failed;
-    if (!is_gltf || cgltf_load_buffers(&options, gl.get(), nullptr) != cgltf_result_success || cgltf_validate(gl.get()) != cgltf_result_success) {
-        failed.problem = "its file can't be read as glTF";
-        return failed;
-    }
-    for (cgltf_size i = 0; i < gl->extensions_required_count; ++i) {
-        const std::string_view needed = gl->extensions_required[i];
-        if (needed.find("compression") == needed.npos) continue;
-        failed.problem = "its file needs " + std::string(needed) + ", which can't be read here";
-        return failed;
-    }
+    failed.problem = is_gltf ? problem_of(*gl, file.size()) : kUnreadable;
+    if (!failed.problem.empty()) return failed;
     Maker maker(*gl);
     for (cgltf_size i = 0; i < gl->nodes_count; ++i)
         if (gl->nodes[i].mesh) maker.take(gl->nodes[i]);
     return maker.done();
+}
+
+bool whole(std::span<const std::byte> mesh) {
+    Head head;
+    if (mesh.size() < sizeof(head) || mesh.size() % kWhole) return false;
+    std::memcpy(&head, mesh.data(), sizeof(head));
+    const uint64_t indices = uint64_t(head.solid.indices) + head.see_through.indices, words = mesh.size() / sizeof(uint32_t);
+    const IndexedDraw solid{head.solid.indices, 1, kIndices}, see_through{head.see_through.indices, 1, kIndices + head.solid.indices};
+    if (head.solid != solid || head.see_through != see_through || head.materials != kIndices + indices) return false;
+    if (head.vertices < head.materials || head.vertices > words) return false;
+    const size_t materials = (head.vertices - head.materials) * sizeof(uint32_t) / sizeof(Material);
+    const size_t vertices = (words - head.vertices) * sizeof(uint32_t) / sizeof(Vertex);
+    if (head.vertices != head.materials + materials * sizeof(Material) / sizeof(uint32_t)) return false;
+    const auto word = [&](size_t at) {
+        uint32_t value;
+        std::memcpy(&value, mesh.data() + at * sizeof(value), sizeof(value));
+        return value;
+    };
+    for (size_t i = 0; i < indices; ++i)
+        if (word(kIndices + i) >= vertices) return false;
+    for (size_t i = 0; i < vertices; ++i)
+        if (word(head.vertices + (i * sizeof(Vertex) + offsetof(Vertex, material)) / sizeof(uint32_t)) >= materials) return false;
+    return true;
 }
 
 } // namespace dv::model

@@ -243,8 +243,8 @@ TEST_CASE("app: the scene shaders the main node shares are named on every iPad's
     Machine late = joining("n7-late", dv::MachineKind::IPad, main, with_core_limits());
     Forest first{main, {&early}};
     const Id early_element = join(first, early);
-    const dv::Hash128 cull = stored_shader(w, "scene_cull"), draw = stored_shader(w, "scene_draw"), video = stored_shader(w, "video");
-    REQUIRE(dv::render::share_scene(w, cull, draw, video) == "");
+    const dv::Hash128 cull = stored_shader(w, "scene_cull"), draw = stored_shader(w, "scene_draw"), video = stored_shader(w, "video"), model = stored_shader(w, "model");
+    REQUIRE(dv::render::share_scene(w, cull, draw, video, model) == "");
     // The SPIR-V is named by no component, and stays all the same.
     w.payloads().sweep(w.step_number(), 0);
 
@@ -255,7 +255,7 @@ TEST_CASE("app: the scene shaders the main node shares are named on every iPad's
     CHECK(w.payloads().get(dv::render::get_shader(w, draw)->spirv) != nullptr);
     // A scene compiled again takes the old one's place.
     const dv::Hash128 newer = stored_shader(w, "scene_draw_again");
-    REQUIRE(dv::render::share_scene(w, cull, newer, video) == "");
+    REQUIRE(dv::render::share_scene(w, cull, newer, video, model) == "");
     CHECK(all.until([&] {
         const dv::render::SceneShaders* s = early.world->get<dv::render::SceneShaders>(board_of(*early.world, early_element));
         return s && s->draw == newer;
@@ -269,8 +269,8 @@ TEST_CASE("app: an iPad keeps the scene's shaders and their Metal code with its 
         World& w = *main.world;
         dv::board::Library library(w);
         library.open();
-        const dv::Hash128 cull = stored_shader(w, "scene_cull"), draw = stored_shader(w, "scene_draw"), video = stored_shader(w, "video");
-        REQUIRE(dv::render::share_scene(w, cull, draw, video) == "");
+        const dv::Hash128 cull = stored_shader(w, "scene_cull"), draw = stored_shader(w, "scene_draw"), video = stored_shader(w, "video"), model = stored_shader(w, "model");
+        REQUIRE(dv::render::share_scene(w, cull, draw, video, model) == "");
         Machine pad = joining("n7-pad", dv::MachineKind::IPad, main, with_core_limits());
         World& pw = *pad.world;
         dv::board::Library pad_library(pw);
@@ -304,7 +304,7 @@ TEST_CASE("app: a scene with more entry points than its component names is refus
     dv::render::Shader many = *dv::render::get_shader(*w, stored_shader(*w, "scene_draw"));
     many.entries.resize(dv::render::kSceneEntries, many.entries.front());
     for (size_t i = 0; i < many.entries.size(); ++i) many.entries[i].name += std::to_string(i);
-    CHECK(dv::render::share_scene(*w, stored_shader(*w, "scene_cull"), dv::render::put(*w, many), stored_shader(*w, "video")).find("entry points") != std::string::npos);
+    CHECK(dv::render::share_scene(*w, stored_shader(*w, "scene_cull"), dv::render::put(*w, many), stored_shader(*w, "video"), stored_shader(*w, "model")).find("entry points") != std::string::npos);
 }
 
 TEST_CASE("app: a Pencil stroke on empty space goes under the iPad's board element and reaches the main node as it is drawn and finished") {
