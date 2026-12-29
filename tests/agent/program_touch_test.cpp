@@ -19,6 +19,7 @@
 #include "davinci/lib/ink_interact.hpp"
 #include "davinci/lib/interact.hpp"
 #include "davinci/lib/routing.hpp"
+#include "davinci/save.hpp"
 #include "program_rig.hpp"
 
 using namespace std::chrono_literals;
@@ -94,6 +95,14 @@ struct Hands {
     void touch(uint64_t finger_number, Phase phase, Vec2d at) { feed(sample(finger, finger_number, phase, at)); }
 };
 
+// Has the iPad's fingers and Pencil reach the program whose window the entity shows, as agents' code does it.
+void touchable(Rig& r, IPad& pad, Id window) {
+    r.w.set(window, dv::RenderDescription{{}, {float(kWidth), float(kHeight)}});
+    r.w.set(window, input::HandlesGestures{input::HandlesGestures::All});
+    r.w.set(window, dv::SendTo<Input>{dv::kMainMachine});
+    REQUIRE(r.until([&] { return pad.w().has<dv::Bounds>(window) && pad.w().has<dv::SendTo<Input>>(window) && pad.w().has<input::HandlesGestures>(window); }));
+}
+
 // A program whose window an iPad shows, wired both ways as agents' code does it.
 struct Touched {
     Rig& r;
@@ -105,11 +114,8 @@ struct Touched {
     Touched(Rig& rig, const std::string& client, size_t on = 0, const std::string& name = "program.log")
         : r(rig), pad(rig.pad(on)), log(rig.dir.path + "/" + name), spec(rig.window("echo pid $$; exec " DV_TEST_CLIENT " " + client, name)), program(rig.start(spec)),
           stream(rig.stream_of(program)), window(rig.show(pad, stream)) {
-        r.w.set(window, dv::RenderDescription{{}, {float(kWidth), float(kHeight)}});
-        r.w.set(window, input::HandlesGestures{input::HandlesGestures::All});
-        wire();
-        REQUIRE_MESSAGE(r.until([&] { return pad.pixels.shown.size() > 0; }), r.why(window));
-        REQUIRE(r.until([&] { return pad.w().has<dv::Bounds>(window) && pad.w().has<dv::SendTo<Input>>(window) && pad.w().has<input::HandlesGestures>(window); }));
+        touchable(r, pad, window);
+        REQUIRE_MESSAGE(r.until([&] { return pad.shown() > 0; }), r.why(window));
     }
     void wire() { r.w.set(window, dv::SendTo<Input>{dv::kMainMachine}); }
     // Where on the board a point of the window is now, in its entity's own units.
@@ -317,6 +323,7 @@ TEST_CASE("program touch: whatever ends a touch early lifts it in the program") 
     CHECK(slurp(t.log).find("touch-cancel") == std::string::npos);
     SUBCASE("the wire is taken away") { r.w.remove<dv::SendTo<Input>>(t.window); }
     SUBCASE("the entity is deleted") { r.w.destroy(t.window); }
+    SUBCASE("the picture is no longer drawn") { r.w.remove<dv::StreamSource>(t.stream); }
     SUBCASE("the escape gesture") { hands->router.escape(); }
     SUBCASE("the iPad is gone") {
         hands.reset();
@@ -325,6 +332,117 @@ TEST_CASE("program touch: whatever ends a touch early lifts it in the program") 
     }
     t.says("touch-cancel");
     CHECK(r.runs(t.program));
+}
+
+TEST_CASE("program touch: a window that is no longer drawn lifts the Pencil, and once it is again the next stroke arrives") {
+    Rig r;
+    Touched t(r, "pen 336699");
+    Hands hands(t.pad);
+    const auto pencil = [&](uint64_t contact, Phase phase, Vec2 at) { hands.feed(hands.sample(hands.pencil, contact, phase, t.at(at))); };
+    std::function<void()> take, give;
+    SUBCASE("the program's entity has no StreamSource any more") {
+        take = [&] { r.w.remove<dv::StreamSource>(t.stream); };
+        give = [&] { r.w.set(t.stream, dv::StreamSource{}); };
+    }
+    SUBCASE("the window's entity has no RenderOn any more") {
+        take = [&] { r.w.remove<dv::RenderOn>(t.window); };
+        give = [&] { r.w.set(t.window, dv::RenderOn{dv::RenderMethod::Process}); };
+    }
+    pencil(1, Phase::Down, {20, 30});
+    REQUIRE(t.says("pen-down"));
+    take();
+    r.run_for(200ms);
+    pencil(1, Phase::Up, {20, 30});
+    t.says("pen-out");
+    const size_t shown = t.pad.shown();
+    give();
+    REQUIRE_MESSAGE(r.until([&] { return t.pad.shown() > shown; }), r.why(t.window));
+    pencil(2, Phase::Down, {60, 70});
+    t.says("pen-motion " + pixel(60, 70));
+}
+
+TEST_CASE("program touch: an iPad whose app ends without a goodbye and is back between two steps holds nothing down any more") {
+    int away = 0;
+    Rig r(0);
+    quic_test::UdpRelay relay(quic_test::address_of(*r.main.stack));
+    const auto app = [&](std::unique_ptr<World> world) {
+        quic_test::Start how;
+        how.world = std::move(world);
+        how.main_address = relay.address();
+        return std::make_unique<IPad>("programs-pad", r.main, std::move(how));
+    };
+    r.join(app(nullptr));
+    Touched t(r, "mouse 336699");
+    const std::string saved = r.dir.path + "/pad";
+    auto saver = std::make_unique<dv::save::Saver>(r.pad().w(), saved, 1);
+    const Id iPad = r.pad().here;
+    const auto link = r.main.network->link_of(dv::machines::end_to(r.w, dv::kMainMachine, iPad));
+    r.w.on_set<dv::ConnectionState>("test.away", [&](World& w, Id end, const dv::ConnectionState& now) { away += w.parent(end) == dv::kMainMachine && now.status != dv::ConnectionStatus::Up; });
+    auto hands = std::make_unique<Hands>(r.pad());
+    hands->touch(1, Phase::Down, t.at({40, 50}));
+    REQUIRE(t.says(kButton + " 1"));
+
+    relay.block(true);
+    hands.reset();
+    const std::unique_ptr<World> ended = std::move(r.pad().machine.world);
+    r.forest.machines.clear();
+    r.pads.clear();
+    saver.reset();
+    relay.block(false);
+    std::unique_ptr<World> again = dv::save::load(saved, [] { return test_world(900); }).world;
+    REQUIRE(again);
+    again->payloads().backing = dv::save::payload_reader(saved);
+    // The main node takes no step before the new connection is there.
+    std::unique_ptr<IPad> back = app(std::move(again));
+    REQUIRE(quic_test::wait_until([&] {
+        back->w().step();
+        return r.main.stack->link_stats(link)->connections == 2 && quic_test::up(back->w(), iPad, dv::kMainMachine);
+    }, quic_test::kJoinMs));
+    std::this_thread::sleep_for(50ms);
+    r.join(std::move(back));
+    CHECK(away == 0);
+    t.says(kButton + " 0");
+
+    // A finger that is still down would make the next one a scroll.
+    Hands next(r.pad());
+    next.touch(1, Phase::Down, t.at({60, 70}));
+    CHECK_MESSAGE(t.soon([&] { return t.count("button") == 3; }), slurp(t.log));
+    next.touch(1, Phase::Up, t.at({60, 70}));
+    CHECK_MESSAGE(t.soon([&] { return t.count("button") == 4; }), slurp(t.log));
+}
+
+TEST_CASE("program touch: two iPads hold a finger down in one window, and when one of them is gone the other's doesn't stay down") {
+    std::string client = "show 336699", down = "touch-down", up = "touch-up";
+    size_t lifted = 1;
+    SUBCASE("touches") {}
+    SUBCASE("the mouse") {
+        client = "mouse 336699";
+        down = up = "button";
+        lifted = 4;
+    }
+    Rig r(2);
+    Touched t(r, client);
+    touchable(r, r.pad(1), r.show(r.pad(1), t.stream));
+    const Id gone = r.pad(0).here;
+    const Vec2d at = t.at({40, 50});
+    auto leaves = std::make_unique<Hands>(r.pad(0));
+    Hands stays(r.pad(1));
+    leaves->touch(1, Phase::Down, at);
+    REQUIRE_MESSAGE(t.soon([&] { return t.count(down) == 1; }), slurp(t.log));
+    // Over a program that doesn't know touch the second finger makes it a scroll, and the button goes up.
+    stays.touch(1, Phase::Down, at);
+    REQUIRE_MESSAGE(t.soon([&] { return t.count(down) == 2; }), slurp(t.log));
+
+    leaves.reset();
+    r.forest.machines.erase(r.forest.machines.begin());
+    r.pads.erase(r.pads.begin());
+    REQUIRE(r.until([&] { return !quic_test::up(r.w, dv::kMainMachine, gone); }));
+    r.run_for(200ms);
+    stays.touch(1, Phase::Up, at);
+    stays.touch(2, Phase::Down, at);
+    CHECK_MESSAGE(t.soon([&] { return t.count(down) == 3; }), slurp(t.log));
+    stays.touch(2, Phase::Up, at);
+    CHECK_MESSAGE(t.soon([&] { return t.count(up) == lifted; }), slurp(t.log));
 }
 
 TEST_CASE("program touch: a keyboard bound to a program sends it key codes, and text that code raises is written") {
