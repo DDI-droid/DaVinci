@@ -34,11 +34,17 @@ def median_of(rounds: list[dict], key: str) -> float | None:
     return round(budgets.median(values), 4) if values else None
 
 
+def cpu_cost(entry: dict, key: str) -> float | None:
+    """None when the program had no figure, for which it prints -1."""
+    cost = entry.get(key)
+    return cost if cost is not None and cost > 0 else None
+
+
 def cpu_verdict(row, ours: list[dict], recorded: list[dict], raw: list[dict], keys: tuple[str, str], model: str) -> dict:
     """D4: our network thread's CPU per KiB over the recorded commit's on this machine, as the ratio of the two medians, at most CPU_MARGIN over 1."""
-    mine, earlier = [entry.get(keys[0]) for entry in ours], [entry.get(keys[0]) for entry in recorded]
+    mine, earlier = [cpu_cost(entry, keys[0]) for entry in ours], [cpu_cost(entry, keys[0]) for entry in recorded]
     verdict = {"id": row.id, "tier": row.tier, "op": row.op, "bound": row.bound, "aggregate": row.aggregate, "scope": row.scope, "model": model,
-               "values": [round(m / e, 4) if m is not None and e else None for m, e in zip(mine, earlier)], "ours_us_per_kib": median_of(ours, keys[0]),
+               "values": [round(m / e, 4) if m and e else None for m, e in zip(mine, earlier)], "ours_us_per_kib": median_of(ours, keys[0]),
                "recorded_us_per_kib": median_of(recorded, keys[0]), "raw_us_per_kib": median_of(raw, keys[1])}
     if None in mine or None in earlier or not mine or not earlier:
         verdict.update({"holds": False, "why": "missing value"})
