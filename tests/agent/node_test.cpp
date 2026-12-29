@@ -274,7 +274,7 @@ TEST_CASE("node: --address says what goes into the pairing link, with the port t
         const Pairing given = found_in(log);
         CHECK(given.address.starts_with("100.64.0.7:"));
         // It is the port where a device that isn't paired is turned away.
-        Asking here({"127.0.0.1" + given.address.substr(given.address.find(':')), given.key, {}});
+        Asking here({"127.0.0.1" + given.address.substr(given.address.find(':')), given.key, {}}, "node-stranger");
         CHECK(here.boards().empty());
         CHECK_MESSAGE(here.link.not_paired(), here.link.problem());
         node.stop();
