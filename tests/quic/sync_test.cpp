@@ -1459,19 +1459,11 @@ TEST_CASE("sync: while the main node hasn't read a machine's delete, the hash ch
     Two t(std::move(main_start));
     World& w = t.w();
     World& xw = t.xw();
-    const Id box = make(w, t.xe, 1), other = make(w, t.xe, 2), pulse = make(w, t.xe, 0);
-    REQUIRE(t.forest.until([&] { return note_of(xw, box) == 1 && note_of(xw, other) == 2 && note_of(xw, pulse) == 0; }));
+    const Id box = make(w, t.xe, 1), other = make(w, t.xe, 2);
+    REQUIRE(t.forest.until([&] { return note_of(xw, box) == 1 && note_of(xw, other) == 2; }));
 
-    // Each side sends a step at most every 240 steps, the machine some 60 after the main node.
-    w.set(t.xe, dv::SyncRate{0.25f});
-    REQUIRE(t.forest.until([&] { return xw.get<dv::SyncRate>(t.xe) != nullptr; }));
-    t.forest.run(250);
-    const uint64_t told = xw.board_step();
-    REQUIRE(t.forest.until([&] { return xw.board_step() != told; }));
-    t.forest.run(60);
-    xw.set(pulse, Note{1});
-    REQUIRE(t.forest.until([&] { return note_of(w, pulse) == 1; }));
-
+    // The machine's steps stay with it, however many go by, until the test takes this away.
+    xw.set(t.xe, dv::SyncRate{0.0001f});
     const uint64_t repairs = t.x.sync->repairs();
     xw.destroy(box);
     REQUIRE(w.set_parent(other, box));
@@ -1486,6 +1478,7 @@ TEST_CASE("sync: while the main node hasn't read a machine's delete, the hash ch
     CHECK(t.x.sync->hidden() == 1);
     CHECK(t.x.sync->repairs() == repairs + 1);
     // The delete is refused over what the main node moved in, and both come back.
+    xw.remove<dv::SyncRate>(t.xe);
     CHECK(t.forest.until([&] { return xw.alive(box) && xw.parent(other) == box && note_of(xw, other) == 20; }));
     CHECK(t.x.sync->hidden() == 0);
 }
