@@ -240,7 +240,7 @@ void ProgramPictures::take(Shown& s, Source& from, const Sending& how) {
     }
     if (!f.shared_memory) device.borrow(drawn);
     std::string why;
-    if (s.picture->take(drawn, step_, how, &why)) ++taken_;
+    if (s.picture->take(drawn, step_, how, &why, true)) ++taken_;
     else s.failed = why.empty() ? "the GPU took nothing of it" : why;
     if (!f.shared_memory) from.reads = device.hand_back(drawn, nullptr);
     const auto now = Clock::now();
@@ -292,7 +292,7 @@ DeviceHandle ProgramPictures::upload(Source& from, std::string* why) {
     VulkanDevice& device = *gpu_->device;
     if (!from.uploaded || from.uploaded_width != f.width || from.uploaded_height != f.height) {
         device.destroy(from.uploaded);
-        from.uploaded = device.create_texture({f.width, f.height, Format::RGBA8Srgb, kUseSampled});
+        from.uploaded = device.create_texture({f.width, f.height, Format::RGBA8Unorm, kUseSampled});
         from.uploaded_width = f.width;
         from.uploaded_height = f.height;
     }

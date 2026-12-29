@@ -12,6 +12,8 @@ struct Layout {
     uint columns;
     // With no picture before this one, every square changed.
     uint first;
+    // Whether what was drawn is on sRGB's curve already, as a program's pixels are.
+    uint encoded;
 };
 
 ConstantBuffer<Layout> surface;
@@ -28,7 +30,7 @@ float3 encoded(float3 c) {
 }
 
 uint rgba8(float4 c) {
-    uint4 v = uint4(float4(encoded(c.rgb), saturate(c.a)) * 255.0 + 0.5);
+    uint4 v = uint4(saturate(c) * 255.0 + 0.5);
     return v.x | v.y << 8 | v.z << 16 | v.w << 24;
 }
 
@@ -41,7 +43,8 @@ bool inside(uint2 at) { return at.x < surface.width && at.y < surface.height; }
 void take_drawing(uint3 id : SV_DispatchThreadID) {
     if (!inside(id.xy)) return;
     uint at = id.y * surface.width + id.x;
-    uint now = rgba8(drawn[id.xy]);
+    float4 c = drawn[id.xy];
+    uint now = rgba8(surface.encoded != 0 ? c : float4(encoded(c.rgb), c.a));
     uint news = 0;
     if (surface.first != 0 || pixels[at] != now) news = kChanged;
     if (news != 0) pixels[at] = now;

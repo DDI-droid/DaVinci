@@ -55,8 +55,8 @@ public:
     // Starts a new surface; the iPad shows the old one until this one is whole. Only while idle.
     bool begin(surface::Surface next, const Sending& how);
     const surface::Surface& surface() const { return surface_; }
-    // Takes what was drawn into the top left of `drawn` as the surface's pixels at this step, and sends what changed.
-    bool take(render::DeviceHandle drawn, uint64_t step, const Sending& how, std::string* error);
+    // Takes what was drawn into the top left of `drawn` as the surface's pixels at this step, and sends what changed. It is linear light, or `encoded` on sRGB's curve already.
+    bool take(render::DeviceHandle drawn, uint64_t step, const Sending& how, std::string* error, bool encoded = false);
     // Sends exactly what is still by now, and what the iPad lacks.
     void sharpen(const Sending& how);
     // Whether what keeps changing goes as video, so it is sent at the video's rate.

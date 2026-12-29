@@ -15,7 +15,7 @@ enum Ask : uint32_t { kIfChanged = 0, kAlways = 1, kNever = 2 };
 
 // A surface's size as the shader reads it.
 struct Layout {
-    uint32_t width = 0, height = 0, columns = 0, first = 0;
+    uint32_t width = 0, height = 0, columns = 0, first = 0, encoded = 0;
 };
 
 // The buffers of one picture; `asks` holds the Layout and then, at kAsksAt, an Ask for each square.
