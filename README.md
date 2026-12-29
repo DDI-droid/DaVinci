@@ -51,8 +51,9 @@ one for each board that is open, and 5353 for Bonjour.
 Its key is the same for every board you open: `node.key` and `node.crt` in `~/.local/share/davinci`, or in `$XDG_DATA_HOME/davinci` when that is set.
 `--key` and `--cert` name another pair.
 
-An iPad lists the main node's boards, makes new ones, names them and opens any of them. The list is the file `boards` beside the key, and a board made
-from an iPad is saved in a folder there, `board-` and its id. An open board runs until the node stops; after the next start it runs once it is opened again.
+The main node keeps a list of its boards, and paired devices can ask it for the list, make a board, name one or open one. The list is the file `boards`
+beside the key, and a board made this way is saved in a folder there, `board-` and its id. An open board runs until the node stops; after the next start
+it runs once it is opened again.
 `--board` puts a folder of your choice on the list and opens it at once; leave it out to start with the list alone.
 
 Only paired iPads get in. The link carries a code that pairs one iPad, within 15 minutes; it is kept in memory only, so starting the node again ends it.

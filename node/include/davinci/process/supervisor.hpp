@@ -162,7 +162,4 @@ private:
     std::vector<Event> pending_;
 };
 
-// Kills the trees of a supervisor whose process crashed, for a process it had moved into the node's leaf.
-void kill_trees_left_behind();
-
 } // namespace dv::process

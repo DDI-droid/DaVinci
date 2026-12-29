@@ -947,13 +947,4 @@ std::optional<std::string> Supervisor::cgroup_path(Handle h) const {
     return p->group->path();
 }
 
-// The leaf's name is enough: a supervisor makes it, and only in a cgroup systemd delegated. The lock tells whether another one manages it now.
-void kill_trees_left_behind() {
-    const auto own = Cgroup::of();
-    if (!own || basename_of(*own) != kNodeLeaf) return;
-    const auto root = Cgroup::open(parent_of(*own));
-    if (!root || !root->lock()) return;
-    if (const auto apps = root->child(kAppsGroup)) apps->kill();
-}
-
 } // namespace dv::process
