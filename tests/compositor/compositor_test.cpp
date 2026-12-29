@@ -265,7 +265,7 @@ TEST_CASE("compositor: an app's frames reach the node as its own buffer, and key
     CHECK(r.until_printed("button " + std::to_string(BTN_LEFT) + " 1"));
 }
 
-TEST_CASE("compositor: keys follow the iPad's layout, and text reaches an app without text-input on spare keys") {
+TEST_CASE("compositor: keys follow the keyboard's layout, and text reaches an app without text-input on spare keys") {
     Rig r({"show", kColour});
     REQUIRE(r.until_printed("keyboard-enter"));
     tap(r.display, KEY_Y);
@@ -713,6 +713,8 @@ TEST_CASE("compositor: an app that is busy for a while keeps its display, and th
     display::PointerMotion m;
     m.y = 50;
     for (int i = 0; i <= kMoves; ++i) {
+        pollfd room{r.display, POLLOUT, 0};
+        REQUIRE(::poll(&room, 1, int(std::chrono::milliseconds(kQuick).count())) == 1);
         m.x = i % kWidth;
         send_message(r.display, m);
     }
