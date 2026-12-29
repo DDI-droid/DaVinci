@@ -81,6 +81,18 @@ std::unique_ptr<dv::net::quic::UdpSocket> hold(int port) {
     return dv::net::quic::UdpSocket::open(at, {}, &error);
 }
 
+// The first of so many ports in a row that no program holds now.
+int free_ports(int count) {
+    for (int tries = 0; tries < 100; ++tries) {
+        const int first = hold(0)->port();
+        bool free = true;
+        for (int i = 1; i < count; ++i) free = free && hold(first + i);
+        if (free) return first;
+    }
+    FAIL("no free ports in a row");
+    return 0;
+}
+
 int port_in(const std::string& endpoint) { return std::stoi(endpoint.substr(endpoint.rfind(':') + 1)); }
 
 // Leaves the folder with a save that can't be read.
@@ -284,18 +296,39 @@ TEST_CASE("boards: a code that waits for an iPad goes on waiting when a board cr
 
 TEST_CASE("boards: each listens on the next port after the node process's that is free, past one that another program holds") {
     const Cluster cluster;
-    std::unique_ptr<dv::net::quic::UdpSocket> taken;
-    for (int tries = 0; !taken || !hold(taken->port() - 1); ++tries) {
-        REQUIRE(tries < 100);
-        taken = hold(0);
-    }
-    const Node node({}, cluster.log, kCompileMs, {"--all-interfaces", "--port", std::to_string(taken->port() - 1)});
+    const int port = free_ports(4);
+    const auto taken = hold(port + 1);
+    REQUIRE(taken);
+    const Node node({}, cluster.log, kCompileMs, {"--all-interfaces", "--port", std::to_string(port)});
     Asking asking(pairing_in(cluster.log), kAsker);
     const std::string first = asking.open(asking.make("First")), second = asking.open(asking.make("Second"));
     REQUIRE_MESSAGE(!first.empty(), text_of(cluster.log));
     REQUIRE_MESSAGE(!second.empty(), text_of(cluster.log));
     CHECK(port_in(first) > taken->port());
     CHECK(port_in(second) > port_in(first));
+}
+
+TEST_CASE("boards: an iPad whose board listens on another port after a restart, as another board has its old one, brings what it drew meanwhile") {
+    const Cluster cluster;
+    const std::vector<std::string> fixed = {"--all-interfaces", "--port", std::to_string(free_ports(3))};
+    std::optional<Node> node(std::in_place, "", cluster.log, kCompileMs, fixed);
+    Asking asking(pairing_in(cluster.log), kAsker);
+    const std::uint64_t first = asking.make("First"), second = asking.make("Second");
+    Pad pad(pairing_in(cluster.log), {}, 0, kOne, nullptr, first);
+    draw(pad, 1);
+    const int before = port_in(pad.cluster.open(first));
+    node->stop();
+    pad.draw();
+    node.emplace("", cluster.log, kCompileMs, fixed);
+    REQUIRE(port_in(asking.open(second)) == before);
+    REQUIRE(pad.until([&] { return pad.machine.sync->other_board() != 0; }));
+
+    const std::string now = pad.cluster.open(first);
+    REQUIRE(port_in(now) != before);
+    REQUIRE(pad.machine.network->open_board_at(now));
+    CHECK(pad.until([&] { return pad.machine.sync->joined() && pad.machine.sync->outbox() == 0; }));
+    CHECK(pad.machine.sync->other_board() == 0);
+    CHECK(strokes(pad) == 2);
 }
 
 TEST_CASE("boards: one that has to be started is answered with \"it loads\" and then with its port, also when the iPad is away in between") {
