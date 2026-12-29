@@ -5,8 +5,17 @@
 
 #include "davinci/render/device.hpp"
 
+#ifdef __OBJC__
+@class MTLCompileOptions;
+#endif
+
 // The iPad's backend: Metal, with resources Metal tracks hazards for, rendering into textures.
 namespace dv::render {
+
+#ifdef __OBJC__
+// How a shader record's Metal source is compiled, here and by whoever draws on a queue beside this one: fast math off, so results match the node's.
+MTLCompileOptions* msl_options();
+#endif
 
 class MetalDevice final : public Device {
 public:

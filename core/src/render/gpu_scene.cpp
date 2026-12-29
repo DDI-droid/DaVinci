@@ -100,16 +100,16 @@ void GpuScene::set_plain(Id id, bool on) {
 }
 
 // An entity with a description of its own is drawn by it, and here only while it shows its plain look.
-bool GpuScene::drawn_here(Id id, bool drew) const {
+bool GpuScene::drawn_here(Id id) const {
     if (w_.has<RenderDescription>(id) && !plain_.count(id.v)) return false;
-    return !w_.has<Root>(id) && draws(id, methods_, drew);
+    return !w_.has<Root>(id) && draws(id, methods_);
 }
 
-bool GpuScene::draws(Id id, uint32_t methods, bool drew) const {
-    const auto among = [&](RenderMethod m) { return (methods & (1u << uint32_t(m))) != 0; };
-    const RenderMethod method = method_of(id);
-    if (among(method)) return true;
-    return drew && among(RenderMethod::IPadNative) && method != RenderMethod::None && !picture(id);
+bool GpuScene::belongs_here(Id id, uint32_t methods) const { return (methods & (1u << uint32_t(method_of(id)))) != 0; }
+
+bool GpuScene::draws(Id id, uint32_t methods) const {
+    if (belongs_here(id, methods)) return true;
+    return (methods & (1u << uint32_t(RenderMethod::IPadNative))) != 0 && method_of(id) != RenderMethod::None && !picture(id);
 }
 
 RenderMethod GpuScene::method_of(Id id) const {
@@ -143,14 +143,13 @@ uint64_t GpuScene::shown_step() const { return smoothing_ ? smoothing_->step() :
 
 void GpuScene::update(uint32_t methods) {
     std::erase_if(plain_, [&](uint64_t v) { return !w_.alive(Id(v)); });
-    const bool other_methods = methods != methods_;
-    if (!started_ || other_methods) {
+    if (!started_ || methods != methods_) {
         methods_ = methods;
         started_ = true;
         w_.query<const WorldPlacement>().each([&](Id id, const WorldPlacement&) { to_make_.insert(id.v); });
         for (const auto& [v, m] : members_) to_make_.insert(v);
     }
-    for (uint64_t v : std::exchange(to_make_, {})) remake(Id(v), !other_methods && members_.contains(v));
+    for (uint64_t v : std::exchange(to_make_, {})) remake(Id(v));
     const Store& s = w_.store();
     const auto moves = [&](uint64_t v) { return smoothing_ && smoothing_->moves(Id(v)); };
     for (uint64_t v : std::exchange(moved_, {})) {
@@ -172,11 +171,11 @@ void GpuScene::update(uint32_t methods) {
 }
 
 // An entity's own items, or a node's picture of it until they can be drawn; false when the scene draws nothing of it.
-bool GpuScene::make(Id id, bool drew, ItemBuilder& out) {
+bool GpuScene::make(Id id, ItemBuilder& out) {
     if (!w_.alive(id) || method_of(id) == RenderMethod::None) pictures_.erase(id.v);
     if (!w_.alive(id) || !w_.get<WorldPlacement>(id)) return false;
     const Payloads::For look(w_.payloads(), id);
-    const ItemMaker* maker = drawn_here(id, drew) ? maker_for(id) : nullptr;
+    const ItemMaker* maker = drawn_here(id) ? maker_for(id) : nullptr;
     if (maker) (*maker)(w_, id, out);
     if (out.has_image && image_here && !image_here(id)) out.wait();
     if (maker && !out.waiting()) pictures_.erase(id.v);
@@ -189,9 +188,9 @@ bool GpuScene::make(Id id, bool drew, ItemBuilder& out) {
     return true;
 }
 
-void GpuScene::remake(Id id, bool drew) {
+void GpuScene::remake(Id id) {
     ItemBuilder out(atlas_);
-    if (!make(id, drew, out)) {
+    if (!make(id, out)) {
         remove(id);
         return;
     }

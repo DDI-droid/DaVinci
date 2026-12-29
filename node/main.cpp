@@ -270,7 +270,7 @@ int unpair(const Args& args, const std::string& device) {
 }
 
 #if DV_SHADER_COMPILER
-// Compiles one of the library's scene shaders and stores it with its code; nothing, and why, on failure.
+// Compiles one of the library's shaders and stores it with its code; nothing, and why, on failure.
 std::optional<dv::Hash128> scene_shader(dv::World& w, dv::render::SlangCompiler& compiler, const std::string& dir, const std::string& name,
                                         std::string* why) {
     const std::string path = dir + "/" + name + ".slang";
@@ -285,14 +285,15 @@ std::optional<dv::Hash128> scene_shader(dv::World& w, dv::render::SlangCompiler&
     return dv::render::store(w, *compiled);
 }
 
-// Compiles the scene every iPad draws its elements with, from the shaders beside this program, and names it on their board elements.
+// Compiles what every iPad draws with, from the shaders beside this program, and names it on their board entities.
 bool share_scene(dv::World& w, std::string* why) {
     const std::string dir = beside("shaders");
     dv::render::SlangCompiler compiler({dir});
     const std::optional<dv::Hash128> cull = scene_shader(w, compiler, dir, "scene_cull", why);
     const std::optional<dv::Hash128> draw = cull ? scene_shader(w, compiler, dir, "scene", why) : std::nullopt;
-    if (!draw) return false;
-    *why = dv::render::share_scene(w, *cull, *draw, {});
+    const std::optional<dv::Hash128> video = draw ? scene_shader(w, compiler, dir, "video", why) : std::nullopt;
+    if (!video) return false;
+    *why = dv::render::share_scene(w, *cull, *draw, *video);
     return why->empty();
 }
 #endif

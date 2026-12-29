@@ -174,8 +174,11 @@ std::vector<Id> Renderer::visible(const ViewParams& view, const RenderOptions& o
     w_.query<const RenderDescription>().each([&](Id id, const RenderDescription&) {
         const WorldPlacement* at = scene_->drawn_at(id);
         if (!at || (options.only && id != options.only)) return;
+        if (!scene_->draws(id, options.methods)) return;
         const auto shown = shown_.find(id.v);
-        if (!scene_->draws(id, options.methods, shown != shown_.end() && shown->second.description)) return;
+        const bool drew = shown != shown_.end() && shown->second.description;
+        // What a node is to draw, and never was drawn here by its description, shows its plain look until there is a picture.
+        if (!drew && !scene_->belongs_here(id, options.methods)) return scene_->set_plain(id, true);
         if (!in_view(view, *at, w_.has<Bounds>(id))) return;
         found.push_back(draw_key(*at, id, order_));
     });

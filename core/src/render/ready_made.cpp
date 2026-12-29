@@ -172,11 +172,11 @@ Description scene_description(Hash128 cull, Hash128 draw, std::vector<std::strin
     return d;
 }
 
-std::string share_scene(World& w, Hash128 cull, Hash128 draw, Hash128) {
-    SceneShaders scene{cull, draw, {}, {}};
+std::string share_scene(World& w, Hash128 cull, Hash128 draw, Hash128 video) {
+    SceneShaders scene{cull, draw, video, {}};
     uint32_t named = 0;
-    // No element may name the scene yet, so its payloads are pinned here.
-    for (const Hash128 record : {cull, draw}) {
+    // No entity may name them yet, so their payloads are pinned here.
+    for (const Hash128 record : {cull, draw, video}) {
         std::string error;
         const std::optional<Shader> shader = get_shader(w, record, &error);
         if (!shader) return "a scene shader cannot be read: " + error;

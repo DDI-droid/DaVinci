@@ -12,6 +12,7 @@
 #include "davinci/lib/machines.hpp"
 #include "davinci/lib/share.hpp"
 #include "davinci/lib/surface_stream.hpp"
+#include "davinci/lib/tree_systems.hpp"
 #include "stream_flows.hpp"
 
 namespace dv::streams {
@@ -58,7 +59,9 @@ Streams::Streams(World& w, net::Links& links)
     register_types(w_);
     links_.carry_streams(flows_.get());
     w_.system_after("dv.connection_ends", "dv.streams", [this](World&) { step(); });
-    w_.system(World::Phase::Publish, "dv.streams.changed", [this](World& w) { changed_ |= wiring_changed(w); });
+    w_.system(World::Phase::Publish, "dv.streams.changed", [this, missed = MissedSteps(w_)](World& w) mutable {
+        if (missed(w) || wiring_changed(w)) changed_ = true;
+    });
 }
 
 Streams::~Streams() {
