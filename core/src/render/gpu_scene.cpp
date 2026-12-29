@@ -131,6 +131,8 @@ void GpuScene::drop_picture(Id id) {
     if (pictures_.erase(id.v)) to_make_.insert(id.v);
 }
 
+void GpuScene::let_picture_go(Id id) { drop_picture(id); }
+
 void GpuScene::show_at(double seconds) {
     if (!smoothing_) smoothing_ = std::make_unique<Smoothing>(w_, system_ + ".smooth");
     w_.shown_at(seconds);

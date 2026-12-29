@@ -6,11 +6,14 @@
 #include <cstring>
 #include <functional>
 
+#include "agent/red_png.hpp"
 #include "davinci/lib/board.hpp"
 #include "davinci/lib/ink.hpp"
+#include "davinci/lib/media.hpp"
 #include "davinci/render/colour.hpp"
 #include "davinci/render/renderer.hpp"
 #include "gpu/gpu_device.hpp"
+#include "slow_files.hpp"
 #include "test_world.hpp"
 
 // What a node drew of an entity, drawn between everything else on the board: alike on every backend.
@@ -238,6 +241,12 @@ TEST_CASE("node picture: an entity with a description of its own goes to a node 
     b.check(32, 32, working(kWhite));
     b.check(18, 18, working(kWhite));
     CHECK(b.result.drawn == 0);
+    b.r.scene().let_picture_go(id);
+    b.draw();
+    b.check(32, 32, kGreen);
+    b.show(id, [](uint32_t, uint32_t) { return kWhite; });
+    b.draw();
+    b.check(32, 32, working(kWhite));
     // It comes back with a description that isn't here yet.
     b.w->set(id, RenderDescription{missing});
     b.w->set(id, kOnIpad);
@@ -266,13 +275,39 @@ TEST_CASE("node picture: one with a description that this device never drew show
     b.draw();
     b.check(8, 8, working(kWhite));
     b.check(32, 32, kNothing);
-    b.r.scene().drop_picture(id);
+    b.r.scene().let_picture_go(id);
     b.draw();
     b.check(32, 32, red);
     b.w->set(id, kOnIpad);
     b.draw();
     CHECK(b.result.drawn == 1);
     b.check(32, 32, kBlue);
+}
+
+TEST_CASE("node picture: one that is let go after many frames stays until the entity's image is decoded again") {
+    Device* d = drawing_device();
+    if (!d) return;
+    Board b(*d);
+    Placement at;
+    at.pos = {kSize / 4, kSize / 4, 0};
+    at.scale = {8, 8, 1};
+    const Id id = image::create(*b.w, kRedPng, sizeof(kRedPng), at, b.lib.root());
+    b.w->set(id, kOnNode);
+    b.draw();
+    load_all(*b.w);
+    b.draw();
+    const Vec4 red = working_colour({1, 0, 0, 1});
+    b.check(32, 32, red);
+    b.show(id, [](uint32_t, uint32_t) { return kWhite; });
+    for (uint64_t i = 0; i <= kKeepRenderings + 1; ++i) b.draw();
+    b.check(32, 32, working(kWhite));
+    b.r.scene().let_picture_go(id);
+    b.draw();
+    b.check(32, 32, working(kWhite));
+    load_all(*b.w);
+    b.draw();
+    b.check(32, 32, red);
+    CHECK_FALSE(b.r.scene().picture(id));
 }
 
 TEST_CASE("node picture: a texture written again is what the next frame shows") {
