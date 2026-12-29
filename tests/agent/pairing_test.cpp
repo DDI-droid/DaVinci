@@ -29,6 +29,7 @@
 #include "cluster.hpp"
 #include "davinci/net/cluster.hpp"
 #include "davinci/net/quic/udp.hpp"
+#include "davinci/net/wire.hpp"
 #include "quic/forest.hpp"
 #include "scratch_dir.hpp"
 #include "slow_files.hpp"
@@ -341,17 +342,42 @@ TEST_CASE("pairing: while the list cannot be read whole, the devices known from 
     CHECK(paired.list().size() == 2);
 }
 
-TEST_CASE("pairing: a key that cannot be saved is not let in, and the code goes on waiting") {
+TEST_CASE("pairing: over QUIC, a device whose key cannot be saved is turned away, and the code goes on waiting") {
     Cluster cluster;
     Paired paired = cluster.list();
+    Front front(paired);
     const std::string code = paired.new_code();
     // A folder stands where the new list goes.
     std::filesystem::create_directories(cluster.dir.path + "/paired.new/taken");
-    CHECK_FALSE(paired.pair(kKey, dv::MachineKind::IPad, bytes_of_code(code)));
-    CHECK_FALSE(paired.has(kKey));
+    CHECK_FALSE(front.lets_in(*front.device("paired-a", code)));
+    CHECK(paired.list().empty());
     CHECK(paired.code() == code);
     std::filesystem::remove_all(cluster.dir.path + "/paired.new");
-    CHECK(paired.pair(kKey, dv::MachineKind::IPad, bytes_of_code(code)));
+    CHECK(front.lets_in(*front.device("paired-a", code)));
+}
+
+TEST_CASE("pairing: over QUIC, a record whose header claims more than any memory costs the node process nothing: it turns the device away, and the right device still gets in") {
+    Cluster cluster;
+    Paired paired = cluster.list();
+    Front front(paired);
+    const std::string code = paired.new_code();
+    constexpr dv::net::LinkId kLink = 1;
+    dv::net::QuicStack stack(quic_test::make_config(quic_test::make_identity("paired-raw")));
+    const std::vector<std::byte> endpoint = quic_test::bytes_of(front.address());
+    REQUIRE(stack.apply(dv::net::LinkIntent{dv::net::LinkIntentKind::Open, kLink, std::span<const std::byte>(endpoint)}) == dv::net::IntentResult::Accepted);
+    quic_test::Side side(stack, kLink);
+    const auto until = [&](const auto& done) {
+        return front.until([&] {
+            side.pump();
+            return done();
+        });
+    };
+    REQUIRE(until([&] { return side.ups >= 1; }));
+    const dv::net::Record huge = quic_test::data_record(1, 1, dv::net::wire::kMaxVarint);
+    REQUIRE(stack.send(kLink, std::span<const dv::net::Record>(&huge, 1)).accepted_records == 1);
+    CHECK(until([&] { return side.last_error == dv::net::LinkError::KeyProofFailed; }));
+    CHECK(paired.code() == code);
+    CHECK(front.lets_in(*front.device("paired-a", code)));
 }
 
 TEST_CASE("pairing: over QUIC, a device with the code gets in and the code is spent; it needs none after that, not when the node process starts again either") {
@@ -363,7 +389,9 @@ TEST_CASE("pairing: over QUIC, a device with the code gets in and the code is sp
         const std::string code = paired.new_code();
         const auto device = front.device("paired-a", code);
         CHECK(front.lets_in(*device));
-        CHECK(paired.list().size() == 1);
+        REQUIRE(paired.list().size() == 1);
+        // It counts once it is on disk.
+        CHECK(text_in(cluster.dir.path + "/paired").find(paired.list().front().key + " iPad ") == 0);
         CHECK(paired.code().empty());
         key = front.cluster.stack().key();
         CHECK_FALSE(front.lets_in(*front.device("paired-b", code)));
@@ -418,11 +446,11 @@ TEST_CASE("pairing: over QUIC, a code lets nobody in once fifteen minutes have p
     CHECK(paired.list().empty());
 }
 
-TEST_CASE("pairing: over QUIC, a device that another program takes off the list loses its connection to the node process, also while a code waits for another device") {
+TEST_CASE("pairing: over QUIC, a device that another program takes off the list loses its connection to the node process, also while a code waits for another device; with a code it gets in again") {
     Cluster cluster;
     Paired paired = cluster.list();
     Front front(paired);
-    const auto device = front.device("paired-a", paired.new_code());
+    auto device = front.device("paired-a", paired.new_code());
     REQUIRE(front.lets_in(*device));
     paired.new_code();
     Paired other = cluster.list();
@@ -432,6 +460,8 @@ TEST_CASE("pairing: over QUIC, a device that another program takes off the list 
         device->poll();
         return device->not_paired();
     }));
+    device.reset();
+    CHECK(front.lets_in(*front.device("paired-a", paired.new_code())));
 }
 
 TEST_CASE("pairing: over QUIC, no step of a board waits while the list is read again, and a device paired a moment ago gets in") {
