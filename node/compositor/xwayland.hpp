@@ -1,6 +1,4 @@
 #pragma once
-#include <sys/types.h>
-
 #include <list>
 #include <memory>
 #include <string>
@@ -18,7 +16,6 @@ public:
     void stop();
     const char* display_name() const { return xwayland_ ? xwayland_->display_name : nullptr; }
     const std::string& authority() const { return authority_; }
-    pid_t pid() const;
     void resize();
 
 private:

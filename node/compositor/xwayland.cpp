@@ -13,8 +13,6 @@ namespace dv::compositor {
 namespace {
 
 constexpr uint32_t kShellVersion = 1;
-// Seconds Xwayland stays after its last X client leaves, as wlroots' own lazy default.
-constexpr int kTerminateDelay = 10;
 constexpr const char* kAuthorityTemplate = "/davinci-xauthority-XXXXXX";
 // Xauthority entries: FamilyWild matches any address and display; the cookie is 16 random bytes, as mutter writes.
 constexpr uint16_t kFamilyWild = 65535;
@@ -53,7 +51,6 @@ bool Xwayland::start(Server& server, wlr_compositor* compositor, Keyboard& keybo
     wlr_xwayland_server_options options{};
     options.lazy = true;
     options.enable_wm = true;
-    options.terminate_delay = kTerminateDelay;
     options.auth_file = authority_.c_str();
     xserver_ = wlr_xwayland_server_create(server.display, &options);
     if (!xserver_) return true; // no Xwayland on this machine: Wayland apps still run
@@ -99,12 +96,6 @@ bool Xwayland::write_authority() {
     }
     authority_ = name.data();
     return true;
-}
-
-pid_t Xwayland::pid() const {
-    pid_t pid = 0;
-    if (xserver_ && xserver_->client) wl_client_get_credentials(xserver_->client, &pid, nullptr, nullptr);
-    return pid;
 }
 
 void Xwayland::resize() {

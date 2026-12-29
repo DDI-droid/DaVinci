@@ -32,6 +32,7 @@ constexpr int kXdgShellVersion = 6;
 constexpr int kFirstUnusedFd = 3;
 constexpr uint64_t kLinearModifier = 0;
 constexpr const char* kSeatName = "seat0";
+constexpr const char* kXwaylandName = "Xwayland";
 
 template <class... V>
 bool finite(V... values) {
@@ -58,18 +59,23 @@ void with(const char* packet, size_t size, Use&& use) {
     if (sane(m)) use(m);
 }
 
-// A process's parent from /proc/PID/stat, after its name in parentheses; 0 when it has gone.
-pid_t parent_of(pid_t pid) {
+struct Process {
+    std::string name;
+    pid_t parent = 0;
+};
+
+// From /proc/PID/stat, which has the name in parentheses; neither when it has gone.
+Process look_up(pid_t pid) {
     std::ifstream stat("/proc/" + std::to_string(pid) + "/stat");
     std::string line;
     std::getline(stat, line);
-    size_t name_end = line.rfind(')');
-    if (name_end == std::string::npos) return 0;
+    const size_t name = line.find('(') + 1, name_end = line.rfind(')');
+    if (name_end == std::string::npos) return {};
+    Process process{line.substr(name, name_end - name)};
     std::istringstream rest(line.substr(name_end + 1));
     char state = 0;
-    pid_t parent = 0;
-    rest >> state >> parent;
-    return parent;
+    rest >> state >> process.parent;
+    return process;
 }
 
 } // namespace
@@ -79,12 +85,14 @@ bool Compositor::start(int width, int height) {
     server_.height = height;
     server_.display = wl_display_create();
     server_.loop = wl_display_get_event_loop(server_.display);
+    // Before the graphics driver starts threads, so none of them takes a signal of ours.
+    if (!watch_signals()) return false;
     if (!make_backend() || !make_globals() || !make_seat() || !start_input()) return false;
     if (!xwayland_.start(server_, compositor_, keyboard_)) return false;
     bind<&Compositor::on_new_output>(new_output_, &backend_->events.new_output, this);
     if (!wlr_backend_start(backend_)) return false;
     wlr_headless_add_output(backend_, unsigned(width), unsigned(height));
-    return output_ && watch_display_channel() && watch_signals();
+    return output_ && watch_display_channel();
 }
 
 bool Compositor::make_backend() {
@@ -253,13 +261,13 @@ void Compositor::on_children_exited() {
 
 // As a subreaper the compositor also adopts Xwayland, which ends with the display, so it never keeps the display alive.
 void Compositor::end_if_only_xwayland_left() {
-    pid_t self = getpid(), xwayland = xwayland_.pid();
+    pid_t self = getpid();
     DIR* proc = opendir("/proc");
     if (!proc) return;
     bool others = false;
     while (dirent* entry = readdir(proc)) {
-        pid_t pid = std::atoi(entry->d_name);
-        if (pid > 0 && pid != xwayland && parent_of(pid) == self) {
+        const Process process = look_up(std::atoi(entry->d_name));
+        if (process.parent == self && process.name != kXwaylandName) {
             others = true;
             break;
         }
