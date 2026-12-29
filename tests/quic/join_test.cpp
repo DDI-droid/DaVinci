@@ -368,6 +368,21 @@ TEST_CASE("sync: what the main node makes while a full board comes shows on an i
     CHECK(b.all_here() < b.shapes / 2);
 }
 
+TEST_CASE("sync: what code on an iPad fetches while a full board comes is asked for once, however long it takes") {
+    FullBoard b({}, 5000, WholeBoard::shipped());
+    World& w = *b.main.world;
+    const std::vector<std::byte> photo = bytes(300 * kKiB, 3);
+    const dv::Hash128 h = w.payloads().put(photo.data(), photo.size(), w.step_number());
+    b.joined();
+    const uint64_t asks = b.x.sync->asks();
+    b.x.sync->want(h);
+    int steps = 0;
+    CHECK(b.until([&] { return ++steps, b.xw().payloads().get(h) != nullptr; }));
+    REQUIRE(steps > 40);
+    REQUIRE(b.all_here() < b.shapes);
+    CHECK(b.x.sync->asks() - asks == 1);
+}
+
 TEST_CASE("sync: a payload that grows goes on showing while its first version is still on its way, lost at first") {
     FullBoard b({}, 1, WholeBoard::shipped());
     b.line.limit(10000000, std::chrono::milliseconds(75));
