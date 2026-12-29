@@ -226,7 +226,7 @@ private:
 
 std::unique_ptr<Session> Session::open(const Settings& settings, std::string* error) {
     init_llvm();
-    std::vector<std::string> args = {"-std=c++20", "-O2", "-DDV_AGENT_CODE", "-fPIC", "-resource-dir", settings.resource_dir};
+    std::vector<std::string> args = {"-std=c++20", "-O2", "-ffp-contract=off", "-DDV_AGENT_CODE", "-fPIC", "-resource-dir", settings.resource_dir};
     for (std::string& a : target_args()) args.push_back(std::move(a));
     for (std::string& a : library_header_args(settings.resource_dir)) args.push_back(std::move(a));
     for (const std::string& dir : settings.include_dirs) args.push_back("-I" + dir);
