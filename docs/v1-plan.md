@@ -716,14 +716,15 @@ adopted into the doc (rev 151); the sync rebuild builds them.
     to its agent: when it ran once later, and else when it is something new. That is at most once a second for each system
     and observer. What comes sooner is in the next notice, which holds up to 4 KB of that and says how many more there
     were. What goes wrong is told the same way, apart from what it prints. The last 64 notices of each agent are kept.
-  - Several systems at the same time, for DaVinci's own code so far: a system is a function of the whole `World`, which
+  - Several systems at the same time, DaVinci's own and agents': a system is a function of the whole `World`, which
     runs alone, or of the queries it works on, such as `[](Query<Pos, const Vel> moving, Commands& c)`, where `const`
     means that it only reads. Those that don't touch the same components run at the same time, and two that do keep the
     order they were added in, so a step ends the same on every run with any number of threads. What such a system creates
     and deletes it writes into its `Commands`, which are done before the next system that was added after it.
     `query.par_each(f)` splits one big loop. The main node gives its systems the cores that the two pools beside the steps
-    leave, and wakes another thread only for 50 us of work; an iPad keeps to one thread. Agent code still takes one turn
-    after another.
+    leave, and wakes another thread only for 50 us of work; an iPad keeps to one thread. A system starts as soon as those
+    it needs are done. Agents' systems that take queries have turns at the same time, on threads of the code process, but
+    not beside DaVinci's own; short ones share a turn.
   - A name belongs to one system. `system` with a taken name is refused, and its author is told who has it.
     `replace_system(name, fn)` gives a system new code, which runs from the next time it is due: it keeps its place, how
     often it runs and whether it is on, and its author is the new code's. Agent code can replace one of DaVinci's own
