@@ -577,8 +577,10 @@ void TreeSync::find_peers() {
                 }
             }
             Peer& p = *slot;
-            p.link = links_.link_of(end);
-            const net::LinkEpoch epoch = p.link ? links_.epoch(p.link) : 0;
+            const net::LinkId link = links_.link_of(end);
+            const net::LinkEpoch epoch = link ? links_.epoch(link) : 0;
+            // Nothing goes on a link until it is known which app is there, as one that started again gets everything anew.
+            p.link = epoch ? link : 0;
             if (epoch && epoch != p.epoch) {
                 p.epoch = epoch;
                 p.joined = false;
