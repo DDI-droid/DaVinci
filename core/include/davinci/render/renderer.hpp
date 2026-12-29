@@ -51,6 +51,8 @@ struct RenderResult {
     std::vector<Refusal> refused;
     // Whether part of a description is still on its way here.
     bool to_come = false;
+    // Whether the one drawn alone wasn't, as code of its newest description is still on its way or being compiled.
+    bool awaits_code = false;
     // Why the device failed the whole rendering; empty when it did not.
     std::string failed;
 };

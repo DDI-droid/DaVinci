@@ -1064,7 +1064,12 @@ public:
             REQUIRE(std::chrono::steady_clock::now() < enough);
         }
     }
-    void use_scene(Hash128 draw) { r_.set_scene(put(*s_.w, scene_description(s_.scene_cull, draw, r_.scene().kinds()))); }
+    // A version of the scene that draws over this colour.
+    void use_scene(Hash128 draw, Vec4 ground) {
+        Description next = scene_description(s_.scene_cull, draw, r_.scene().kinds());
+        next.passes.back().color[0] = {0, Load::Clear, ground};
+        r_.set_scene(put(*s_.w, next));
+    }
     RenderResult result;
     // Of whole frames, the driver's part too.
     Longest longest;
@@ -1227,6 +1232,11 @@ TEST_CASE("scene: a shader that takes long and doesn't compile is told once, ask
         CHECK(told == 1);
         REQUIRE(s.w->has<RenderFailure>(line));
         CHECK(std::string(s.w->get<RenderFailure>(line)->why) == "pipeline: its code doesn't compile here");
+        ViewParams away = unit_view();
+        away.camera = {1e6, 1e6, 0};
+        for (uint64_t i = 0; i <= kKeepRenderings + 1; ++i) watched.frame(away);
+        check_pixel(watched.frame(), 32, 30, plain);
+        load_all(*s.w);
         CHECK(slow.pipelines_asked == asked + 1);
         check_clean();
         return watched.longest.ms;
@@ -1249,13 +1259,109 @@ TEST_CASE("scene: its own shaders are compiled beside the frames before there is
         CHECK(slow.pipelines_asked == asked);
 
         slow.hold_compiling();
-        watched.use_scene(gpu::shader(*s.w, "scene_whole"));
-        watched.frames_beside_compiling(slow, 32, 30, red);
-        while (!nothing_loads(*s.w)) check_pixel(watched.frame(), 32, 30, red);
+        watched.use_scene(gpu::shader(*s.w, "scene_whole"), kBlue);
+        watched.frames_beside_compiling(slow, 32, 10, kClear);
+        watched.frames_until(32, 10, kClear, kBlue);
         check_pixel(watched.frame(), 32, 30, red);
         check_clean();
         return watched.longest.ms;
     });
+}
+
+TEST_CASE("scene: a new version of its shaders that the device can't compile is told, and the one before goes on") {
+    Device* d = scene_device();
+    if (!d) return;
+    gputest::FaultyDevice faulty(*d);
+    Scene s;
+    s.use_gpu_scene();
+    stroke(s, {{8, 30}, {56, 30}}, 6, {1, 0, 0, 1});
+    const Vec4 red = working_colour({1, 0, 0, 1});
+    Watched watched(s, faulty);
+    check_pixel(watched.look("scene-version-before"), 32, 30, red);
+    faulty.refuse_pipelines = "its code doesn't compile here";
+    watched.use_scene(gpu::shader(*s.w, "scene_whole"), kBlue);
+    for (int frame = 0; frame < 3; ++frame) {
+        const Image img = watched.look("scene-version-failed");
+        check_pixel(img, 32, 30, red);
+        check_pixel(img, 32, 10, kClear);
+        REQUIRE(watched.result.refused.size() == 1);
+        CHECK(watched.result.refused[0].element == Id{});
+        CHECK(watched.result.refused[0].reason == "the GPU scene: pipeline: its code doesn't compile here");
+        CHECK_FALSE(watched.result.refused[0].loading);
+    }
+    check_clean();
+}
+
+TEST_CASE("scene: an entity drawn alone isn't drawn until the code of its new description is here, and as before while only a payload is missing") {
+    Device* d = scene_device();
+    if (!d) return;
+    gputest::FaultyDevice slow(*d);
+    Scene s;
+    RenderOptions alone;
+    alone.only = s.square({16, 16, 0}, 8, kBlue);
+    Renderer r(*s.w, slow, s.lib.order());
+    const DeviceHandle target = d->create_texture({kSize, kSize, kWorkingFormat, kUseAttachment | kUseSampled});
+    const auto frame = [&] {
+        s.w->step();
+        return r.render(unit_view(), target, kSize, kSize, alone);
+    };
+    s.w->step();
+    render_whole(*s.w, r, unit_view(), target, kSize, kSize, alone);
+    check_pixel(read_image(*d, target), 16, 16, kBlue);
+
+    const Vec4 green{0, 1, 0, 1};
+    const ToCome colour{{std::as_bytes(std::span(&green, 1)).begin(), std::as_bytes(std::span(&green, 1)).end()}};
+    Resource from_payload = world_resource("color", Kind::Buffer, Source::Payload, "gputest::Palette");
+    from_payload.world.field = "colors";
+    from_payload.world.view = "bytes";
+    slow.compiling_takes = kCompiling;
+    s.w->set(alone.only, gputest::Palette{colour.hash});
+    s.w->set(alone.only, RenderDescription{put(*s.w, fill(s.shader, from_payload, Cull::Front))});
+    const RenderResult waits = frame();
+    CHECK(waits.awaits_code);
+    CHECK(waits.drawn == 0);
+    CHECK(waits.refused.empty());
+    load_all(*s.w);
+    CHECK(slow.pipelines_asked == 2);
+    const RenderResult goes_on = frame();
+    CHECK_FALSE(goes_on.awaits_code);
+    CHECK(goes_on.drawn == 1);
+    check_pixel(read_image(*d, target), 16, 16, kBlue);
+    colour.arrive(*s.w);
+    s.w->step();
+    CHECK(render_whole(*s.w, r, unit_view(), target, kSize, kSize, alone).drawn == 1);
+    check_pixel(read_image(*d, target), 16, 16, green);
+    d->destroy(target);
+    check_clean();
+}
+
+TEST_CASE("scene: a renderer that goes has nothing more compiled than what is under way") {
+    Device* d = scene_device();
+    if (!d) return;
+    gputest::FaultyDevice slow(*d);
+    slow.compiling_takes = kCompiling;
+    Scene s;
+    int asked = 0;
+    for (const Blend blend : {Blend::Over, Blend::Add, Blend::Replace})
+        for (const Cull cull : {Cull::None, Cull::Back, Cull::Front}) {
+            Description look = fill(s.shader, own_colour(kBlue), cull);
+            look.pipelines[0].blend = blend;
+            s.square({16, 16, 0}, 8, kBlue, 0, put(*s.w, look));
+        }
+    {
+        Watched watched(s, slow);
+        // What the first asks for is begun with the second.
+        watched.frame();
+        watched.frame();
+        std::this_thread::sleep_for(kCompiling / 4);
+        asked = slow.pipelines_asked;
+        CHECK(asked > 0);
+        CHECK(asked < 9);
+    }
+    CHECK(slow.pipelines_asked == asked);
+    load_all(*s.w);
+    CHECK(slow.pipelines_asked == asked);
+    check_clean();
 }
 
 TEST_CASE("scene: a renderer that goes while its shaders are being compiled leaves nothing behind") {

@@ -9,6 +9,7 @@
 #include <set>
 #include <span>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "davinci/lib/board.hpp"
@@ -29,12 +30,15 @@ struct Spot {
 using Clock = std::chrono::steady_clock;
 
 bool env_on(const char* name);
-// A GPU that can take long to compile a pipeline, and counts how many it was asked for.
+// A GPU that can take long to compile a pipeline, and counts how many it was asked for, and how many by the thread that runs the steps.
 class TestDevice final : public dv::render::VulkanDevice {
 public:
     explicit TestDevice(dv::render::VulkanDevice&& opened) : VulkanDevice(std::move(opened)) {}
     std::function<dv::render::DeviceHandle()> compile_pipeline(const dv::render::PipelineInfo& info, std::string* error) override;
-    std::atomic<int> compiling_ms{0}, asked{0};
+    std::atomic<int> compiling_ms{0}, asked{0}, asked_by_the_steps{0};
+
+private:
+    const std::thread::id steps_ = std::this_thread::get_id();
 };
 // The GPU every test draws on, or null when this machine has none and need not have one.
 TestDevice* device();

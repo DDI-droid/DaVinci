@@ -4,6 +4,7 @@
 #include <array>
 #include <chrono>
 #include <cstdlib>
+#include <cstring>
 #include <memory>
 #include <thread>
 #include <utility>
@@ -1470,6 +1471,76 @@ TEST_CASE("node picture: a new shader is compiled beside the steps, and until th
     CHECK(device()->asked == asked + 1);
     CHECK(s.records(plays).size() > 1);
     s.step();
+}
+
+TEST_CASE("node picture: an entity whose look and values change in one step keeps its last picture until the new look is compiled") {
+    if (!device()) return;
+    Spot green;
+    green.ground = {0, 1, 0, 1};
+    // Without the component, the new look brings the values itself.
+    for (const bool removed : {false, true}) {
+        CAPTURE(removed);
+        Stage s;
+        const Id id = s.spot({0, 0, 0}, {60, 60});
+        s.step(2 * kStill);
+        Follower f{RawDecoder{}};
+        f.follow(s.stream(id));
+        REQUIRE(f.exact());
+        const std::vector<uint8_t> old = f.shown().rgba;
+
+        const SlowToCompile slow;
+        if (removed) {
+            render::Description own = *render::get(*s.w, s.flat);
+            render::Resource values;
+            values.name = "spot";
+            values.origin = render::Origin::Constant;
+            values.data.resize(sizeof(green));
+            std::memcpy(values.data.data(), &green, sizeof(green));
+            own.resources[3] = values;
+            s.w->remove<Spot>(id);
+            s.w->set(id, RenderDescription{render::put(*s.w, own)});
+        } else {
+            s.w->set(id, green);
+            s.w->set(id, RenderDescription{s.flat});
+        }
+        const Clock::time_point enough = Clock::now() + std::chrono::seconds(20);
+        int before = 0;
+        for (; f.shown().rgba == old; ++before) {
+            REQUIRE(Clock::now() < enough);
+            s.w->step();
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+            f.follow(s.stream(id));
+        }
+        CHECK(before > 1);
+        CHECK(is_flat(f.shown().rgba));
+        CHECK(at(f.shown(), 0, 0) == Bytes{0, 255, 0, 255});
+        CHECK_FALSE(s.w->has<RenderFailure>(id));
+        s.step();
+        CHECK(s.records(id).size() == 2);
+    }
+}
+
+TEST_CASE("node picture: no step compiles a shader, neither what draws an entity nor what makes a picture of it, as squares and as video") {
+    if (!device()) return;
+    RawEncoders encoders;
+    Stage s(&encoders);
+    // What makes the pictures is there before the first step, as the node opens its GPU beside its steps.
+    const int asked = device()->asked, by_the_steps = device()->asked_by_the_steps;
+    const Id still = s.spot({-60, 0, 0}, {60, 60}), plays = s.spot({0, 0, 0}, {kWidth, kHeight});
+    s.w->set(plays, PictureStream{.encoder = true});
+    for (int i = 0; i < 20; ++i) {
+        Spot look = moving(i);
+        look.ground = {0, 0, 0.5f, i < 10 ? 1.0f : 0.5f};
+        s.w->set(plays, look);
+        s.step();
+    }
+    CHECK(count(s.records(plays), Kind::Video) >= 10);
+    s.w->set(still, RenderDescription{s.flat});
+    s.step(2 * kStill);
+    CHECK(count(s.records(plays), Kind::Squares) >= 1);
+    CHECK(is_flat(s.pixels(still)));
+    CHECK(device()->asked > asked);
+    CHECK(device()->asked_by_the_steps == by_the_steps);
 }
 
 TEST_CASE("node picture: the first picture of an entity is never a stand-in for a shader that is still being compiled") {

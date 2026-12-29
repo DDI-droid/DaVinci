@@ -150,6 +150,7 @@ bool env_on(const char* name) {
 
 std::function<DeviceHandle()> TestDevice::compile_pipeline(const PipelineInfo& info, std::string* error) {
     ++asked;
+    asked_by_the_steps += std::this_thread::get_id() == steps_;
     std::this_thread::sleep_for(std::chrono::milliseconds(compiling_ms));
     return VulkanDevice::compile_pipeline(info, error);
 }
