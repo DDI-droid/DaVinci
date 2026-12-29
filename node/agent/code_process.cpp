@@ -119,7 +119,7 @@ Answer show_systems(CodeProcessRuntime& rt, std::span<const std::byte> call) {
 
 // Types the last turn gave the board are bound while it still has their fields: later the old code would ask for those again.
 Answer take_over(CodeProcessRuntime& rt) {
-    rt.world().rebind_types();
+    for (const TurnThread& t : rt.threads()) t.world->rebind_types();
     Behaviors::get().take_over();
     return Answer{kTakeOver, {}};
 }
