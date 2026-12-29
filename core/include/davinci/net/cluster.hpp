@@ -81,13 +81,15 @@ public:
 
     // Where to reach a board that listens on this port, "host:port#key": at the host where the cluster was reached.
     std::string board_endpoint(std::uint16_t port) const;
-    // The cluster is reached at another "host:port" from now on.
+    // The cluster is dialed at this "host:port" too from now on, before the ones it had.
     void set_address(const std::string& address);
     bool connected() const { return connected_; }
     // The cluster turned this machine away: it isn't paired, or no longer is, and needs a new code.
     bool not_paired() const { return not_paired_; }
-    // Why the last try to reach the cluster failed, in words; empty if none did.
+    // Why the cluster can't be reached, in words, once a try has failed since it last was.
     std::string problem() const;
+    // Something answered where the cluster is dialed, so the network lets this machine through.
+    bool heard() const;
     // For an app about to be suspended, and once it is back; see QuicStack.
     void pause() { stack_.pause(); }
     void unpause() { stack_.unpause(); }
@@ -101,10 +103,11 @@ private:
     void hear_link();
     void take(Answer answer);
 
-    std::string address_, key_;
+    std::string key_;
+    std::vector<std::string> addresses_;
     QuicStack stack_;
     LinkId link_ = 0;
-    bool connected_ = false, not_paired_ = false;
+    bool connected_ = false, failed_ = false, not_paired_ = false;
     std::uint32_t last_number_;
     std::vector<Asked> asked_;
     MessageReader reader_;

@@ -149,10 +149,11 @@ void ClusterLink::hear_link() {
             const LinkStatusKind kind = statuses[i].kind;
             if (kind == LinkStatusKind::RecordFailed) continue;
             connected_ = kind == LinkStatusKind::Up;
+            failed_ = kind == LinkStatusKind::Error;
             // The answers of the connection before may be lost.
             if (connected_)
                 for (Asked& a : asked_) a.sent = false;
-            if (const auto stats = stack_.link_stats(link_); kind == LinkStatusKind::Error && stats && stats->key_refused) not_paired_ = true;
+            if (const auto stats = stack_.link_stats(link_); failed_ && stats && stats->key_refused) not_paired_ = true;
         }
     }
 }
@@ -170,18 +171,24 @@ void ClusterLink::take(Answer answer) {
 
 std::string ClusterLink::board_endpoint(std::uint16_t port) const {
     const auto stats = stack_.link_stats(link_);
-    const std::string reached = stats && !stats->peer_path.empty() ? stats->peer_path : address_;
+    const std::string reached = stats && !stats->peer_path.empty() ? stats->peer_path : addresses_.front();
     return reached.substr(0, reached.rfind(':') + 1) + std::to_string(port) + "#" + key_;
 }
 
 void ClusterLink::set_address(const std::string& address) {
-    address_ = address;
-    stack_.reach(key_, std::span<const std::string>(&address_, 1), true);
+    std::erase(addresses_, address);
+    addresses_.insert(addresses_.begin(), address);
+    stack_.reach(key_, addresses_, true);
 }
 
 std::string ClusterLink::problem() const {
     const auto stats = stack_.link_stats(link_);
-    return !stack_.error().empty() ? stack_.error() : stats ? stats->last_failure : std::string();
+    return !stack_.error().empty() ? stack_.error() : failed_ && stats ? stats->last_failure : std::string();
+}
+
+bool ClusterLink::heard() const {
+    const auto stats = stack_.link_stats(link_);
+    return stats && stats->packets_received;
 }
 
 } // namespace dv::net
