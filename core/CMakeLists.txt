@@ -187,6 +187,7 @@ if(DV_BUILD_QUIC)
     src/net/quic/transmit.cpp
     src/net/quic/udp.cpp
     src/net/quic/wire.cpp
+    src/net/cluster.cpp
     src/net/network.cpp
     ${DV_QUIC_PLATFORM}
   )

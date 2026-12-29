@@ -7,6 +7,8 @@
 #include <unistd.h>
 
 #include <chrono>
+#include <cinttypes>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
@@ -64,12 +66,18 @@ inline std::vector<pid_t> children_of(pid_t pid) {
     return std::vector<pid_t>(std::istream_iterator<pid_t>(children), {});
 }
 
-// The board process a node process has now, which is the same program; 0 while it has none.
-inline pid_t board_process(pid_t node) {
+// The board processes a node process has now, which are the same program, the one it started last at the end.
+inline std::vector<pid_t> board_processes(pid_t node) {
     const auto name = [](pid_t pid) { return text_of("/proc/" + std::to_string(pid) + "/comm"); };
-    for (pid_t child : children_of(node))
-        if (name(child) == name(node)) return child;
-    return 0;
+    std::vector<pid_t> children = children_of(node);
+    std::erase_if(children, [&](pid_t child) { return name(child) != name(node); });
+    return children;
+}
+
+// The one a node process has whose boards are one; 0 while it has none.
+inline pid_t board_process(pid_t node) {
+    const std::vector<pid_t> all = board_processes(node);
+    return all.empty() ? 0 : all.front();
 }
 
 // The child of a board process that compiles agents' code; 0 while it has none.
@@ -89,7 +97,15 @@ inline pid_t next_board_process(pid_t node, pid_t before = 0) {
     return started ? now : 0;
 }
 
-// davinci-node on a board directory with the real code process, under a hard open-files limit if given.
+// The memory a process holds for itself, as the kernel counts it.
+inline std::string own_memory(pid_t pid) {
+    std::istringstream status(text_of("/proc/" + std::to_string(pid) + "/status"));
+    for (std::string line; std::getline(status, line);)
+        if (line.starts_with("RssAnon:")) return line;
+    return {};
+}
+
+// davinci-node, with the board in this directory opened unless it is empty, with the real code process and under a hard open-files limit if given.
 struct Node {
     pid_t pid = 0;
     Node(const std::string& board, const std::string& log, const std::string& compile_ms = kCompileMs, std::vector<std::string> extra = {},
@@ -98,8 +114,11 @@ struct Node {
         posix_spawn_file_actions_init(&fa);
         posix_spawn_file_actions_addopen(&fa, 1, log.c_str(), O_WRONLY | O_CREAT | O_APPEND, 0644);
         posix_spawn_file_actions_adddup2(&fa, 1, 2);
-        std::vector<std::string> args = {DV_NODE, "--board", board, "--port", "0", "--code-process", DV_CODE_PROCESS_BIN,
-                                          "--code-process-compile-ms", compile_ms, "--code-process-memory-mb", kMemoryMb};
+        std::vector<std::string> args = {DV_NODE, "--port", "0", "--code-process-compile-ms", compile_ms, "--code-process-memory-mb", kMemoryMb};
+        // CI sets DV_ARCHIVE to try the programs that are released, which find one another.
+        if (const char* archive = std::getenv("DV_ARCHIVE")) args.front() = archive + std::string("/davinci-node");
+        else args.insert(args.end(), {"--code-process", DV_CODE_PROCESS_BIN});
+        if (!board.empty()) args.insert(args.end(), {"--board", board});
         args.insert(args.end(), extra.begin(), extra.end());
         // The shell sets both limits, then becomes the node, keeping its pid.
         if (!open_files.empty()) args.insert(args.begin(), {"/bin/sh", "-c", "ulimit -n " + open_files + " && exec \"$0\" \"$@\""});
@@ -117,17 +136,23 @@ struct Node {
         pid = 0;
         return status;
     }
-    // Kills its board process too, which alone would still save, into a folder the test is removing.
+    // Kills its board processes too, which alone would still save, into a folder the test is removing.
     ~Node() {
         if (!pid) return;
-        const pid_t board = board_process(pid);
+        const std::vector<pid_t> boards = board_processes(pid);
         kill(pid, SIGKILL);
         waitpid(pid, nullptr, 0);
-        if (!board) return;
-        kill(board, SIGKILL);
-        within(kPatience, [&] { return ended(board); });
+        for (const pid_t board : boards) kill(board, SIGKILL);
+        for (const pid_t board : boards) within(kPatience, [&] { return ended(board); });
     }
 };
+
+// The folder of a board that was made on the list, in the data folder of its main node.
+inline std::string board_folder(const std::string& data, std::uint64_t board) {
+    char name[32];
+    std::snprintf(name, sizeof(name), "board-%016" PRIx64, board);
+    return data + "/davinci/" + name;
+}
 
 struct Run {
     int code = -1;

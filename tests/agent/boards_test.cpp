@@ -1,0 +1,414 @@
+// A cluster and its boards with the programs the user runs: davinci-node, whose node process keeps the list and starts the boards, and iPads that ask it over QUIC.
+#include <doctest/doctest.h>
+#include <signal.h>
+
+#include <algorithm>
+#include <chrono>
+#include <cstdint>
+#include <cstdio>
+#include <fstream>
+#include <optional>
+#include <string>
+#include <vector>
+
+#include "davinci/lib/ink.hpp"
+#include "davinci/lib/machines.hpp"
+#include "davinci/payloads.hpp"
+#include "davinci/render/gpu_scene.hpp"
+#include "davinci/render/shader.hpp"
+#include "node_support.hpp"
+#include "pad.hpp"
+
+using namespace node_run;
+using namespace std::chrono_literals;
+
+namespace {
+
+using Clock = std::chrono::steady_clock;
+namespace ink = dv::ink;
+
+// Three iPads: one that only asks, as the node process has one connection with each key, and two that open boards.
+constexpr const char *kAsker = "boards-asker", *kOne = "boards-one", *kTwo = "boards-two";
+
+// A main node with a data folder of its own, so with a key, a list of boards and paired devices that no other test has.
+struct Cluster {
+    ScratchDir dir;
+    Variable data{"XDG_DATA_HOME", dir.path + "/data"};
+    std::string log = dir.path + "/node.log";
+
+    std::string folder(std::uint64_t board) const { return board_folder(dir.path + "/data", board); }
+};
+
+// An iPad's things as its board has them.
+size_t strokes(Pad& pad) { return pad.on_board<ink::Stroke>().size(); }
+
+bool joined(Pad& pad) {
+    return pad.until([&] { return pad.machine.sync->joined() && pad.board(); });
+}
+
+// Draws so many lines, and waits until the main node has them.
+void draw(Pad& pad, int lines) {
+    REQUIRE(joined(pad));
+    for (int i = 0; i < lines; ++i) pad.draw();
+    REQUIRE(pad.until([&] { return pad.machine.sync->outbox() == 0; }));
+}
+
+const dv::net::BoardInfo* named(const std::vector<dv::net::BoardInfo>& boards, const std::string& name) {
+    const auto at = std::find_if(boards.begin(), boards.end(), [&](const auto& b) { return b.name == name; });
+    return at == boards.end() ? nullptr : &*at;
+}
+
+// Agent code that prints how many strokes the board has.
+constexpr const char* kCountStrokes = R"cpp(
+#include <string>
+#include "agent/api.hpp"
+#include "davinci/lib/ink.hpp"
+dv::code_process::once([](dv::World& w) {
+    int count = 0;
+    w.query<const dv::ink::Stroke>().each([&](dv::Id, const dv::ink::Stroke&) { ++count; });
+    dv::code_process::print(std::to_string(count) + " strokes\n");
+});
+)cpp";
+
+// Agent code that puts a thousand lines of ink on the one iPad's board.
+constexpr const char* kThousandStrokes = R"cpp(
+#include <vector>
+#include "agent/api.hpp"
+#include "davinci/lib/ink.hpp"
+#include "davinci/lib/machines.hpp"
+dv::code_process::once([](dv::World& w) {
+    dv::Id board;
+    w.query<const dv::machines::Board>().each([&](dv::Id id, const dv::machines::Board&) { board = id; });
+    for (int n = 0; n < 1000; ++n) {
+        std::vector<dv::ink::Sample> line;
+        for (int i = 0; i <= 30; ++i) line.push_back({float(i) * 3, float((i * n) % 17), 0.5f, float(i) * 4});
+        dv::Placement at;
+        at.pos.x = n % 40 * 100;
+        at.pos.y = n / 40 * 40;
+        dv::ink::create(w, line, dv::ink::Brush{}, dv::ink::Pen{}, at, board);
+    }
+});
+)cpp";
+
+// How long an iPad takes from `began` until it has joined, has what its first frame draws, and has every stroke whole.
+struct Opening {
+    double joined = 0, picture = 0, everything = 0;
+};
+
+Opening watch(quic_test::Machine& pad, Clock::time_point began, size_t strokes) {
+    dv::World& w = *pad.world;
+    const auto ms = [&] { return std::chrono::duration<double, std::milli>(Clock::now() - began).count(); };
+    const auto until = [&](const auto& done) {
+        REQUIRE(quic_test::wait_until(
+            [&] {
+                w.step();
+                return done();
+            },
+            int(std::chrono::duration_cast<std::chrono::milliseconds>(kPatience).count())));
+        return ms();
+    };
+    std::vector<dv::Id> without;
+    const auto look = [&] {
+        without.clear();
+        w.query<const ink::Stroke>().each([&](dv::Id id, const ink::Stroke&) { without.push_back(id); });
+        return without.size();
+    };
+    const auto whole = [&](dv::Id id) { return !ink::outline(w, id).empty(); };
+    // The renderer needs the scene's shaders and the code each names, which a node without Slang doesn't have.
+    const auto scene = [&] {
+#if DV_NODE_SCENE
+        const dv::Id board = dv::machines::own_board(w);
+        const auto* named = board ? w.get<dv::render::SceneShaders>(board) : nullptr;
+        if (!named) return false;
+        bool here = true;
+        for (const dv::Hash128 shader : {named->cull, named->draw, named->video}) here &= dv::render::get_shader(w, shader).has_value();
+        for (const dv::Hash128 msl : named->msl) here &= !msl || w.payloads().fetch(msl, w.step_number()) != nullptr;
+        return here;
+#else
+        return true;
+#endif
+    };
+    Opening o;
+    o.joined = until([&] { return pad.sync->joined(); });
+    o.picture = until([&] {
+        look();
+        return scene() && std::any_of(without.begin(), without.end(), whole);
+    });
+    until([&] { return look() == strokes; });
+    o.everything = until([&] {
+        std::erase_if(without, whole);
+        return without.empty();
+    });
+    return o;
+}
+
+} // namespace
+
+TEST_CASE("boards: two run at once with an iPad on each, and nothing of one reaches the other") {
+    const Cluster cluster;
+    const Node node({}, cluster.log, kCompileMs, kForIPads);
+    Asking asking(pairing_in(cluster.log), kAsker);
+    const std::uint64_t first = asking.make("First"), second = asking.make("Second");
+    Pad one(pairing_in(cluster.log), {}, 0, kOne, nullptr, first), two(pairing_in(cluster.log), {}, 0, kTwo, nullptr, second);
+    draw(one, 1);
+    draw(two, 2);
+    one.run(200);
+    two.run(200);
+    CHECK(one.machine.sync->board() != two.machine.sync->board());
+    CHECK(strokes(one) == 1);
+    CHECK(strokes(two) == 2);
+    CHECK(board_processes(node.pid).size() == 2);
+    for (const auto& [board, count] : {std::pair{first, "1 strokes"}, std::pair{second, "2 strokes"}}) {
+        REQUIRE_MESSAGE(attached(cluster.folder(board)), text_of(cluster.log));
+        const std::string said = clang(cluster.folder(board), "", kCountStrokes).output;
+        CHECK_MESSAGE(said.find(count) != std::string::npos, said);
+    }
+}
+
+TEST_CASE("boards: an iPad goes from one board to the other and back, and finds its own things on each") {
+    const Cluster cluster;
+    const Node node({}, cluster.log, kCompileMs, kForIPads);
+    Asking asking(pairing_in(cluster.log), kAsker);
+    const std::uint64_t first = asking.make("First"), second = asking.make("Second");
+    const Pairing pairing = pairing_in(cluster.log);
+    for (const auto& [board, count] : {std::pair{first, 1}, std::pair{second, 2}}) {
+        Pad pad(pairing, {}, 0, kOne, nullptr, board);
+        draw(pad, count);
+    }
+    for (const auto& [board, count] : {std::pair{first, size_t(1)}, std::pair{second, size_t(2)}}) {
+        Pad back(pairing, {}, 0, kOne, nullptr, board);
+        CHECK_MESSAGE(back.until([&] { return strokes(back) == count; }), text_of(cluster.log));
+        back.run(100);
+        CHECK(strokes(back) == count);
+    }
+    CHECK(asking.boards().size() == 2);
+}
+
+TEST_CASE("boards: one that crashes leaves the other alone, and comes back with what it had, where it was") {
+    const Cluster cluster;
+    const Node node({}, cluster.log, kCompileMs, kForIPads);
+    Asking asking(pairing_in(cluster.log), kAsker);
+    const std::uint64_t first = asking.make("First"), second = asking.make("Second");
+    const std::string where = asking.open(first);
+    Pad one(pairing_in(cluster.log), {}, 0, kOne, nullptr, first);
+    draw(one, 1);
+    Pad two(pairing_in(cluster.log), {}, 0, kTwo, nullptr, second);
+    draw(two, 1);
+    const std::vector<pid_t> boards = board_processes(node.pid);
+    REQUIRE(boards.size() == 2);
+    const std::uint64_t first_run = one.machine.sync->run(), second_run = two.machine.sync->run();
+
+    kill(boards[0], SIGSEGV);
+    CHECK_MESSAGE(one.until([&] {
+        two.w().step();
+        return one.machine.sync->run() != first_run && one.machine.sync->joined();
+    }), text_of(cluster.log));
+    CHECK(strokes(one) == 1);
+    CHECK(two.machine.sync->joined());
+    CHECK(two.machine.sync->run() == second_run);
+    CHECK_FALSE(ended(boards[1]));
+    CHECK(asking.open(first) == where);
+}
+
+TEST_CASE("boards: a device that isn't paired gets no list and opens nothing, not at a board's own address either") {
+    const Cluster cluster;
+    const Node node({}, cluster.log, kCompileMs, kForIPads);
+    Asking asking(pairing_in(cluster.log), kAsker);
+    const std::uint64_t board = asking.make("First");
+    Asking stranger(found_in(cluster.log), "boards-stranger");
+    CHECK(stranger.boards().empty());
+    CHECK(stranger.link.not_paired());
+    CHECK(stranger.open(board).empty());
+    CHECK(board_processes(node.pid).empty());
+
+    const std::string endpoint = asking.open(board);
+    REQUIRE_MESSAGE(!endpoint.empty(), text_of(cluster.log));
+    quic_test::Machine direct = quic_test::joining("boards-stranger", dv::MachineKind::IPad, endpoint);
+    CHECK(quic_test::wait_until(
+        [&] {
+            direct.world->step();
+            return direct.network->not_paired();
+        },
+        quic_test::kJoinMs));
+    CHECK_FALSE(direct.sync->joined());
+}
+
+TEST_CASE("boards: a code pairs an iPad with the cluster once, then every board lets it in, a later one too; davinci-node unpair ends its connections to all of them within about a second") {
+    const Cluster cluster;
+    const Node node({}, cluster.log, kCompileMs, kForIPads);
+    std::uint64_t first = 0;
+    {
+        Asking asking(pairing_in(cluster.log), kOne);
+        first = asking.make("First");
+    }
+    Pad pad(found_in(cluster.log), {}, 0, kOne, nullptr, first);
+    CHECK_MESSAGE(joined(pad), text_of(cluster.log));
+    quic_test::Machine later = quic_test::joining(kOne, dv::MachineKind::IPad, pad.cluster.open(pad.cluster.make("Later")));
+    CHECK(pad.until([&] {
+        later.world->step();
+        return later.sync->joined();
+    }));
+
+    const Run off = node_command("unpair " + pad.machine.stack->key());
+    REQUIRE_MESSAGE(off.code == 0, off.output);
+    const auto began = Clock::now();
+    CHECK(pad.until([&] {
+        later.world->step();
+        pad.cluster.link.poll();
+        return pad.cluster.link.not_paired() && pad.machine.network->not_paired() && later.network->not_paired();
+    }));
+    const double took = std::chrono::duration<double, std::milli>(Clock::now() - began).count();
+    MESSAGE("turned away everywhere after " << took << " ms");
+    CHECK(took < 2000);
+}
+
+TEST_CASE("boards: a stop saves and ends every board; the next start has the list with its names, and a board runs once it is opened again") {
+    const Cluster cluster;
+    std::uint64_t first = 0, second = 0;
+    {
+        Node node({}, cluster.log, kCompileMs, kForIPads);
+        Asking asking(pairing_in(cluster.log), kAsker);
+        first = asking.make("First");
+        second = asking.make("Second");
+        Pad one(pairing_in(cluster.log), {}, 0, kOne, nullptr, first), two(pairing_in(cluster.log), {}, 0, kTwo, nullptr, second);
+        draw(one, 1);
+        draw(two, 2);
+        const auto renamed = asking.answer(asking.link.rename(first, "Plans for \u00e9t\u00e9"));
+        REQUIRE(renamed);
+        CHECK(renamed->why.empty());
+        const std::vector<pid_t> boards = board_processes(node.pid);
+        CHECK(boards.size() == 2);
+        const int status = node.stop();
+        CHECK(WIFEXITED(status));
+        CHECK(WEXITSTATUS(status) == 0);
+        for (const pid_t board : boards) CHECK(ended(board));
+        for (const std::uint64_t board : {first, second}) CHECK(std::filesystem::exists(cluster.folder(board) + "/stopped-cleanly"));
+    }
+    const std::string log = cluster.dir.path + "/again.log";
+    const Node node({}, log, kCompileMs, kForIPads);
+    const Pairing known = found_in(log);
+    Asking asking(known, kAsker);
+    const std::vector<dv::net::BoardInfo> boards = asking.boards();
+    REQUIRE(boards.size() == 2);
+    CHECK(board_processes(node.pid).empty());
+    const dv::net::BoardInfo *one = named(boards, "Plans for \u00e9t\u00e9"), *two = named(boards, "Second");
+    REQUIRE(one);
+    REQUIRE(two);
+    CHECK(one->id == first);
+    CHECK(two->id == second);
+    CHECK_FALSE(one->runs);
+    CHECK_FALSE(two->runs);
+    CHECK(one->opened_ms > 0);
+    CHECK(two->opened_ms > one->opened_ms);
+
+    Pad last(known, {}, 0, kTwo);
+    CHECK_MESSAGE(last.until([&] { return strokes(last) == 2; }), text_of(log));
+    CHECK(board_processes(node.pid).size() == 1);
+    const std::vector<dv::net::BoardInfo> now = asking.boards();
+    REQUIRE(named(now, "Second"));
+    CHECK(named(now, "Second")->runs);
+    CHECK(named(now, "Second")->opened_ms > two->opened_ms);
+}
+
+TEST_CASE("boards: a folder named with --board is on the list under its own name, once, and runs from the start") {
+    const Cluster cluster;
+    const std::string elsewhere = cluster.dir.path + "/drawings of a house";
+    for (const std::string& as_typed : {elsewhere, elsewhere + "/"}) {
+        CAPTURE(as_typed);
+        Node node(as_typed, cluster.log, kCompileMs, kForIPads);
+        Asking asking(pairing_in(cluster.log));
+        const std::vector<dv::net::BoardInfo> boards = asking.boards();
+        REQUIRE(boards.size() == 1);
+        CHECK(boards.front().name == "drawings of a house");
+        CHECK(boards.front().opened_ms > 0);
+        CHECK_FALSE(asking.open_last().empty());
+        CHECK(std::filesystem::exists(elsewhere));
+        node.stop();
+    }
+}
+
+TEST_CASE("boards: what can't be done is said, and the main node goes on: a name that isn't one, a board that isn't there, one that can't be opened") {
+    const Cluster cluster;
+    const Node node({}, cluster.log, kCompileMs, kForIPads);
+    Asking asking(pairing_in(cluster.log));
+    const auto refused = [&](std::uint32_t number, const std::string& why) {
+        std::optional<dv::net::Answer> answer;
+        do answer = asking.answer(number);
+        while (answer && answer->why.empty() && !answer->port);
+        REQUIRE(answer);
+        CHECK_MESSAGE(answer->why.find(why) != std::string::npos, answer->why);
+    };
+    const std::uint64_t board = asking.make("First");
+    for (const std::string& name : {std::string(), std::string("two\nlines")}) {
+        refused(asking.link.make(name), "one line that isn't empty");
+        refused(asking.link.rename(board, name), "one line that isn't empty");
+    }
+    refused(asking.link.rename(board + 1, "Other"), "no such board");
+    refused(asking.link.open(board + 1), "no such board");
+    std::filesystem::create_directories(cluster.folder(board));
+    std::ofstream(cluster.folder(board) + "/snap-00000000000000000001.dvs") << "no snapshot";
+    refused(asking.link.open(board), "cannot open this board");
+
+    const std::vector<dv::net::BoardInfo> boards = asking.boards();
+    REQUIRE(boards.size() == 1);
+    CHECK(boards.front().name == "First");
+    CHECK_FALSE(boards.front().runs);
+    CHECK_FALSE(asking.open(asking.make("Second")).empty());
+}
+
+TEST_CASE("boards: from the ask to the first picture of a board with ten thousand strokes, one that runs and one that has to be started" * doctest::skip(kSanitized)) {
+    const Cluster cluster;
+    const std::string name = "n7-app-pad", folder = cluster.dir.path + "/board";
+    constexpr size_t kStrokes = 10000;
+    const auto print = [](const char* what, const Opening& o) {
+        std::printf("boards: %s: joined %.0f ms, first picture %.0f ms, every stroke %.0f ms\n", what, o.joined, o.picture, o.everything);
+    };
+    const auto pad_at = [&](const std::string& endpoint) {
+        quic_test::Start start;
+        start.tune = [](dv::net::QuicConfig& config) { config.limits = dv::net::default_limits(); };
+        return quic_test::joining(name, dv::MachineKind::IPad, endpoint, std::move(start));
+    };
+    {
+        Node node(folder, cluster.log, kCompileMs, kForIPads);
+        REQUIRE_MESSAGE(attached(folder), text_of(cluster.log));
+        std::string endpoint;
+        {
+            Pad maker(pairing_in(cluster.log), {}, 0, name);
+            REQUIRE(joined(maker));
+            for (size_t made = 0; made < kStrokes; made += 1000) {
+                const Run run = clang(folder, "", kThousandStrokes);
+                REQUIRE_MESSAGE(run.code == 0, run.output);
+            }
+            REQUIRE(maker.until([&] { return strokes(maker) == kStrokes; }));
+            endpoint = maker.cluster.open_last();
+        }
+
+        Clock::time_point began = Clock::now();
+        quic_test::Machine direct = pad_at(endpoint);
+        print("without asking, as before", watch(direct, began, kStrokes));
+        direct.stop();
+
+        began = Clock::now();
+        Asking asking(found_in(cluster.log));
+        const std::string running = asking.open_last();
+        std::printf("boards: the answer for one that runs came after %.0f ms\n", std::chrono::duration<double, std::milli>(Clock::now() - began).count());
+        quic_test::Machine asked = pad_at(running);
+        print("one that runs", watch(asked, began, kStrokes));
+        asked.stop();
+
+        REQUIRE_FALSE(asking.open(asking.make("Second")).empty());
+        std::printf("boards: the node process with two boards, %s\n", own_memory(node.pid).c_str());
+        node.stop();
+    }
+    const std::string log = cluster.dir.path + "/again.log";
+    const Node node({}, log, kCompileMs, kForIPads);
+    Asking asking(found_in(log));
+    const std::vector<dv::net::BoardInfo> boards = asking.boards();
+    REQUIRE(named(boards, "board"));
+    const Clock::time_point began = Clock::now();
+    const std::string started = asking.open(named(boards, "board")->id);
+    REQUIRE_MESSAGE(!started.empty(), text_of(log));
+    std::printf("boards: the answer for one that has to be started came after %.0f ms\n", std::chrono::duration<double, std::milli>(Clock::now() - began).count());
+    quic_test::Machine pad = pad_at(started);
+    print("one that has to be started", watch(pad, began, kStrokes));
+}

@@ -26,16 +26,10 @@ using Clock = std::chrono::steady_clock;
 
 constexpr const char* kNoBoardProcess = "the node process has no board process";
 constexpr const char* kCrashed = "the board process crashed";
+// What a node process that only this machine reaches says before it opens a board.
+const std::string kOnlyHere = "only this machine reaches its boards; to pair an iPad, start davinci-node with --all-interfaces\n";
 
 bool has_world(pid_t pid) { return text_of("/proc/" + std::to_string(pid) + "/maps").find("davinci-world") != std::string::npos; }
-
-// The memory a process holds for itself, as the kernel counts it.
-std::string own_memory(pid_t pid) {
-    std::istringstream status(text_of("/proc/" + std::to_string(pid) + "/status"));
-    for (std::string line; std::getline(status, line);)
-        if (line.starts_with("RssAnon:")) return line;
-    return {};
-}
 
 size_t count_of(const std::string& text, const std::string& part) {
     size_t n = 0;
@@ -143,7 +137,7 @@ TEST_CASE("node process: a board that cannot be opened ends it with its message 
     std::ofstream(broken + "/snap-00000000000000000001.dvs") << "no snapshot";
     const Run unreadable = ends_by_itself(broken, dir.path + "/unreadable.log");
     CHECK(unreadable.code == 1);
-    CHECK(unreadable.output == "cannot load the board in " + broken + ": cannot read the snapshot in " + broken + "\n");
+    CHECK(unreadable.output == kOnlyHere + "cannot load the board in " + broken + ": cannot read the snapshot in " + broken + "\n");
 
     const std::string file = dir.path + "/file";
     std::ofstream(file) << "no folder";
