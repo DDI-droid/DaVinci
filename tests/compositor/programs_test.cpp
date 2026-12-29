@@ -137,6 +137,19 @@ TEST_CASE("programs: one with a window that can't start says why") {
     }
 }
 
+TEST_CASE("programs: a graphics driver that loads slowly doesn't end a launch, as the wait for a display is one of its own") {
+    ScratchDir scripts;
+    SupervisorSettings settings = with_compositor(scripts.path + "/slow-compositor");
+    std::ofstream(settings.compositor) << "#!/bin/sh\nsleep 1\nexec " << DV_COMPOSITOR << " \"$@\"\n";
+    std::filesystem::permissions(settings.compositor, std::filesystem::perms::owner_all);
+    settings.launch_wait = 200ms;
+    WindowRig b(settings);
+    const LaunchSpec spec = b.window("exec " + kShow, "slow.log");
+    const Id program = b.program(spec);
+    CHECK(b.says(spec, kMapped));
+    REQUIRE(b.reaches(program, Doing::Running));
+}
+
 TEST_CASE("programs: channels, preloads and limits reach a program with a window, and its compositor gets no preload") {
     Rig r;
     r.sup.reset();
