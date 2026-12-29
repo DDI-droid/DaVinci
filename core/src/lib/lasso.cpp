@@ -499,8 +499,6 @@ void install_lasso(Router& router) {
         return Flow::Pass;
     });
     World& w = router.world();
-    // What was selected when the app was last open isn't any more.
-    deselect(w, router.viewer());
     if (w.in_library(kLasso)) return;
     w.system(kLasso, follow_loops);
     w.system(kSelection, [mover = std::make_shared<SelectionMover>()](World& w) { mover->move(w); });
