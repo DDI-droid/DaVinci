@@ -100,7 +100,9 @@ bool MessageReader::read(Stack& stack, LinkId link, const std::function<void(std
             if (fragment.record_size > kLongestMessage) return false;
             if (fragment.traffic != TrafficKind::Event) continue;
             if (fragment.first) message_.clear();
-            if (fragment.payload) message_.insert(message_.end(), fragment.payload->bytes().begin(), fragment.payload->bytes().end());
+            const std::span<const std::byte> bytes = fragment.payload ? fragment.payload->bytes() : std::span<const std::byte>();
+            if (message_.size() + bytes.size() > fragment.record_size) return false;
+            message_.insert(message_.end(), bytes.begin(), bytes.end());
             if (fragment.last && message_.size() == fragment.record_size) heard(message_);
         }
         if (result.fragments < fragments.size()) return true;

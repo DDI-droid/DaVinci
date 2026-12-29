@@ -16,16 +16,16 @@ namespace dv::node_process {
 
 class BoardProcesses {
 public:
-    // A board that ended by itself, and its exit code.
+    // A board that ended by itself or couldn't be started, and its exit code.
     struct Ended {
         std::uint64_t board = 0;
         int code = 0;
     };
 
-    // `command` starts a board process once its own arguments follow. The boards listen on the ports from this one on, or where the system puts them if it is 0.
-    BoardProcesses(std::vector<std::string> command, std::uint16_t first_port);
+    // `command` starts a board process once its own arguments follow. The boards listen at `host`, on the free ports from this one on, or where the system puts them if it is 0.
+    BoardProcesses(std::vector<std::string> command, std::string host, std::uint16_t first_port);
 
-    // Starts the board's process unless it has one.
+    // Has the board's process started by the next poll unless it has one.
     void open(std::uint64_t board, const std::string& folder);
     // Where the board listens; 0 while it doesn't.
     std::uint16_t port(std::uint64_t board) const;
@@ -48,10 +48,12 @@ private:
         std::chrono::milliseconds pause{0};
     };
     std::uint16_t free_port() const;
-    void start(Process& p);
+    // False, once it has said why, when it can't.
+    bool start(Process& p);
     void crashed(Process& p, int status);
 
     std::vector<std::string> command_;
+    std::string host_;
     std::uint16_t first_port_;
     // The cgroup this machine gave the node, shared out to the boards; null where it gave none, and then no board can start programs.
     std::unique_ptr<process::Supervisor> cgroup_;

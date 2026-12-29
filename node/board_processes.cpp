@@ -15,7 +15,7 @@
 #include <cstring>
 #include <utility>
 
-#include "davinci/base.hpp"
+#include "davinci/net/quic/udp.hpp"
 
 extern char** environ;
 
@@ -48,10 +48,16 @@ void kill_programs(const std::optional<process::Cgroup>& group) {
     if (const auto apps = group ? group->child(process::kAppsGroup) : std::nullopt) apps->kill();
 }
 
+bool is_free(const std::string& host, std::uint16_t port) {
+    sockaddr_storage address{};
+    std::string error;
+    return net::quic::parse_address(host + ":" + std::to_string(port), address) && net::quic::UdpSocket::open(address, {.gro = false}, &error);
+}
+
 } // namespace
 
-BoardProcesses::BoardProcesses(std::vector<std::string> command, std::uint16_t first_port)
-    : command_(std::move(command)), first_port_(first_port), cgroup_(process::Supervisor::open({})) {}
+BoardProcesses::BoardProcesses(std::vector<std::string> command, std::string host, std::uint16_t first_port)
+    : command_(std::move(command)), host_(std::move(host)), first_port_(first_port), cgroup_(process::Supervisor::open({})) {}
 
 std::uint16_t BoardProcesses::port(std::uint64_t board) const {
     const auto at = std::find_if(processes_.begin(), processes_.end(), [&](const Process& p) { return p.board == board; });
@@ -59,8 +65,11 @@ std::uint16_t BoardProcesses::port(std::uint64_t board) const {
 }
 
 std::uint16_t BoardProcesses::free_port() const {
+    const auto taken = [this](std::uint16_t port) {
+        return std::any_of(processes_.begin(), processes_.end(), [&](const Process& p) { return p.port == port; }) || !is_free(host_, port);
+    };
     std::uint16_t port = first_port_;
-    while (port && std::any_of(processes_.begin(), processes_.end(), [&](const Process& p) { return p.port == port; })) ++port;
+    while (port && taken(port)) ++port;
     return port;
 }
 
@@ -71,14 +80,17 @@ void BoardProcesses::open(std::uint64_t board, const std::string& folder) {
     p.folder = folder;
     p.port = free_port();
     if (cgroup_) p.group = group_for(board);
-    start(processes_.emplace_back(std::move(p)));
+    processes_.push_back(std::move(p));
 }
 
 // A program of its own, as the network's threads make it unsafe to go on in a fork of this one.
-void BoardProcesses::start(Process& p) {
+bool BoardProcesses::start(Process& p) {
+    const auto cannot = [&](int error) {
+        std::fprintf(stderr, "cannot start the board process with the board in %s: %s\n", p.folder.c_str(), std::strerror(error));
+        return false;
+    };
     int channel[2];
-    DV_CHECK(::pipe2(channel, O_CLOEXEC | O_NONBLOCK) == 0, "node process: pipe2 failed (%s)", std::strerror(errno));
-    p.told = channel[0];
+    if (::pipe2(channel, O_CLOEXEC | O_NONBLOCK) != 0) return cannot(errno);
     // Open in this one program that is started.
     ::fcntl(channel[1], F_SETFD, 0);
     std::vector<std::string> args = command_;
@@ -88,9 +100,14 @@ void BoardProcesses::start(Process& p) {
     for (std::string& arg : args) argv.push_back(arg.data());
     argv.push_back(nullptr);
     const int failed = ::posix_spawn(&p.pid, argv[0], nullptr, nullptr, argv.data(), environ);
-    DV_CHECK(failed == 0, "node process: cannot start the board process (%s)", std::strerror(failed));
     ::close(channel[1]);
+    if (failed) {
+        ::close(channel[0]);
+        return cannot(failed);
+    }
+    p.told = channel[0];
     p.starts = Clock::now();
+    return true;
 }
 
 void BoardProcesses::crashed(Process& p, int status) {
@@ -109,7 +126,9 @@ std::vector<BoardProcesses::Ended> BoardProcesses::poll() {
     for (auto at = processes_.begin(); at != processes_.end();) {
         Process& p = *at++;
         if (!p.pid) {
-            if (Clock::now() >= p.starts) start(p);
+            if (Clock::now() < p.starts || start(p)) continue;
+            ended.push_back({p.board, EXIT_FAILURE});
+            at = processes_.erase(at - 1);
             continue;
         }
         char text[16];

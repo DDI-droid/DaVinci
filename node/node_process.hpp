@@ -21,7 +21,7 @@ struct Settings {
 // The devices paired with every board that goes by this key, the boards, and the socket a running main node hands out new codes on.
 inline constexpr const char *kPaired = "paired", *kBoards = "boards", *kSocket = "node.sock";
 
-// Runs until a stop is asked for, or until the board of the settings has ended by itself; returns this process's exit code.
+// Runs until a stop is asked for, or until the board of the settings has ended without ever listening; returns this process's exit code.
 int run(const Settings& settings);
 
 } // namespace dv::node_process
