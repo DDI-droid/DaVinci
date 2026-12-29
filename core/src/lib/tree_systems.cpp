@@ -374,11 +374,11 @@ World::SystemAsk* World::ask_for(Machine machine, SystemAsk::Kind kind, const st
         return nullptr;
     }
     SystemAsk& a = ask(machine, kind, name);
-    a.code = code.at;
+    a.code = code;
     return &a;
 }
 
-void World::system(Machine machine, std::string name, SystemFn fn, HowOften how_often) {
+void World::system(Machine machine, std::string name, SystemCode fn, HowOften how_often) {
     if (is_this(*this, machine)) return system(std::move(name), std::move(fn), how_often);
     if (SystemAsk* a = ask_for(machine, SystemAsk::Kind::Add, name, fn.plain())) a->how_often = how_often;
 }
@@ -388,7 +388,7 @@ void World::system(Machine machine, std::string name, SystemFn fn, Asynchronous)
     if (SystemAsk* a = ask_for(machine, SystemAsk::Kind::Add, name, fn.plain())) a->asynchronous = true;
 }
 
-void World::replace_system(Machine machine, const std::string& name, SystemFn fn) {
+void World::replace_system(Machine machine, const std::string& name, SystemCode fn) {
     if (is_this(*this, machine)) return replace_system(name, std::move(fn));
     ask_for(machine, SystemAsk::Kind::Replace, name, fn.plain());
 }

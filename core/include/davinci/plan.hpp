@@ -13,10 +13,11 @@
 
 #include "davinci/base.hpp"
 
-// Several systems at the same time: what a system says it reads and writes, which of them run together, and the threads they run on.
+// Several systems at the same time: what a system says it reads and writes, which of them it waits for, and the threads they run on.
 namespace dv {
 
 class World;
+struct PlainCode;
 template <class... Ts> class Query;
 namespace detail {
 template <class F, class... Ps> class QuerySystemOf;
@@ -31,8 +32,9 @@ struct SystemAccess {
     bool clashes(const SystemAccess& other) const;
 };
 
-// The group that each system runs in, for systems in the order they were added. One group runs after another, and the end is as if one system had run after another.
-std::vector<uint32_t> groups_of(std::span<const SystemAccess* const> systems);
+// For each of some systems, in the order they were added, the earlier ones that have to be done before it starts: the end is then as if one had run after another.
+using Needs = std::vector<std::vector<uint32_t>>;
+Needs needs_of(std::span<const SystemAccess* const> systems);
 
 // How a system that takes queries creates, deletes and changes entities: written down while it runs, and done in that order before the next system that needs it.
 class Commands {
@@ -87,6 +89,17 @@ private:
     Queue queue_;
 };
 
+class QuerySystem;
+// Runs systems whose code isn't in this process.
+class Elsewhere {
+public:
+    // Those of a group, null for one that isn't due, each as soon as those it needs are done.
+    virtual void run(std::span<QuerySystem* const> group, const Needs& needs) = 0;
+
+protected:
+    ~Elsewhere() = default;
+};
+
 // The code of a system that takes queries, with what it takes.
 class QuerySystem {
 public:
@@ -94,9 +107,11 @@ public:
     // On the step's own thread, before run() and access(); `types` tells when a C++ type got another number, so that it looks them up again.
     void prepare(World& w, uint64_t types);
     // On any thread, beside systems that it doesn't clash with.
-    virtual void run() = 0;
-    // Does what its Commands wrote down.
-    void apply(World& w) { commands_.apply(w); }
+    virtual void run() {}
+    // Who runs it instead, if its code isn't here.
+    virtual Elsewhere* elsewhere() { return nullptr; }
+    // On the step's own thread, after its whole group: does what its Commands wrote down.
+    virtual void apply(World& w) { commands_.apply(w); }
     const SystemAccess& access() const { return access_; }
 
 protected:
@@ -118,6 +133,7 @@ template <class R, class... Ps> struct Params<R (*)(Ps...)> {
     // Queries by value, and Commands& at most once.
     static constexpr bool kTaken = ((kIsQuery<Ps> || std::is_same_v<Ps, Commands&>) && ...) && (int(std::is_same_v<Ps, Commands&>) + ... + 0) <= 1;
     template <class F> static std::shared_ptr<QuerySystem> system(const F& fn);
+    template <class By, class F> static PlainCode plain(const F& fn);
 };
 template <class C, class R, class... Ps> struct Params<R (C::*)(Ps...)> : Params<R (*)(Ps...)> {};
 template <class C, class R, class... Ps> struct Params<R (C::*)(Ps...) const> : Params<R (*)(Ps...)> {};

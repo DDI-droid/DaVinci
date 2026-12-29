@@ -622,7 +622,7 @@ AsyncStart AsyncSystems::on_thread(World::SystemFn fn) const {
 
 void World::system(std::string name, SystemFn fn, Asynchronous, Author author) {
     if (asks()) {
-        ask_add(std::move(name), fn.plain().at, {}, {});
+        ask_add(std::move(name), fn.plain(), {}, {});
         asks_.back().asynchronous = true;
         return;
     }

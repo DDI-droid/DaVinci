@@ -47,23 +47,12 @@ bool meet(const std::vector<TypeId>& a, const std::vector<TypeId>& b) {
 
 bool SystemAccess::clashes(const SystemAccess& other) const { return meet(writes, other.writes) || meet(writes, other.reads) || meet(other.writes, reads); }
 
-std::vector<uint32_t> groups_of(std::span<const SystemAccess* const> systems) {
-    std::vector<uint32_t> group(systems.size());
-    // The first group open to the next system, and the last there is.
-    uint32_t open = 0, last = 0;
-    for (size_t i = 0; i < systems.size(); ++i) {
-        uint32_t at = open;
-        for (size_t before = 0; before < i; ++before)
-            if (group[before] >= at && systems[before]->clashes(*systems[i])) at = group[before] + 1;
-        // Commands are done after all systems before this one and before all that come later.
-        if (systems[i]->commands) {
-            at = std::max(at, last);
-            open = at + 1;
-        }
-        group[i] = at;
-        last = std::max(last, at);
-    }
-    return group;
+Needs needs_of(std::span<const SystemAccess* const> systems) {
+    Needs needs(systems.size());
+    for (uint32_t i = 0; i < systems.size(); ++i)
+        for (uint32_t before = 0; before < i; ++before)
+            if (systems[before]->clashes(*systems[i])) needs[i].push_back(before);
+    return needs;
 }
 
 Commands::Part& Commands::part() {
@@ -240,74 +229,140 @@ World::Stretch& World::planned(const std::shared_ptr<const SystemList>& systems,
     for (Stretch& s : plan_.stretches)
         if (s.first == first) return s;
     Stretch s{first, first, {}};
-    std::vector<System*> found;
-    std::vector<const SystemAccess*> access;
     for (; s.end < systems->size(); ++s.end) {
         System& next = *(*systems)[s.end];
         if (next.phase != (*systems)[first]->phase || next.start) continue;
         if (!next.queries) break;
         next.queries->prepare(*this, code_version_);
-        found.push_back(&next);
-        access.push_back(&next.queries->access());
+        if (s.groups.empty() || !s.groups.back().takes(next)) s.groups.emplace_back();
+        s.groups.back().systems.push_back(&next);
+        s.groups.back().code.push_back(next.queries);
     }
-    const std::vector<uint32_t> groups = groups_of(access);
-    s.groups.resize(size_t(*std::ranges::max_element(groups)) + 1);
-    for (size_t i = 0; i < found.size(); ++i) s.groups[groups[i]].push_back(found[i]);
+    for (Group& g : s.groups) {
+        std::vector<const SystemAccess*> access;
+        for (const auto& code : g.code) access.push_back(&code->access());
+        g.needs = needs_of(access);
+    }
     return plan_.stretches.emplace_back(std::move(s));
 }
 
-// Marks don't say whose they are: with several authors, those from before are collected first and each system's own after.
-void World::run_group(const std::vector<System*>& systems) {
-    const bool one_author = std::ranges::all_of(systems, [&](const System* s) { return s->author == systems[0]->author; });
-    if (one_author) write_as(systems[0]->author);
+// Commands are done after all systems before theirs and before all that come later. Marks don't say whose they are, so one group has one author's of each type.
+bool World::Group::takes(const System& next) const {
+    if (code.back()->access().commands || code.back()->elsewhere() != next.queries->elsewhere()) return false;
+    for (size_t i = 0; i < systems.size(); ++i)
+        if (systems[i]->author != next.author && meet(code[i]->access().writes, next.queries->access().writes)) return false;
+    return true;
+}
+
+// With several authors, the marks from before are collected first and each system's own after.
+void World::run_group(const Group& group) {
+    const System* const first = *std::ranges::find_if(running_, [](const System* s) { return s != nullptr; });
+    const bool one_author = std::ranges::all_of(running_, [&](const System* s) { return !s || s->author == first->author; });
+    if (one_author) write_as(first->author);
     else collect(author_);
-    for (System* s : systems) s->queries->prepare(*this, code_version_);
+    for (size_t i = 0; i < running_.size(); ++i)
+        if (running_[i]) group.code[i]->prepare(*this, code_version_);
     {
         together_ = true;
         const detail::AtEnd end([this] { together_ = false; });
-        run_beside(systems);
+        run_beside(group);
     }
     if (!asked_.empty())
         for (const auto& [name, type] : std::exchange(asked_, {})) resolve(type.first, type.second);
     // Only the last of a group takes Commands, so nothing of an earlier one is left to collect.
-    for (System* s : systems) {
-        if (!one_author) collect_writes(*s);
+    for (size_t i = 0; i < running_.size(); ++i) {
+        System* const s = running_[i];
+        if (!s) continue;
+        if (!one_author) collect_writes(s->author, group.code[i]->access());
         author_ = s->author;
-        s->queries->apply(*this);
-        has_run(*s);
+        still_due_ = false;
+        group.code[i]->apply(*this);
+        if (!still_due_) has_run(*s);
     }
 }
 
 // Those that are shared are timed in every run, short ones only now and then, so that they cost what they cost on one thread.
-void World::run_beside(const std::vector<System*>& systems) {
-    const bool may_share = systems.size() > 1 && most_threads_ > 1;
+void World::run_beside(const Group& group) {
+    if (Elsewhere* const elsewhere = group.code[0]->elsewhere()) {
+        std::vector<QuerySystem*> due;
+        for (size_t i = 0; i < running_.size(); ++i) due.push_back(running_[i] ? group.code[i].get() : nullptr);
+        return elsewhere->run(due, group.needs);
+    }
+    const bool may_share = running_.size() > 1 && most_threads_ > 1;
     double all = 0, longest = 0;
     bool timed = false;
     if (may_share)
-        for (const System* s : systems) {
+        for (const System* s : running_) {
+            if (!s) continue;
             all += s->took;
             longest = std::max(longest, s->took);
             timed |= step_number() >= s->timed_next;
         }
-    const uint32_t more = may_share ? helpers(all - longest, systems.size() - 1) : 0;
+    uint32_t more = may_share ? helpers(all - longest, running_.size() - 1) : 0;
+    if (more) more = helpers(all - longest_chain(group), running_.size() - 1);
     if (!more && !timed) {
-        for (const System* s : systems) s->queries->run();
+        for (size_t i = 0; i < running_.size(); ++i)
+            if (running_[i]) group.code[i]->run();
         return;
     }
-    const auto run = [&](uint32_t i) {
-        System& s = *systems[i];
+    const auto run = [&](size_t i) {
+        System* const s = running_[i];
+        if (!s) return;
         const double began = seconds();
-        s.queries->run();
-        s.took = seconds() - began;
-        s.timed_next = step_number() + kTimedAfter;
+        group.code[i]->run();
+        s->took = seconds() - began;
+        s->timed_next = step_number() + kTimedAfter;
     };
-    if (more) return threads().run(uint32_t(systems.size()), more, run);
-    for (uint32_t i = 0; i < systems.size(); ++i) run(i);
+    if (more) return share(group.needs, more, run);
+    for (size_t i = 0; i < running_.size(); ++i) run(i);
 }
 
-void World::collect_writes(const System& s) {
-    const Author author{s.author.device == kLocalDevice ? s_->device : s.author.device, s.author.agent};
-    for (const TypeId t : s.queries->access().writes)
+// The seconds that no number of threads can save: of the systems that wait for each other, one after another.
+double World::longest_chain(const Group& group) const {
+    std::vector<double> ends(running_.size());
+    for (size_t i = 0; i < ends.size(); ++i) {
+        for (const uint32_t before : group.needs[i]) ends[i] = std::max(ends[i], ends[before]);
+        if (running_[i]) ends[i] += running_[i]->took;
+    }
+    return *std::ranges::max_element(ends);
+}
+
+// Each thread takes the first system whose needs are done, until none is left.
+void World::share(const Needs& needs, uint32_t more, const std::function<void(size_t)>& run) {
+    std::mutex m;
+    std::vector<bool> begun(needs.size()), done(needs.size());
+    // All before this one have begun.
+    size_t first = 0;
+    std::atomic<uint32_t> ended{0};
+    threads().run(more + 1, more, [&](uint32_t) {
+        std::unique_lock<std::mutex> lock(m);
+        for (;;) {
+            while (first < needs.size() && begun[first]) ++first;
+            if (first == needs.size()) return;
+            size_t i = first;
+            while (i < needs.size() && (begun[i] || !std::ranges::all_of(needs[i], [&](uint32_t before) { return bool(done[before]); }))) ++i;
+            const uint32_t seen = ended;
+            if (i < needs.size()) begun[i] = true;
+            lock.unlock();
+            if (i == needs.size()) {
+                wait_beyond(ended, seen);
+                lock.lock();
+                continue;
+            }
+            const detail::AtEnd end([&] {
+                lock.lock();
+                done[i] = true;
+                ++ended;
+                ended.notify_all();
+            });
+            run(i);
+        }
+    });
+}
+
+void World::collect_writes(Author by, const SystemAccess& access) {
+    const Author author{by.device == kLocalDevice ? s_->device : by.device, by.agent};
+    for (const TypeId t : access.writes)
         if (t < s_->meta.n && s_->changed_types[t])
             s_->drain_changes_of(t, [&](Id id, TypeId type, const void*) { changes_.push_back({id, type, author}); });
 }

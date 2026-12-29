@@ -183,13 +183,13 @@ TEST_CASE("plan: a system that takes the World runs alone, after those before it
     CHECK(done == 3);
 }
 
-TEST_CASE("plan: the groups follow what each system reads and writes, and what takes Commands comes last in its group") {
+TEST_CASE("plan: a system waits for the earlier ones that write what it reads or writes, or read what it writes") {
     const auto of = [](std::vector<TypeId> reads, std::vector<TypeId> writes, bool commands = false) { return SystemAccess{reads, writes, commands}; };
-    const std::vector<SystemAccess> all{of({}, {1}), of({1}, {2}), of({}, {3}), of({3}, {4}), of({4}, {}, true), of({}, {5}), of({5}, {}, true)};
+    const std::vector<SystemAccess> all{of({}, {1}), of({1}, {2}), of({}, {3}), of({3}, {4}), of({4}, {}, true), of({}, {5}), of({5}, {}, true), of({}, {2, 5})};
     std::vector<const SystemAccess*> systems;
     for (const SystemAccess& a : all) systems.push_back(&a);
-    CHECK(groups_of(systems) == std::vector<uint32_t>{0, 1, 0, 1, 2, 3, 4});
-    CHECK(groups_of({}).empty());
+    CHECK(needs_of(systems) == Needs{{}, {0}, {}, {2}, {3}, {}, {5}, {1, 5, 6}});
+    CHECK(needs_of({}).empty());
 }
 
 TEST_CASE("commands: what a system creates, changes and deletes is done in its order before the next system that was added") {
