@@ -38,7 +38,9 @@ dv::Hash128 read_shader(dv::World& w, const std::string& path) {
 } // namespace
 
 void share_scene(dv::World& w, const std::string& folder) {
-    const std::string problem = dv::render::share_scene(w, read_shader(w, folder + "/scene_cull.shader"), read_shader(w, folder + "/scene.shader"));
+    const auto shader = [&](const char* name) { return read_shader(w, folder + "/" + name + ".shader"); };
+    // Nothing here shows a node's video, so another shader of its size stands in for that one.
+    const std::string problem = dv::render::share_scene(w, shader("scene_cull"), shader("scene"), shader("image"));
     if (!problem.empty()) throw std::runtime_error(problem);
 }
 
