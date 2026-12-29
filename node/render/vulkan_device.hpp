@@ -42,6 +42,18 @@ struct Shared {
     uint64_t allocated = 0;
 };
 
+// A buffer of another process by its dmabuf, which stays the caller's: 4 bytes a pixel, red or blue first, sRGB-encoded.
+struct DmaBuf {
+    static constexpr uint32_t kPlanes = 4;
+    int fd = -1;
+    uint32_t width = 0, height = 0;
+    bool blue_first = true;
+    uint64_t modifier = 0;
+    uint32_t planes = 1;
+    std::array<uint32_t, kPlanes> offsets{}, strides{};
+    bool operator==(const DmaBuf&) const = default;
+};
+
 class VulkanDevice : public Device {
 public:
     // Opens a device, or returns nothing and says why.
@@ -80,6 +92,12 @@ public:
     std::optional<Shared> create_shared(uint64_t bytes);
     // Copies `rows` rows of `row` bytes, each buffer with its own distance from row to row.
     void copy_rows(DeviceHandle from, uint64_t from_stride, DeviceHandle to, uint64_t to_stride, uint64_t row, uint32_t rows);
+
+    // The buffer itself as a texture that shaders sample, opaque and in linear light; nothing where this GPU can't read it.
+    DeviceHandle import_texture(const DmaBuf& from);
+    // Its pixels are the other process's but between these two; the second sends what was recorded, and returns as send does.
+    void borrow(DeviceHandle imported);
+    uint64_t hand_back(DeviceHandle imported, std::string* error);
 
     uint32_t features() const override;
     Limits limits() const override;

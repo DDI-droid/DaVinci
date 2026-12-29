@@ -32,6 +32,21 @@ const char* unwired(World& w, Id id);
 // The same for an entity that shows a stream which isn't there, whoever makes its pictures.
 inline constexpr const char* kNoSource = "its StreamSink names no entity with a StreamSource, so no picture can come: wire it to a stream that is there";
 
+// What a view shows of its machine's tree, in board units, and its pixels for each of them.
+struct View {
+    Id tree;
+    Vec2d min, max;
+    float zoom = 1, scale = 1;
+    float density() const { return zoom * scale; }
+    bool shows(Id machine, const WorldPlacement& at) const;
+};
+// Of every iPad whose link is up.
+std::vector<View> views(World& w);
+
+inline constexpr float kLeastRate = 0.1f;
+PictureStream settings_of(World& w, Id id);
+Sending sending(const PictureStream& s, float steps_a_second, uint64_t counted);
+
 class Pictures {
 public:
     Pictures(World& w, const order::Index& order, PicturesConfig config);
@@ -53,13 +68,6 @@ public:
     uint64_t drawings() const { return drawings_; }
 
 private:
-    // What a view shows of its machine's tree, in board units, and its pixels for each of them.
-    struct View {
-        Id tree;
-        Vec2d min, max;
-        float zoom = 1, scale = 1;
-        float density() const { return zoom * scale; }
-    };
     // What a picture depends on besides the entity's other components: nothing of where the entity is.
     struct Look {
         Quat rot;
@@ -92,7 +100,6 @@ private:
     };
 
     void note_changes();
-    std::vector<View> views();
     std::optional<View> seen_by(const std::vector<View>& all, const std::vector<Id>& shown, const WorldPlacement& at) const;
     Id drawn_of(uint64_t stream, const std::vector<Id>& shown) const;
     void consider(uint64_t stream, const std::vector<Id>& shown, const std::vector<View>& all);

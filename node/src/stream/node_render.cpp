@@ -1,13 +1,16 @@
 #include "node_render.hpp"
 
+#include <algorithm>
 #include <chrono>
 #include <cstring>
-#include <fstream>
-#include <iterator>
+#include <map>
 #include <utility>
 
+#include "davinci/lib/machines.hpp"
+#include "davinci/lib/process.hpp"
+#include "davinci/payloads.hpp"
+#include "davinci/process/hook.hpp"
 #include "davinci/render/description.hpp"
-#include "nvenc.hpp"
 
 namespace dv::stream {
 
@@ -33,6 +36,23 @@ private:
     streams::Producer to_;
 };
 
+bool by_program(RenderMethod m) { return m == RenderMethod::Process || m == RenderMethod::VulkanHook; }
+
+// Whether a view shows the entity; one without bounds is as large as the program's window.
+bool seen(World& w, const std::vector<View>& all, Id id, Vec2 window) {
+    const WorldPlacement* at = w.get<WorldPlacement>(id);
+    if (!at) return false;
+    const Bounds whole{{}, {window.x, window.y, 0}};
+    const WorldPlacement covers = w.has<Bounds>(id) ? *at : compose(*at, Placement{}, &whole);
+    return std::any_of(all.begin(), all.end(), [&](const View& v) { return v.shows(machines::machine_of(w, id), covers); });
+}
+
+std::string ended(const process::ProcessState& state) {
+    if (state.why[0]) return "its program doesn't run: " + std::string(state.why);
+    if (state.signal) return "its program was ended by signal " + std::to_string(state.signal);
+    return "its program ended with exit code " + std::to_string(state.exit_code);
+}
+
 RenderFailure no_picture(const std::string& why) {
     RenderFailure f;
     std::strncpy(f.why, why.c_str(), sizeof(f.why) - 1);
@@ -41,29 +61,21 @@ RenderFailure no_picture(const std::string& why) {
 
 } // namespace
 
-NodeRender::NodeRender(World& w, const order::Index& order, streams::Streams& streams, std::string shaders, Hash128 scene_cull, Hash128 scene_draw, ProgramPictures*)
-    : w_(w), order_(order), streams_(streams), shaders_(std::move(shaders)), scene_cull_(scene_cull), scene_draw_(scene_draw), missed_(w) {
+NodeRender::NodeRender(World& w, const order::Index& order, streams::Streams& streams, std::string shaders, Hash128 scene_cull, Hash128 scene_draw,
+                       ProgramPictures* programs)
+    : w_(w), order_(order), streams_(streams), shaders_(std::move(shaders)), scene_cull_(scene_cull), scene_draw_(scene_draw), programs_(programs), missed_(w) {
     library_system(w_, kSystem, [this](World&) { step(); });
 }
 
 NodeRender::~NodeRender() { w_.remove_system(kSystem); }
 
-NodeRender::Gpu NodeRender::open(const std::string& shaders) {
-    Gpu gpu;
-    gpu.device = render::VulkanDevice::open({}, &gpu.why);
-    if (!gpu.device) return gpu;
-    std::ifstream file(shaders + "/surface.slang");
-    const std::string source{std::istreambuf_iterator<char>(file), {}};
-    std::optional<render::Compiled> surface = render::SlangCompiler({shaders}).compile("surface", source, &gpu.why);
-    if (surface) gpu.passes = Passes::make(*gpu.device, std::move(*surface), &gpu.why);
-    gpu.encoders = open_nvenc(gpu.device->uuid(), &gpu.no_video);
-    return gpu;
-}
+std::unique_ptr<Records> NodeRender::into(Id stream) { return std::make_unique<ToStream>(streams_.producer(stream)); }
 
 void NodeRender::step() {
     const std::vector<Id> here = drawn_on_node(w_);
-    if (!here.empty() && !std::exchange(asked_, true)) opening_ = std::async(std::launch::async, open, shaders_);
+    if (!here.empty() && !std::exchange(asked_, true)) opening_ = std::async(std::launch::async, open_gpu, shaders_);
     if (opening_.valid() && opening_.wait_for(std::chrono::seconds(0)) == std::future_status::ready) begin();
+    if (programs_) follow_programs();
     tell(here);
     if (missed_(w_) && pictures_) pictures_->look_again();
     if (pictures_) pictures_->render();
@@ -78,13 +90,35 @@ void NodeRender::begin() {
         config.passes = std::move(gpu_->passes);
         config.scene_cull = scene_cull_;
         config.scene_draw = scene_draw_;
-        config.open_stream = [this](World& w, Id id) { return std::make_unique<ToStream>(streams_.producer(w.get<StreamSink>(id)->stream)); };
+        config.open_stream = [this](World& w, Id id) { return into(w.get<StreamSink>(id)->stream); };
         pictures_ = std::make_unique<Pictures>(w_, order_, std::move(config));
     }
-    if (!pictures_) {
-        gpu_->why.insert(0, kDrawsNothing);
-        w_.report("%s", gpu_->why.c_str());
-    } else if (!gpu_->encoders) w_.report("the main node sends its pictures exactly and never as video: %s", gpu_->no_video.c_str());
+    if (const std::string& problem = pictures_ ? gpu_->no_video : gpu_->why; !problem.empty()) w_.report("%s", problem.c_str());
+}
+
+// Each stream that shows a program has the settings and the place of the one with the lowest id of all that show it.
+void NodeRender::follow_programs() {
+    std::map<uint64_t, std::vector<Id>> shown;
+    w_.query<const RenderOn, const StreamSink>().each([&](Id id, const RenderOn& on, const StreamSink& sink) {
+        if (!by_program(on.method) || !machines::in_own_tree(w_, sink.stream)) return;
+        if (unshown(id, on.method == RenderMethod::VulkanHook).empty()) shown[sink.stream.v].push_back(id);
+    });
+    const std::vector<View> all = shown.empty() ? std::vector<View>() : views(w_);
+    std::map<uint64_t, ProgramPictures::Show> shows;
+    for (const auto& [stream, by] : shown) {
+        const Id first = *std::min_element(by.begin(), by.end());
+        ProgramPictures::Show& show = shows[stream];
+        show.from = {w_.parent(Id(stream)), w_.get<RenderOn>(first)->method == RenderMethod::VulkanHook};
+        show.settings = settings_of(w_, first);
+        if (const Bounds* b = w_.get<Bounds>(first)) {
+            show.min = {b->min.x, b->min.y};
+            show.max = {b->max.x, b->max.y};
+        }
+        const Vec2 window = programs_->size(show.from).value_or(Vec2{});
+        show.seen = show.settings.unseen ? !all.empty() : std::any_of(by.begin(), by.end(), [&](Id id) { return seen(w_, all, id, window); });
+    }
+    programs_->follow(shows, steps_per_second(w_), w_.step_number(), [this](Id stream) { return into(stream); });
+    for (const std::string& problem : programs_->problems()) w_.report("%s", problem.c_str());
 }
 
 // Why an entity that this node is to draw has no picture, or nothing; without a GPU no wire helps.
@@ -95,14 +129,39 @@ std::string NodeRender::undrawn(Id id) const {
     return pictures_ ? pictures_->failure(id) : std::string();
 }
 
+// Why an entity shows no picture of a program, as far as the board tells it.
+std::string NodeRender::unshown(Id id, bool hook) const {
+    const StreamSink* sink = w_.get<StreamSink>(id);
+    if (!sink) return "its picture is a program's, but it has no StreamSink, so none comes: create an entity with a StreamSource under the program, and name it in a StreamSink here";
+    if (!w_.has<StreamSource>(sink->stream)) return kNoSource;
+    // Another node runs that program, and says it.
+    if (!machines::in_own_tree(w_, sink->stream)) return {};
+    const Id program = w_.parent(sink->stream);
+    const auto* asked = w_.get<process::DaVinciProcess>(program);
+    if (!asked) return "its picture is a program's, but the stream its StreamSink names is under none: its StreamSource has to be on a child of the program";
+    const auto* state = w_.get<process::ProcessState>(program);
+    if (!state && asked->wanted != process::Wanted::Running) return "its program has not been started";
+    if (state && state->doing == process::Doing::Ended) return ended(*state);
+    const PayloadBytes* launch = w_.payloads().held(asked->launch, w_.step_number());
+    const auto spec = launch ? process::launch_spec(*launch) : std::nullopt;
+    if (!spec) return {};
+    const auto is_hook = [](const process::Channel& c) { return c.name == process::hook::kChannelName; };
+    if (hook && std::none_of(spec->channels.begin(), spec->channels.end(), is_hook)) return "its program's launch spec has no Vulkan hook, which would take its pictures";
+    if (!hook && !spec->display.width) return "its program's launch spec has no display, so it shows no window: give it a size";
+    return {};
+}
+
 // Why an entity gets no picture is said on it once, and taken off when that no longer holds; why its description failed stays.
 void NodeRender::tell(const std::vector<Id>& here) {
     std::unordered_map<uint64_t, std::string> now;
     for (const Id id : here)
         if (std::string why = undrawn(id); !why.empty()) now[id.v] = std::move(why);
-    w_.query<const RenderOn, const StreamSink>().each([&](Id id, const RenderOn& on, const StreamSink& sink) {
-        const bool by_code = on.method == RenderMethod::Process || on.method == RenderMethod::VulkanHook;
-        if (by_code && !w_.has<StreamSource>(sink.stream)) now[id.v] = kNoSource;
+    w_.query<const RenderOn>().each([&](Id id, const RenderOn& on) {
+        if (!by_program(on.method)) return;
+        std::string why = unshown(id, on.method == RenderMethod::VulkanHook);
+        const StreamSink* sink = w_.get<StreamSink>(id);
+        if (why.empty() && programs_ && sink) why = programs_->failure(sink->stream.v);
+        if (!why.empty()) now[id.v] = std::move(why);
     });
     for (const auto& [id, why] : told_) {
         const RenderFailure* stands = now.contains(id) || !w_.alive(Id(id)) ? nullptr : w_.get<RenderFailure>(Id(id));

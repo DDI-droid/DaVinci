@@ -1,6 +1,8 @@
 #include "vulkan_device.hpp"
 #include "vulkan_sync.hpp"
 
+#include <fcntl.h>
+#include <unistd.h>
 #include <volk.h>
 
 #include <algorithm>
@@ -196,6 +198,8 @@ struct VulkanDevice::Impl {
     // The number the recording under way is sent with, and the newest one known to be done.
     uint64_t epoch = 1, finished = 0;
     PFN_vkGetMemoryFdKHR memory_fd = nullptr;
+    // Null where the driver imports no dmabufs.
+    PFN_vkGetMemoryFdPropertiesKHR memory_of_fd = nullptr;
     VkPhysicalDeviceProperties props{};
     VkPhysicalDeviceMemoryProperties memory{};
     VkPhysicalDeviceDriverProperties driver{};
@@ -235,6 +239,11 @@ struct VulkanDevice::Impl {
     uint32_t memory_type(uint32_t bits, VkMemoryPropertyFlags want) const;
     bool allocate(VkMemoryRequirements req, Memory where, Object& o);
     Object make_buffer(uint64_t bytes, VkBufferUsageFlags usage, Memory where);
+    bool make_view(Object& o, VkFormat format, VkComponentMapping components);
+    uint32_t planes_of(VkFormat format, uint64_t modifier) const;
+    bool import_image(const DmaBuf& from, Object& o);
+    bool import_memory(int fd, Object& o);
+    void change_hands(Object& o, bool ours);
     bool make_flight();
     void begin();
     void retire(Object o);
@@ -459,9 +468,12 @@ bool VulkanDevice::Impl::create_device(std::string* error) {
     info.pNext = &want;
     info.queueCreateInfoCount = 1;
     info.pQueueCreateInfos = &q;
-    const char* const shares[] = {VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME};
+    // The first shares memory with another library, and all of them import another process's.
+    const char* const shares[] = {VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME, VK_EXT_EXTERNAL_MEMORY_DMA_BUF_EXTENSION_NAME,
+                                  VK_EXT_IMAGE_DRM_FORMAT_MODIFIER_EXTENSION_NAME, VK_EXT_QUEUE_FAMILY_FOREIGN_EXTENSION_NAME};
     const bool can_share = device_has_extension(physical, shares[0]);
-    info.enabledExtensionCount = can_share ? uint32_t(std::size(shares)) : 0;
+    const bool can_import = std::all_of(std::begin(shares), std::end(shares), [&](const char* e) { return device_has_extension(physical, e); });
+    info.enabledExtensionCount = can_import ? uint32_t(std::size(shares)) : uint32_t(can_share);
     info.ppEnabledExtensionNames = shares;
     if (VkResult r = vkCreateDevice(physical, &info, nullptr, &device); r != VK_SUCCESS) {
         if (error) *error = vk_error("vkCreateDevice", r);
@@ -469,6 +481,7 @@ bool VulkanDevice::Impl::create_device(std::string* error) {
     }
     vkGetDeviceQueue(device, family, 0, &queue);
     if (can_share) memory_fd = reinterpret_cast<PFN_vkGetMemoryFdKHR>(vkGetDeviceProcAddr(device, "vkGetMemoryFdKHR"));
+    if (can_import) memory_of_fd = reinterpret_cast<PFN_vkGetMemoryFdPropertiesKHR>(vkGetDeviceProcAddr(device, "vkGetMemoryFdPropertiesKHR"));
     VkSemaphoreTypeCreateInfo type{VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO};
     type.semaphoreType = VK_SEMAPHORE_TYPE_TIMELINE;
     VkSemaphoreCreateInfo semaphore{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
@@ -991,17 +1004,135 @@ DeviceHandle VulkanDevice::create_texture(const TextureInfo& info) {
     }
     vkBindImageMemory(m.device, o.image, o.memory, 0);
     // Only shaders and attachments see a texture through a view; a texture only copied to and from has none.
-    if (!(usage & kViewUsage)) return m.add(std::move(o));
-    VkImageViewCreateInfo vi{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
-    vi.image = o.image;
-    vi.viewType = VK_IMAGE_VIEW_TYPE_2D;
-    vi.format = ii.format;
-    vi.subresourceRange = {o.aspect, 0, 1, 0, 1};
-    if (vkCreateImageView(m.device, &vi, nullptr, &o.view) != VK_SUCCESS) {
+    if ((usage & kViewUsage) && !m.make_view(o, ii.format, {})) {
         m.release(o);
         return kNoHandle;
     }
     return m.add(std::move(o));
+}
+
+bool VulkanDevice::Impl::make_view(Object& o, VkFormat format, VkComponentMapping components) {
+    VkImageViewCreateInfo info{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+    info.image = o.image;
+    info.viewType = VK_IMAGE_VIEW_TYPE_2D;
+    info.format = format;
+    info.components = components;
+    info.subresourceRange = {o.aspect, 0, 1, 0, 1};
+    return vkCreateImageView(device, &info, nullptr, &o.view) == VK_SUCCESS;
+}
+
+// How many planes a buffer with this modifier has; 0 when this GPU can't sample such one.
+uint32_t VulkanDevice::Impl::planes_of(VkFormat format, uint64_t modifier) const {
+    VkDrmFormatModifierPropertiesListEXT known{VK_STRUCTURE_TYPE_DRM_FORMAT_MODIFIER_PROPERTIES_LIST_EXT};
+    VkFormatProperties2 can{VK_STRUCTURE_TYPE_FORMAT_PROPERTIES_2};
+    can.pNext = &known;
+    vkGetPhysicalDeviceFormatProperties2(physical, format, &can);
+    std::vector<VkDrmFormatModifierPropertiesEXT> each(known.drmFormatModifierCount);
+    known.pDrmFormatModifierProperties = each.data();
+    vkGetPhysicalDeviceFormatProperties2(physical, format, &can);
+    const auto at = std::find_if(each.begin(), each.end(), [&](const auto& m) {
+        return m.drmFormatModifier == modifier && (m.drmFormatModifierTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT);
+    });
+    return at == each.end() ? 0 : at->drmFormatModifierPlaneCount;
+}
+
+// The image as the other process laid it out, if this GPU reads such a one; seen both plain and as sRGB, as wlroots imports it.
+bool VulkanDevice::Impl::import_image(const DmaBuf& from, Object& o) {
+    const VkFormat formats[] = {from.blue_first ? VK_FORMAT_B8G8R8A8_UNORM : VK_FORMAT_R8G8B8A8_UNORM,
+                                from.blue_first ? VK_FORMAT_B8G8R8A8_SRGB : VK_FORMAT_R8G8B8A8_SRGB};
+    if (from.planes > DmaBuf::kPlanes || from.planes != planes_of(formats[0], from.modifier)) return false;
+    VkImageFormatListCreateInfo views{VK_STRUCTURE_TYPE_IMAGE_FORMAT_LIST_CREATE_INFO};
+    views.viewFormatCount = uint32_t(std::size(formats));
+    views.pViewFormats = formats;
+    std::array<VkSubresourceLayout, DmaBuf::kPlanes> planes{};
+    for (uint32_t i = 0; i < from.planes; ++i) planes[i] = {from.offsets[i], 0, from.strides[i], 0, 0};
+    VkImageDrmFormatModifierExplicitCreateInfoEXT layout{VK_STRUCTURE_TYPE_IMAGE_DRM_FORMAT_MODIFIER_EXPLICIT_CREATE_INFO_EXT};
+    layout.pNext = &views;
+    layout.drmFormatModifier = from.modifier;
+    layout.drmFormatModifierPlaneCount = from.planes;
+    layout.pPlaneLayouts = planes.data();
+    VkExternalMemoryImageCreateInfo external{VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO};
+    external.pNext = &layout;
+    external.handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT;
+    VkImageCreateInfo info{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
+    info.pNext = &external;
+    info.flags = VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT;
+    info.imageType = VK_IMAGE_TYPE_2D;
+    info.format = formats[0];
+    info.extent = {from.width, from.height, 1};
+    info.mipLevels = 1;
+    info.arrayLayers = 1;
+    info.samples = VK_SAMPLE_COUNT_1_BIT;
+    info.tiling = VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT;
+    info.usage = VK_IMAGE_USAGE_SAMPLED_BIT;
+    if (vkCreateImage(device, &info, nullptr, &o.image) != VK_SUCCESS) return false;
+    return import_memory(from.fd, o) && make_view(o, formats[1], {{}, {}, {}, VK_COMPONENT_SWIZZLE_ONE});
+}
+
+bool VulkanDevice::Impl::import_memory(int fd, Object& o) {
+    constexpr VkExternalMemoryHandleTypeFlagBits kDmaBuf = VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT;
+    VkMemoryFdPropertiesKHR can{VK_STRUCTURE_TYPE_MEMORY_FD_PROPERTIES_KHR};
+    if (memory_of_fd(device, kDmaBuf, fd, &can) != VK_SUCCESS) return false;
+    VkMemoryRequirements req;
+    vkGetImageMemoryRequirements(device, o.image, &req);
+    VkMemoryDedicatedAllocateInfo dedicated{VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO};
+    dedicated.image = o.image;
+    VkImportMemoryFdInfoKHR theirs{VK_STRUCTURE_TYPE_IMPORT_MEMORY_FD_INFO_KHR};
+    theirs.pNext = &dedicated;
+    theirs.handleType = kDmaBuf;
+    theirs.fd = ::fcntl(fd, F_DUPFD_CLOEXEC, 0);
+    VkMemoryAllocateInfo info{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+    info.pNext = &theirs;
+    info.allocationSize = req.size;
+    info.memoryTypeIndex = memory_type(req.memoryTypeBits & can.memoryTypeBits, 0);
+    // The device owns the fd once it has taken it.
+    if (info.memoryTypeIndex == UINT32_MAX || vkAllocateMemory(device, &info, nullptr, &o.memory) != VK_SUCCESS) {
+        ::close(theirs.fd);
+        return false;
+    }
+    return vkBindImageMemory(device, o.image, o.memory, 0) == VK_SUCCESS;
+}
+
+DeviceHandle VulkanDevice::import_texture(const DmaBuf& from) {
+    Impl& m = *impl_;
+    Object o;
+    o.kind = ObjectKind::Texture;
+    o.texture = {from.width, from.height, Format::RGBA8Srgb, kUseSampled};
+    if (m.memory_of_fd && m.import_image(from, o)) return m.add(std::move(o));
+    m.release(o);
+    return kNoHandle;
+}
+
+// An imported image belongs to the foreign queue family, in the general layout, while the other process has it.
+void VulkanDevice::Impl::change_hands(Object& o, bool ours) {
+    const Want sampled = want_of(Access::Sampled, true);
+    VkImageMemoryBarrier2 b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
+    (ours ? b.dstStageMask : b.srcStageMask) = sampled.stage;
+    if (ours) b.dstAccessMask = sampled.access;
+    b.oldLayout = ours ? VK_IMAGE_LAYOUT_GENERAL : sampled.layout;
+    b.newLayout = ours ? sampled.layout : VK_IMAGE_LAYOUT_GENERAL;
+    b.srcQueueFamilyIndex = ours ? VK_QUEUE_FAMILY_FOREIGN_EXT : family;
+    b.dstQueueFamilyIndex = ours ? family : VK_QUEUE_FAMILY_FOREIGN_EXT;
+    b.image = o.image;
+    b.subresourceRange = {o.aspect, 0, 1, 0, 1};
+    VkDependencyInfo dep{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+    dep.imageMemoryBarrierCount = 1;
+    dep.pImageMemoryBarriers = &b;
+    vkCmdPipelineBarrier2(cmd, &dep);
+    o.used_in = epoch;
+    o.state = {};
+    o.state.layout = b.newLayout;
+}
+
+void VulkanDevice::borrow(DeviceHandle imported) {
+    impl_->begin();
+    impl_->change_hands(impl_->at(imported), true);
+}
+
+uint64_t VulkanDevice::hand_back(DeviceHandle imported, std::string* error) {
+    impl_->begin();
+    impl_->change_hands(impl_->at(imported), false);
+    return send({}, error);
 }
 
 DeviceHandle VulkanDevice::create_sampler(const SamplerInfo& info) {

@@ -48,7 +48,8 @@ Error check(const ReceivedFrame& r) {
     const Frame& f = r.frame;
     if (f.width == 0 || f.height == 0 || f.width > kMaxDimension || f.height > kMaxDimension) return "frame size out of range";
     if (!known_format(f.format)) return "unknown frame format";
-    if (f.planes != 1 || r.fds.size() != f.planes) return "frame planes do not match its fds";
+    const uint32_t most_planes = f.shared_memory ? 1 : kMaxPlanes;
+    if (f.planes < 1 || f.planes > most_planes || r.fds.size() != f.planes) return "frame planes do not match its fds";
     uint64_t row = uint64_t(f.width) * kBytesPerPixel;
     if (f.strides[0] < row) return "frame stride too small";
     auto size = buffer_size(r.fds[0].get(), f.shared_memory != 0);

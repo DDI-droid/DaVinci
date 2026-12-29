@@ -1,0 +1,337 @@
+#include "program_pictures.hpp"
+
+#include <poll.h>
+#include <sys/eventfd.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+#include <algorithm>
+#include <array>
+#include <iterator>
+#include <span>
+
+#include "davinci/process/hook.hpp"
+#include "pictures.hpp"
+
+namespace dv::stream {
+
+using namespace render;
+using process::Fd;
+namespace display = process::display;
+
+namespace {
+
+// After this many messages of one connection the others have their turn.
+constexpr int kMessagesAtOnce = 16;
+// More than the buffers a compositor or a swapchain takes turns with.
+constexpr size_t kImages = 8;
+// How soon a frame looks again whether it has its turn and room.
+constexpr int kLookAgainMs = 1;
+
+bool blue_first(uint32_t format) { return format == display::fourcc('X', 'R', '2', '4') || format == display::fourcc('A', 'R', '2', '4'); }
+
+// Opaque and red first, as the GPU's texture has it.
+uint32_t opaque(uint32_t pixel, bool blue_first) {
+    constexpr uint32_t kAlpha = 0xFF000000, kGreen = 0x0000FF00, kByte = 0xFF;
+    return blue_first ? kAlpha | (pixel & kGreen) | (pixel >> 16 & kByte) | (pixel & kByte) << 16 : kAlpha | pixel;
+}
+
+surface::Surface surface_of(const ProgramPictures::Show& show, const display::Frame& f) {
+    surface::Surface s;
+    s.width = f.width;
+    s.height = f.height;
+    s.min = show.min;
+    s.max = show.max.x > show.min.x && show.max.y > show.min.y ? show.max : Vec2{show.min.x + float(f.width), show.min.y + float(f.height)};
+    s.colours = surface::Colours::Srgb;
+    return s;
+}
+
+bool same(const surface::Surface& a, const surface::Surface& b) {
+    return a.width == b.width && a.height == b.height && a.min.x == b.min.x && a.min.y == b.min.y && a.max.x == b.max.x && a.max.y == b.max.y;
+}
+
+} // namespace
+
+ProgramPictures::ProgramPictures(std::string shaders)
+    : shaders_(std::move(shaders)), wake_(::eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC)), thread_([this](std::stop_token stop) { run(stop); }) {}
+
+ProgramPictures::~ProgramPictures() {
+    thread_.request_stop();
+    ::eventfd_write(wake_.get(), 1);
+    thread_.join();
+}
+
+void ProgramPictures::read(From from, Fd channel) {
+    {
+        const std::lock_guard lock(mu_);
+        started_.push_back({from, std::move(channel)});
+    }
+    ::eventfd_write(wake_.get(), 1);
+}
+
+void ProgramPictures::follow(const std::map<uint64_t, Show>& shows, float steps_a_second, uint64_t step, const OpenStream& open_stream) {
+    steps_a_second_ = steps_a_second;
+    step_ = step;
+    bool other = false;
+    {
+        const std::lock_guard lock(mu_);
+        other = std::erase_if(wanted_, [&](const auto& w) { return !shows.contains(w.first); });
+        for (const auto& [stream, show] : shows) {
+            const auto [at, fresh] = wanted_.try_emplace(stream);
+            if (fresh) at->second.records = open_stream(Id(stream));
+            at->second.show = show;
+            other |= fresh;
+        }
+    }
+    if (other) ::eventfd_write(wake_.get(), 1);
+}
+
+std::optional<Vec2> ProgramPictures::size(From from) const {
+    const std::lock_guard lock(mu_);
+    const auto at = sizes_.find(from);
+    return at == sizes_.end() ? std::nullopt : std::optional(at->second);
+}
+
+std::string ProgramPictures::failure(uint64_t stream) const {
+    const std::lock_guard lock(mu_);
+    const auto at = failures_.find(stream);
+    return at == failures_.end() ? std::string() : at->second;
+}
+
+std::vector<std::string> ProgramPictures::problems() {
+    const std::lock_guard lock(mu_);
+    return std::exchange(problems_, {});
+}
+
+void ProgramPictures::report(std::string problem) {
+    const std::lock_guard lock(mu_);
+    problems_.push_back(std::move(problem));
+}
+
+void ProgramPictures::run(std::stop_token stop) {
+    while (!stop.stop_requested()) {
+        hear();
+        open();
+        for (auto& [of, source] : sources_) read(source);
+        std::erase_if(shown_, [](const auto& s) { return s.second.leaving && (!s.second.picture || s.second.picture->end()); });
+        for (auto& [stream, s] : shown_)
+            if (s.picture && !s.leaving) show(s);
+        for (auto& [of, source] : sources_) {
+            if (source.reads) gpu_->device->wait(std::exchange(source.reads, 0));
+            if (!std::exchange(source.wanted, false)) give_back(source);
+        }
+        std::erase_if(sources_, [&](auto& s) {
+            const bool ended = !s.second.shared && s.second.connections.empty();
+            if (ended) forget(s.second);
+            return ended;
+        });
+        tell();
+        wait();
+    }
+    shown_.clear();
+}
+
+// What the other threads asked for since.
+void ProgramPictures::hear() {
+    eventfd_t count;
+    ::eventfd_read(wake_.get(), &count);
+    const std::lock_guard lock(mu_);
+    for (auto& [from, channel] : started_) {
+        Source& source = sources_[from];
+        forget(source);
+        source = {};
+        (from.hook ? source.shared : source.connections.emplace_back()) = std::move(channel);
+    }
+    started_.clear();
+    for (auto& [stream, wanted] : wanted_) shown_[stream].show = wanted.show;
+    for (auto& [stream, s] : shown_) {
+        const auto wanted = wanted_.find(stream);
+        // One that was taken away and wired again meanwhile begins anew.
+        s.leaving |= wanted == wanted_.end() || (s.picture && wanted->second.records);
+        if (s.leaving || s.picture || !gpu_ || !gpu_->passes) continue;
+        s.picture = std::make_unique<Picture>(*gpu_->device, *gpu_->passes, gpu_->encoders.get(), std::move(wanted->second.records));
+    }
+}
+
+void ProgramPictures::open() {
+    if (gpu_ || shown_.empty()) return;
+    if (!opening_.valid()) opening_ = std::async(std::launch::async, open_gpu, shaders_);
+    if (opening_.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return;
+    gpu_ = opening_.get();
+    for (const std::string& problem : {gpu_->passes ? std::string() : gpu_->why, gpu_->no_video})
+        if (!problem.empty()) report(problem);
+}
+
+void ProgramPictures::read(Source& from) {
+    std::string why;
+    while (from.shared) {
+        if (auto connection = process::hook::accept(from.shared.get(), &why)) from.connections.push_back(std::move(*connection));
+        else if (why.empty()) break;
+        else from.shared.reset();
+    }
+    for (Fd& connection : from.connections)
+        for (int i = 0; i < kMessagesAtOnce && connection && read_message(from, connection); ++i) {}
+    std::erase_if(from.connections, [](const Fd& c) { return !c; });
+}
+
+// Whether one was there. An older frame that no picture took is left out.
+bool ProgramPictures::read_message(Source& from, Fd& connection) {
+    std::string why;
+    std::optional<display::Message> message = display::receive(connection.get(), &why);
+    if (auto* f = message ? std::get_if<display::ReceivedFrame>(&*message) : nullptr) {
+        give_back(from);
+        from.newest = std::move(*f);
+        from.owed = connection.get();
+        from.frame = ++came_;
+    } else if (why == display::kClosed) {
+        if (from.owed == connection.get()) from.owed = -1;
+        connection.reset();
+    } else if (!why.empty() && from.broken.empty()) {
+        from.broken = "what its program sends is not a picture: " + why;
+    }
+    return message || !why.empty();
+}
+
+// Its pixels can still be read after that, until the program draws its next frame there.
+void ProgramPictures::give_back(Source& from) {
+    if (from.owed < 0) return;
+    display::FrameDone done;
+    done.sequence = from.newest->frame.sequence;
+    ::send(std::exchange(from.owed, -1), &done, sizeof(done), MSG_NOSIGNAL | MSG_DONTWAIT);
+}
+
+// Takes the newest frame into a stream's picture, once it is its turn and there is room.
+void ProgramPictures::show(Shown& s) {
+    const Clock::time_point now = Clock::now();
+    if (!s.waits) s.steps += std::chrono::duration<double>(now - s.looked).count() * double(steps_a_second_);
+    s.looked = now;
+    s.picture->listen();
+    if (std::string problem = s.picture->problem(); !problem.empty()) report(std::move(problem));
+    const Sending how = sending(s.show.settings, steps_a_second_, uint64_t(s.steps));
+    const auto source = sources_.find(s.show.from);
+    Source* from = source == sources_.end() || !source->second.newest || !source->second.broken.empty() ? nullptr : &source->second;
+    // What one frame failed at, the next one tries again.
+    s.waits = from && s.show.seen && (s.frame != from->frame || (s.failed.empty() && !same(surface_of(s.show, from->newest->frame), s.picture->surface())));
+    if (s.waits && now >= s.turn && s.picture->free()) take(s, *from, how);
+    else s.picture->sharpen(how);
+    if (s.waits) from->wanted = true;
+}
+
+void ProgramPictures::take(Shown& s, Source& from, const Sending& how) {
+    const display::Frame& f = from.newest->frame;
+    const surface::Surface next = surface_of(s.show, f);
+    const bool other = !s.picture->pixels() || !same(next, s.picture->surface());
+    if (other && !s.picture->idle()) return;
+    s.waits = false;
+    s.frame = from.frame;
+    s.failed.clear();
+    VulkanDevice& device = *gpu_->device;
+    if (std::max(f.width, f.height) > surface::kMaxSide) {
+        s.failed = "its program's window is larger than a picture can be, " + std::to_string(surface::kMaxSide) + " pixels a side";
+        return;
+    }
+    const DeviceHandle drawn = f.shared_memory ? upload(from, &s.failed) : import(from, &s.failed);
+    if (!drawn) return;
+    if (other && !s.picture->begin(next, how)) {
+        s.failed = "the GPU has no memory for its picture";
+        return;
+    }
+    if (!f.shared_memory) device.borrow(drawn);
+    std::string why;
+    if (s.picture->take(drawn, step_, how, &why)) ++taken_;
+    else s.failed = why.empty() ? "the GPU took nothing of it" : why;
+    if (!f.shared_memory) from.reads = device.hand_back(drawn, nullptr);
+    const auto now = Clock::now();
+    const double rate = s.picture->plays(how) ? how.rate : std::max(s.show.settings.exact_rate, kLeastRate);
+    s.turn = std::max(s.turn + std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(1 / rate)), now);
+}
+
+// The program's buffer itself as a texture, imported when it first comes.
+DeviceHandle ProgramPictures::import(Source& from, std::string* why) {
+    const display::ReceivedFrame& newest = *from.newest;
+    const display::Frame& f = newest.frame;
+    struct stat file {};
+    ::fstat(newest.fds.front().get(), &file);
+    const bool one = std::all_of(newest.fds.begin(), newest.fds.end(), [&](const Fd& fd) {
+        struct stat plane {};
+        return ::fstat(fd.get(), &plane) == 0 && plane.st_ino == file.st_ino;
+    });
+    DmaBuf buffer{-1, f.width, f.height, blue_first(f.format), f.modifier, f.planes, std::to_array(f.offsets), std::to_array(f.strides)};
+    auto image = std::find_if(from.images.begin(), from.images.end(), [&](const Image& i) { return i.file == file.st_ino && i.buffer == buffer; });
+    if (image == from.images.end()) {
+        if (from.images.size() == kImages) {
+            const auto oldest = std::min_element(from.images.begin(), from.images.end(), [](const Image& a, const Image& b) { return a.used < b.used; });
+            gpu_->device->destroy(oldest->texture);
+            from.images.erase(oldest);
+        }
+        DmaBuf theirs = buffer;
+        theirs.fd = newest.fds.front().get();
+        from.images.push_back({file.st_ino, buffer, one ? gpu_->device->import_texture(theirs) : kNoHandle});
+        image = std::prev(from.images.end());
+    }
+    image->used = from.frame;
+    if (!image->texture) *why = "the main node's GPU, " + gpu_->device->description() + ", can't read its program's buffers, so the program likely draws on another GPU";
+    return image->texture;
+}
+
+// The pixels of a program that draws without a GPU. Read and not mapped, as a program that makes its buffer smaller would end whoever has it mapped.
+DeviceHandle ProgramPictures::upload(Source& from, std::string* why) {
+    if (from.uploaded_frame == from.frame) return from.uploaded;
+    const display::Frame& f = from.newest->frame;
+    std::vector<uint32_t> pixels(size_t(f.width) * f.height);
+    const size_t row = size_t(f.width) * surface::kPixelBytes;
+    for (size_t y = 0; y < f.height; ++y) {
+        if (::pread(from.newest->fds.front().get(), &pixels[y * f.width], row, off_t(f.offsets[0] + y * f.strides[0])) == ssize_t(row)) continue;
+        *why = "its program's buffer is smaller than its picture";
+        return kNoHandle;
+    }
+    const bool blue = blue_first(f.format);
+    std::transform(pixels.begin(), pixels.end(), pixels.begin(), [&](uint32_t p) { return opaque(p, blue); });
+    VulkanDevice& device = *gpu_->device;
+    if (!from.uploaded || from.uploaded_width != f.width || from.uploaded_height != f.height) {
+        device.destroy(from.uploaded);
+        from.uploaded = device.create_texture({f.width, f.height, Format::RGBA8Srgb, kUseSampled});
+        from.uploaded_width = f.width;
+        from.uploaded_height = f.height;
+    }
+    if (from.uploaded) device.write_texture(from.uploaded, std::as_bytes(std::span(pixels)));
+    else *why = "the GPU has no memory for its picture";
+    from.uploaded_frame = from.uploaded ? from.frame : 0;
+    return from.uploaded;
+}
+
+void ProgramPictures::forget(Source& from) {
+    for (const Image& image : from.images) gpu_->device->destroy(image.texture);
+    if (from.uploaded) gpu_->device->destroy(from.uploaded);
+}
+
+void ProgramPictures::tell() {
+    std::map<From, Vec2> sizes;
+    for (const auto& [of, source] : sources_)
+        if (source.newest) sizes[of] = {float(source.newest->frame.width), float(source.newest->frame.height)};
+    std::map<uint64_t, std::string> failures;
+    for (const auto& [stream, s] : shown_) {
+        const auto source = sources_.find(s.show.from);
+        std::string why = gpu_ && !gpu_->passes ? gpu_->why : source != sources_.end() && !source->second.broken.empty() ? source->second.broken : s.failed;
+        if (!why.empty()) failures[stream] = std::move(why);
+    }
+    const std::lock_guard lock(mu_);
+    sizes_ = std::move(sizes);
+    failures_ = std::move(failures);
+}
+
+// Until a frame or a wire comes, a frame has its turn, or a picture is due to be looked after, which is once a step.
+void ProgramPictures::wait() const {
+    std::vector<pollfd> all{{wake_.get(), POLLIN, 0}};
+    for (const auto& [of, source] : sources_) {
+        if (source.shared) all.push_back({source.shared.get(), POLLIN, 0});
+        for (const Fd& connection : source.connections) all.push_back({connection.get(), POLLIN, 0});
+    }
+    const int step = std::max(kLookAgainMs, int(1000 / steps_a_second_));
+    int ms = shown_.empty() ? -1 : step;
+    for (const auto& [stream, s] : shown_)
+        if (s.waits) ms = std::min(ms, std::max(kLookAgainMs, int(std::chrono::ceil<std::chrono::milliseconds>(s.turn - Clock::now()).count())));
+    ::poll(all.data(), all.size(), ms);
+}
+
+} // namespace dv::stream

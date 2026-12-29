@@ -26,7 +26,6 @@ constexpr double kSameDensity = 1e-4;
 constexpr double kOutgrown = 2;
 // How far inside the entity the centres of its surface's last pixels are at least, in pixels.
 constexpr double kInside = 0.01;
-constexpr float kLeastRate = 0.1f;
 // A picture that no view shows keeps its memory for this long; one that could not be drawn is tried again after this.
 constexpr float kKeepUnseenSeconds = 10, kTryAgainSeconds = 2;
 
@@ -43,12 +42,6 @@ Box common(const Box& a, const Box& b) {
     return {{std::max(a.min.x, b.min.x), std::max(a.min.y, b.min.y)}, {std::min(a.max.x, b.max.x), std::min(a.max.y, b.max.y)}};
 }
 
-bool overlap(const Vec2d& amin, const Vec2d& amax, const Vec2d& bmin, const Vec2d& bmax) {
-    return amax.x >= bmin.x && amin.x <= bmax.x && amax.y >= bmin.y && amin.y <= bmax.y;
-}
-
-PictureStream settings_of(World& w, Id id) { return w.read<PictureStream>(id).value_or(PictureStream{}); }
-
 bool differ(double a, double b) { return std::abs(a - b) > kSameDensity * b; }
 
 // An iPad whose link is down shows nothing, though its last view is still in its tree.
@@ -57,17 +50,23 @@ bool away(World& w, Id machine) {
     return link && link->status != ConnectionStatus::Up;
 }
 
-Sending sending(const PictureStream& s, float steps_a_second, uint64_t counted) {
-    const float rate = s.video_rate > 0 ? std::min(std::max(s.video_rate, kLeastRate), steps_a_second) : steps_a_second;
-    return {s.encoder, rate, s.bits_per_second, s.video_side, {s.still_steps, s.few_squares}, counted};
-}
-
 // The pixels whose centres are inside, so the last ones at the entity's edges are not empty.
 uint32_t pixels(double units, double density) {
     return uint32_t(std::clamp(std::ceil(units * density - 0.5 - kInside), 1.0, double(surface::kMaxSide)));
 }
 
 } // namespace
+
+PictureStream settings_of(World& w, Id id) { return w.read<PictureStream>(id).value_or(PictureStream{}); }
+
+Sending sending(const PictureStream& s, float steps_a_second, uint64_t counted) {
+    const float rate = s.video_rate > 0 ? std::min(std::max(s.video_rate, kLeastRate), steps_a_second) : steps_a_second;
+    return {s.encoder, rate, s.bits_per_second, s.video_side, {s.still_steps, s.few_squares}, counted};
+}
+
+bool View::shows(Id machine, const WorldPlacement& at) const {
+    return tree == machine && at.bmax.x >= min.x && at.bmin.x <= max.x && at.bmax.y >= min.y && at.bmin.y <= max.y;
+}
 
 std::vector<Id> drawn_on_node(World& w) {
     std::vector<Id> out;
@@ -139,14 +138,14 @@ void Pictures::note_changes() {
         if (o.op.op == Op::Add || o.op.op == Op::Remove) changed(o.op.id, o.op.type);
 }
 
-std::vector<Pictures::View> Pictures::views() {
+std::vector<View> views(World& w) {
     std::vector<View> out;
-    w_.query<const Screen, const ScreenView>().each([&](Id part, const Screen& screen, const ScreenView& shown) {
-        const ViewState* v = w_.alive(shown.view) ? w_.get<ViewState>(shown.view) : nullptr;
+    w.query<const Screen, const ScreenView>().each([&](Id part, const Screen& screen, const ScreenView& shown) {
+        const ViewState* v = w.alive(shown.view) ? w.get<ViewState>(shown.view) : nullptr;
         if (!v || !(v->zoom > 0) || !(screen.scale > 0)) return;
         const double half_width = screen.size.x / 2.0 / v->zoom, half_height = screen.size.y / 2.0 / v->zoom;
-        const Id machine = machines::machine_of(w_, part);
-        if (away(w_, machine)) return;
+        const Id machine = machines::machine_of(w, part);
+        if (away(w, machine)) return;
         out.push_back({machine,
                        {v->camera.x - half_width, v->camera.y - half_height},
                        {v->camera.x + half_width, v->camera.y + half_height},
@@ -157,13 +156,13 @@ std::vector<Pictures::View> Pictures::views() {
 }
 
 // All that views show of it, wherever it is shown, seen from where the drawn one is, and as close as the closest of them; nothing when none shows it.
-std::optional<Pictures::View> Pictures::seen_by(const std::vector<View>& all, const std::vector<Id>& shown, const WorldPlacement& at) const {
+std::optional<View> Pictures::seen_by(const std::vector<View>& all, const std::vector<Id>& shown, const WorldPlacement& at) const {
     std::optional<View> seen;
     for (const Id id : shown) {
         const WorldPlacement* there = w_.get<WorldPlacement>(id);
         const Id tree = machines::machine_of(w_, id);
         for (const View& v : all) {
-            if (!there || v.tree != tree || !overlap({there->bmin.x, there->bmin.y}, {there->bmax.x, there->bmax.y}, v.min, v.max)) continue;
+            if (!there || !v.shows(tree, *there)) continue;
             const Vec2d by{at.pos.x - there->pos.x, at.pos.y - there->pos.y};
             const Vec2d min{v.min.x + by.x, v.min.y + by.y}, max{v.max.x + by.x, v.max.y + by.y};
             if (!seen) {
@@ -197,7 +196,7 @@ void Pictures::render() {
         return d.leaving && d.picture->end();
     });
     if (here.empty()) return;
-    const std::vector<View> all = views();
+    const std::vector<View> all = views(w_);
     for (const auto& [stream, shown] : here) consider(stream, shown, all);
 }
 

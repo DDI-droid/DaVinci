@@ -147,7 +147,17 @@ Agents' code can also start programs on this machine, such as a build or a train
 
 Without these the node runs as before, and a program's entity says why it can't start.
 A program with a window needs a display, so agents' code gives its launch spec a size: `spec.display = {1280, 720};`.
-It then runs in a compositor of its own, which ends with it. Its picture doesn't reach an iPad yet.
+It then runs in a compositor of its own, which ends with it. Agents' code wires its picture to an iPad by hand:
+
+```cpp
+const dv::Id stream = w.create(program);                      // a child of the program
+w.set(stream, dv::StreamSource{});
+w.set(window, dv::StreamSink{stream});                        // window: an entity on that iPad's board
+w.set(window, dv::RenderOn{dv::RenderMethod::Process});
+w.set(window, dv::PictureStream{.encoder = true});            // as video, when the main node has an encoder
+```
+
+Without that nothing is sent, and the program runs on. When no picture comes, the entity says why in its `RenderFailure`.
 Stopping the node stops its programs: each gets SIGTERM, and what is left of it is killed after the grace its launch spec sets, 10 seconds if it sets none.
 The board is saved before that wait, and the terminal says how long it can take.
 If the board process crashes, its programs end at once. Nothing starts a program again by itself; agents' code does.

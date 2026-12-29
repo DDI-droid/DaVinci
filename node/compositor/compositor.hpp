@@ -56,9 +56,16 @@ private:
         void on_commit();
         void on_destroy() { compositor->forget(this); }
     };
+    // A frame from its commit until the node gives its buffer back; the node gets it once the GPU has drawn it.
     struct InFlight {
+        Compositor* compositor = nullptr;
         wlr_buffer* buffer = nullptr;
-        std::chrono::steady_clock::time_point sent;
+        std::chrono::steady_clock::time_point since;
+        process::display::Frame frame;
+        std::vector<int> fds;
+        wl_event_source* drawing = nullptr;
+        void send();
+        ~InFlight();
     };
 
     bool make_backend();
@@ -79,7 +86,7 @@ private:
     void end_if_only_xwayland_left();
     void on_display_readable();
     void dispatch(const char* packet, size_t size);
-    void export_frame(wlr_buffer* buffer, const pixman_region32_t* damage);
+    void export_frame(const wlr_output_state& state);
     bool describe(wlr_buffer* buffer, process::display::Frame& f, std::vector<int>& fds);
     void release_frame(uint64_t sequence);
     void release_stale_frames();
@@ -108,6 +115,8 @@ private:
     AppStatus status_;
     uint64_t sequence_ = 0;
     std::map<uint64_t, InFlight> in_flight_;
+    // A frame found no room; the output is drawn once more when there is some, so the node always gets the last one.
+    bool left_out_ = false;
     std::list<std::unique_ptr<View>> views_;
     std::list<std::unique_ptr<Popup>> popups_;
     Hook new_output_, frame_, output_commit_, new_toplevel_, new_popup_;
