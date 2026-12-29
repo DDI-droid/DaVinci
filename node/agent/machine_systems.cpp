@@ -1,7 +1,6 @@
 #include "agent/machine_systems.hpp"
 
 #include <algorithm>
-#include <vector>
 
 #include "agent/agent_components.hpp"
 #include "davinci/payloads.hpp"
@@ -17,6 +16,11 @@ constexpr const char* kNoProcess = "an asynchronous system has a process of its 
 constexpr const char* kGoesOn = "a system in an iPad's tree goes on running, so none there runs once; run it on the main node";
 
 template <class All, class T> bool contains(const All& all, const T& value) { return std::find(all.begin(), all.end(), value) != all.end(); }
+
+bool is_davincis(const World& w, const std::string& name) {
+    const std::vector<World::LibraryInfo> library = w.library();
+    return std::any_of(library.begin(), library.end(), [&](const World::LibraryInfo& own) { return own.name == name; });
+}
 
 std::string whose(const Listed& s, uint16_t agent) {
     if (!s.code) return "DaVinci's own";
@@ -63,7 +67,9 @@ std::string MachineSystems::put(const New& n, uint16_t agent) {
     if (!list) return "the list of its systems is still being read; send this again";
     auto s = std::find_if(list->begin(), list->end(), [&](const Listed& each) { return each.name == n.name; });
     const bool there = s != list->end(), replaces = n.replaces || (there && n.observer && s->code && s->author.agent == agent);
+    if (const std::string why = tree_systems::not_in_tree(n.name); !there && !why.empty() && is_davincis(w_, n.name)) return why;
     if (replaces && !there) return "there is none of that name to replace";
+    if (replaces && !s->code && s->phase == World::Phase::Observers) return "there is no system named " + n.name + " there to replace: it is one of DaVinci's observers";
     if (there && !replaces) return "the name is taken there by " + whose(*s, agent) + "; give this one another name, or change that one with replace_system";
     const auto code = compiled(n);
     if (!code) return "it was not compiled for an iPad: its code is a function or a lambda of a snippet, named where the call stands";
@@ -78,6 +84,7 @@ std::string MachineSystems::put(const New& n, uint16_t agent) {
     s->snippet = code->first;
     s->since = w_.step_number();
     s->author.agent = agent;
+    s->author_on = w_.author_enabled(agent);
     s->why.clear();
     tree_systems::set_list(w_, n.machine, *list);
     return {};
@@ -104,12 +111,14 @@ Hash128 MachineSystems::store(const compiler::IPadCode& code) {
     return w_.payloads().put(code.module.data(), code.module.size(), w_.step_number());
 }
 
-std::set<uint32_t> MachineSystems::snippets(const Registered& asked) const {
+// What is refused replaces nothing, so a system goes only by replace_system.
+std::set<uint32_t> MachineSystems::snippets(const Registered& asked, uint16_t agent) const {
     std::set<uint32_t> ids;
     w_.query<const TreeSystems>().each([&](Id machine, const TreeSystems& systems) {
         const auto replaced = [&](const Listed& s) {
-            const auto is = [&](const auto& entry) { return entry.machine == machine && entry.name == s.name; };
-            return std::any_of(asked.systems.begin(), asked.systems.end(), is) || std::any_of(asked.observers.begin(), asked.observers.end(), is);
+            const auto by = [&](const SystemEntry& e) { return e.ask == SystemEntry::Ask::Replace && e.machine == machine && e.name == s.name; };
+            const auto heard_by = [&](const ObserverEntry& e) { return s.author.agent == agent && e.machine == machine && e.name == s.name; };
+            return std::any_of(asked.systems.begin(), asked.systems.end(), by) || std::any_of(asked.observers.begin(), asked.observers.end(), heard_by);
         };
         for (const Listed& s : tree_systems::read(w_, systems.list).value_or(List{}))
             if (s.code && !s.crashed && !replaced(s)) ids.insert(s.snippet);
@@ -117,22 +126,31 @@ std::set<uint32_t> MachineSystems::snippets(const Registered& asked) const {
     return ids;
 }
 
-void MachineSystems::follow_code() {
-    std::map<uint64_t, List> lists;
-    w_.query<const TreeSystems>().each([&](Id machine, const TreeSystems& systems) { lists[machine.v] = tree_systems::read(w_, systems.list).value_or(List{}); });
-    for (auto& [machine, list] : lists) {
-        bool other = false;
-        for (Listed& s : list) {
-            const std::vector<KeptSnippet>& all = host_.session().snippets;
-            const auto from = std::find_if(all.begin(), all.end(), [&](const KeptSnippet& each) { return s.code && each.id == s.snippet; });
-            compiler::Code code;
-            if (from == all.end() || !contains(from->on_ipads, s.name) || !compiler::decode(from->code, code)) continue;
-            const Hash128 now = store(code.ipad);
-            other |= now && now != s.code;
-            if (now) s.code = now;
-        }
-        if (other) tree_systems::set_list(w_, Id(machine), list);
+template <class Change> void MachineSystems::change_each(Change&& change) {
+    std::vector<std::pair<Id, List>> lists;
+    w_.query<const TreeSystems>().each([&](Id machine, const TreeSystems& systems) { lists.emplace_back(machine, tree_systems::read(w_, systems.list).value_or(List{})); });
+    for (const auto& [machine, had] : lists) {
+        List now = had;
+        for (Listed& s : now)
+            if (s.code) change(s);
+        if (now != had) tree_systems::set_list(w_, machine, now);
     }
+}
+
+void MachineSystems::follow_code() {
+    change_each([&](Listed& s) {
+        const std::vector<KeptSnippet>& all = host_.session().snippets;
+        const auto from = std::find_if(all.begin(), all.end(), [&](const KeptSnippet& each) { return each.id == s.snippet; });
+        compiler::Code code;
+        if (from == all.end() || !contains(from->on_ipads, s.name) || !compiler::decode(from->code, code)) return;
+        if (const Hash128 now = store(code.ipad)) s.code = now;
+    });
+}
+
+void MachineSystems::follow_authors() {
+    if (authors_off_ == w_.authors_off()) return;
+    authors_off_ = w_.authors_off();
+    change_each([&](Listed& s) { s.author_on = w_.author_enabled(s.author.agent); });
 }
 
 // What had ended before this board opened was told then.

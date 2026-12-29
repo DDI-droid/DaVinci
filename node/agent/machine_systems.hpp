@@ -5,6 +5,7 @@
 #include <set>
 #include <string>
 #include <utility>
+#include <vector>
 
 #include "agent/host.hpp"
 #include "davinci/lib/tree_systems.hpp"
@@ -18,10 +19,12 @@ public:
 
     // What was asked for another machine's tree; what can't go there is reported with the reason.
     void change(const Registered& asked, uint16_t agent);
-    // The snippets whose code runs there, without what `asked` replaces.
-    std::set<uint32_t> snippets(const Registered& asked) const;
+    // The snippets whose code runs there, without what the agent's `asked` replaces.
+    std::set<uint32_t> snippets(const Registered& asked, uint16_t agent) const;
     // Each gets the code that its snippet has now, such as for a component's new fields.
     void follow_code();
+    // Once a step: what an agent wrote is off there too while the agent is switched off.
+    void follow_authors();
     // Once a step: the author of what crashed or ran too long hears so.
     void tell_ended();
 
@@ -37,6 +40,8 @@ private:
     void put(const SystemEntry& s, uint16_t agent);
     // Why it can't go there, or empty.
     std::string put(const New& n, uint16_t agent);
+    // Does this with all of agents' own in every list.
+    template <class Change> void change_each(Change&& change);
     std::optional<std::pair<uint32_t, compiler::IPadCode>> compiled(const New& n) const;
     // Has its components on the board, so that every iPad knows them before the code; none when one can't be.
     Hash128 store(const compiler::IPadCode& code);
@@ -50,6 +55,7 @@ private:
     World& w_;
     Host& host_;
     std::map<uint64_t, Seen> seen_;
+    std::vector<uint16_t> authors_off_;
 };
 
 } // namespace dv::code_process

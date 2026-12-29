@@ -333,7 +333,7 @@ TEST_CASE("agents' code on an iPad: what can't go into its tree is refused with 
     CHECK_MESSAGE(put.code == 0, put.output);
     for (const char* why : {"system beside is not put", "an asynchronous system has a process of its own", "system at once is not put", "none there runs once",
                             "system dv.derive is not put", "taken there by DaVinci's own", "system nobody is not put", "none of that name to replace", "this is no iPad",
-                            "no system or observer named dv.sync for an iPad's tree", "no system named dv.order there to replace: it is one of DaVinci's observers"})
+                            "no system or observer named dv.sync for the tree of another machine", "no system named dv.order there to replace: it is one of DaVinci's observers"})
         CHECK_MESSAGE(put.output.find(why) != std::string::npos, (std::string(why) + " is missing in: " + put.output));
     app.run(50);
     for (const char* name : {"beside", "at once", "nobody", "here"}) CHECK_MESSAGE(app.listed(name).name.empty(), name);

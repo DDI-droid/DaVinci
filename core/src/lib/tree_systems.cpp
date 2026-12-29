@@ -95,6 +95,7 @@ List decoded(std::span<const std::byte> bytes) {
         if (!s.code) continue;
         s.snippet = in.u32();
         s.author.agent = in.u16();
+        s.author_on = in.u8() != 0;
         s.since = in.u64();
         s.why = in.str();
         s.crashed = !s.why.empty();
@@ -152,6 +153,10 @@ const char* fixed(const std::string& name) {
     return found == std::end(kFixed) ? nullptr : found->second;
 }
 
+std::string not_in_tree(const std::string& name) {
+    return own_named(name) ? std::string() : "DaVinci has no system or observer named " + name + " for the tree of another machine";
+}
+
 void install(World& w) {
     if (!w.has_observer("on_join_ipad")) w.on_add<IPad>("on_join_ipad", [](World& w, Id machine) { put_davincis(w, machine, MachineKind::IPad); });
     if (!w.has_observer("on_join_node")) w.on_add<Node>("on_join_node", [](World& w, Id machine) { put_davincis(w, machine, MachineKind::Node); });
@@ -189,6 +194,7 @@ void set_list(World& w, Id machine, const List& list) {
         if (!s.code) continue;
         out.u32(s.snippet);
         out.u16(s.author.agent);
+        out.u8(s.author_on);
         out.u64(s.since);
         out.str(s.why);
     }
@@ -235,9 +241,9 @@ void Follower::follow(Id machine) {
 void Follower::follow_davincis(const List& list) {
     for (const Own& own : kOwn) {
         const Listed* s = find(list, own.name);
-        if (!s || !s->on || s->crashed) stop(w_, own.name);
+        if (!s || !s->runs()) stop(w_, own.name);
         // An agent's own takes its place once its code is here.
-        if (!s || !s->on || s->code) continue;
+        if (!s || !s->runs() || s->code) continue;
         w_.system(s->name);
         if (w_.how_often(s->name) != s->how_often) w_.set_how_often(s->name, s->how_often);
     }
@@ -249,9 +255,9 @@ const PayloadBytes* Follower::code_of(const Listed& s) { return w_.payloads().fe
 void Follower::leave_out_agents(const List& list) {
     std::erase_if(agents_, [&](const auto& a) {
         const Listed* s = find(list, a.first);
-        const bool wanted = s && s->code && s->on && !s->crashed;
+        const bool wanted = s && s->code && s->runs();
         const bool stays = wanted && (a.second.is(*s) || (a.second.ended->empty() && !code_of(*s)));
-        if (!stays) take_away(a.first);
+        if (!stays && a.second.added) take_away(a.first);
         return !stays;
     });
 }
@@ -261,12 +267,12 @@ bool Follower::follow_agents(const List& list) {
     bool all = true;
     std::string next;
     for (auto s = list.rbegin(); s != list.rend(); ++s) {
-        if (!s->code || !s->on || s->crashed) continue;
-        const auto here = agents_.find(s->name);
+        if (!s->code || !s->runs()) continue;
+        auto here = agents_.find(s->name);
         const PayloadBytes* code = here == agents_.end() ? code_of(*s) : nullptr;
-        if (code) run(*s, *code, next);
-        else all &= here != agents_.end() && here->second.is(*s);
-        if (!w_.has_system(s->name)) continue;
+        if (code) here = run(*s, *code, next);
+        all &= here != agents_.end() && here->second.is(*s);
+        if (here == agents_.end() || !here->second.added || !w_.has_system(s->name)) continue;
         if (w_.how_often(s->name) != s->how_often) w_.set_how_often(s->name, s->how_often);
         if (!own_named(s->name)) next = s->name;
     }
@@ -274,13 +280,16 @@ bool Follower::follow_agents(const List& list) {
 }
 
 // One in the place of DaVinci's own runs where that one did.
-void Follower::run(const Listed& s, const PayloadBytes& code, const std::string& next) {
+std::map<std::string, Follower::Running>::iterator Follower::run(const Listed& s, const PayloadBytes& code, const std::string& next) {
     if (own_named(s.name)) stop(w_, s.name);
-    const Running& here = agents_[s.name] = {s.code, s.since};
+    const auto at = agents_.insert_or_assign(s.name, Running{s.code, s.since}).first;
+    Running& here = at->second;
     const ipad_code::Place place = own_named(s.name) ? ipad_code::Place{{}, s.name} : ipad_code::Place{next, {}};
     const Author author{kLocalDevice, s.author.agent};
     *here.ended = run_code_ ? run_code_(w_, s.name, code, place, author, [ended = here.ended](const std::string& why) { *ended = why; })
                             : "this app can't run agents' code";
+    here.added = here.ended->empty();
+    return at;
 }
 
 void Follower::take_away(const std::string& name) {
@@ -303,12 +312,11 @@ bool World::system(Machine machine, const std::string& name) {
         return false;
     }
     if (!changeable(*this, name)) return false;
-    const Own* own = own_named(name);
-    if (!own) {
-        report("DaVinci has no system or observer named %s for the tree of another machine", name.c_str());
+    if (const std::string why = tree_systems::not_in_tree(name); !why.empty()) {
+        report("%s", why.c_str());
         return false;
     }
-    put_own(*list, *own);
+    put_own(*list, *own_named(name));
     tree_systems::set_list(*this, machine.id, *list);
     return true;
 }

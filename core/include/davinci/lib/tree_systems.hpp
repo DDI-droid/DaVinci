@@ -31,6 +31,9 @@ std::vector<std::string> davincis(MachineKind kind);
 // Why agents' code can't change this one of DaVinci's systems, on any machine; null for all others. DaVinci's own C++ can.
 const char* fixed(const std::string& name);
 
+// Why a machine's tree has none of DaVinci's own by this name, or empty.
+std::string not_in_tree(const std::string& name);
+
 // The main node's two observers that put them there when a machine joins the board for the first time, on_join_ipad and on_join_node.
 void install(World& w);
 
@@ -43,6 +46,8 @@ struct Listed : World::SystemInfo {
     uint64_t since = 0;
     // What ended it on that machine, if it crashed there.
     std::string why;
+    bool runs() const { return on && author_on && !crashed; }
+    bool operator==(const Listed&) const = default;
 };
 
 // Nothing while its bytes are on their way.
@@ -72,13 +77,15 @@ private:
         Hash128 code;
         uint64_t since = 0;
         std::shared_ptr<std::string> ended = std::make_shared<std::string>();
+        // Whether it came to run here at all.
+        bool added = false;
         bool is(const Listed& s) const { return s.code == code && s.since == since; }
     };
     void leave_out_agents(const std::vector<Listed>& list);
     void follow_davincis(const std::vector<Listed>& list);
     bool follow_agents(const std::vector<Listed>& list);
     const PayloadBytes* code_of(const Listed& s);
-    void run(const Listed& s, const PayloadBytes& code, const std::string& next);
+    std::map<std::string, Running>::iterator run(const Listed& s, const PayloadBytes& code, const std::string& next);
     void take_away(const std::string& name);
     bool any_ended() const;
 
