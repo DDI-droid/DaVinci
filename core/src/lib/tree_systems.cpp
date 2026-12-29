@@ -12,9 +12,11 @@ namespace dv {
 
 namespace {
 
-using SystemInfo = World::SystemInfo;
+using tree_systems::Listed;
 using Phase = World::Phase;
-using List = std::vector<SystemInfo>;
+using List = std::vector<Listed>;
+
+constexpr uint32_t kListMagic = 0x4C535644;
 
 constexpr const char* kSeesEveryStep = "it has to see every step";
 constexpr const char* kRunsAgentsCode = "it runs agents' code";
@@ -63,61 +65,40 @@ const Own* own_named(const std::string& name) {
     return found == std::end(kOwn) ? nullptr : found;
 }
 
-SystemInfo* find(List& list, const std::string& name) {
-    const auto found = std::find_if(list.begin(), list.end(), [&](const SystemInfo& s) { return s.name == name; });
+template <class L> auto* find(L& list, const std::string& name) {
+    const auto found = std::find_if(list.begin(), list.end(), [&](const Listed& s) { return s.name == name; });
     return found == list.end() ? nullptr : &*found;
 }
 
 // Unless it is there.
 void put_own(List& list, const Own& own) {
     if (find(list, own.name)) return;
-    const auto next = std::find_if(list.begin(), list.end(), [&](const SystemInfo& s) { return own_named(s.name) > &own; });
-    SystemInfo& s = *list.insert(next, SystemInfo{});
+    const auto next = std::find_if(list.begin(), list.end(), [&](const Listed& s) {
+        const Own* other = own_named(s.name);
+        return other && other > &own;
+    });
+    Listed& s = *list.insert(next, Listed{});
     s.name = own.name;
     s.phase = own.phase;
 }
 
-void set_list(World& w, Id machine, const List& list) {
-    Writer out;
-    for (const SystemInfo& s : list) {
-        out.str(s.name);
-        out.u8(s.on);
-        out.put(s.how_often.seconds);
-    }
-    w.set(machine, TreeSystems{w.payloads().put(out.buf().data(), out.size(), w.step_number())});
-}
-
-List read(const PayloadBytes& bytes) {
+List decoded(std::span<const std::byte> bytes) {
     List list;
-    for (Reader in(bytes); !in.done();) {
-        SystemInfo& s = list.emplace_back();
+    Reader in(bytes);
+    for (in.u32(); !in.done();) {
+        Listed& s = list.emplace_back();
         s.name = in.str();
         s.on = in.u8() != 0;
         s.how_often.seconds = in.get<double>();
         if (const Own* own = own_named(s.name)) s.phase = own->phase;
+        s.code = in.get<Hash128>();
+        if (!s.code) continue;
+        s.snippet = in.u32();
+        s.author.agent = in.u16();
+        s.since = in.u64();
+        s.why = in.str();
+        s.crashed = !s.why.empty();
     }
-    return list;
-}
-
-// Nothing while its bytes are on their way. The fixed ones are always in it.
-std::optional<List> read(World& w, Hash128 named) {
-    const PayloadBytes* bytes = named ? w.payloads().fetch(named, w.step_number()) : nullptr;
-    if (named && !bytes) return std::nullopt;
-    List list = bytes ? read(*bytes) : List{};
-    for (const Own& own : kOwn)
-        if (tree_systems::fixed(own.name)) put_own(list, own);
-    return list;
-}
-
-// Why there is no list to read or change is reported.
-std::optional<List> list_of(World& w, Id machine) {
-    const TreeSystems* systems = w.get<TreeSystems>(machine);
-    if (!systems) {
-        w.report("entity %llx is no machine whose tree has systems", (unsigned long long)machine.v);
-        return std::nullopt;
-    }
-    std::optional<List> list = read(w, systems->list);
-    if (!list) w.report("the systems of machine %llx are on their way; try again in a step", (unsigned long long)machine.v);
     return list;
 }
 
@@ -131,23 +112,23 @@ bool changeable(World& w, const std::string& name) {
 
 template <class Change> void change_one(World& w, Id machine, const std::string& name, Change&& change) {
     if (!changeable(w, name)) return;
-    std::optional<List> list = list_of(w, machine);
+    std::optional<List> list = tree_systems::list(w, machine);
     if (!list) return;
-    SystemInfo* s = find(*list, name);
+    Listed* s = find(*list, name);
     if (!s) return w.report("there is no system named %s in the tree of machine %llx to change", name.c_str(), (unsigned long long)machine.v);
     change(*list, *s);
-    set_list(w, machine, *list);
+    tree_systems::set_list(w, machine, *list);
 }
 
 // The main node's world is its own tree.
 bool is_this(const World& w, Machine machine) { return machine.id == kMainMachine && w.alive(kMainMachine); }
 
 void put_davincis(World& w, Id machine, MachineKind kind) {
-    std::optional<List> list = list_of(w, machine);
+    std::optional<List> list = tree_systems::list(w, machine);
     if (!list) return;
     for (const Own& own : kOwn)
         if (comes_with(own, kind)) put_own(*list, own);
-    set_list(w, machine, *list);
+    tree_systems::set_list(w, machine, *list);
 }
 
 void stop(World& w, const std::string& name) {
@@ -176,34 +157,136 @@ void install(World& w) {
     if (!w.has_observer("on_join_node")) w.on_add<Node>("on_join_node", [](World& w, Id machine) { put_davincis(w, machine, MachineKind::Node); });
 }
 
+// The fixed ones are always in it.
+std::optional<List> read(World& w, Hash128 list) {
+    const PayloadBytes* bytes = list ? w.payloads().fetch(list, w.step_number()) : nullptr;
+    if (list && !bytes) return std::nullopt;
+    List all = bytes ? decoded(*bytes) : List{};
+    for (const Own& own : kOwn)
+        if (fixed(own.name)) put_own(all, own);
+    return all;
+}
+
+std::optional<List> list(World& w, Id machine) {
+    const TreeSystems* systems = w.get<TreeSystems>(machine);
+    if (!systems) {
+        w.report("entity %llx is no machine whose tree has systems", (unsigned long long)machine.v);
+        return std::nullopt;
+    }
+    std::optional<List> list = read(w, systems->list);
+    if (!list) w.report("the systems of machine %llx are on their way; try again in a step", (unsigned long long)machine.v);
+    return list;
+}
+
+void set_list(World& w, Id machine, const List& list) {
+    Writer out;
+    out.u32(kListMagic);
+    for (const Listed& s : list) {
+        out.str(s.name);
+        out.u8(s.on);
+        out.put(s.how_often.seconds);
+        out.put(s.code);
+        if (!s.code) continue;
+        out.u32(s.snippet);
+        out.u16(s.author.agent);
+        out.u64(s.since);
+        out.str(s.why);
+    }
+    w.set(machine, TreeSystems{w.payloads().put(out.buf().data(), out.size(), w.step_number())});
+}
+
+bool is_list(std::span<const std::byte> start) { return Reader(start).u32() == kListMagic; }
+
+std::vector<Hash128> code_in(std::span<const std::byte> list) {
+    std::vector<Hash128> code;
+    for (const Listed& s : decoded(list))
+        if (s.code) code.push_back(s.code);
+    return code;
+}
+
 void open(World& w) {
     w.query<const TreeSystems>().each([&](Id, const TreeSystems& systems) { w.payloads().fetch(systems.list, w.step_number()); });
 }
 
-Follower::Follower(World& w) : w_(w) {
+Follower::Follower(World& w, RunCode run_code) : w_(w), run_code_(run_code) {
     for (const Own& own : kOwn) stop(w_, own.name);
 }
 
+bool Follower::any_ended() const {
+    return std::any_of(agents_.begin(), agents_.end(), [](const auto& a) { return !a.second.ended->empty(); });
+}
+
+// What ended here is written into the list, so the main node knows it and it stays off when this machine comes back.
 void Follower::follow(Id machine) {
     const TreeSystems* systems = w_.alive(machine) ? w_.get<TreeSystems>(machine) : nullptr;
-    if (!systems || systems->list == list_) return;
-    std::optional<List> list = dv::read(w_, systems->list);
+    if (!systems || (systems->list == list_ && !any_ended())) return;
+    const Hash128 now = systems->list;
+    std::optional<List> list = read(w_, now);
     if (!list) return;
-    list_ = systems->list;
+    leave_out_agents(*list);
+    follow_davincis(*list);
+    list_ = follow_agents(*list) ? std::optional(now) : std::nullopt;
+    if (!any_ended()) return;
+    for (Listed& s : *list)
+        if (const auto here = agents_.find(s.name); here != agents_.end() && here->second.is(s)) s.why = *here->second.ended;
+    set_list(w_, machine, *list);
+}
+
+void Follower::follow_davincis(const List& list) {
     for (const Own& own : kOwn) {
-        const SystemInfo* s = find(*list, own.name);
-        if (!s || !s->on) {
-            stop(w_, own.name);
-            continue;
-        }
+        const Listed* s = find(list, own.name);
+        if (!s || !s->on || s->crashed) stop(w_, own.name);
+        // An agent's own takes its place once its code is here.
+        if (!s || !s->on || s->code) continue;
         w_.system(s->name);
         if (w_.how_often(s->name) != s->how_often) w_.set_how_often(s->name, s->how_often);
     }
 }
 
-std::optional<std::vector<Listed>> read(World&, Hash128) { return std::vector<Listed>(1); }
-std::optional<std::vector<Listed>> list(World&, Id) { return std::vector<Listed>(); }
-void set_list(World&, Id, const std::vector<Listed>&) {}
+const PayloadBytes* Follower::code_of(const Listed& s) { return w_.payloads().fetch(s.code, w_.step_number()); }
+
+// Those that the list doesn't have any more, and those whose new code is here.
+void Follower::leave_out_agents(const List& list) {
+    std::erase_if(agents_, [&](const auto& a) {
+        const Listed* s = find(list, a.first);
+        const bool wanted = s && s->code && s->on && !s->crashed;
+        const bool stays = wanted && (a.second.is(*s) || (a.second.ended->empty() && !code_of(*s)));
+        if (!stays) take_away(a.first);
+        return !stays;
+    });
+}
+
+// From the last to the first, so that each goes before those after it. False while some code is on its way.
+bool Follower::follow_agents(const List& list) {
+    bool all = true;
+    std::string next;
+    for (auto s = list.rbegin(); s != list.rend(); ++s) {
+        if (!s->code || !s->on || s->crashed) continue;
+        const auto here = agents_.find(s->name);
+        const PayloadBytes* code = here == agents_.end() ? code_of(*s) : nullptr;
+        if (code) run(*s, *code, next);
+        else all &= here != agents_.end() && here->second.is(*s);
+        if (!w_.has_system(s->name)) continue;
+        if (w_.how_often(s->name) != s->how_often) w_.set_how_often(s->name, s->how_often);
+        if (!own_named(s->name)) next = s->name;
+    }
+    return all;
+}
+
+// One in the place of DaVinci's own runs where that one did.
+void Follower::run(const Listed& s, const PayloadBytes& code, const std::string& next) {
+    if (own_named(s.name)) stop(w_, s.name);
+    const Running& here = agents_[s.name] = {s.code, s.since};
+    const ipad_code::Place place = own_named(s.name) ? ipad_code::Place{{}, s.name} : ipad_code::Place{next, {}};
+    const Author author{kLocalDevice, s.author.agent};
+    *here.ended = run_code_ ? run_code_(w_, s.name, code, place, author, [ended = here.ended](const std::string& why) { *ended = why; })
+                            : "this app can't run agents' code";
+}
+
+void Follower::take_away(const std::string& name) {
+    if (w_.has_system(name)) w_.stop_system(name);
+    if (w_.has_observer(name)) w_.remove_observer(name);
+}
 
 } // namespace tree_systems
 
@@ -213,9 +296,9 @@ bool World::system(Machine machine, const std::string& name) {
         ask(machine, SystemAsk::Kind::Start, name);
         return true;
     }
-    std::optional<List> list = list_of(*this, machine.id);
+    std::optional<List> list = tree_systems::list(*this, machine.id);
     if (!list) return false;
-    if (const SystemInfo* had = find(*list, name)) {
+    if (const Listed* had = find(*list, name)) {
         report("%s is already in the tree of machine %llx and %s: it is DaVinci's own", name.c_str(), (unsigned long long)machine.id.v, had->on ? "on" : "switched off");
         return false;
     }
@@ -226,7 +309,7 @@ bool World::system(Machine machine, const std::string& name) {
         return false;
     }
     put_own(*list, *own);
-    set_list(*this, machine.id, *list);
+    tree_systems::set_list(*this, machine.id, *list);
     return true;
 }
 
@@ -236,8 +319,8 @@ void World::set_how_often(Machine machine, const std::string& name, HowOften how
         ask(machine, SystemAsk::Kind::SetHowOften, name).how_often = how_often;
         return;
     }
-    if (how_often.once) return report("system %s is DaVinci's own and goes on running, so it can't be told to run once", name.c_str());
-    change_one(*this, machine.id, name, [&](List&, SystemInfo& s) { s.how_often = how_often; });
+    if (how_often.once) return report("system %s goes on running in that machine's tree, so it can't be told to run once", name.c_str());
+    change_one(*this, machine.id, name, [&](List&, Listed& s) { s.how_often = how_often; });
 }
 
 void World::enable_system(Machine machine, const std::string& name, bool on) {
@@ -246,7 +329,7 @@ void World::enable_system(Machine machine, const std::string& name, bool on) {
         ask(machine, SystemAsk::Kind::Enable, name).on = on;
         return;
     }
-    change_one(*this, machine.id, name, [&](List&, SystemInfo& s) { s.on = on; });
+    change_one(*this, machine.id, name, [&](List&, Listed& s) { s.on = on; });
 }
 
 void World::remove_system(Machine machine, const std::string& name) {
@@ -255,12 +338,13 @@ void World::remove_system(Machine machine, const std::string& name) {
         ask(machine, SystemAsk::Kind::Remove, name);
         return;
     }
-    change_one(*this, machine.id, name, [](List& list, SystemInfo& s) { list.erase(list.begin() + (&s - list.data())); });
+    change_one(*this, machine.id, name, [](List& list, Listed& s) { list.erase(list.begin() + (&s - list.data())); });
 }
 
 std::vector<World::SystemInfo> World::systems(Machine machine) {
     if (is_this(*this, machine)) return systems();
-    return list_of(*this, machine.id).value_or(List{});
+    const List list = tree_systems::list(*this, machine.id).value_or(List{});
+    return {list.begin(), list.end()};
 }
 
 World::SystemAsk& World::ask(Machine machine, SystemAsk::Kind kind, const std::string& name) {
@@ -269,9 +353,34 @@ World::SystemAsk& World::ask(Machine machine, SystemAsk::Kind kind, const std::s
     return a;
 }
 
-void World::system(Machine, std::string, SystemFn, HowOften) {}
-void World::system(Machine, std::string, SystemFn, Asynchronous) {}
-void World::replace_system(Machine, const std::string&, SystemFn) {}
-void World::observe(Machine, TypeId, std::string, ObserverFn) {}
+World::SystemAsk* World::ask_for(Machine machine, SystemAsk::Kind kind, const std::string& name, PlainCode code) {
+    if (!asks()) {
+        report("%s is not put into the tree of machine %llx: only code that an agent hands in is compiled for another machine", name.c_str(), (unsigned long long)machine.id.v);
+        return nullptr;
+    }
+    SystemAsk& a = ask(machine, kind, name);
+    a.code = code.at;
+    return &a;
+}
+
+void World::system(Machine machine, std::string name, SystemFn fn, HowOften how_often) {
+    if (is_this(*this, machine)) return system(std::move(name), std::move(fn), how_often);
+    if (SystemAsk* a = ask_for(machine, SystemAsk::Kind::Add, name, fn.plain())) a->how_often = how_often;
+}
+
+void World::system(Machine machine, std::string name, SystemFn fn, Asynchronous) {
+    if (is_this(*this, machine)) return system(std::move(name), std::move(fn), asynchronous);
+    if (SystemAsk* a = ask_for(machine, SystemAsk::Kind::Add, name, fn.plain())) a->asynchronous = true;
+}
+
+void World::replace_system(Machine machine, const std::string& name, SystemFn fn) {
+    if (is_this(*this, machine)) return replace_system(name, std::move(fn));
+    ask_for(machine, SystemAsk::Kind::Replace, name, fn.plain());
+}
+
+void World::observe(Machine machine, TypeId t, std::string name, ObserverFn fn) {
+    if (is_this(*this, machine)) return observe(Hears::Event, t, std::move(name), std::move(fn), {});
+    if (SystemAsk* a = ask_for(machine, SystemAsk::Kind::Observe, name, fn.plain())) a->type = described(t);
+}
 
 } // namespace dv

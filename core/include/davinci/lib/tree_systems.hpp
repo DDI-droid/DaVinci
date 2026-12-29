@@ -1,15 +1,21 @@
 #pragma once
 #include <cstdint>
+#include <map>
+#include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <utility>
 #include <vector>
 
 #include "davinci/framework.hpp"
+#include "davinci/ipad_code/ipad_code.hpp"
 #include "davinci/world.hpp"
 
 // The systems of a machine's tree: a list on the machine's entity, saved and synced like any component, that says what runs on that machine, over that tree only.
 namespace dv {
+
+class PayloadBytes;
 
 // On each machine's entity but the main node's.
 struct TreeSystems {
@@ -45,20 +51,42 @@ std::optional<std::vector<Listed>> read(World& w, Hash128 list);
 std::optional<std::vector<Listed>> list(World& w, Id machine);
 void set_list(World& w, Id machine, const std::vector<Listed>& list);
 
+// Whether a payload that starts with these bytes is such a list, and the code that one names.
+bool is_list(std::span<const std::byte> start);
+std::vector<Hash128> code_in(std::span<const std::byte> list);
+
 // Has every machine's list read from the board's files as it opens, so that none is still on its way when it is changed.
 void open(World& w);
 
 // On a machine: makes what runs there be what the list in its tree says.
 class Follower {
 public:
+    using RunCode = decltype(&ipad_code::add);
     // Until the list is here none of them runs, also not one that is added later.
-    explicit Follower(World& w);
+    Follower(World& w, RunCode run_code);
     void follow(Id machine);
 
 private:
+    // An agent's own that runs here: which one, and what ended it, if anything did.
+    struct Running {
+        Hash128 code;
+        uint64_t since = 0;
+        std::shared_ptr<std::string> ended = std::make_shared<std::string>();
+        bool is(const Listed& s) const { return s.code == code && s.since == since; }
+    };
+    void leave_out_agents(const std::vector<Listed>& list);
+    void follow_davincis(const std::vector<Listed>& list);
+    bool follow_agents(const std::vector<Listed>& list);
+    const PayloadBytes* code_of(const Listed& s);
+    void run(const Listed& s, const PayloadBytes& code, const std::string& next);
+    void take_away(const std::string& name);
+    bool any_ended() const;
+
     World& w_;
-    // The one it runs by, once there is one.
+    RunCode run_code_;
+    // The one it runs by, once there is one; none while some of its code is on its way.
     std::optional<Hash128> list_;
+    std::map<std::string, Running> agents_;
 };
 
 } // namespace tree_systems

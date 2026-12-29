@@ -76,7 +76,7 @@ std::optional<Shader> decode_shader(std::span<const std::byte> bytes, std::strin
 
 // Whether a payload that starts with these bytes may name others.
 bool may_name_payloads(std::span<const std::byte> start);
-// The payloads that a payload's bytes name: a description its shaders, a shader its code, any other none.
+// The payloads that a payload's bytes name: a description its shaders, a shader its code, a list of systems theirs, any other none.
 std::vector<Hash128> named_payloads(std::span<const std::byte> bytes);
 
 Hash128 put(World& w, const Shader& s);

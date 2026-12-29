@@ -181,7 +181,8 @@ Id apply_element(World& w, Reader& r, bool make_parent = false);
 void skip_element(Reader& r);
 // Converts a value in an older layout by field name to the latest, or returns kNoType.
 TypeId upgrade(const Store& s, TypeId t, const void*& data, std::vector<std::byte>& buf);
-void write_typedef(const Store& s, TypeId t, Writer& w);
+// The C++ source of agents' own stays on the main node.
+void write_typedef(const Store& s, TypeId t, Writer& w, bool source = true);
 TypeDesc read_typedef(Reader& r, TypeId& id);
 // Rounds the value's float fields to multiples of precision, for live values.
 void round_floats(const TypeInfo& t, std::byte* value, float precision);
