@@ -328,10 +328,12 @@ void SystemTurns::run(const std::string& name) {
     if (!host_.attached()) return w_.still_due();
     Entry& e = systems_.at(name);
     const bool once = w_.runs_once();
-    start(0, {{e.behavior, e.queries, e.entity, once, true}});
+    const SystemToRun system{e.behavior, e.queries, e.entity, once, true};
+    start(0, {&system, 1});
     uint32_t thread = 0;
     if (host_.wait(thread) == Waited::Answered) {
-        const SystemOutcome out = std::move(outcomes(1)[0]);
+        Reader answer(host_.answer());
+        const SystemOutcome out = get_outcome(answer);
         finish(name, once, out);
         if (!out.takes || once) return;
         e.known = std::make_shared<Known>(*this, name, out);
@@ -346,16 +348,9 @@ void SystemTurns::run(const std::string& name) {
     switch_off(name);
 }
 
-void SystemTurns::start(uint32_t thread, const SystemsToRun& systems) {
-    const std::vector<std::byte> call = encode(systems);
-    std::memcpy(host_.message(thread).data(), call.data(), call.size());
-    host_.start(thread, kRunSystem, call.size());
-}
-
-SystemOutcomes SystemTurns::outcomes(size_t n) const {
-    SystemOutcomes all;
-    if (!decode(host_.answer(), all) || all.size() != n) all.assign(n, {.error = "the code process answered its turn with something unreadable"});
-    return all;
+void SystemTurns::start(uint32_t thread, std::span<const SystemToRun> systems) {
+    std::memcpy(host_.message(thread).data(), systems.data(), systems.size_bytes());
+    host_.start(thread, kRunSystem, systems.size_bytes());
 }
 
 // Each turn has the first systems that are ready, or need only those before them in it, until it's worth one; a thread without a turn gets the next as soon as there is something for it.
@@ -399,7 +394,7 @@ void SystemTurns::run(std::span<QuerySystem* const> group, const Needs& needs) {
             break;
         }
         for (const uint32_t thread : filled) {
-            SystemsToRun systems;
+            std::vector<SystemToRun> systems;
             for (const uint32_t i : turns[thread]) {
                 const Entry& e = systems_.at(system(i)->name);
                 systems.push_back({e.behavior, e.queries});
@@ -415,11 +410,11 @@ void SystemTurns::run(std::span<QuerySystem* const> group, const Needs& needs) {
         const bool answered = host_.wait(thread) == Waited::Answered;
         const std::vector<uint32_t> ran = std::exchange(turns[thread], {});
         if (answered) {
-            SystemOutcomes all = outcomes(ran.size());
-            for (size_t k = 0; k < ran.size(); ++k) {
-                at[ran[k]] = kDone;
-                system(ran[k])->took = all[k].took;
-                system(ran[k])->out = std::move(all[k]);
+            Reader answer(host_.answer());
+            for (const uint32_t i : ran) {
+                at[i] = kDone;
+                system(i)->out = get_outcome(answer);
+                system(i)->took = system(i)->out->took;
             }
             continue;
         }

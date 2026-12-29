@@ -413,61 +413,33 @@ bool decode(std::span<const std::byte> b, CompileResult& m) {
     return finished(r);
 }
 
-std::vector<std::byte> encode(const SystemsToRun& m) {
-    Writer w;
-    for (const SystemToRun& s : m) {
-        w.u64(s.behavior);
-        w.u64(s.queries);
-        w.id(s.entity);
-        w.u8(s.once);
-        w.u8(s.alone);
-    }
-    return std::move(w.buf());
+void put_outcome(Writer& w, const SystemOutcome& m) {
+    w.str(m.error);
+    w.bytes(m.commands.data(), m.commands.size());
+    w.str(m.output);
+    w.u64(m.took);
+    w.u8(m.takes.has_value());
+    if (!m.takes) return;
+    put_numbers(w, m.takes->reads);
+    put_numbers(w, m.takes->writes);
+    w.u8(m.takes->commands);
 }
 
-bool decode(std::span<const std::byte> b, SystemsToRun& m) {
-    Reader r = reader_of(b);
-    while (!r.done()) {
-        const uint64_t behavior = r.u64(), queries = r.u64();
-        const Id entity = r.id();
-        const bool once = r.u8() != 0, alone = r.u8() != 0;
-        m.push_back({behavior, queries, entity, once, alone});
+SystemOutcome get_outcome(Reader& r) {
+    SystemOutcome m;
+    m.error = r.str();
+    const std::span<const std::byte> commands = bytes_of(r);
+    m.commands.assign(commands.begin(), commands.end());
+    m.output = r.str();
+    m.took = r.u64();
+    if (r.u8()) {
+        m.takes.emplace();
+        get_numbers(r, m.takes->reads);
+        get_numbers(r, m.takes->writes);
+        m.takes->commands = r.u8() != 0;
     }
-    return finished(r);
-}
-
-std::vector<std::byte> encode(const SystemOutcomes& m) {
-    Writer w;
-    for (const SystemOutcome& s : m) {
-        w.str(s.error);
-        w.bytes(s.commands.data(), s.commands.size());
-        w.str(s.output);
-        w.u64(s.took);
-        w.u8(s.takes.has_value());
-        if (!s.takes) continue;
-        put_numbers(w, s.takes->reads);
-        put_numbers(w, s.takes->writes);
-        w.u8(s.takes->commands);
-    }
-    return std::move(w.buf());
-}
-
-bool decode(std::span<const std::byte> b, SystemOutcomes& m) {
-    Reader r = reader_of(b);
-    while (!r.done()) {
-        SystemOutcome& s = m.emplace_back();
-        s.error = r.str();
-        const std::span<const std::byte> commands = bytes_of(r);
-        s.commands.assign(commands.begin(), commands.end());
-        s.output = r.str();
-        s.took = r.u64();
-        if (!r.u8()) continue;
-        s.takes.emplace();
-        get_numbers(r, s.takes->reads);
-        get_numbers(r, s.takes->writes);
-        s.takes->commands = r.u8() != 0;
-    }
-    return finished(r);
+    if (r.failed()) return {.error = "the code process answered its turn with something unreadable"};
+    return m;
 }
 
 std::vector<std::byte> encode(const World::Mirrored& m) {

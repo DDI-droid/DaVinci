@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <cstring>
 #include <exception>
 #include <thread>
 #include <utility>
@@ -59,12 +60,14 @@ bool run(TurnThread& on, const SystemToRun& s, SystemOutcome& out) {
 
 // Each is named as running, so a crash disables only it, and ends like a turn of its own.
 Answer run_systems(TurnThread& on, std::span<const std::byte> call) {
-    SystemsToRun systems;
-    SystemOutcomes outcomes;
-    if (!decode(call, systems)) return Answer{kRunSystem, {}};
+    Writer answer;
+    // Enough for one that asks and prints nothing.
+    answer.buf().reserve(64);
     uint32_t begun = 0;
-    for (const SystemToRun& s : systems) {
-        SystemOutcome& out = outcomes.emplace_back();
+    for (; !call.empty(); call = call.subspan(sizeof(SystemToRun))) {
+        SystemToRun s;
+        std::memcpy(&s, call.data(), sizeof(s));
+        SystemOutcome out;
         const uint64_t began = Turns::clock_ns();
         OnceQueue::Scope printing(OnceQueue::kReplay, &out.output);
         on.turns->set_running(s.once ? kOnceAction | s.behavior : s.behavior);
@@ -75,8 +78,9 @@ Answer run_systems(TurnThread& on, std::span<const std::byte> call) {
         });
         on.world->end_turn();
         out.took = Turns::clock_ns() - began;
+        put_outcome(answer, out);
     }
-    return Answer{kRunSystem, encode(outcomes)};
+    return Answer{kRunSystem, std::move(answer.buf())};
 }
 
 // One observer round, in order: each observer is named while it runs, so a crash disables only it.
