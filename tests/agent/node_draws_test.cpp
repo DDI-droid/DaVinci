@@ -627,6 +627,8 @@ TEST_CASE("node draws: the thread that steps the board spends little on a pictur
     MESSAGE("the stepping thread's own time: " << without << " ms a step without a picture, " << with << " ms with one, " << shown.taken - taken
                                                << " records meanwhile; " << first << " ms until the first picture was here");
     CHECK(shown.taken > taken + 10);
+    // A first picture costs 4 to 15 ms, by whether the driver has its compiled shaders on disk; with the compiling in the step it was 22 to 37.
+    CHECK(first < 20);
     // As the iPad's own test for the steps beside a video has it.
     CHECK(with < without + 1);
 }
