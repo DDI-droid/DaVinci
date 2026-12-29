@@ -16,6 +16,8 @@ Description model_description(Hash128 shader);
 // The library's description for a model whose file has been read, as the iPads' board entities name it; empty for any other entity.
 Hash128 model_look(World& w, Id id);
 
+// A mesh is bound as it is, as bytes are, but copied beside the frames, as it may be large.
+constexpr const char* kModelMeshView = "dv.model.mesh";
 constexpr const char* kModelPicturesView = "dv.model.pictures";
 
 // A picture of a model's file, and its place on the model's texture; its halves, quarters and so on lie to its right.

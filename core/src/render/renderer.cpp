@@ -11,6 +11,8 @@
 #include <tuple>
 
 #include "davinci/lib/loader.hpp"
+#include "davinci/net/streams.hpp"
+#include "davinci/render/model_look.hpp"
 #include "davinci/step_reads.hpp"
 #include "lasso_lines.hpp"
 
@@ -202,16 +204,21 @@ Renderer::~Renderer() {
 
 std::vector<Id> Renderer::visible(const ViewParams& view, const RenderOptions& options) {
     std::vector<DrawKey> found;
-    w_.query<const RenderDescription>().each([&](Id id, const RenderDescription&) {
+    const auto look_at = [&](Id id, bool draws_it) {
         const WorldPlacement* at = scene_->drawn_at(id);
         if (!at || (options.only && id != options.only)) return;
         if (!scene_->draws(id, options.methods)) return;
         const auto shown = shown_.find(id.v);
         const bool drew = shown != shown_.end() && shown->second.description;
         // What a node is to draw, and never was drawn here by its description, shows its plain look until there is a picture.
-        if (!drew && !scene_->belongs_here(id, options.methods)) return scene_->set_plain(id, true);
+        if (!drew && !draws_it && !scene_->belongs_here(id, options.methods)) return scene_->set_plain(id, true);
         if (!in_view(view, *at, w_.has<Bounds>(id))) return;
         found.push_back(draw_key(*at, id, order_));
+    };
+    w_.query<const RenderDescription>().each([&](Id id, const RenderDescription&) { look_at(id, false); });
+    // A model without one has the library's, also here while no picture of it is on its way from a node.
+    w_.query<const model::Model>().without<RenderDescription>().each([&](Id id, const model::Model&) {
+        if (model_look(w_, id)) look_at(id, !w_.has<StreamSink>(id) || w_.has<RenderFailure>(id));
     });
     std::sort(found.begin(), found.end(), drawn_before);
     std::vector<Id> out;
@@ -509,7 +516,7 @@ bool Renderer::bind_payload(Id entity, const Resource& r, uint32_t usage, Bound&
     const Payloads::For look(w_.payloads(), entity);
     auto it = payload_data_.find({h, r.world.view, usage});
     if (it == payload_data_.end()) {
-        const Made* m = made(entity, h, r.world.view);
+        Made* m = made(entity, h, r.world.view);
         if (!m || m->state == Made::State::Working) {
             to_come_ = true;
             loading_ |= m || w_.payloads().being_read(h);
@@ -537,7 +544,7 @@ bool Renderer::bind_payload(Id entity, const Resource& r, uint32_t usage, Bound&
     return true;
 }
 
-Renderer::PayloadGpu Renderer::upload_payload(const GpuData& gpu, uint32_t usage) {
+Renderer::PayloadGpu Renderer::upload_payload(GpuData& gpu, uint32_t usage) {
     PayloadGpu out;
     out.format = gpu.format;
     if (gpu.kind == Kind::Texture) {
@@ -548,10 +555,10 @@ Renderer::PayloadGpu Renderer::upload_payload(const GpuData& gpu, uint32_t usage
         out.height = gpu.height;
         return out;
     }
-    std::vector<std::byte> bytes = padded(gpu.bytes.data(), gpu.bytes.size());
-    out.size = bytes.size();
-    out.kept.handle = d_.create_buffer({bytes.size(), usage | kUseStorage | kUseUpload});
-    if (out.kept.handle) d_.write_buffer(out.kept.handle, 0, bytes);
+    gpu.bytes.resize(align_up(std::max<size_t>(gpu.bytes.size(), 1), kWorldDataAlign));
+    out.size = gpu.bytes.size();
+    out.kept.handle = d_.create_buffer({out.size, usage | kUseStorage | kUseUpload});
+    if (out.kept.handle) d_.write_buffer(out.kept.handle, 0, gpu.bytes);
     return out;
 }
 
@@ -932,7 +939,8 @@ bool Renderer::prepare(Id id, Hash128 with, Prepared& p, uint32_t width, uint32_
 
 // Once for each description, whichever machine is first.
 void Renderer::tell_failure(Id id, const std::string& why) {
-    RenderFailure failure{w_.get<RenderDescription>(id)->description.lo, {}};
+    const RenderDescription* own = w_.get<RenderDescription>(id);
+    RenderFailure failure{own ? own->description.lo : 0, {}};
     if (const RenderFailure* told = w_.get<RenderFailure>(id); told && told->description == failure.description) return;
     std::strncpy(failure.why, why.c_str(), sizeof(failure.why) - 1);
     w_.set(id, failure);
@@ -1056,12 +1064,15 @@ RenderResult Renderer::render(const ViewParams& view, DeviceHandle target, uint3
 
     std::vector<Prepared> ready;
     std::vector<DrawKey> keys;
+    std::set<size_t> lent;
     for (Id id : visible(view, options)) {
         const Payloads::For look(w_.payloads(), id);
         Prepared p;
         std::string error;
         to_come_ = loading_ = false;
-        bool prepared = prepare(id, w_.get<RenderDescription>(id)->description, p, width, height, error);
+        const RenderDescription* own = w_.get<RenderDescription>(id);
+        const Hash128 library = model_look(w_, id);
+        bool prepared = prepare(id, own ? own->description : library, p, width, height, error);
         const bool failed = !prepared && !to_come_;
         result.to_come |= to_come_;
         // A node's picture is newer than what this device drew before, and stays until all of the description is here.
@@ -1079,7 +1090,13 @@ RenderResult Renderer::render(const ViewParams& view, DeviceHandle target, uint3
             p = {};
             prepared = prepare(id, shown.description, p, width, height, error);
         }
-        // Without any it shows its plain look.
+        // Without any it shows its plain look, which for a model is the library's description.
+        if (!prepared && own && library) {
+            std::string why;
+            p = {};
+            prepared = prepare(id, library, p, width, height, why);
+            result.to_come |= to_come_;
+        }
         scene_->set_plain(id, !prepared);
         if (failed) tell_failure(id, error);
         shown.description = prepared ? p.hash : Hash128{};
@@ -1092,7 +1109,11 @@ RenderResult Renderer::render(const ViewParams& view, DeviceHandle target, uint3
         scene_->drop_picture(id);
         keys.push_back(draw_key(p.at, p.id, order_));
         ready.push_back(std::move(p));
+        // They are drawn one after another, so the next one draws into the same depth texture.
+        for (size_t i = 0; i < pool_.size(); ++i)
+            if (std::exchange(pool_[i].busy, false)) lent.insert(i);
     }
+    for (const size_t i : lent) pool_[i].busy = true;
     Prepared scene;
     bool scene_ready = false;
     segments_.clear();

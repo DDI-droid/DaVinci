@@ -2,14 +2,14 @@
 #include "davinci/lib/loader.hpp"
 #include "davinci/lib/machines.hpp"
 
-#include <algorithm>
-#include <cfloat>
 #include <cmath>
+#include <cstring>
 #include <memory>
 #include <string_view>
 
-#include "cgltf.h"
 #include "davinci/payloads.hpp"
+#include "davinci/render/description.hpp"
+#include "model_mesh.hpp"
 #include "stb_image.h"
 
 namespace dv::image {
@@ -54,59 +54,46 @@ bool begins_like_gltf(std::string_view file) {
     return file.starts_with("glTF") || (at != file.npos && file[at] == '{');
 }
 
-// Bounds are the position ranges of every mesh, placed by its node's world transform.
-bool read(std::span<const std::byte> file, Model& out) {
-    cgltf_options opts{};
-    cgltf_data* gl = nullptr;
-    if (cgltf_parse(&opts, file.data(), file.size(), &gl) != cgltf_result_success) return false;
-    if (cgltf_load_buffers(&opts, gl, nullptr) != cgltf_result_success) {
-        cgltf_free(gl);
-        return false;
-    }
-    Vec3 lo{FLT_MAX, FLT_MAX, FLT_MAX}, hi{-FLT_MAX, -FLT_MAX, -FLT_MAX};
-    uint32_t tris = 0;
-    for (cgltf_size i = 0; i < gl->nodes_count; ++i) {
-        cgltf_node* node = &gl->nodes[i];
-        if (!node->mesh) continue;
-        float m[16];
-        cgltf_node_transform_world(node, m);
-        for (cgltf_size k = 0; k < node->mesh->primitives_count; ++k) {
-            cgltf_primitive& prim = node->mesh->primitives[k];
-            if (prim.indices) tris += uint32_t(prim.indices->count / 3);
-            for (cgltf_size a = 0; a < prim.attributes_count; ++a) {
-                cgltf_attribute& attr = prim.attributes[a];
-                if (attr.type != cgltf_attribute_type_position || !attr.data->has_min || !attr.data->has_max) continue;
-                if (!prim.indices) tris += uint32_t(attr.data->count / 3);
-                for (int c = 0; c < 8; ++c) {
-                    float v[3] = {c & 1 ? attr.data->max[0] : attr.data->min[0], c & 2 ? attr.data->max[1] : attr.data->min[1],
-                                  c & 4 ? attr.data->max[2] : attr.data->min[2]};
-                    float x = m[0] * v[0] + m[4] * v[1] + m[8] * v[2] + m[12];
-                    float y = m[1] * v[0] + m[5] * v[1] + m[9] * v[2] + m[13];
-                    float z = m[2] * v[0] + m[6] * v[1] + m[10] * v[2] + m[14];
-                    lo = {std::min(lo.x, x), std::min(lo.y, y), std::min(lo.z, z)};
-                    hi = {std::max(hi.x, x), std::max(hi.y, y), std::max(hi.z, z)};
-                }
-            }
-        }
-    }
-    if (lo.x > hi.x) lo = hi = Vec3{};
-    out.bmin = lo;
-    out.bmax = hi;
-    out.meshes = uint32_t(gl->meshes_count);
-    out.triangles = tris;
-    cgltf_free(gl);
-    return true;
+// The models that show the file and that this machine made, and so reads it for, as long as they aren't drawn yet.
+std::vector<Id> unmade(World& w, Hash128 file) {
+    std::vector<Id> out;
+    w.query<const Model>().each([&](Id id, const Model& m) {
+        if (m.file == file && !m.mesh && id.device() == w.device()) out.push_back(id);
+    });
+    return out;
 }
 
-// Fills in every model of this world's own tree that shows the file.
-void fill_in(World& w, const Model& read) {
-    std::vector<Id> shown;
-    w.query<const Model>().each([&](Id id, const Model& m) {
-        if (m.file == read.file && !m.meshes && machines::in_own_tree(w, id)) shown.push_back(id);
+// Why they can't be, said on each of them and once in the log.
+void tell(World& w, Hash128 file, const std::string& problem) {
+    const std::vector<Id> ids = unmade(w, file);
+    if (!ids.empty()) w.report("model: file %016llx%016llx can't be drawn: %s", (unsigned long long)file.hi, (unsigned long long)file.lo, problem.c_str());
+    RenderFailure failure;
+    std::strncpy(failure.why, problem.c_str(), sizeof(failure.why) - 1);
+    for (const Id id : ids) w.set(id, failure);
+}
+
+// The step only takes memory for what was made and a thread fills it, so none copies a big mesh.
+void keep(World& w, Id id, Hash128 file, const std::shared_ptr<Made>& made) {
+    if (!made->problem.empty()) return tell(w, file, made->problem);
+    struct Memory {
+        Payloads::NewBytes mesh, pictures;
+    };
+    const auto memory = std::make_shared<Memory>();
+    memory->mesh = w.payloads().new_bytes(made->mesh.size());
+    memory->pictures = w.payloads().new_bytes(made->pictures.size());
+    if (!memory->mesh || !memory->pictures) return tell(w, file, "there is no memory for it");
+    w.payloads().loader->compute(made->model.mesh, id, [made, memory, file]() -> Loader::Done {
+        const std::vector<std::byte> mesh = std::move(made->mesh), pictures = std::move(made->pictures);
+        std::memcpy(memory->mesh->data(), mesh.data(), mesh.size());
+        std::memcpy(memory->pictures->data(), pictures.data(), pictures.size());
+        const auto finish = [made, memory, file](World& w) {
+            w.payloads().put(made->model.mesh, std::move(memory->mesh), w.step_number());
+            w.payloads().put(made->model.pictures, std::move(memory->pictures), w.step_number());
+            made->model.file = file;
+            for (const Id id : unmade(w, file)) w.set(id, made->model);
+        };
+        return {finish, 0};
     });
-    if (!shown.empty() && !read.meshes)
-        return w.report("model: file %016llx%016llx can't be read, or has no meshes", (unsigned long long)read.file.hi, (unsigned long long)read.file.lo);
-    for (Id id : shown) w.set(id, read);
 }
 
 } // namespace
@@ -121,17 +108,20 @@ Id create(World& w, const void* data, size_t n, const Placement& at, Id parent) 
 bool bounds(World& w, Id id, Bounds& out) {
     const Model* m = w.get<Model>(id);
     if (!m) return false;
-    if (m->meshes) {
+    if (m->mesh) {
         out = Bounds{m->bmin, m->bmax};
         return true;
     }
     Payloads& payloads = w.payloads();
-    if (!machines::in_own_tree(w, id) || !payloads.loader || !payloads.fetch(m->file, w.step_number())) return false;
-    payloads.loader->compute(m->file, id, [file = m->file, bytes = payloads.share(m->file)]() -> Loader::Done {
-        Model made;
-        read(*bytes, made);
-        made.file = file;
-        return {[made](World& w) { fill_in(w, made); }, 0};
+    if (id.device() != w.device() || !payloads.loader || !payloads.fetch(m->file, w.step_number())) return false;
+    payloads.loader->compute(m->file, id, [file = m->file, id, bytes = payloads.share(m->file)]() -> Loader::Done {
+        const auto made = std::make_shared<Made>();
+        const auto run = [&] {
+            *made = make({bytes->data(), bytes->size()});
+            return true;
+        };
+        Loader::worked(run, made->problem);
+        return {[made, id, file](World& w) { keep(w, id, file, made); }, 0};
     });
     return false;
 }

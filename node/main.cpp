@@ -298,8 +298,9 @@ std::optional<Scene> share_scene(dv::World& w, std::string* why) {
     const std::optional<dv::Hash128> cull = scene_shader(w, compiler, dir, "scene_cull", why);
     const std::optional<dv::Hash128> draw = cull ? scene_shader(w, compiler, dir, "scene", why) : std::nullopt;
     const std::optional<dv::Hash128> video = draw ? scene_shader(w, compiler, dir, "video", why) : std::nullopt;
-    if (!video) return std::nullopt;
-    *why = dv::render::share_scene(w, *cull, *draw, *video);
+    const std::optional<dv::Hash128> model = video ? scene_shader(w, compiler, dir, "model", why) : std::nullopt;
+    if (!model) return std::nullopt;
+    *why = dv::render::share_scene(w, *cull, *draw, *video, *model);
     return why->empty() ? std::optional(Scene{*cull, *draw}) : std::nullopt;
 }
 #endif

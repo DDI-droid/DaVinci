@@ -5,6 +5,7 @@
 #include <algorithm>
 
 #include "davinci/render/colour.hpp"
+#include "davinci/render/model_look.hpp"
 #include "image_tags.hpp"
 
 namespace dv::render {
@@ -61,6 +62,8 @@ bool image_view(std::span<const std::byte> payload, GpuData& out, std::string& e
 PayloadViews::PayloadViews() {
     add(kBytesView, bytes_view);
     add(kImageView, image_view);
+    add(kModelMeshView, bytes_view);
+    add(kModelPicturesView, model_pictures_view);
 }
 
 void PayloadViews::add(std::string name, PayloadView view) { views_[std::move(name)] = std::move(view); }
