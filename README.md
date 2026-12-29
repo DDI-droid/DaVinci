@@ -131,8 +131,15 @@ Agents' code can also start programs on this machine, such as a build or a train
   sudo udevadm control --reload-rules
   sudo udevadm trigger --settle /dev/uhid
   ```
+- For programs with a window, the machine's graphics libraries and keyboard layouts, and Xwayland for X11 programs:
 
-Without these the node runs as before, and a program's entity says why it can't start. Programs with a window don't work from this archive yet.
+  ```
+  sudo apt install libegl1 libgles2 libgbm1 xkb-data xwayland
+  ```
+
+Without these the node runs as before, and a program's entity says why it can't start.
+A program with a window needs a display, so agents' code gives its launch spec a size: `spec.display = {1280, 720};`.
+It then runs in a compositor of its own, which ends with it. Its picture doesn't reach an iPad yet.
 Stopping the node stops its programs: each gets SIGTERM, and what is left of it is killed after the grace its launch spec sets, 10 seconds if it sets none.
 The board is saved before that wait, and the terminal says how long it can take.
 If the board process crashes, its programs end at once. Nothing starts a program again by itself; agents' code does.

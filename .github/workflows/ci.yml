@@ -628,7 +628,8 @@ jobs:
         run: |
           sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
           sudo apt-get update -qq -o Acquire::Retries=3
-          sudo apt-get install -y -qq ninja-build avahi-daemon avahi-utils zbar-tools mesa-vulkan-drivers
+          sudo apt-get install -y -qq ninja-build avahi-daemon avahi-utils zbar-tools pkg-config bison libegl1 libgles2 libgbm1 xkb-data mesa-vulkan-drivers
+          pipx install meson==1.7.0
       - name: Slang
         run: |
           curl -sSL -o slang.tar.gz "https://github.com/shader-slang/slang/releases/download/v${SLANG_VERSION}/slang-${SLANG_VERSION}-linux-${{ matrix.slang }}-glibc-2.28.tar.gz"
@@ -640,14 +641,16 @@ jobs:
           path: ~/openssl-any-linux
           key: openssl-any-linux-${{ matrix.arch }}-${{ hashFiles('.github/apple/openssl.sh', '.github/any-linux/base.sh', format('.github/any-linux/packages-{0}.txt', matrix.arch)) }}
       - name: The old base
-        run: bash .github/any-linux/base.sh ${{ matrix.arch }} "$RUNNER_TEMP/base" "$HOME/openssl-any-linux"
+        run: |
+          bash .github/any-linux/base.sh ${{ matrix.arch }} "$RUNNER_TEMP/base" "$HOME/openssl-any-linux"
+          bash .github/any-linux/compositor.sh "$RUNNER_TEMP/base"
       - name: Configure
         run: >
           cmake -S . -B build -G Ninja -DCMAKE_TOOLCHAIN_FILE=cmake/any-linux.cmake "-DDV_BASE=$RUNNER_TEMP/base" "-DDV_BASE_OPENSSL=$HOME/openssl-any-linux"
-          -DCMAKE_BUILD_TYPE=RelWithDebInfo -DDV_WERROR=ON -DDV_BUILD_BENCH=OFF -DDV_BUILD_CODE_PROCESS=ON -DDV_BUILD_QUIC=ON "-DDV_SLANG_DIR=$RUNNER_TEMP/slang"
+          -DCMAKE_BUILD_TYPE=RelWithDebInfo -DDV_WERROR=ON -DDV_BUILD_BENCH=OFF -DDV_BUILD_CODE_PROCESS=ON -DDV_BUILD_QUIC=ON -DDV_BUILD_COMPOSITOR=ON "-DDV_SLANG_DIR=$RUNNER_TEMP/slang"
       - name: Build
         run: |
-          cmake --build build -j 4 --target davinci-node davinci-launch davinci-clang davinci-code-process davinci-agent-process dv_python_package dv_code_process_tests dv_agent_shader_tests
+          cmake --build build -j 4 --target davinci-node davinci-launch davinci-compositor davinci-clang davinci-code-process davinci-agent-process dv_python_package dv_code_process_tests dv_agent_shader_tests dv_test_wayland_client
           cp -P "$RUNNER_TEMP"/slang/lib/libslang*.so* build/node
           cp -P "$RUNNER_TEMP"/slang/lib/libslang*.so* build/node/agent_process
           mkdir build/node/agent/lib
@@ -669,7 +672,7 @@ jobs:
       - name: Gather the programs with what they read
         run: |
           mkdir -p "$PROGRAMS/include/agent" "$PROGRAMS/python" "$PROGRAMS/fonts" "$PROGRAMS/licenses" "$PROGRAMS/lib"
-          cp build/node/davinci-node build/node/davinci-launch build/node/agent/davinci-clang build/node/agent/davinci-code-process build/node/agent_process/davinci-agent-process "$PROGRAMS"
+          cp build/node/davinci-node build/node/davinci-launch build/node/davinci-compositor build/node/agent/davinci-clang build/node/agent/davinci-code-process build/node/agent_process/davinci-agent-process "$PROGRAMS"
           cp -P "$RUNNER_TEMP"/slang/lib/libslang-compiler.so* "$RUNNER_TEMP"/slang/lib/libslang-rt.so* "$RUNNER_TEMP"/slang/lib/libslang-glslang-*.so "$PROGRAMS"
           cp build/node/agent/lib/* "$PROGRAMS/lib"
           cp -r "$RUNNER_TEMP/base/headers" "$PROGRAMS"
@@ -685,7 +688,10 @@ jobs:
           cp build/_deps/vulkan_headers-src/LICENSES/MIT.txt "$PROGRAMS/licenses/Vulkan-Headers-MIT.txt"
           sed '/\*\//q' build/_deps/nv_codec_headers-src/include/ffnvcodec/nvEncodeAPI.h > "$PROGRAMS/licenses/nv-codec-headers-LICENSE"
           cp "$RUNNER_TEMP"/base/licenses/* "$PROGRAMS/licenses"
-          for f in third_party/*/LICENSE* third_party/*/COPYING*; do
+          wlroots=build/node/wlroots_ext-prefix/src/wlroots_ext
+          cp "$wlroots/LICENSE" "$PROGRAMS/licenses/wlroots-LICENSE"
+          sed -n '/^ \* Copyright/,/\*\//p' "$wlroots"/subprojects/libdrm-*/xf86drm.c > "$PROGRAMS/licenses/libdrm-LICENSE"
+          for f in third_party/*/LICENSE* third_party/*/COPYING* "$wlroots"/subprojects/{wayland,libxkbcommon,pixman}*/{LICENSE,COPYING}*; do
             if [ -f "$f" ]; then cp "$f" "$PROGRAMS/licenses/$(basename "$(dirname "$f")")-$(basename "$f")"; fi
           done
           find "$PROGRAMS" "$PROGRAMS/lib" -maxdepth 1 -type f -exec strip --strip-debug {} +
@@ -694,8 +700,8 @@ jobs:
           ls -l "$PROGRAMS" "$PROGRAMS.tar.gz"
       - name: Every file asks only for what a glibc 2.28 system has
         run: python3 .github/any-linux/check_archive.py "$PROGRAMS"
-      - name: The archive's node runs a Python program for agents' code, which reads its exit code
-        run: XDG_RUNTIME_DIR="/run/user/$(id -u)" bash .github/any-linux/run_program.sh "$PROGRAMS"
+      - name: The archive's node runs a Python program for agents' code, which reads its exit code, and a program with a window
+        run: XDG_RUNTIME_DIR="/run/user/$(id -u)" bash .github/any-linux/run_program.sh "$PROGRAMS" build/tests/compositor/dv_test_wayland_client
       - name: The Python package loads in Python 3.9 on a system with glibc 2.28
         run: |
           docker run --rm -v "$PWD/$PROGRAMS/python:/python:ro" -e PYTHONPATH=/python almalinux:8 sh -c \

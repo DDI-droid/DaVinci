@@ -10,6 +10,8 @@ C_LIBRARY = re.compile(r"(lib(c|m|dl|pthread|rt|util|resolv)|ld-linux-(x86-64|aa
 # Slang's release uses the machine's C++ library, which the node must not carry: one as old as glibc 2.28's own, GCC 8's, is enough.
 MACHINE_CXX = {"libstdc++.so.6", "libgcc_s.so.1"}
 MACHINE_GLIBCXX = (3, 4, 25)
+# What davinci-compositor draws with, which is the machine's own.
+MACHINE_GRAPHICS = {"libEGL.so.1", "libGLESv2.so.2", "libgbm.so.1"}
 CXX_SYMBOL = re.compile(r"_ZN?K?S[tabdios]|_ZT[ISV]N?St|__cxa_|__gxx_|_Unwind_")
 
 
@@ -51,9 +53,9 @@ def problems(root, path):
                 yield f"would bring the carried {library} into the node, in front of the machine's"
             if glibcxx > MACHINE_GLIBCXX:
                 yield f"asks for a newer C++ library than GCC 8's: {'.'.join(map(str, glibcxx))}"
-        elif not carried and not C_LIBRARY.fullmatch(library):
+        elif not carried and not C_LIBRARY.fullmatch(library) and not (path.name == "davinci-compositor" and library in MACHINE_GRAPHICS):
             yield f"asks for {library}, which is neither carried nor part of the C library"
-    if path.name == "davinci-node" and (exported := exported_cxx(path)):
+    if path.name in ("davinci-node", "davinci-compositor") and (exported := exported_cxx(path)):
         yield f"puts {len(exported)} symbols of its C++ library in front of the machine's, {exported[0]} among them"
 
 
