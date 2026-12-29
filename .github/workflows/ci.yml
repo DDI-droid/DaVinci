@@ -691,8 +691,13 @@ jobs:
           cp "$RUNNER_TEMP"/base/licenses/* "$PROGRAMS/licenses"
           wlroots=build/node/wlroots_ext-prefix/src/wlroots_ext
           cp "$wlroots/LICENSE" "$PROGRAMS/licenses/wlroots-LICENSE"
+          cp "$wlroots"/subprojects/wayland-1.*/COPYING "$PROGRAMS/licenses/wayland-COPYING"
+          cp "$wlroots"/subprojects/wayland-protocols-*/COPYING "$PROGRAMS/licenses/wayland-protocols-COPYING"
+          cp "$wlroots"/subprojects/pixman-*/COPYING "$PROGRAMS/licenses/pixman-COPYING"
+          cp "$wlroots"/subprojects/libxkbcommon-*/LICENSE "$PROGRAMS/licenses/libxkbcommon-LICENSE"
           sed -n '/^ \* Copyright/,/\*\//p' "$wlroots"/subprojects/libdrm-*/xf86drm.c > "$PROGRAMS/licenses/libdrm-LICENSE"
-          for f in third_party/*/LICENSE* third_party/*/COPYING* "$wlroots"/subprojects/{wayland,libxkbcommon,pixman}*/{LICENSE,COPYING}*; do
+          test -s "$PROGRAMS/licenses/libdrm-LICENSE"
+          for f in third_party/*/LICENSE* third_party/*/COPYING*; do
             if [ -f "$f" ]; then cp "$f" "$PROGRAMS/licenses/$(basename "$(dirname "$f")")-$(basename "$f")"; fi
           done
           find "$PROGRAMS" "$PROGRAMS/lib" -maxdepth 1 -type f -exec strip --strip-debug {} +

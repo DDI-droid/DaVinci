@@ -131,10 +131,18 @@ Agents' code can also start programs on this machine, such as a build or a train
   sudo udevadm control --reload-rules
   sudo udevadm trigger --settle /dev/uhid
   ```
-- For programs with a window, the machine's graphics libraries and keyboard layouts, and Xwayland for X11 programs:
+- For programs with a window, the machine's graphics libraries `libEGL.so.1`, `libGLESv2.so.2` and `libgbm.so.1`, its keyboard layouts in `/usr/share/X11/xkb`,
+  and `/usr/bin/Xwayland` for X11 programs. On Ubuntu and Debian:
 
   ```
   sudo apt install libegl1 libgles2 libgbm1 xkb-data xwayland
+  ```
+
+  Your user must also be allowed to open the GPU, `/dev/dri/renderD*`; otherwise the processor draws the windows, which is slow.
+  On Ubuntu and Debian, run this once and sign in again:
+
+  ```
+  sudo usermod -aG render "$USER"
   ```
 
 Without these the node runs as before, and a program's entity says why it can't start.
