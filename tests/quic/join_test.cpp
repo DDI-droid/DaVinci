@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "davinci/lib/board.hpp"
+#include "davinci/net/limits.hpp"
 #include "scratch_dir.hpp"
 #include "sync_rig.hpp"
 
@@ -35,7 +36,9 @@ std::vector<std::byte> outline_of(int shape) {
 
 // A board full of shapes in a row, made in no order, and an iPad that opens it over a slow line with nothing of its own, as each time its app starts.
 struct FullBoard {
-    Machine main = main_with_types();
+    int shapes;
+    Tune tune;
+    Machine main;
     dv::board::Library library{*main.world};
     Id root = library.open();
     UdpRelay line{address_of(*main.stack)};
@@ -43,9 +46,9 @@ struct FullBoard {
     Forest forest{main, {}};
     Id xe;
     // By their places along the row.
-    std::vector<dv::Hash128> outlines = std::vector<dv::Hash128>(kShapes);
+    std::vector<dv::Hash128> outlines = std::vector<dv::Hash128>(size_t(shapes));
 
-    explicit FullBoard(std::optional<double> looks_at = {}) {
+    explicit FullBoard(std::optional<double> looks_at = {}, int count = kShapes, Start start = {}) : shapes(count), tune(start.tune), main(main_with_types(std::move(start))) {
         line.limit(1000000, std::chrono::milliseconds(5));
         open();
         xe = join(forest, x);
@@ -57,8 +60,8 @@ struct FullBoard {
             view.camera.x = *looks_at;
             w.set(w.create(xe), view);
         }
-        for (int i = 0; i < kShapes; ++i) {
-            const int at = int(int64_t(i) * 7919 % kShapes);
+        for (int i = 0; i < shapes; ++i) {
+            const int at = int(int64_t(i) * 7919 % shapes);
             dv::Placement place;
             place.pos.x = at * kApart;
             const Id shape = w.create(xe, place);
@@ -71,6 +74,7 @@ struct FullBoard {
     void open() {
         Start start;
         start.main_address = line.address();
+        start.tune = tune;
         x = joining("n4-x", dv::MachineKind::IPad, main, std::move(start));
         forest.machines.push_back(&x);
     }
@@ -95,7 +99,21 @@ struct FullBoard {
         for (int at = from; at < to; ++at) n += here(at);
         return n;
     }
-    int all_here() { return here(0, kShapes); }
+    int all_here() { return here(0, shapes); }
+};
+
+// A board that comes whole within the test, through the queues every machine ships with; its copy is checked while it comes, however long a step takes.
+struct WholeBoard : FullBoard {
+    WholeBoard() : FullBoard({}, 1000, shipped()) {
+        joined();
+        CHECK(until([&] { return all_here() == shapes; }));
+    }
+    static Start shipped() {
+        Start start;
+        start.tune = [](QuicConfig& config) { config.limits = dv::net::default_limits(); };
+        start.sync.timing.summary_every = 5;
+        return start;
+    }
 };
 
 // An iPad that frees bytes nothing names after ten steps, and shows a shape.
@@ -131,22 +149,18 @@ struct FreesSoon {
 } // namespace
 
 TEST_CASE("sync: an iPad that opens a full board asks for none of the payloads that come with it") {
-    FullBoard b;
-    b.joined();
-    CHECK(b.until([&] { return b.all_here() == kShapes; }));
+    WholeBoard b;
     // What its own code reads, such as the list of its systems, is all it asks for.
     CHECK(b.x.sync->asks() < 10);
     CHECK(b.x.sync->held() == 0);
 }
 
 TEST_CASE("sync: an iPad that opens a full board over a slow line is sent hardly more than the board") {
-    FullBoard b;
-    b.joined();
-    CHECK(b.until([&] { return b.all_here() == kShapes; }));
+    WholeBoard b;
     const auto line = b.main.stack->link_stats(b.main.network->link_of(dv::machines::end_to(*b.main.world, dv::kMainMachine, b.xe)));
     REQUIRE(line);
     // A shape is 400 bytes of outline and about 130 of its own.
-    CHECK(line->bytes_sent < uint64_t(kShapes) * 1000);
+    CHECK(line->bytes_sent < uint64_t(b.shapes) * 900);
 }
 
 TEST_CASE("sync: a payload that doesn't come is asked for again, each time after twice as long, and goes in once the other side has it") {
