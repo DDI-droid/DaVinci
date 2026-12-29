@@ -1361,13 +1361,24 @@ void TreeSync::hide(Id id, Id parent) {
     }
 }
 
-// The entity as this machine has it, in its tree or hidden; 0 when it has none.
+// The entity as this machine has it, in its tree or hidden, but for what LiveSync carries, which a check may bring first; 0 when it has none.
 uint64_t TreeSync::hash_kept(Id id) {
-    if (s_.alive(id)) return hash_element(w_, id, scratch_);
+    const bool shown = s_.alive(id);
     const auto hid = hidden_.find(id.v);
-    if (hid == hidden_.end()) return 0;
-    uint64_t sum = content_hash(&hid->second.parent, sizeof(Id)).lo;
-    for (const auto& [wire, value] : hid->second.values) sum += content_hash(value.data(), value.size()).lo * (2 * uint64_t(wire) + 1);
+    if (!shown && hid == hidden_.end()) return 0;
+    const auto each = [&](auto&& f) {
+        if (shown) return each_component(w_, id, f);
+        for (const auto& [wire, value] : hid->second.values) f(s_.from_wire(wire), value.data(), value.size());
+    };
+    std::optional<LiveSync> live;
+    each([&](TypeId t, const void* v, size_t) {
+        if (t == w_.type<LiveSync>()) std::memcpy(&live.emplace(), v, sizeof(LiveSync));
+    });
+    const Id parent = shown ? s_.parent(id) : hid->second.parent;
+    uint64_t sum = content_hash(&parent, sizeof(parent)).lo;
+    each([&](TypeId t, const void* v, size_t size) {
+        if (!live || !live_type(s_, lists_.get(w_, live->types), t)) sum += content_hash(v, size).lo * (2 * uint64_t(t) + 1);
+    });
     return sum;
 }
 
