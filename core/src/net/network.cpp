@@ -121,6 +121,8 @@ bool Network::set_main_endpoint(const std::string& endpoint) {
     return true;
 }
 
+bool Network::open_board_at(const std::string& endpoint) { return set_main_endpoint(endpoint); }
+
 LinkId Network::link_of(Id end) const {
     const auto found = ends_.find(end.v);
     if (found == ends_.end()) return 0;
