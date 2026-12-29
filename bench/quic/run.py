@@ -665,7 +665,8 @@ def unreachable_row(binary: str, certs: dict, out: pathlib.Path, results: list, 
 
 def worlds_row(binary: str, certs: dict, out: pathlib.Path, results: list, label: str) -> dict:
     """An iPad's world and the main node's in one process over loopback: "wires" for taps over a wire and a step without one, "streams" for records that skip the step."""
-    done = subprocess.run([binary, "--role", label, "--cert", certs["server_cert"], "--key", certs["server_key"], "--pad-cert", certs["client_cert"], "--pad-key", certs["client_key"]],
+    program = str(pathlib.Path(binary).with_name(f"bench_{label}"))
+    done = subprocess.run([program, certs["server_cert"], certs["server_key"], certs["client_cert"], certs["client_key"]],
                           text=True, capture_output=True, timeout=300)
     (out / f"{label}.log").write_text(done.stdout + "\n--- stderr ---\n" + done.stderr, encoding="utf-8")
     entry = {"name": label, label: last_json(done.stdout)}

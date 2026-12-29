@@ -162,9 +162,7 @@ int failed(const char* why) {
     return 1;
 }
 
-} // namespace
-
-int run_streams(const std::string& main_certificate, const std::string& main_key, const std::string& pad_certificate, const std::string& pad_key) {
+int run(const std::string& main_certificate, const std::string& main_key, const std::string& pad_certificate, const std::string& pad_key) {
     Machine main(main_certificate, main_key, "");
     Machine pad(pad_certificate, pad_key, main.stack.local_addresses().front() + "#" + main.stack.key());
     World& w = *main.world;
@@ -224,4 +222,14 @@ int run_streams(const std::string& main_certificate, const std::string& main_key
     print("step_us_beside", beside.step_us);
     std::printf("\"frames_made\":%llu}\n", static_cast<unsigned long long>(made.load()));
     return all && without.tap_ms.size() == size_t(kTaps) && beside.tap_ms.size() == size_t(kTaps) && !frames_ms.empty() ? 0 : 1;
+}
+
+} // namespace
+
+int main(int argc, char** argv) {
+    if (argc != 5) {
+        std::fprintf(stderr, "bench_streams: a certificate and a key file for the main node and for the iPad\n");
+        return 2;
+    }
+    return run(argv[1], argv[2], argv[3], argv[4]);
 }

@@ -93,13 +93,15 @@ endif()
 
 # The QUIC benchmark between two network namespaces on CI, built when the transport is.
 if(TARGET dv_quic)
-  add_executable(quic_bench quic/quic_bench.cpp quic/streams_bench.cpp quic/wires_bench.cpp)
+  add_executable(quic_bench quic/quic_bench.cpp)
   target_link_libraries(quic_bench PRIVATE dv_quic)
   target_compile_options(quic_bench PRIVATE -O2)
-  # Several iPads on one board, over loopback.
-  add_executable(bench_share quic/share_bench.cpp)
-  target_link_libraries(bench_share PRIVATE dv_quic)
-  target_compile_options(bench_share PRIVATE -O2)
+  # An iPad's world and the main node's over loopback: several iPads on one board, streams, and taps over a wire. Each is a program of its own, as what quic_bench links moves its numbers.
+  foreach(name share streams wires)
+    add_executable(bench_${name} quic/${name}_bench.cpp)
+    target_link_libraries(bench_${name} PRIVATE dv_quic)
+    target_compile_options(bench_${name} PRIVATE -O2)
+  endforeach()
   # Raw picoquic on its own loop built for select, R11c's CPU yardstick, run on the same path in the same job.
   find_package(OpenSSL REQUIRED)
   add_executable(rt_picoquic_select quic/reference/rt_picoquic.c quic/reference/no_qlog.c ${PROJECT_SOURCE_DIR}/third_party/picoquic/picoquic/sockloop.c)
