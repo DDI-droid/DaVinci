@@ -14,8 +14,21 @@
 
 namespace dv::process {
 
-Keeper::Keeper(SupervisorSettings settings, bool connects, TakeFrames frames)
-    : settings_(std::move(settings)), connects_(connects), frames_(std::move(frames)), wake_(::eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC)), thread_([this] { keep(); }) {}
+namespace {
+
+// By which wlroots knows the GPU it is to draw with.
+constexpr const char* kGpuVar = "WLR_RENDER_DRM_DEVICE=";
+
+// Whether a program that was launched so is as asked: its display takes another size while it runs.
+bool as_asked(const LaunchSpec& launched, LaunchSpec asked) {
+    if (launched.display.width && asked.display.width) asked.display = launched.display;
+    return launched == asked;
+}
+
+} // namespace
+
+Keeper::Keeper(SupervisorSettings settings, bool connects, const Windows& windows)
+    : settings_(std::move(settings)), connects_(connects), frames_(windows.frames), find_gpu_(windows.gpu), wake_(::eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC)), thread_([this] { keep(); }) {}
 
 Keeper::~Keeper() {
     {
@@ -108,7 +121,7 @@ void Keeper::follow(Id program, Run& run) {
         return;
     }
     const State state = supervisor_->state(run.handle);
-    if (wanted == Wanted::Stopped || run.wish.program.launch != run.launched) supervisor_->stop(run.handle);
+    if (wanted == Wanted::Stopped || !as_asked(run.launched, run.wish.spec)) supervisor_->stop(run.handle);
     else if (state == State::Stopping) return;
     else if (wanted == Wanted::Paused && state != State::Paused) supervisor_->pause(run.handle);
     else if (wanted == Wanted::Running && state != State::Running) supervisor_->resume(run.handle);
@@ -139,13 +152,20 @@ std::optional<std::string> Keeper::launch(Run& run) {
         run.devices[device] = {wish, devices.back()};
     }
     LaunchSpec spec = connects_ ? with_board(run.wish.spec, settings_.python) : run.wish.spec;
-    if (frames_ && spec.display.width) spec.channels.push_back({display::kChannelName, display::kChannelEnv, ChannelKind::Packets});
+    if (frames_ && spec.display.width) add_display(spec);
     const Launched launched = supervisor_->launch(spec, devices);
     if (!launched.handle) return launched.error;
     run.handle = launched.handle;
-    run.launched = run.wish.program.launch;
+    run.launched = run.wish.spec;
     for (const auto& [device, plugged] : run.devices) tell_plugged(device, plugged.device);
     return std::nullopt;
+}
+
+// The program draws on the GPU that its compositor has, which is the one that makes its pictures; what code wrote comes later in the environment, and wins.
+void Keeper::add_display(LaunchSpec& spec) {
+    spec.channels.push_back({display::kChannelName, display::kChannelEnv, ChannelKind::Packets});
+    if (!gpu_) gpu_ = find_gpu_ ? find_gpu_() : std::string();
+    if (!gpu_->empty()) spec.env.insert(spec.env.begin(), kGpuVar + *gpu_);
 }
 
 // Unplugs the devices whose entity is gone or describes another one now, then plugs in the new ones.
@@ -189,9 +209,9 @@ void Keeper::tell_channels(Id program, Handle handle) {
         if (Fd window = channel(handle, display::kChannelName)) frames_(program, false, std::move(window));
         if (Fd hook = channel(handle, hook::kChannelName)) frames_(program, true, std::move(hook));
     }
-    if (!connects_) return;
     const std::lock_guard lock(mutex_);
-    news_.channels.push_back({program, channel(handle, python::kChannel)});
+    if (Fd display = channel(handle, display::kChannelName)) news_.displays.push_back({program, std::move(display)});
+    if (connects_) news_.channels.push_back({program, channel(handle, python::kChannel)});
 }
 
 void Keeper::tell_problem(const std::optional<std::string>& why) {

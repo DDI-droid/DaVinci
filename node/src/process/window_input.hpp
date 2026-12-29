@@ -1,0 +1,87 @@
+#pragma once
+#include <cstdint>
+#include <deque>
+#include <map>
+#include <optional>
+#include <span>
+#include <utility>
+#include <variant>
+#include <vector>
+
+#include "davinci/input.hpp"
+#include "davinci/lib/process.hpp"
+#include "davinci/process/display.hpp"
+#include "davinci/process/fd.hpp"
+#include "davinci/process/keeper.hpp"
+#include "davinci/world.hpp"
+
+namespace dv::process {
+
+// The library's reader for programs' windows: an Input on the entity that shows one, or on the program itself, goes to the program's display in the step it is raised in.
+class WindowInput {
+public:
+    WindowInput(World& w, Windows windows) : w_(w), windows_(std::move(windows)) {}
+
+    // The display of a program that has just started, and that it has ended.
+    void open(Id program, Fd channel);
+    void close(Id program);
+    // How large code wants its display.
+    void resize(Id program, DisplaySize size);
+    void take(Id on, const input::Input& in);
+    // Once a step: what the programs left waiting, sizes and rates that changed, and the end of what nothing holds down any more.
+    void step();
+
+private:
+    struct Display {
+        Fd channel;
+        DisplaySize size;
+        // What its compositor knows of its size and rate.
+        display::Resize told;
+        // What found no room, while the program reads nothing.
+        std::deque<std::vector<char>> waiting;
+    };
+    struct Shown {
+        Id program;
+        // None when the input is on the program itself.
+        Id stream;
+    };
+    // A finger, the Pencil or a key of a source.
+    struct Holder {
+        Id source;
+        input::Kind kind;
+        uint64_t number = 0;
+        auto operator<=>(const Holder&) const = default;
+    };
+    // What it holds down, or the Pencil that is near.
+    struct Held {
+        Id on, program;
+        // Whether the entity had the wire that input from another machine comes over.
+        bool wired = false;
+        std::variant<display::Touch, display::Pen, display::Key> last;
+        // The Pencil's contact, and whether a pressure of it has settled.
+        uint64_t contact = 0;
+        bool settled = false;
+    };
+
+    void finger(Id on, const input::Input& in);
+    void pencil(Id on, const input::Input& in);
+    void move_pencil(Held& pencil, const input::Input& in, Vec2d at);
+    void press(Held& pencil, const input::Input& in);
+    void key(Id on, const input::Input& in);
+    void text(Id on, const input::Input& in);
+    std::optional<Shown> shown_on(Id on) const;
+    std::optional<Vec2d> pixel(Id on, const Shown& shown, Vec2d at) const;
+    bool wired(Id on) const;
+    bool stands(Id source, const Held& held) const;
+    void lift(Held& held);
+    void send(Id program, std::span<const char> packet);
+    template <class M> void send_message(Id program, const M& message) { send(program, {reinterpret_cast<const char*>(&message), sizeof(message)}); }
+
+    World& w_;
+    Windows windows_;
+    std::map<Id, Display> displays_;
+    std::map<Holder, Held> held_;
+    int32_t touches_ = 0;
+};
+
+} // namespace dv::process

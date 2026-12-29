@@ -41,10 +41,11 @@ add_library(dv_process STATIC
   src/process/start.cpp
   src/process/supervisor.cpp
   src/process/uhid_device.cpp
+  src/process/window_input.cpp
   python/program_run.cpp
 )
 target_include_directories(dv_process PUBLIC include PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
-target_link_libraries(dv_process PUBLIC dv_core Threads::Threads PRIVATE dv_warnings)
+target_link_libraries(dv_process PUBLIC dv_core Threads::Threads PRIVATE dv_devices dv_warnings)
 add_dependencies(dv_process davinci-launch)
 
 # Controllers, keyboards and mice plugged into this machine, read through evdev.
