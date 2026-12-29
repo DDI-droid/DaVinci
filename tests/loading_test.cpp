@@ -1,14 +1,17 @@
 #include <doctest/doctest.h>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cmath>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <new>
 #include <span>
 #include <string>
+#include <thread>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -657,6 +660,47 @@ TEST_CASE("loading: a shader is compiled while slow pictures, asked for before i
     *held = false;
     load_all(*w);
     CHECK(decoded == kPictures);
+}
+
+TEST_CASE("loading: closing waits for one job of each thread, however many are still asked for") {
+    // More than any group has threads.
+    constexpr uint64_t kJobs = 12;
+    const std::unique_ptr<World> w = test_world(0, size_t(1) << 30);
+    board::Library lib(*w);
+    lib.open();
+    std::atomic<bool> closing{false};
+    std::array<std::atomic<int>, 3> began{};
+    std::mutex m;
+    std::map<std::thread::id, int> jobs;
+    const auto work = [&](size_t group, milliseconds takes) {
+        {
+            const std::lock_guard<std::mutex> g(m);
+            ++jobs[std::this_thread::get_id()];
+        }
+        ++began[group];
+        while (!closing) std::this_thread::sleep_for(milliseconds(1));
+        std::this_thread::sleep_for(takes);
+    };
+    // The reads take longest, so a group that is only asked to stop after them goes on meanwhile.
+    w->payloads().backing = [&](Hash128, std::vector<std::byte>&) {
+        work(0, 3 * kSlowRead);
+        return false;
+    };
+    Loader& loader = *w->payloads().loader;
+    for (uint64_t i = 1; i <= kJobs; ++i) {
+        loader.read({i, 0}, {});
+        loader.compute({i, 1}, {}, [&]() -> Loader::Done { return work(1, kSlowRead), Loader::Done{}; });
+        loader.compile({i, 2}, {}, [&]() -> Loader::Done { return work(2, kSlowRead), Loader::Done{}; });
+    }
+    w->step();
+    const auto all_began = [&] { return std::ranges::all_of(began, [](const std::atomic<int>& group) { return group > 0; }); };
+    const auto end = std::chrono::steady_clock::now() + kPatience;
+    while (!all_began() && std::chrono::steady_clock::now() < end) std::this_thread::sleep_for(milliseconds(1));
+    CHECK(all_began());
+
+    closing = true;
+    Loader::remove(*w);
+    for (const auto& [thread, done] : jobs) CHECK(done == 1);
 }
 
 TEST_CASE("loading: all the code that a description's shaders lack is asked for at once") {
