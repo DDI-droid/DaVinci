@@ -271,17 +271,18 @@ void check_scene(Pad& pad) {
     World& w = pad.w();
     REQUIRE(pad.until([&] { return w.get<dv::render::SceneShaders>(pad.board()) != nullptr; }));
     const dv::render::SceneShaders scene = *w.get<dv::render::SceneShaders>(pad.board());
-    std::optional<dv::render::Shader> cull, draw;
+    std::optional<dv::render::Shader> cull, draw, video;
     REQUIRE(pad.until([&] {
         cull = dv::render::get_shader(w, scene.cull);
         draw = dv::render::get_shader(w, scene.draw);
-        return cull && draw;
+        video = dv::render::get_shader(w, scene.video);
+        return cull && draw && video;
     }));
     const dv::render::Description d = dv::render::scene_description(
         scene.cull, scene.draw, {dv::Reflect<dv::text::Text>::name, dv::Reflect<ink::Stroke>::name, dv::Reflect<dv::image::Image>::name});
     CHECK(dv::render::validate(d).empty());
     for (uint32_t i = 0; i < d.pipelines.size(); ++i) CHECK(dv::render::check_use(d, i, d.pipelines[i].shader == scene.cull ? *cull : *draw) == "");
-    for (const dv::render::Shader* shader : {&*cull, &*draw})
+    for (const dv::render::Shader* shader : {&*cull, &*draw, &*video})
         for (const dv::render::EntryPoint& entry : shader->entries) {
             CAPTURE(entry.name);
             CHECK(std::find(std::begin(scene.msl), std::end(scene.msl), entry.msl) != std::end(scene.msl));

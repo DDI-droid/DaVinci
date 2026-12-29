@@ -84,7 +84,6 @@ TEST_CASE("render node picture: it lies where the node drew it from, in the enti
     const Id under = f.entity(1), drawn = f.entity(2), over = f.entity(3);
     f.draw_on(drawn, RenderMethod::NodeEncode);
     f.step();
-    CHECK(f.items(drawn).empty());
     f.scene.show_picture(drawn, picture());
     f.step();
     REQUIRE(f.as_picture(drawn));
@@ -146,6 +145,20 @@ TEST_CASE("render node picture: an entity that goes to a node keeps its look her
     f.scene.show_picture(id, picture(2));
     f.step();
     CHECK(f.as_picture(id));
+}
+
+TEST_CASE("render node picture: one that a node draws and this device never drew shows its look here until the first picture, and again once there is none") {
+    Fixture f;
+    const Id id = f.entity(4);
+    f.draw_on(id, RenderMethod::NodeEncode);
+    f.step();
+    CHECK(f.drawn_here(id));
+    f.scene.show_picture(id, picture());
+    f.step();
+    CHECK(f.as_picture(id));
+    f.scene.drop_picture(id);
+    f.step();
+    CHECK(f.drawn_here(id));
 }
 
 TEST_CASE("render node picture: an entity on its way to a node keeps its look also when the scene starts after steps went by without it") {

@@ -428,9 +428,14 @@ TEST_CASE("render scene: elements another method draws are left out") {
     b.w->set(streamed, RenderOn{RenderMethod::NodeEncode});
     GpuScene& s = b.start();
     CHECK(s.size() == 2);
+    s.update(1u << uint32_t(RenderMethod::NodeEncode));
+    REQUIRE(s.size() == 1);
+    CHECK(element_at(s, 0) == streamed);
+    b.w->set(here, RenderOn{RenderMethod::None});
+    b.w->step();
     s.update(1u << uint32_t(RenderMethod::IPadNative));
     REQUIRE(s.size() == 1);
-    CHECK(element_at(s, 0) == here);
+    CHECK(element_at(s, 0) == streamed);
 }
 
 TEST_CASE("render scene: its description validates and queries the kinds with makers") {

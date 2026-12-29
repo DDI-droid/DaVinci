@@ -342,6 +342,31 @@ TEST_CASE("stream: one source feeds two iPads, each machine has its half in its 
     }
 }
 
+TEST_CASE("stream: code on the main node switches an iPad's systems for streams off, and what it wires meanwhile is shown once they run again") {
+    Rig rig(1);
+    World& pw = rig.pads[0]->world();
+    const dv::Machine ipad{rig.machines[0]};
+    const Id stream = rig.stream(kOrdered);
+    Producer producer = rig.main.streams.producer(stream);
+    for (const char* name : {"dv.streams", "dv.streams.changed"}) {
+        INFO(name);
+        rig.w().enable_system(ipad, name, false);
+        REQUIRE(rig.forest.until([&] { return !pw.has_system(name); }));
+        const Id sink = rig.shown(0, stream);
+        Consumer consumer = rig.pads[0]->streams.consumer(sink);
+        REQUIRE(rig.forest.until([&] { return pw.has<StreamEnd>(sink); }));
+        rig.forest.run(int(10 * kSlowdown));
+        producer.put(record(1, 100));
+        CHECK_FALSE(consumer.next(kQuiet));
+
+        rig.w().enable_system(ipad, name, true);
+        CHECK(rig.forest.until([&] {
+            producer.put(record(2, 100));
+            return consumer.next().has_value();
+        }));
+    }
+}
+
 TEST_CASE("stream: records go from thread to thread while no machine steps") {
     Rig r(1);
     const Id stream = r.stream(kOrdered);

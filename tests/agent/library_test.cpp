@@ -7,6 +7,7 @@
 #include "agent_code.hpp"
 #include "davinci/lib/ink_interact.hpp"
 #include "davinci/lib/interact.hpp"
+#include "davinci/net/streams.hpp"
 #include "davinci/render/gpu_scene.hpp"
 #include "node_parts.hpp"
 #include "node_support.hpp"
@@ -66,8 +67,8 @@ Names on_a_main_node() {
 // ... and on an iPad.
 Names on_an_ipad() {
     Names all = all_run("system", Phase::Receive, {"dv.order.made", "dv.network", "dv.sync", "dv.receive_events"});
-    all = both(all, all_run("system", Phase::Systems, {"dv.lifetime", "dv.text.layout", "dv.ink.shape", "dv.video.clock", "dv.lasso", "dv.selection", "dv.load", "dv.running"}));
-    all = both(all, all_run("system", Phase::Publish, {"dv.payloads", "dv.text.changed", "dv.derive", "dv.sync.send", "dv.send_events", "dv.scene"}));
+    all = both(all, all_run("system", Phase::Systems, {"dv.streams", "dv.lifetime", "dv.text.layout", "dv.ink.shape", "dv.video.clock", "dv.lasso", "dv.selection", "dv.load", "dv.running"}));
+    all = both(all, all_run("system", Phase::Publish, {"dv.payloads", "dv.text.changed", "dv.derive", "dv.sync.send", "dv.send_events", "dv.streams.changed", "dv.scene"}));
     all = both(all, all_run("observer", Phase::Observers, {"dv.parent_gone", "dv.order", "dv.held", "dv.ink.cut.apply", "dv.selection.tool"}));
     return sorted(all);
 }
@@ -152,6 +153,7 @@ TEST_CASE("library: an iPad has everything of DaVinci's in it by name, of which 
     board::Library library(w);
     library.open();
     const wires::Wires event_wires(w, *pad.network);
+    const streams::Streams record_streams(w, *pad.network);
     const render::GpuScene scene(w, library.order());
     input::LocalHolds holds{w};
     input::Router router(w, library.picking(), w.create());

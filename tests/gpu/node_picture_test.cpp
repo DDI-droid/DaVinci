@@ -250,6 +250,31 @@ TEST_CASE("node picture: an entity with a description of its own goes to a node 
     CHECK_FALSE(b.r.scene().picture(id));
 }
 
+TEST_CASE("node picture: one with a description that this device never drew shows its plain look until the first picture, and again once there is none") {
+    Device* d = drawing_device();
+    if (!d) return;
+    Board b(*d);
+    const Id id = b.stroke({{4, 32}, {60, 32}}, {1, 0, 0, 1});
+    b.w->set(id, gputest::Ground{kBlue});
+    b.w->set(id, RenderDescription{put(*b.w, ground(gpu::shader(*b.w, "fill")))});
+    b.w->set(id, kOnNode);
+    const Vec4 red = working_colour({1, 0, 0, 1});
+    b.draw();
+    b.check(32, 32, red);
+    CHECK(b.result.drawn == 0);
+    b.show(id, [](uint32_t, uint32_t) { return kWhite; });
+    b.draw();
+    b.check(8, 8, working(kWhite));
+    b.check(32, 32, kNothing);
+    b.r.scene().drop_picture(id);
+    b.draw();
+    b.check(32, 32, red);
+    b.w->set(id, kOnIpad);
+    b.draw();
+    CHECK(b.result.drawn == 1);
+    b.check(32, 32, kBlue);
+}
+
 TEST_CASE("node picture: a texture written again is what the next frame shows") {
     Device* d = drawing_device();
     if (!d) return;

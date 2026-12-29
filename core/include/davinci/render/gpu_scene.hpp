@@ -197,17 +197,17 @@ Description scene_description(Hash128 cull, Hash128 draw, std::vector<std::strin
 // The entry points of scene_cull.slang and scene.slang together, each with Metal code of its own.
 constexpr uint32_t kSceneEntries = 6;
 
-// The scene's shader records, on each iPad's board element: that iPad builds its scene description from them.
+// The library's shader records, on each iPad's board entity: that iPad draws its scene with the first two, and makes a node's video into its picture with the third.
 struct SceneShaders {
-    Hash128 cull, draw;
+    Hash128 cull, draw, video;
     // The Metal code those records name, so an iPad keeps it with its board.
     Hash128 msl[kSceneEntries];
 };
 
-// Names the scene on every iPad's board element, now and when pairing makes one, and keeps its payloads; for the main node. The problem, or empty.
-std::string share_scene(World& w, Hash128 cull, Hash128 draw);
+// Names them on every iPad's board entity, now and when pairing makes one, and keeps their payloads; for the main node. The problem, or empty.
+std::string share_scene(World& w, Hash128 cull, Hash128 draw, Hash128 video);
 
 } // namespace dv::render
 
-DV_FIELDS(dv::render::SceneShaders, cull, draw, msl)
+DV_FIELDS(dv::render::SceneShaders, cull, draw, video, msl)
 DV_SPARSE(dv::render::SceneShaders)
