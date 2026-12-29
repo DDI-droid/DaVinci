@@ -569,7 +569,6 @@ std::set<uint64_t> Host::in_use(const Registered& asked, uint16_t agent) const {
 void Host::set_code(KeptSnippet& s, const compiler::Code& code, std::vector<std::byte> bytes) {
     s.id = code.id;
     s.needs = code.needs;
-    s.on_ipads = code.ipad.names;
     s.rests = code.library.empty();
     s.code = std::move(bytes);
 }
@@ -591,9 +590,10 @@ bool Host::set_behaviors(const Registered& registered) {
     bool other = false;
     for (const Brought& b : registered.snippets) {
         KeptSnippet* s = snippet(b.snippet);
-        if (!s || (s->behaviors == b.behaviors && s->functions == b.functions)) continue;
+        if (!s || (s->behaviors == b.behaviors && s->functions == b.functions && s->on_ipads == b.on_ipads)) continue;
         s->behaviors = b.behaviors;
         s->functions = b.functions;
+        s->on_ipads = b.on_ipads;
         other = true;
     }
     return other;

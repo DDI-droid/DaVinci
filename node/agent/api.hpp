@@ -23,7 +23,7 @@ void system(Id entity, std::string name, EntityFn fn, HowOften how_often = {});
 // A system that runs beside the steps until it returns, on a copy of the ECS and in a process of its own: pull, push and wait (davinci/copy.hpp).
 void system(std::string name, SystemFn fn, Asynchronous);
 
-// The same in the tree of a machine. For an iPad the code is compiled to WebAssembly too, so its name is a string literal.
+// The same in the tree of a machine, where a name is one system or one observer. For an iPad the code is compiled to WebAssembly too, so its name is a string literal.
 void system(Machine machine, std::string name, SystemFn fn, HowOften how_often = {});
 void system(Machine machine, std::string name, SystemFn fn, Asynchronous);
 void replace_system(Machine machine, std::string name, SystemFn fn);

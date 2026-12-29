@@ -108,6 +108,23 @@ ObserverEntry get_observer(Reader& r) {
     return o;
 }
 
+void put_on_ipads(Writer& w, const OnIPads& all) {
+    w.var(all.size());
+    for (const auto& [name, behavior] : all) {
+        w.str(name);
+        w.u64(behavior);
+    }
+}
+
+OnIPads get_on_ipads(Reader& r) {
+    OnIPads all(count_of(r));
+    for (auto& [name, behavior] : all) {
+        name = r.str();
+        behavior = r.u64();
+    }
+    return all;
+}
+
 void put_registered(Writer& w, const Registered& m) {
     w.var(m.systems.size());
     for (const SystemEntry& s : m.systems) {
@@ -130,6 +147,7 @@ void put_registered(Writer& w, const Registered& m) {
         w.u32(b.snippet);
         put_numbers(w, b.behaviors);
         put_numbers(w, b.functions);
+        put_on_ipads(w, b.on_ipads);
     }
 }
 
@@ -156,6 +174,7 @@ Registered get_registered(Reader& r) {
         b.snippet = r.u32();
         get_numbers(r, b.behaviors);
         get_numbers(r, b.functions);
+        b.on_ipads = get_on_ipads(r);
     }
     return m;
 }

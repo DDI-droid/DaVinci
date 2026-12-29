@@ -166,7 +166,11 @@ std::vector<std::byte> encode(const Code& code) {
     put_shaders(w, code.shaders);
     put_shaders(w, code.used_shaders);
     w.bytes(code.ipad.module.data(), code.ipad.module.size());
-    put_strings(w, code.ipad.names);
+    w.var(code.ipad.systems.size());
+    for (const IPadSystem& s : code.ipad.systems) {
+        w.str(s.name);
+        w.str(s.symbol);
+    }
     w.var(code.ipad.components.size());
     for (const TypeDesc& d : code.ipad.components) put_desc(w, d);
     return std::move(w.buf());
@@ -211,7 +215,11 @@ bool decode(std::span<const std::byte> bytes, Code& code) {
     get_shaders(r, code.shaders);
     get_shaders(r, code.used_shaders);
     code.ipad.module = bytes_of(r);
-    get_strings(r, code.ipad.names);
+    code.ipad.systems.resize(count_of(r));
+    for (IPadSystem& s : code.ipad.systems) {
+        s.name = r.str();
+        s.symbol = r.str();
+    }
     code.ipad.components.resize(count_of(r));
     for (TypeDesc& d : code.ipad.components) d = get_desc(r);
     return !r.failed() && r.done();

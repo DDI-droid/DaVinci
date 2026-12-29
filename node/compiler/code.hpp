@@ -52,10 +52,15 @@ struct Shader {
     std::vector<std::vector<std::byte>> payloads;
 };
 
-// What a snippet puts into the trees of iPads: its WebAssembly, the systems and observers in it by name, and the components of agents' code that they use.
+// A system or an observer that a snippet puts into the trees of iPads: its name there, and its function's symbol in the native code; none for a lambda, which only its own snippet can hand in.
+struct IPadSystem {
+    std::string name, symbol;
+};
+
+// What a snippet puts into the trees of iPads: its WebAssembly, what is in it, and the components of agents' code that this uses.
 struct IPadCode {
     std::vector<std::byte> module;
-    std::vector<std::string> names;
+    std::vector<IPadSystem> systems;
     std::vector<TypeDesc> components;
 };
 

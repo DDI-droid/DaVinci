@@ -29,6 +29,12 @@ Strings components(const Code& code) {
     return names;
 }
 
+Strings names(const Code& code) {
+    Strings names;
+    for (const IPadSystem& s : code.ipad.systems) names.push_back(s.name);
+    return names;
+}
+
 Code compiled(Compiler& compiler, const std::string& source, const std::vector<Component>& on_board = {}) {
     const Compiled c = compiler.compile(source, on_board);
     REQUIRE_MESSAGE(c.ok, c.diagnostics);
@@ -44,12 +50,12 @@ TEST_CASE("for an iPad: what code puts into a machine's tree is in its WebAssemb
                                                                  "    w.on<dv::input::Tap>(ipad, \"toggle\", [](dv::World& w, dv::Id tapped, const dv::input::Tap&) {\n"
                                                                  "        if (auto lamp = w.try_write<Lamp>(tapped)) lamp->on = !lamp->on;\n"
                                                                  "    });\n"));
-    CHECK(code.ipad.names == Strings{"fall", "toggle"});
+    CHECK(names(code) == Strings{"fall", "toggle"});
     CHECK(components(code) == Strings{"Falls", "Lamp"});
     CHECK(is_webassembly(code.ipad.module));
     Code back;
     REQUIRE(decode(encode(code), back));
-    CHECK(back.ipad.names == code.ipad.names);
+    CHECK(names(back) == names(code));
     CHECK(back.ipad.module == code.ipad.module);
     CHECK(components(back) == components(code));
 
@@ -61,11 +67,11 @@ TEST_CASE("for an iPad: what code puts into a machine's tree is in its WebAssemb
                                                            "    w.remove_system(ipad, \"dv.lifetime\");\n"
                                                            "    if (!w.system(ipad, \"dv.lifetime\")) w.remove_system(ipad, \"fall\");\n"
                                                            "}\n" + on_main_node("    give(w, ipad);\n"));
-    CHECK(by_function.ipad.names == Strings{"fall"});
+    CHECK(names(by_function) == Strings{"fall"});
     CHECK(components(by_function) == Strings{"Falls"});
 
     const Code other = compiled(*compiler, defined + "test::system(\"here\", fall);\n");
-    CHECK(other.ipad.names.empty());
+    CHECK(names(other).empty());
     CHECK(other.ipad.module.empty());
 }
 
@@ -80,7 +86,7 @@ TEST_CASE("for an iPad: code can use what earlier snippets define, and is compil
                                                                               "        w.query<Falls>().each([](dv::Id, Falls& f) { f.speed += times(shapes::kLarge); });\n"
                                                                               "    });\n"));
     REQUIRE(compiler->started(true) == "");
-    CHECK(put.ipad.names == Strings{"fall", "faster"});
+    CHECK(names(put) == Strings{"fall", "faster"});
     CHECK(components(put) == Strings{"Falls"});
     CHECK(is_webassembly(put.ipad.module));
 
@@ -92,7 +98,7 @@ TEST_CASE("for an iPad: code can use what earlier snippets define, and is compil
     for (const Code& c : again.codes)
         if (c.id == put.id) now = &c;
     REQUIRE(now);
-    CHECK(now->ipad.names == put.ipad.names);
+    CHECK(names(*now) == names(put));
     CHECK(now->ipad.module != put.ipad.module);
     REQUIRE(now->ipad.components.size() == 1);
     CHECK(now->ipad.components.front().fields.size() == 2);
@@ -105,7 +111,7 @@ TEST_CASE("for an iPad: a function and a lambda in a namespace of the agent's ow
                                               "    w.system(ipad, \"fall\", fall);\n"
                                               "    w.system(ipad, \"faster\", [](dv::World& w) { w.query<Falls>().each([](dv::Id, Falls& f) { f.speed += 1; }); });\n"
                                               "}\n}\n" + on_main_node("    game::give(w, ipad);\n"));
-    CHECK(code.ipad.names == Strings{"fall", "faster"});
+    CHECK(names(code) == Strings{"fall", "faster"});
     CHECK(components(code).size() == 1);
     CHECK(is_webassembly(code.ipad.module));
 }
