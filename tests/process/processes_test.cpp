@@ -291,6 +291,7 @@ TEST_CASE("programs: a launch spec reads back from its payload as it was") {
     spec.preload = {{PreloadKind::VulkanLayer, "/x/layer.json", "VK_LAYER_x"}};
     spec.channels = {{"display", "DISPLAY_FD", ChannelKind::Stream}};
     spec.limits = {uint64_t(1) << 40, 7, 1.5, 200, 64};
+    spec.display = {1280, 720};
     spec.outlives_main = true;
     spec.stop_grace_ms = 5;
     const PayloadBytes* payload = w->payloads().get(store(*w, spec));

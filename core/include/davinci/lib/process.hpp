@@ -40,6 +40,13 @@ struct Preload {
     bool operator==(const Preload&) const = default;
 };
 
+// How large the display is that a program shows its windows on, in pixels; zero for a program without one.
+struct DisplaySize {
+    uint32_t width = 0;
+    uint32_t height = 0;
+    bool operator==(const DisplaySize&) const = default;
+};
+
 // How to launch a program.
 struct LaunchSpec {
     std::vector<std::string> argv;  // argv[0] is looked up in the app's own PATH
@@ -49,6 +56,7 @@ struct LaunchSpec {
     std::vector<Preload> preload;
     std::vector<Channel> channels;
     Limits limits;
+    DisplaySize display;            // a size gives the program a compositor of its own; without one it starts directly
     bool outlives_main = false;     // the tree keeps running after its main process exits
     uint32_t stop_grace_ms = 10000; // from SIGTERM to SIGKILL when the tree is stopped
     bool operator==(const LaunchSpec&) const = default;

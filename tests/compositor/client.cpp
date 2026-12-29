@@ -31,6 +31,7 @@ constexpr uint32_t kSeatVersion = 8;
 constexpr uint32_t kCompositorVersion = 4;
 constexpr uint32_t kXkbEvdevOffset = 8;
 constexpr size_t kUtf8Max = 16;
+constexpr useconds_t kSaveUs = 300000;
 // What the modes ask for, and what the tests look for.
 constexpr int kRegionX = 10, kRegionY = 10, kRegionSide = 40;
 constexpr double kHintX = 11, kHintY = 22;
@@ -390,7 +391,20 @@ void on_term(int) {
     _exit(0);
 }
 
+// "save" takes its time after SIGTERM, then says whether its display still answers.
+int save(wl_display* display, const sigset_t& term) {
+    int got = 0;
+    sigwait(&term, &got);
+    usleep(kSaveUs);
+    say(wl_display_roundtrip(display) != -1 ? "saved\n" : "lost its display\n");
+    return 0;
+}
+
 int show(App& a) {
+    sigset_t term;
+    sigemptyset(&term);
+    sigaddset(&term, SIGTERM);
+    if (a.mode == "save") sigprocmask(SIG_BLOCK, &term, nullptr);
     wl_display* d = wl_display_connect(nullptr);
     if (!d) return 1;
     a.xkb = xkb_context_new(XKB_CONTEXT_NO_FLAGS);
@@ -404,7 +418,9 @@ int show(App& a) {
     xdg_surface_add_listener(xs, &kSurface, &a);
     xdg_toplevel_add_listener(xdg_surface_get_toplevel(xs), &kToplevel, &a);
     wl_surface_commit(a.surface);
-    while (wl_display_dispatch(d) != -1) {}
+    while (wl_display_dispatch(d) != -1) {
+        if (a.mode == "save" && a.configured) return save(d, term);
+    }
     return 0;
 }
 
