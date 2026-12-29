@@ -492,23 +492,33 @@ Renderer::Made* Renderer::made(Id entity, Hash128 h, const std::string& view) {
     return made.get();
 }
 
-// Whether what the scene binds for the entity's image is made, or can't be.
+// Whether the payload that the entity names for it is made, or can't be; asked for if it isn't.
+bool Renderer::payload_here(Id entity, const Resource& r) {
+    Hash128 h;
+    std::string error;
+    if (!is_world(r, Source::Payload) || !views_.find(r.world.view) || !payload_of(entity, r, h, error)) return true;
+    const auto on_device = payload_data_.lower_bound({h, r.world.view, 0});
+    if (on_device != payload_data_.end() && on_device->first.payload == h && on_device->first.view == r.world.view) return true;
+    const Made* m = made(entity, h, r.world.view);
+    if (m && m->state != Made::State::Working) return true;
+    loading_ |= m || w_.payloads().being_read(h);
+    return false;
+}
+
 bool Renderer::image_here(Id entity) {
     std::string error;
     const std::shared_ptr<const Description> d = description(scene_description_, error);
-    if (!d) return true;
-    return std::all_of(d->resources.begin(), d->resources.end(), [&](const Resource& r) {
-        Hash128 h;
-        if (!is_world(r, Source::Payload) || !views_.find(r.world.view) || !payload_of(entity, r, h, error)) return true;
-        const auto on_device = payload_data_.lower_bound({h, r.world.view, 0});
-        if (on_device != payload_data_.end() && on_device->first.payload == h && on_device->first.view == r.world.view) return true;
-        const Made* m = made(entity, h, r.world.view);
-        return m && m->state != Made::State::Working;
-    });
+    return !d || std::all_of(d->resources.begin(), d->resources.end(), [&](const Resource& r) { return payload_here(entity, r); });
 }
 
-// The payload a component field of the entity names, through a view, on the device once per payload, view and usage; until it can be, the one drawn before.
-bool Renderer::bind_payload(Id entity, const Resource& r, uint32_t usage, Bound& b, std::string& error) {
+// Whether all the payloads are that one component names; each that isn't is asked for at once.
+bool Renderer::component_here(const Prepared& p, const std::string& type) {
+    const auto missing = [&](const Resource& r) { return r.world.type == type && !payload_here(p.id, r); };
+    return std::count_if(p.d->resources.begin(), p.d->resources.end(), missing) == 0;
+}
+
+// The payload a component field of the entity names, through a view, on the device once per payload, view and usage; until it and those that change with it can be, the one drawn before.
+bool Renderer::bind_payload(Id entity, const Resource& r, bool all_here, uint32_t usage, Bound& b, std::string& error) {
     if (!views_.find(r.world.view)) {
         error = "this device has no payload view " + r.world.view;
         return false;
@@ -520,9 +530,9 @@ bool Renderer::bind_payload(Id entity, const Resource& r, uint32_t usage, Bound&
         return false;
     }
     const Payloads::For look(w_.payloads(), entity);
-    auto it = payload_data_.find({h, r.world.view, usage});
+    auto it = all_here ? payload_data_.find({h, r.world.view, usage}) : payload_data_.end();
     if (it == payload_data_.end()) {
-        Made* m = made(entity, h, r.world.view);
+        Made* m = all_here ? made(entity, h, r.world.view) : nullptr;
         if (!m || m->state == Made::State::Working) {
             to_come_ = true;
             loading_ |= m || w_.payloads().being_read(h);
@@ -656,7 +666,7 @@ bool Renderer::bind_world(Prepared& p, uint32_t index, const Resource& r, uint32
         return true;
     }
     case Source::Payload:
-        if (p.d->scope == Scope::Element) return bind_payload(p.id, r, usage, b, error);
+        if (p.d->scope == Scope::Element) return bind_payload(p.id, r, component_here(p, r.world.type), usage, b, error);
         if (r.kind != Kind::Texture) {
             error = "payload '" + r.name + "' is bound per segment, which only textures are";
             return false;
@@ -758,7 +768,7 @@ void Renderer::bind_segment_payloads(Prepared& p, std::vector<Refusal>& refused)
             loading_ = false;
             if (const NodePicture* picture = scene_->picture(segments_[s].image)) {
                 b.handle = picture->texture;
-            } else if (segments_[s].image && !bind_payload(segments_[s].image, d.resources[i], p.usage[i], b, error)) {
+            } else if (segments_[s].image && !bind_payload(segments_[s].image, d.resources[i], true, p.usage[i], b, error)) {
                 b = p.bound[i];
                 refused.push_back({segments_[s].image, error, loading_});
             }
@@ -948,7 +958,8 @@ void Renderer::tell_failure(Id id, const std::string& why) {
     const RenderDescription* own = w_.get<RenderDescription>(id);
     RenderFailure failure{own ? own->description.lo : 0, {}};
     if (const RenderFailure* told = w_.get<RenderFailure>(id); told && told->description == failure.description) return;
-    std::strncpy(failure.why, why.c_str(), sizeof(failure.why) - 1);
+    const std::string said = own ? why : model::kItsFile + ("can't be drawn here: " + why);
+    std::strncpy(failure.why, said.c_str(), sizeof(failure.why) - 1);
     w_.set(id, failure);
 }
 

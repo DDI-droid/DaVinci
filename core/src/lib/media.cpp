@@ -63,9 +63,6 @@ std::vector<Id> waiting_for(World& w, Hash128 file) {
     return out;
 }
 
-// How each reason here begins, which tells it from what others say of the same model.
-constexpr const char* kItsFile = "its file ";
-
 // Why they can't be drawn by it, said on each of them and once in the log.
 void tell(World& w, Hash128 file, const std::string& problem) {
     const std::vector<Id> ids = waiting_for(w, file);
@@ -76,12 +73,16 @@ void tell(World& w, Hash128 file, const std::string& problem) {
     for (const Id id : ids) w.set(id, failure);
 }
 
-// Gives them the mesh, and takes the reason away that an earlier file gave.
+// Takes away the reason that an earlier file gave, and none of another kind.
+void forget_reason(World& w, Id id) {
+    const RenderFailure* told = w.get<RenderFailure>(id);
+    if (told && std::string_view(told->why).starts_with(kItsFile)) w.remove<RenderFailure>(id);
+}
+
 void show(World& w, Hash128 file, const Model& made) {
     for (const Id id : waiting_for(w, file)) {
         w.set(id, made);
-        const RenderFailure* told = w.get<RenderFailure>(id);
-        if (told && std::string_view(told->why).starts_with(kItsFile)) w.remove<RenderFailure>(id);
+        forget_reason(w, id);
     }
 }
 
@@ -136,7 +137,10 @@ Id create(World& w, const void* data, size_t n, const Placement& at, Id parent) 
 bool bounds(World& w, Id id, Bounds& out) {
     const Model* m = w.get<Model>(id);
     if (!m) return false;
-    if (m->made_of != m->file && id.device() == w.device()) read(w, id, m->file);
+    if (id.device() == w.device()) {
+        if (m->made_of != m->file) read(w, id, m->file);
+        else forget_reason(w, id);
+    }
     out = Bounds{m->bmin, m->bmax};
     return bool(m->mesh);
 }

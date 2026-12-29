@@ -161,8 +161,10 @@ private:
     void note_missing(Hash128 h);
     bool payload_of(Id entity, const Resource& r, Hash128& h, std::string& error) const;
     Made* made(Id entity, Hash128 h, const std::string& view);
+    bool payload_here(Id entity, const Resource& r);
     bool image_here(Id entity);
-    bool bind_payload(Id entity, const Resource& r, uint32_t usage, Bound& b, std::string& error);
+    bool component_here(const Prepared& p, const std::string& type);
+    bool bind_payload(Id entity, const Resource& r, bool all_here, uint32_t usage, Bound& b, std::string& error);
     void bind_segment_payloads(Prepared& p, std::vector<Refusal>& refused);
     DeviceHandle placeholder_texture();
     PayloadGpu upload_payload(GpuData& gpu, uint32_t usage);
