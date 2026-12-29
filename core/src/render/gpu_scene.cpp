@@ -143,14 +143,14 @@ uint64_t GpuScene::shown_step() const { return smoothing_ ? smoothing_->step() :
 
 void GpuScene::update(uint32_t methods) {
     std::erase_if(plain_, [&](uint64_t v) { return !w_.alive(Id(v)); });
-    const bool anew = !started_ || methods != methods_;
-    if (anew) {
+    const bool other_methods = methods != methods_;
+    if (!started_ || other_methods) {
         methods_ = methods;
         started_ = true;
         w_.query<const WorldPlacement>().each([&](Id id, const WorldPlacement&) { to_make_.insert(id.v); });
         for (const auto& [v, m] : members_) to_make_.insert(v);
     }
-    for (uint64_t v : std::exchange(to_make_, {})) remake(Id(v), !anew && members_.contains(v));
+    for (uint64_t v : std::exchange(to_make_, {})) remake(Id(v), !other_methods && members_.contains(v));
     const Store& s = w_.store();
     const auto moves = [&](uint64_t v) { return smoothing_ && smoothing_->moves(Id(v)); };
     for (uint64_t v : std::exchange(moved_, {})) {
