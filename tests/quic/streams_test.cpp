@@ -16,6 +16,7 @@
 #include "davinci/bytes.hpp"
 #include "davinci/lib/board.hpp"
 #include "davinci/lib/share.hpp"
+#include "davinci/lib/surface_stream.hpp"
 #include "davinci/lib/wires.hpp"
 #include "davinci/net/limits.hpp"
 #include "davinci/net/sources.hpp"
@@ -36,6 +37,7 @@ namespace {
 
 using dv::Id;
 using dv::kMainMachine;
+using dv::PictureState;
 using dv::StreamEnd;
 using dv::StreamSink;
 using dv::StreamSource;
@@ -695,6 +697,30 @@ TEST_CASE("stream: on a board that two iPads share, what shows a stream shows it
     const std::optional<StreamRecord> one = waits.next(kPatience);
     REQUIRE(one);
     CHECK(one->time == 1);
+}
+
+TEST_CASE("stream: on a board that two iPads share, how each of them decodes what shows a stream is its own") {
+    Rig r(2);
+    const Id sink = r.shown_to_all(0, r.stream(kOrdered));
+    Id shows[] = {sink, {}};
+    REQUIRE(r.forest.until([&] {
+        shows[1] = dv::share::in_tree(r.w(), sink, r.machines[1]);
+        return shows[1] && r.pads[0]->world().alive(shows[0]) && r.pads[1]->world().alive(shows[1]);
+    }));
+    const auto says = [&](size_t pad, float video_ms) { r.pads[pad]->world().set(shows[pad], PictureState{video_ms}); };
+    const auto heard = [&](World& w, size_t pad) {
+        const PictureState* state = w.get<PictureState>(shows[pad]);
+        return state ? state->video_ms : 0;
+    };
+    says(0, 5);
+    says(1, 9);
+    CHECK(r.forest.until([&] { return heard(r.w(), 0) != 0 && heard(r.w(), 1) != 0; }));
+    says(0, 6);
+    CHECK(r.forest.until([&] { return heard(r.w(), 0) == 6; }));
+    r.forest.run(int(50 * kSlowdown));
+    CHECK(heard(r.w(), 0) == 6);
+    CHECK(heard(r.w(), 1) == 9);
+    for (size_t pad : {0, 1}) CHECK(heard(r.pads[pad]->world(), pad) == heard(r.w(), pad));
 }
 
 TEST_CASE("stream: on a board that two iPads share, a stream that one of them makes is made there only, and what shows it shows it on the other too") {

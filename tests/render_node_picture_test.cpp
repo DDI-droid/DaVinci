@@ -148,6 +148,20 @@ TEST_CASE("render node picture: an entity that goes to a node keeps its look her
     CHECK(f.as_picture(id));
 }
 
+TEST_CASE("render node picture: an entity on its way to a node keeps its look also when the scene starts after steps went by without it") {
+    Fixture f;
+    const Id id = f.entity(4);
+    f.step();
+    f.draw_on(id, RenderMethod::NodeEncode);
+    f.step();
+    REQUIRE(f.drawn_here(id));
+    f.w->stop_system("dv.scene");
+    f.w->step();
+    REQUIRE(f.w->system("dv.scene"));
+    f.step();
+    CHECK(f.drawn_here(id));
+}
+
 TEST_CASE("render node picture: an entity that comes back keeps the node's picture until this device can draw it") {
     Fixture f;
     const Id id = f.entity(4);
