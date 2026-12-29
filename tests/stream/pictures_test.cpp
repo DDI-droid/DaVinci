@@ -1218,6 +1218,60 @@ TEST_CASE("node picture: a surface that got smaller leaves nothing of the larger
     CHECK(left == 0);
 }
 
+TEST_CASE("node picture: no step waits for a picture that goes, and a new one begins only after it") {
+    if (!device()) return;
+    constexpr int kLongMs = 400;
+    Stage s;
+    const Id id = s.spot({0, 0, 0}, {60, 60});
+    s.step(2 * kStill);
+    const auto slow = [&]() -> Stream& { return s.stream(id); };
+    slow().takes_ms = kLongMs;
+    const auto change = [&](float red) {
+        Spot look;
+        look.ground = {red, 0, 0, 1};
+        s.w->set(id, look);
+    };
+    change(1);
+    s.w->step();
+    for (int waited = 0; !slow().taking && waited < 5000; ++waited) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    REQUIRE(slow().taking);
+
+    s.w->remove<RenderOn>(id);
+    const Clock::time_point from = Clock::now();
+    s.w->step();
+    CHECK_FALSE(s.pictures->picture(id));
+    s.w->set(id, RenderOn{RenderMethod::NodeEncode});
+    s.w->step();
+    const double ms = std::chrono::duration<double, std::milli>(Clock::now() - from).count();
+    CHECK_MESSAGE(ms < kLongMs / 4.0, ms << " ms");
+    CHECK_FALSE(s.pictures->picture(id));
+    REQUIRE(slow().taking);
+    for (int waited = 0; !s.pictures->picture(id) && waited < 5000; ++waited) {
+        s.w->step();
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    s.step();
+    const std::vector<Record> anew = s.records(id);
+    REQUIRE_FALSE(anew.empty());
+    CHECK(anew.front().head.begins);
+}
+
+TEST_CASE("node picture: what the machines write of a picture on its entity draws nothing") {
+    if (!device()) return;
+    Stage s;
+    const Id id = s.spot({0, 0, 0}, {60, 60});
+    s.step(2 * kStill);
+    REQUIRE(s.pictures->drawings() == 1);
+    for (int i = 1; i <= 5; ++i) {
+        s.w->set(id, StreamState{float(i)});
+        s.w->set(id, StreamEnd{kMainMachine, 1});
+        s.w->set(id, PictureState{float(i)});
+        s.w->set(id, RenderFailure{0, {char('0' + i)}});
+        s.step();
+    }
+    CHECK(s.pictures->drawings() == 1);
+}
+
 TEST_CASE("node picture: one that no view has shown for a while gives its memory back, and comes again when a view does") {
     if (!device()) return;
     Stage s;

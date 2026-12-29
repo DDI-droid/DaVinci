@@ -71,6 +71,9 @@ public:
     explicit Port(std::shared_ptr<Stream> s) : stream_(std::move(s)) {}
     bool put(std::vector<std::byte> record, uint64_t step, bool begins) override {
         if (!stream_->room) return false;
+        stream_->taking = true;
+        std::this_thread::sleep_for(std::chrono::milliseconds(stream_->takes_ms));
+        stream_->taking = false;
         std::lock_guard g(stream_->mu);
         if (begins) stream_->wanted = false;
         stream_->puts.push_back({std::move(record), step, begins, Clock::now()});
