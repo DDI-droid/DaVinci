@@ -34,6 +34,12 @@ struct Blob {
     float scale = 1;
 };
 
+// Texels and where they go in the device's atlas.
+struct Written {
+    uint32_t at = 0;
+    std::vector<Texel> texels;
+};
+
 enum class Found : uint8_t { Ready, Empty, Waiting, Refused };
 
 struct Lookup {
@@ -59,9 +65,10 @@ public:
     void release(const AtlasKey& k);
     void sweep(uint64_t rendering);
 
-    std::span<const Texel> texels() const;
-    // Texel ranges written since the last call, for the device copy.
-    std::vector<std::pair<uint32_t, uint32_t>> take_written();
+    // One past the last texel in use.
+    uint32_t end() const;
+    // The texels written since the last call, in that order; the device then has the only copy.
+    std::vector<Written> take_written();
 
 private:
     struct Impl;

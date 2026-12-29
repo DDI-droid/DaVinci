@@ -2055,7 +2055,7 @@ TEST_CASE("scene bench: frame time of thousands of see-through strokes, the R3 g
             ms.push_back(ms_since(start));
         }
         std::sort(ms.begin(), ms.end());
-        double atlas_mb = double(r.scene().atlas().texels().size_bytes()) / double(1 << 20);
+        double atlas_mb = double(r.scene().atlas().end()) * sizeof(Texel) / double(1 << 20);
         MESSAGE("R3 gate: " << n << " strokes at " << kGateWidth << "x" << kGateHeight << ": first frame " << first_ms << " ms"
                             << on_gpu(first_steps) << ", then p50 " << ms[ms.size() / 2] << " ms, p90 " << ms[ms.size() * 9 / 10]
                             << " ms, max " << ms.back() << " ms; atlas " << atlas_mb << " MB");

@@ -289,7 +289,7 @@ TEST_CASE("render scene: strokes and text become items in draw order, each eleme
     const Item& stroke = s.items()[s.order()[0]];
     CHECK(stroke.color.x > 0.8f);
     CHECK(stroke.color.w == 1);
-    CHECK_FALSE(s.atlas().texels().empty());
+    CHECK(s.atlas().end() > 0);
 }
 
 TEST_CASE("render scene: a layer above draws after, whatever the tree order") {
