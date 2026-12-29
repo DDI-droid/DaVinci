@@ -455,6 +455,19 @@ TEST_CASE("compositor: a finger that only taps clicks where it came down") {
     CHECK(r.output().find("pointer-enter 100.0 80.0\nbutton " + std::to_string(BTN_LEFT) + " 1\n") != std::string::npos);
 }
 
+TEST_CASE("compositor: a finger that is the mouse moves it along every place it was at, also while a second finger could still make it a scroll") {
+    Rig r({"mouse", kColour});
+    REQUIRE(r.until_printed("mapped 320x200"));
+    send_message(r.display, touch(display::TouchPhase::Down, 1, 100, 80));
+    send_message(r.display, touch(display::TouchPhase::Move, 1, 104, 82));
+    send_message(r.display, touch(display::TouchPhase::Move, 1, 110, 86));
+    send_message(r.display, touch(display::TouchPhase::Move, 1, 118, 95));
+    send_message(r.display, touch(display::TouchPhase::Move, 1, 121, 108));
+    CHECK(r.until_printed("motion 121.0 108.0"));
+    const std::string whole = "pointer-enter 100.0 80.0\nbutton " + std::to_string(BTN_LEFT) + " 1\nmotion 104.0 82.0\nmotion 110.0 86.0\nmotion 118.0 95.0\nmotion 121.0 108.0\n";
+    CHECK_MESSAGE(r.output().find(whole) != std::string::npos, r.output());
+}
+
 TEST_CASE("compositor: two fingers over an app that doesn't listen for touch scroll as they move, and click nothing") {
     Rig r({"mouse", kColour});
     REQUIRE(r.until_printed("mapped 320x200"));

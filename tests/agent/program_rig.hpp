@@ -50,7 +50,9 @@ struct IPad {
     streamtest::MemoryPicture pixels;
     surface::Follower follower{pixels};
 
-    IPad(const std::string& name, const quic_test::Machine& main) : machine(quic_test::joining(name, dv::MachineKind::IPad, main)) { library.open(); }
+    IPad(const std::string& name, const quic_test::Machine& main, quic_test::Start how = {}) : machine(quic_test::joining(name, dv::MachineKind::IPad, main, std::move(how))) {
+        library.open();
+    }
     World& w() { return *machine.world; }
     void take() {
         while (const auto record = records.next())
@@ -103,16 +105,17 @@ struct Rig {
     // The windows are as the media thread has them, but for what a test puts in its place.
     explicit Rig(int ipads = 1, process::SupervisorSettings with = settings(), const std::function<void(process::Windows&)>& instead = {})
         : processes(w, std::move(with), nullptr, windows(instead)) {
-        for (int i = 0; i < ipads; ++i) {
-            IPad& pad = *pads.emplace_back(std::make_unique<IPad>("programs-pad-" + std::to_string(i), main));
-            forest.machines.push_back(&pad.machine);
-            pad.here = quic_test::join(forest, pad.machine);
-            pad.view = pad.w().create(pad.here);
-            pad.w().set(pad.view, dv::ViewState{});
-            pad.display = pad.w().create(pad.here);
-            pad.show_at(60);
-            pad.w().set(pad.display, dv::ScreenView{pad.view});
-        }
+        for (int i = 0; i < ipads; ++i) join(std::make_unique<IPad>("programs-pad-" + std::to_string(i), main));
+    }
+    void join(std::unique_ptr<IPad> joins) {
+        IPad& pad = *pads.emplace_back(std::move(joins));
+        forest.machines.push_back(&pad.machine);
+        pad.here = quic_test::join(forest, pad.machine);
+        pad.view = pad.w().create(pad.here);
+        pad.w().set(pad.view, dv::ViewState{});
+        pad.display = pad.w().create(pad.here);
+        pad.show_at(60);
+        pad.w().set(pad.display, dv::ScreenView{pad.view});
     }
     process::Windows windows(const std::function<void(process::Windows&)>& instead) {
         process::Windows all = pictures.windows();
