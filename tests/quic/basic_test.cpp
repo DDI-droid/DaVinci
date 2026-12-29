@@ -116,6 +116,28 @@ TEST_CASE("quic: events and big records cross in both directions on one connecti
     CHECK(pair.client_side->sink.aborts.empty());
 }
 
+// After 4,096 records a frame's header can take the last 9 bytes of a packet; a record that grows by a byte each time brings that about.
+TEST_CASE("quic: a record whose turn comes with no room left in the packet for its data still arrives") {
+    constexpr std::size_t kEarlier = 4200, kPacket = 1500;
+    Pair pair;
+    pair.connect();
+    const Sink& sink = pair.server_side->sink;
+    const Record small = data_record(1, 1, 16);
+    std::size_t sent = 0;
+    REQUIRE(pair.wait(
+        [&] {
+            while (sent < kEarlier && pair.client->send(Pair::kLink, std::span<const Record>(&small, 1)).accepted_records) ++sent;
+            return sink.done.size() == kEarlier;
+        },
+        60000));
+    for (std::size_t more = 0; more < kPacket; ++more) {
+        CAPTURE(more);
+        REQUIRE(send_all(*pair.client, Pair::kLink, {data_record(1, 1, 20 * kKiB + more), data_record(2, 1, 20 * kKiB)}).accepted_records == 2);
+        REQUIRE(pair.wait([&] { return sink.done.size() == kEarlier + 2 * (more + 1); }, int(2000 * kSlowdown)));
+    }
+    CHECK(sink.corrupt == 0);
+}
+
 TEST_CASE("quic: several stacks handshake and carry records at once, each on its own network thread, again after their connections break") {
     constexpr int kPairs = 8;
     std::vector<std::unique_ptr<Pair>> pairs;
