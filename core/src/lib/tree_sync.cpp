@@ -2291,7 +2291,8 @@ void TreeSync::publish() {
             }
             note(*p, changes, ops);
             send(*p);
-            if (now - p->summary_at >= config_.timing.summary_every && p->unsent.empty()) send_summary(*p);
+            // What still waits to go differs there, and would only be sent twice.
+            if (now - p->summary_at >= config_.timing.summary_every && p->unsent.empty() && p->payloads.empty()) send_summary(*p);
         }
         if (sweep) changes_.forget_before(now > config_.timing.catch_up_steps ? now - config_.timing.catch_up_steps : 0);
     } else {
