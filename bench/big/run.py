@@ -21,7 +21,7 @@ import run as net  # noqa: E402
 SHORT_AWAY, LONG_AWAY = 3, 25
 SNAPSHOT_AFTER_STEPS = 600
 WORK = 8  # seconds of each kind of work
-SPEEDS = {"1gbit": "lan1g_rtt0.5_s", "50mbit": "shaped50_rtt10"}
+SPEEDS = {"1gbit": "lan1g_rtt0.5_s", "50mbit": "shaped50_rtt10", "far": "fast200_rtt150_s"}
 
 
 class Program:
