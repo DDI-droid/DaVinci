@@ -385,11 +385,16 @@ int run_board(const Args& args, const dv::node_process::Tell& tell) {
     sync_config.main = true;
     sync_config.board = board_id;
     sync_config.timing.steps_per_second = rate();
+    process::TakeFrames frames;
+#if DV_SHADER_COMPILER
+    stream::ProgramPictures program_pictures(beside("shaders"));
+    frames = [&](Id program, bool hook, process::Fd channel) { program_pictures.read({program, hook}, std::move(channel)); };
+#endif
     // Outlives the saver, so programs get their grace once the save is closed.
 #if DV_CODE_PROCESS
-    process::Processes processes(*world, {}, shared.get());
+    process::Processes processes(*world, {}, shared.get(), frames);
 #else
-    process::Processes processes(*world);
+    process::Processes processes(*world, {}, nullptr, frames);
 #endif
     device::Devices devices(*world, library.picking());
     save::Saver saver(*world, args.board, board_id);
@@ -403,7 +408,7 @@ int run_board(const Args& args, const dv::node_process::Tell& tell) {
         std::fprintf(stderr, "cannot compile the scene the iPads draw with: %s\n", shader_error.c_str());
         return 1;
     }
-    stream::NodeRender node_render(*world, library.order(), record_streams, beside("shaders"), scene->cull, scene->draw);
+    stream::NodeRender node_render(*world, library.order(), record_streams, beside("shaders"), scene->cull, scene->draw, &program_pictures);
 #else
     std::fprintf(stderr, "this davinci-node is built without Slang, so iPads get no scene and draw nothing\n");
 #endif

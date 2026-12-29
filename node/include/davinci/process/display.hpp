@@ -36,7 +36,7 @@ constexpr uint32_t kKeymapNameMax = 64;
 constexpr uint32_t fourcc(char a, char b, char c, char d) {
     return uint32_t(uint8_t(a)) | uint32_t(uint8_t(b)) << 8 | uint32_t(uint8_t(c)) << 16 | uint32_t(uint8_t(d)) << 24;
 }
-// The formats the node takes, all one plane of 4 bytes per pixel.
+// The formats the node takes, all of 4 bytes per pixel; a dmabuf that the GPU keeps compressed has more planes than that of its pixels.
 constexpr uint32_t kFormats[] = {fourcc('X', 'R', '2', '4'), fourcc('A', 'R', '2', '4'), fourcc('X', 'B', '2', '4'),
                                  fourcc('A', 'B', '2', '4')};
 constexpr uint32_t kBytesPerPixel = 4;

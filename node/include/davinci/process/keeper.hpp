@@ -59,8 +59,8 @@ using TakeFrames = std::function<void(Id program, bool hook, Fd channel)>;
 
 class Keeper {
 public:
-    // Whether the programs can connect to the board.
-    Keeper(SupervisorSettings settings, bool connects);
+    // Whether the programs can connect to the board, and who takes their frames; without one a display has nobody to send them to.
+    Keeper(SupervisorSettings settings, bool connects, TakeFrames frames);
     // Stops every program.
     ~Keeper();
     Keeper(const Keeper&) = delete;
@@ -95,11 +95,13 @@ private:
     std::shared_ptr<UhidDevice> plug(Handle handle, Id device, const DeviceWish& wish);
     void tell(Id program, const Run& run, const ProcessState& state);
     void tell_plugged(Id device, const std::shared_ptr<UhidDevice>& plugged);
-    void tell_channel(Id program, Handle handle);
+    Fd channel(Handle handle, const char* name) const;
+    void tell_channels(Id program, Handle handle);
     void tell_problem(const std::optional<std::string>& why);
 
     SupervisorSettings settings_;
     bool connects_;
+    TakeFrames frames_;
     Fd wake_;
     std::mutex mutex_; // For the three below, which both threads touch.
     std::vector<std::pair<Id, Wish>> wishes_;

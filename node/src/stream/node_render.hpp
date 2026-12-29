@@ -8,10 +8,11 @@
 
 #include "davinci/lib/tree_systems.hpp"
 #include "davinci/net/streams.hpp"
+#include "gpu.hpp"
 #include "pictures.hpp"
 #include "program_pictures.hpp"
 
-// dv.render on the main node: draws the entities RenderOn puts there, and sends each picture into the stream that code wired it to.
+// dv.render on the main node: draws the entities RenderOn puts there, and sends each picture into the stream that code wired it to; so it has programs' pictures sent.
 namespace dv::stream {
 
 class NodeRender {
@@ -26,18 +27,12 @@ public:
     uint64_t drawings() const { return pictures_ ? pictures_->drawings() : 0; }
 
 private:
-    // What drawing needs of the machine, or why it can't draw.
-    struct Gpu {
-        std::unique_ptr<render::VulkanDevice> device;
-        std::unique_ptr<Encoders> encoders;
-        std::unique_ptr<Passes> passes;
-        std::string why, no_video;
-    };
-
-    static Gpu open(const std::string& shaders);
     void step();
     void begin();
+    std::unique_ptr<Records> into(Id stream);
+    void follow_programs();
     std::string undrawn(Id id) const;
+    std::string unshown(Id id, bool hook) const;
     void tell(const std::vector<Id>& here);
 
     World& w_;
@@ -50,6 +45,7 @@ private:
     bool asked_ = false;
     std::optional<Gpu> gpu_;
     std::unique_ptr<Pictures> pictures_;
+    ProgramPictures* programs_;
     MissedSteps missed_;
     // Why entities get no picture, as it stands on them, by the entity.
     std::unordered_map<uint64_t, std::string> told_;

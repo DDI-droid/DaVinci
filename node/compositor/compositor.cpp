@@ -308,26 +308,50 @@ void Compositor::on_frame() {
 void Compositor::on_output_commit(wlr_output_event_commit* event) {
     const wlr_output_state* state = event->state;
     if (!(state->committed & WLR_OUTPUT_STATE_BUFFER) || !state->buffer) return;
-    export_frame(state->buffer, (state->committed & WLR_OUTPUT_STATE_DAMAGE) ? &state->damage : nullptr);
+    export_frame(*state);
 }
 
 // Sends the committed buffer itself, so the node reads the app's pixels with no copy.
-void Compositor::export_frame(wlr_buffer* buffer, const pixman_region32_t* damage) {
-    if (!server_.channel.connected() || in_flight_.size() >= display::kMaxFramesInFlight) return;
+void Compositor::export_frame(const wlr_output_state& state) {
+    left_out_ = in_flight_.size() >= display::kMaxFramesInFlight;
+    if (!server_.channel.connected() || left_out_) return;
     display::Frame f;
     std::vector<int> fds;
-    if (!describe(buffer, f, fds)) return;
-    if (damage) {
-        const pixman_box32_t* box = pixman_region32_extents(damage);
+    if (!describe(state.buffer, f, fds)) return;
+    if (state.committed & WLR_OUTPUT_STATE_DAMAGE) {
+        const pixman_box32_t* box = pixman_region32_extents(&state.damage);
         f.damage_x = box->x1;
         f.damage_y = box->y1;
         f.damage_width = box->x2 - box->x1;
         f.damage_height = box->y2 - box->y1;
     }
     f.sequence = ++sequence_;
-    if (!server_.channel.send(f, fds)) return;
-    in_flight_[f.sequence] = {wlr_buffer_lock(buffer), Clock::now()};
+    InFlight& frame = in_flight_[f.sequence];
+    frame.compositor = this;
+    frame.buffer = wlr_buffer_lock(state.buffer);
+    frame.since = Clock::now();
+    frame.frame = f;
+    frame.fds = fds;
     if (in_flight_.size() == 1) wl_event_source_timer_update(release_timer_, int(display::kFrameDoneTimeout.count()));
+    if (f.shared_memory) return frame.send();
+    // Readable once the GPU is done: the fence of the renderer, or else the buffer itself, which carries its writers'.
+    const bool fenced = state.committed & WLR_OUTPUT_STATE_WAIT_TIMELINE;
+    const int fence = fenced ? wlr_drm_syncobj_timeline_export_sync_file(state.wait_timeline, state.wait_point) : -1;
+    frame.drawing = wl_event_loop_add_fd(server_.loop, fence < 0 ? fds.front() : fence, WL_EVENT_READABLE, [](int, uint32_t, void* drawn) {
+        static_cast<InFlight*>(drawn)->send();
+        return 0;
+    }, &frame);
+    if (fence >= 0) close(fence);
+}
+
+void Compositor::InFlight::send() {
+    if (drawing) wl_event_source_remove(std::exchange(drawing, nullptr));
+    compositor->server_.channel.send(frame, fds);
+}
+
+Compositor::InFlight::~InFlight() {
+    if (drawing) wl_event_source_remove(drawing);
+    if (buffer) wlr_buffer_unlock(buffer);
 }
 
 bool Compositor::describe(wlr_buffer* buffer, display::Frame& f, std::vector<int>& fds) {
@@ -360,23 +384,16 @@ bool Compositor::describe(wlr_buffer* buffer, display::Frame& f, std::vector<int
 }
 
 void Compositor::release_frame(uint64_t sequence) {
-    auto it = in_flight_.find(sequence);
-    if (it == in_flight_.end()) return;
-    wlr_buffer_unlock(it->second.buffer);
-    in_flight_.erase(it);
+    in_flight_.erase(sequence);
+    if (!std::exchange(left_out_, false)) return;
+    wlr_damage_ring_add_whole(&scene_output_->damage_ring);
+    wlr_output_schedule_frame(output_);
 }
 
 // The app's buffers go back to it once the node has had them long enough, returned or not.
 void Compositor::release_stale_frames() {
     auto expired = Clock::now() - display::kFrameDoneTimeout;
-    for (auto it = in_flight_.begin(); it != in_flight_.end();) {
-        if (it->second.sent > expired) {
-            ++it;
-            continue;
-        }
-        wlr_buffer_unlock(it->second.buffer);
-        it = in_flight_.erase(it);
-    }
+    std::erase_if(in_flight_, [&](const auto& frame) { return frame.second.since <= expired; });
     if (!in_flight_.empty()) wl_event_source_timer_update(release_timer_, int(display::kFrameDoneTimeout.count()));
 }
 
@@ -489,7 +506,7 @@ void Compositor::forget(Popup* popup) {
 }
 
 Compositor::~Compositor() {
-    for (auto& [seq, frame] : in_flight_) wlr_buffer_unlock(frame.buffer);
+    in_flight_.clear();
     if (!server_.display) return;
     xwayland_.stop();
     wl_display_destroy_clients(server_.display);
