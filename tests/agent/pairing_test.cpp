@@ -28,6 +28,7 @@
 
 #include "cluster.hpp"
 #include "davinci/net/cluster.hpp"
+#include "davinci/net/limits.hpp"
 #include "davinci/net/quic/udp.hpp"
 #include "davinci/net/wire.hpp"
 #include "quic/forest.hpp"
@@ -362,7 +363,9 @@ TEST_CASE("pairing: over QUIC, a record whose header claims more than any memory
     Front front(paired);
     const std::string code = paired.new_code();
     constexpr dv::net::LinkId kLink = 1;
-    dv::net::QuicStack stack(quic_test::make_config(quic_test::make_identity("paired-raw")));
+    dv::net::QuicConfig config = quic_test::make_config(quic_test::make_identity("paired-raw"));
+    config.limits = dv::net::default_limits();
+    dv::net::QuicStack stack(std::move(config));
     const std::vector<std::byte> endpoint = quic_test::bytes_of(front.address());
     REQUIRE(stack.apply(dv::net::LinkIntent{dv::net::LinkIntentKind::Open, kLink, std::span<const std::byte>(endpoint)}) == dv::net::IntentResult::Accepted);
     quic_test::Side side(stack, kLink);
