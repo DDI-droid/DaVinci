@@ -72,7 +72,7 @@ constexpr uint32_t kUnknownCall = 0xFFFFFFFFu;
 constexpr uint32_t kContinueCall = 0xFFFFFFFEu;
 // The turn that brings what agents' code's world says of the board's systems (World::Mirrored); its answer is empty.
 constexpr uint32_t kShowSystems = 0xFFFFFFFDu;
-// The turn that runs systems of agent code one after another (SystemsToRun).
+// The turn that runs systems of agent code one after another: a SystemToRun for each, and a SystemOutcome from each.
 constexpr uint32_t kRunSystem = 0xFFFFFFFCu;
 // What the turn thread adds to the behavior it names while that runs once: it never runs again, so a crash disables nothing.
 constexpr uint64_t kOnceAction = uint64_t(1) << 63;
@@ -320,15 +320,14 @@ struct CompileResult {
     Registered registered;
 };
 
-// The call of a kRunSystem turn: each system's code and the entity it belongs to. One that runs once, or that nothing is known of yet, has the turn alone.
+// A system's code and the entity it belongs to, as they lie in the message. One that runs once, or that nothing is known of yet, has the turn alone.
 struct SystemToRun {
     uint64_t behavior = 0, queries = 0;
     Id entity;
     bool once = false, alone = false;
 };
-using SystemsToRun = std::vector<SystemToRun>;
 
-// What came of each of them: why it did not finish (empty if it did), its commands, what it printed and how many nanoseconds it took.
+// What came of it: why it did not finish (empty if it did), its commands, what it printed and how many nanoseconds it took.
 struct SystemOutcome {
     std::string error;
     std::vector<std::byte> commands;
@@ -337,7 +336,9 @@ struct SystemOutcome {
     // From one that takes queries and had the turn alone, once the board has all their types: what it reads and writes.
     std::optional<SystemAccess> takes;
 };
-using SystemOutcomes = std::vector<SystemOutcome>;
+
+void put_outcome(Writer& w, const SystemOutcome& m);
+SystemOutcome get_outcome(Reader& r);
 
 // The Clang CLI's status question; each agent has its own place in the notices.
 struct AskRequest {
@@ -355,15 +356,11 @@ std::vector<std::byte> encode(const LoadResult& m);
 std::vector<std::byte> encode(const CompileRequest& m);
 std::vector<std::byte> encode(const CompileResult& m);
 std::vector<std::byte> encode(const StatusReport& m);
-std::vector<std::byte> encode(const SystemsToRun& m);
-std::vector<std::byte> encode(const SystemOutcomes& m);
 std::vector<std::byte> encode(const ObserverRound& m);
 std::vector<std::byte> encode(const ObserversOutcome& m);
 std::vector<std::byte> encode(const World::Mirrored& m);
 bool decode(std::span<const std::byte> b, World::Mirrored& m);
 bool decode(std::span<const std::byte> b, AskRequest& m);
-bool decode(std::span<const std::byte> b, SystemsToRun& m);
-bool decode(std::span<const std::byte> b, SystemOutcomes& m);
 bool decode(std::span<const std::byte> b, ObserverRound& m);
 bool decode(std::span<const std::byte> b, ObserversOutcome& m);
 

@@ -84,9 +84,7 @@ private:
     World::SystemFn turn_of(const std::string& name);
     void run(const std::string& name);
     void run(std::span<QuerySystem* const> group, const Needs& needs) override;
-    void start(uint32_t thread, const SystemsToRun& systems);
-    // As many as the turn had, whatever it answered.
-    SystemOutcomes outcomes(size_t n) const;
+    void start(uint32_t thread, std::span<const SystemToRun> systems);
     void finish(const std::string& name, bool once, const SystemOutcome& out);
     void forget(const std::string& name, Entry& e);
     // After a turn that ended the code process, with the system that ran then.

@@ -25,13 +25,13 @@ struct Turns::Block {
     // The number of the last call, and of the last that was answered.
     TurnSignal to_code_process;
     alignas(kLine) std::atomic<uint32_t> answered{0};
-    // In the first block, for them all: how many were answered, so that every turn sees what those before it wrote, whichever thread had them.
-    std::atomic<uint32_t> all_answered{0};
     // In the first block, for them all: goes up when an answer comes while the board process sleeps.
     TurnSignal to_board_process;
     std::atomic<uint64_t> running{0}, loading{0};
     std::atomic<uint32_t> faulted{0}, begun{0};
     std::atomic<uint64_t> resident{0};
+    // In the first block, for them all: how many were answered, so that every turn sees what those before it wrote, whichever thread had them. The board process, which watches answered, doesn't read this line meanwhile.
+    std::atomic<uint32_t> all_answered{0};
     uint32_t kind = 0;
     uint32_t continues = 0;
     uint64_t bytes = 0;
