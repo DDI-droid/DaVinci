@@ -547,6 +547,13 @@ TEST_CASE("cluster link: with an address where nothing answers it still finds th
     const std::string reached = front->cluster.stack().local_addresses().front();
     device->set_address("127.0.0.1:9");
     front.reset();
+    // Until then it dials where it last heard the node process.
+    REQUIRE(quic_test::wait_until(
+        [&] {
+            device->poll();
+            return !device->problem().empty();
+        },
+        quic_test::kJoinMs));
     Front again(paired, true, reached);
     REQUIRE_MESSAGE(again.cluster.stack().error().empty(), again.cluster.stack().error());
     const std::uint32_t ask = device->list();
