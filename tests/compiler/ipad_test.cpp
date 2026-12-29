@@ -53,7 +53,14 @@ TEST_CASE("for an iPad: what code puts into a machine's tree is in its WebAssemb
     CHECK(back.ipad.module == code.ipad.module);
     CHECK(components(back) == components(code));
 
-    const Code by_function = compiled(*compiler, defined + "static void give(dv::World& w, dv::Machine ipad) { w.system(ipad, \"fall\", fall); }\n" + on_main_node("    give(w, ipad);\n"));
+    const Code by_function = compiled(*compiler, defined + "static void give(dv::World& w, dv::Machine ipad) {\n"
+                                                           "    w.system(ipad, \"fall\", fall);\n"
+                                                           "    for (const auto& s : w.systems(ipad))\n"
+                                                           "        if (s.on && !s.how_often.seconds) w.set_how_often(ipad, s.name, dv::every(2));\n"
+                                                           "    w.enable_system(ipad, \"fall\", true);\n"
+                                                           "    w.remove_system(ipad, \"dv.lifetime\");\n"
+                                                           "    if (!w.system(ipad, \"dv.lifetime\")) w.remove_system(ipad, \"fall\");\n"
+                                                           "}\n" + on_main_node("    give(w, ipad);\n"));
     CHECK(by_function.ipad.names == Strings{"fall"});
     CHECK(components(by_function) == Strings{"Falls"});
 
