@@ -1181,6 +1181,7 @@ TEST_CASE("scene: the lasso's loop is a thin dashed line and a selection has a t
         CAPTURE(zoom);
         Scene s;
         s.use_gpu_scene();
+        s.w->system("dv.selection", [](World&) {});
         const Id view = s.w->create(s.lib.root());
         s.w->set(view, ViewState{});
         // On the screen the line runs along y = 10 from x = 4, and the square is 8 wide around (32, 40).
@@ -1210,6 +1211,7 @@ TEST_CASE("scene: the lasso's loop is a thin dashed line and a selection has a t
     // Another iPad's view and selection, as the main node holds them.
     Scene s;
     s.use_gpu_scene();
+    s.w->system("dv.selection", [](World&) {});
     const Id machine(7, 1), view(7, 2), square(7, 3);
     REQUIRE(s.w->create_with_id(machine));
     s.w->set(machine, MachineKey{});
@@ -1223,6 +1225,42 @@ TEST_CASE("scene: the lasso's loop is a thin dashed line and a selection has a t
     RenderResult res;
     draw(s, *d, unit_view(), "lasso-elsewhere", &res);
     check_drew(res, 0, 0);
+    check_clean();
+}
+
+TEST_CASE("scene: the lasso's loop and frame are drawn as its tool says") {
+    Device* d = scene_device();
+    if (!d) return;
+    Scene s;
+    s.use_gpu_scene();
+    s.w->system("dv.selection", [](World&) {});
+    const Id view = s.w->create(s.lib.root()), tool = s.w->create(view);
+    s.w->set(view, ViewState{});
+    input::Lasso look;
+    look.color = {0, 1, 0, 1};
+    look.thickness = 4;
+    look.dash = 12;
+    look.gap = 8;
+    look.margin = 6;
+    s.w->set(tool, look);
+    input::LassoLoop loop;
+    loop.count = 2;
+    loop.points[0] = {4, 10};
+    loop.points[1] = {60, 10};
+    s.w->set(view, loop);
+    s.w->set(s.square({32, 40, 0}, 4, {1, 0, 0, 1}), input::Selected{view});
+    s.w->step();
+    const Image img = draw(s, *d, unit_view(), "lasso-look");
+    const Vec4 green = working_colour(look.color);
+    // Twelve points drawn and eight left out, four thick around y = 10.
+    for (const uint32_t x : {6u, 14u, 26u, 34u, 46u}) check_pixel(img, x, 10, green);
+    for (const uint32_t x : {18u, 22u, 38u, 42u}) check_pixel(img, x, 10, kClear);
+    for (const uint32_t y : {9u, 10u}) check_pixel(img, 8, y, green);
+    for (const uint32_t y : {6u, 13u}) check_pixel(img, 8, y, kClear);
+    // Its own size and the margin: from 22 to 42 across, and from 30 to 50 down.
+    const std::pair<uint32_t, uint32_t> on_frame[] = {{32, 29}, {32, 50}, {21, 40}, {42, 40}}, beside_it[] = {{32, 26}, {32, 33}, {18, 40}, {25, 40}, {32, 53}};
+    for (const auto& p : on_frame) check_pixel(img, p.first, p.second, green);
+    for (const auto& p : beside_it) check_pixel(img, p.first, p.second, kClear);
     check_clean();
 }
 

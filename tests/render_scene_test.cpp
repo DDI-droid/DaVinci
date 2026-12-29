@@ -12,6 +12,7 @@
 #include "davinci/lib/lasso.hpp"
 #include "davinci/lib/media.hpp"
 #include "davinci/lib/text.hpp"
+#include "davinci/render/colour.hpp"
 #include "davinci/render/gpu_scene.hpp"
 #include "davinci/render/renderer.hpp"
 #include "test_world.hpp"
@@ -265,6 +266,7 @@ TEST_CASE("render scene: moving an element rewrites only its record, in the step
 
 TEST_CASE("render scene: the lasso's lines come after everything, are written only when they change, and go with the selection") {
     Fixture f;
+    f.w->system("dv.selection", [](World&) {});
     const Id view = f.w->create(Id{});
     f.w->set(view, ViewState{});
     f.stroke(0);
@@ -312,6 +314,55 @@ TEST_CASE("render scene: the lasso's lines come after everything, are written on
     f.w->write<input::LassoLoop>(view)->closed = 1;
     draw();
     CHECK(s.order().size() == 3);
+}
+
+TEST_CASE("render scene: the lasso's tool says how its loop and its frame look, whichever tool is in use, and the frame goes with dv.selection") {
+    Fixture f;
+    f.w->system("dv.selection", [](World&) {});
+    const Id view = f.w->create(Id{}), tool = f.w->create(view), selected = f.stroke(0);
+    f.w->set(view, ViewState{});
+    f.w->set(tool, input::Lasso{});
+    f.w->set(selected, input::Selected{view});
+    GpuScene& s = f.start();
+    // What is drawn over the stroke.
+    const auto drawn = [&] {
+        f.w->step();
+        s.update(~0u);
+        draw_lasso(*f.w, s, 1);
+        std::vector<Item> lines;
+        for (size_t i = 1; i < s.order().size(); ++i) lines.push_back(s.items()[s.order()[i]]);
+        return lines;
+    };
+    const auto all_in = [](const std::vector<Item>& lines, Vec4 colour) {
+        const Vec4 c = working_colour(colour);
+        return std::all_of(lines.begin(), lines.end(), [&](const Item& i) { return i.color.x == c.x && i.color.y == c.y && i.color.z == c.z && i.color.w == c.w; });
+    };
+    const Vec4 green{0, 0.6f, 0.2f, 1};
+    std::vector<Item> lines = drawn();
+    REQUIRE(lines.size() == 4);
+    CHECK(all_in(lines, input::Lasso{}.color));
+    f.w->write<input::Lasso>(tool)->color = green;
+    lines = drawn();
+    REQUIRE(lines.size() == 4);
+    CHECK(all_in(lines, green));
+    f.w->stop_system("dv.selection");
+    CHECK(drawn().empty());
+
+    input::LassoLoop loop;
+    loop.count = 2;
+    loop.points[1] = {100, 0};
+    f.w->set(view, loop);
+    lines = drawn();
+    CHECK(lines.size() == 10);
+    CHECK(all_in(lines, green));
+    f.w->write<input::Lasso>(tool)->dash = 16;
+    CHECK(drawn().size() == 5);
+    // Dashes of nothing count as one point long, so the line has an end.
+    f.w->write<input::Lasso>(tool)->dash = 0;
+    f.w->write<input::Lasso>(tool)->gap = 0;
+    CHECK(drawn().size() == 100);
+    f.w->write<input::Lasso>(tool)->thickness = 0;
+    CHECK(drawn().empty());
 }
 
 TEST_CASE("renderer keeps changed order after an earlier scene buffer allocation fails") {

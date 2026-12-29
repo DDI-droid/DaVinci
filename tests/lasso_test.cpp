@@ -415,14 +415,49 @@ TEST_CASE("lasso: what code selects itself has a frame that a finger drags with 
     b.settle();
     const auto place = [&](Id id) { return b.w->get<WorldPlacement>(id); };
     const Box2 frame = selection_frame(*b.w, b.viewer, 2, place);
-    CHECK(near(frame.min, {100 - kFrameMargin / 2, 100 - kFrameMargin / 2}));
-    CHECK(near(frame.max, {140 + kFrameMargin / 2, 140 + kFrameMargin / 2}));
+    CHECK(near(frame.min, {94, 94}));
+    CHECK(near(frame.max, {146, 146}));
     CHECK(selection_frame(*b.w, b.other_machine(), 2, place).empty());
     b.drag({95, 95}, {145, 95});
     CHECK(near(b.local(card), {150, 100}));
     b.drag({160, 110}, {190, 110}, Source::Pencil);
     CHECK(near(b.local(card), {150, 100}));
     CHECK(b.strokes() == 1);
+}
+
+TEST_CASE("lasso: its tool says how far the frame stands off, also while the pen is in use, a finger takes it there, and without dv.selection there is none") {
+    Board b;
+    const Id pen = b.w->create(b.viewer), card = b.card(100, 100);
+    b.w->set(pen, ink_input::InkTool{});
+    b.w->set(b.viewer, ActiveTool{pen});
+    b.settle();
+    b.w->set(card, Selected{b.viewer});
+    b.settle();
+    const auto frame = [&] { return selection_frame(*b.w, b.viewer, 2, [&](Id id) { return b.w->get<WorldPlacement>(id); }); };
+    Lasso wide;
+    wide.margin = 60;
+    b.w->set(b.tool, wide);
+    CHECK(near(frame().min, {70, 70}));
+    CHECK(near(frame().max, {170, 170}));
+    b.drag({50, 120}, {90, 120});
+    CHECK(near(b.local(card), {140, 100}));
+    b.w->stop_system("dv.selection");
+    CHECK(frame().empty());
+}
+
+TEST_CASE("lasso: of what code selected, a drag moves only ink and what is Draggable, also when that stands on something that stays") {
+    Board b;
+    const Id pinned = b.box(100, 100, 60, 60), note = b.card(10, 10, 20, pinned), line = b.stroke({100, 200}, {140, 200}), card = b.card(200, 100);
+    for (Id id : {pinned, note, line, card}) b.w->set(id, Selected{b.viewer});
+    b.settle();
+    b.stages.clear();
+    b.drag({220, 120}, {260, 120});
+    CHECK(near(b.local(pinned), {100, 100}));
+    CHECK(near(b.local(note), {50, 10}));
+    CHECK(near(b.local(line), {140, 200}));
+    CHECK(near(b.local(card), {240, 100}));
+    CHECK(std::none_of(b.stages.begin(), b.stages.end(), [&](const auto& s) { return s.first == pinned; }));
+    CHECK(b.selected() == ids({pinned, note, line, card}));
 }
 
 TEST_CASE("lasso: code replaces what a loop picks and how the selection moves by the systems' names") {
