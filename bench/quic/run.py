@@ -592,7 +592,7 @@ def events_row(binary: str, certs: dict, out: pathlib.Path, results: list, profi
 
 
 def reference_row(binary: str, certs: dict, out: pathlib.Path, results: list, profile_name: str, bulk_mib: int, label: str = "") -> dict:
-    """Raw picoquic on its select loop with BBR and no cap, on the same path: the denominator of D4 and of the latency ratios."""
+    """Raw picoquic on its select loop with BBR and no cap, on the same path: the denominator of the latency ratios."""
     label = label or f"reference_{profile_name}"
     setup(PROFILES[profile_name], False, out)
     reference = sampled(lambda: run_reference(binary, certs, out, label, bulk_mib))

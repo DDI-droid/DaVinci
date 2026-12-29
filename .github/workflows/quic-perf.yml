@@ -51,7 +51,7 @@ jobs:
         run: cmake --build build --target quic_bench rt_picoquic_select -- -k 0
       - name: Build the recorded commit, which our CPU cost is judged against on this machine (D4)
         run: bash bench/quic/recorded_build.sh
-      - name: Our stack, the recorded commit's and raw picoquic in turn behind the 50 Mbit/s token bucket, seven rounds
+      - name: Our stack, the recorded commit's and raw picoquic in turn behind the 50 Mbit/s token bucket, seven rounds and up to 8 more for the CPU cost
         shell: bash
         run: |
           set -o pipefail
