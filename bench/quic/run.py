@@ -435,7 +435,7 @@ def gate_ours(binary: str, certs: dict, out: pathlib.Path, case: dict, label: st
     figures = gate_figures(links, peers)
     totals = next((row for row in rows if row.get("role") == "receiver_totals"), {})
     sent = [last_json(client_out) for client_out, _ in outputs]
-    tx_ns = sum(client.get("stack_cpu_ns", 0) for client in sent)
+    tx_ns = sum(client["stack_cpu_ns"] for client in sent) if all(client.get("stack_cpu_ns") for client in sent) else 0  # Unknown when one client has no result.
     bulks = [link["bytes"] for link in links if link["done"]]
     kib = sum(bulks) / 1024.0 if len(bulks) >= peers else 0  # The CPU cost needs every link's bulk, not its events.
     receivers = [row for row in rows if row.get("role") == "receiver"]
