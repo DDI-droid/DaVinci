@@ -18,8 +18,6 @@ struct Server {
 
     // The surface at output point (x, y), with the point in the surface's coordinates; null over no surface.
     wlr_surface* surface_at(double x, double y, double& sx, double& sy) const;
-    // Where an xdg surface's top left sits on the output.
-    bool origin(wlr_surface* surface, double& x, double& y) const;
 };
 
 // Milliseconds on the monotonic clock, for events the compositor makes itself.

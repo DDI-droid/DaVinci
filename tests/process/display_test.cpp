@@ -217,15 +217,8 @@ TEST_CASE("display: pointer and text field states are checked") {
     odd.constraint = Constraint(9);
     CHECK(rejection(odd, {}) == "unknown pointer constraint");
 
-    TextInputState field;
-    field.enabled = 1;
-    field.caret_width = 7;
-    REQUIRE(round_trip(field));
-    TextInputState caret;
-    caret.caret_height = -1;
-    CHECK(rejection(caret, {}) == "text caret out of range");
     Fd stray = memory(1);
-    CHECK(rejection(field, {stray.get()}) == "message carries fds it should not");
+    CHECK(rejection(PointerState{}, {stray.get()}) == "message carries fds it should not");
 }
 
 TEST_CASE("display: a Text packet carries its edit, and malformed ones are refused") {

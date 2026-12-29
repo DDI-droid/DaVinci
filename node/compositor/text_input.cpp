@@ -1,7 +1,5 @@
 #include "text_input.hpp"
 
-#include <cstring>
-
 namespace dv::compositor {
 
 namespace display = dv::process::display;
@@ -26,9 +24,6 @@ void TextInput::on_new_input(wlr_text_input_v3* input) {
     auto field = std::make_unique<Field>();
     field->owner = this;
     field->input = input;
-    bind<&Field::on_change>(field->enable, &input->events.enable, field.get());
-    bind<&Field::on_change>(field->commit, &input->events.commit, field.get());
-    bind<&Field::on_change>(field->disable, &input->events.disable, field.get());
     bind<&Field::on_destroy>(field->destroy, &input->events.destroy, field.get());
     fields_.push_back(std::move(field));
     enter_if_focused(input, server_->seat->keyboard_state.focused_surface);
@@ -41,7 +36,6 @@ void TextInput::on_focus_change(wlr_seat_keyboard_focus_change_event* event) {
         if (input->focused_surface && input->focused_surface != event->new_surface) wlr_text_input_v3_send_leave(input);
         enter_if_focused(input, event->new_surface);
     }
-    report();
 }
 
 void TextInput::enter_if_focused(wlr_text_input_v3* input, wlr_surface* surface) {
@@ -60,27 +54,6 @@ wlr_text_input_v3* TextInput::active() const {
 
 void TextInput::forget(Field* field) {
     fields_.remove_if([&](const std::unique_ptr<Field>& f) { return f.get() == field; });
-    report();
-}
-
-// Tells the node about the focused field when anything about it changed.
-void TextInput::report() {
-    display::TextInputState state;
-    if (wlr_text_input_v3* input = active()) {
-        double x = 0, y = 0;
-        server_->origin(input->focused_surface, x, y);
-        const wlr_box& caret = input->current.cursor_rectangle;
-        state.enabled = 1;
-        state.hint = input->current.content_type.hint;
-        state.purpose = input->current.content_type.purpose;
-        state.caret_x = caret.x + int32_t(x);
-        state.caret_y = caret.y + int32_t(y);
-        state.caret_width = caret.width;
-        state.caret_height = caret.height;
-    }
-    if (std::memcmp(&state, &reported_, sizeof(state)) == 0) return;
-    reported_ = state;
-    server_->channel.send(state);
 }
 
 void TextInput::edit(const display::TextEdit& e, uint32_t time_ms) {

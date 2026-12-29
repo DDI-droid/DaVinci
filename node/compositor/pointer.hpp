@@ -8,7 +8,7 @@
 
 namespace dv::compositor {
 
-// The seat's pointer: absolute motion from the iPad, raw motion for games, and pointer locks and confinement.
+// The seat's pointer: absolute motion, raw motion for games, and pointer locks and confinement.
 class Pointer {
 public:
     bool start(Server& server);
@@ -19,7 +19,7 @@ public:
     void button(const process::display::PointerButton& b);
     void axis(const process::display::PointerAxis& a);
 
-    // For tools that drive the pointer, such as a pen over an app without tablet support.
+    // For what drives the pointer: a pen over an app without tablet support, and fingers over one without touch.
     void move(double x, double y, uint32_t time_ms);
     void press(uint32_t button, bool pressed, uint32_t time_ms);
 

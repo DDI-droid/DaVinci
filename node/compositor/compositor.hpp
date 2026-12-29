@@ -90,7 +90,8 @@ private:
     bool describe(wlr_buffer* buffer, process::display::Frame& f, std::vector<int>& fds);
     void release_frame(uint64_t sequence);
     void release_stale_frames();
-    void resize(uint32_t width, uint32_t height);
+    void resize(const process::display::Resize& m);
+    void take_size(int width, int height);
     bool commit_mode(int width, int height);
 
     Server server_;
@@ -100,6 +101,7 @@ private:
     wlr_output_layout* layout_ = nullptr;
     wlr_scene_output_layout* scene_layout_ = nullptr;
     wlr_output* output_ = nullptr;
+    int refresh_ = 60000; // in thousandths of a frame a second
     wlr_scene_output* scene_output_ = nullptr;
     wlr_xdg_shell* xdg_shell_ = nullptr;
     Keyboard keyboard_;
