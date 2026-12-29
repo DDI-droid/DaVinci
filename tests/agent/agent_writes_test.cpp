@@ -472,6 +472,7 @@ TEST_CASE("phases: the parts of an iPad's step run in the node's order as its ap
     library.open();
     const wires::Wires event_wires(w, *pad.network);
     render::GpuScene scene(w, library.order());
+    start_systems(w);
     CHECK(joined(order_of(w, kPadOrder)) == joined(kPadOrder));
     {
         render::GpuScene second(w, library.order());

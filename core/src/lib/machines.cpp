@@ -6,6 +6,7 @@
 #include <cstring>
 
 #include "davinci/lib/interact.hpp"
+#include "davinci/lib/tree_systems.hpp"
 #include "davinci/sync.hpp"
 
 namespace dv::machines {
@@ -132,6 +133,7 @@ void install(World& w) {
     if (!w.has_observer("dv.let_go")) w.on_set<ConnectionState>("dv.let_go", let_go);
     if (!w.has_observer("dv.ask_anew")) w.on_set<LiveSync>("dv.ask_anew", ask_anew);
     if (!w.has_observer("dv.unask")) w.on_remove<LiveSync>("dv.unask", unask);
+    tree_systems::install(w);
 }
 
 Id pair(World& w, const MachineArrived& arrival) {
@@ -153,7 +155,7 @@ Id pair(World& w, const MachineArrived& arrival) {
         MachineKey key;
         std::memcpy(key.sha256, arrival.key, sizeof(key.sha256));
         const TypeId kind = arrival.kind == MachineKind::IPad ? w.type<IPad>() : w.type<Node>();
-        const ComponentValue values[] = {{w.type<MachineKey>(), &key}, {kind, nullptr}, {w.type<Version>(), &version}};
+        const ComponentValue values[] = {{w.type<MachineKey>(), &key}, {kind, nullptr}, {w.type<Version>(), &version}, {w.type<TreeSystems>(), nullptr}};
         if (number >= kLocalDevice || !w.create_with_id(Id(uint16_t(number), 1), {}, values)) {
             w.report("pairing: no device number is free");
             return {};

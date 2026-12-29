@@ -26,6 +26,7 @@ add_executable(dv_quic_tests
   sync_crash_test.cpp
   sync_sim_test.cpp
   sync_test.cpp
+  tree_systems_test.cpp
   udp_test.cpp
   wire_test.cpp
   wires_bytes_test.cpp

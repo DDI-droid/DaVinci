@@ -239,6 +239,11 @@ struct ParentGone {
     Id parent;
 };
 
+// The machine whose tree a call is about, by its entity.
+struct Machine {
+    Id id;
+};
+
 struct Change {
     Id id;
     TypeId type;
@@ -593,6 +598,12 @@ public:
     };
     // Every system in the order a step runs them.
     std::vector<SystemInfo> systems() const;
+    // The same calls for the tree of a machine, where the systems and observers in it run over that tree only; the main node's own is this world (lib/tree_systems.cpp).
+    bool system(Machine machine, const std::string& name);
+    void set_how_often(Machine machine, const std::string& name, HowOften how_often);
+    void enable_system(Machine machine, const std::string& name, bool on);
+    void remove_system(Machine machine, const std::string& name);
+    std::vector<SystemInfo> systems(Machine machine);
     // Goes up whenever a system or an observer comes, goes or changes, or the step that a system's seconds count from.
     uint64_t systems_version() const { return systems_version_; }
     // What a world that runs no systems itself, as agents' code's, says of the board's.

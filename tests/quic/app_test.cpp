@@ -221,6 +221,7 @@ TEST_CASE("app: pairing makes one board element under an iPad's machine element,
     }
     dv::save::Loaded loaded = dv::save::load(dir.path);
     REQUIRE(loaded.world);
+    loaded.world->payloads().backing = dv::save::payload_reader(dir.path);
     Start again;
     again.listen = address;
     again.world = std::move(loaded.world);

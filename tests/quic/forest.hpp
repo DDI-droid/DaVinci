@@ -13,6 +13,8 @@
 #include "davinci/lib/loader.hpp"
 #include "davinci/lib/machines.hpp"
 #include "davinci/lib/tree_sync.hpp"
+#include "davinci/lib/tree_systems.hpp"
+#include "davinci/payloads.hpp"
 #include "davinci/net/network.hpp"
 #include "support.hpp"
 #include "test_world.hpp"
@@ -159,12 +161,21 @@ inline bool up(dv::World& w, dv::Id machine, dv::Id peer) {
     return state && state->status == dv::ConnectionStatus::Up;
 }
 
-// Joins the machine: both ends of its star connection up, each in its own machine's world, and its sync holding its tree.
+// Whether the list of the systems in the machine's tree is there, so that they run.
+inline bool has_systems(const Machine& m) {
+    dv::World& w = *m.world;
+    const dv::Id machine = m.network->machine();
+    const dv::TreeSystems* systems = w.alive(machine) ? w.get<dv::TreeSystems>(machine) : nullptr;
+    return systems && (!systems->list || w.payloads().has(systems->list));
+}
+
+// Joins the machine: both ends of its star connection up, each in its own machine's world, and its sync holding its tree with its systems.
 inline dv::Id join(Forest& forest, Machine& m) {
     dv::Id element;
     const bool joined = forest.until([&] {
         element = forest.element(m);
         return element && m.sync->joined() && forest.main.sync->joined(element) && up(*m.world, element, dv::kMainMachine) &&
+               has_systems(m) &&
                up(*forest.main.world, dv::kMainMachine, element);
     });
     REQUIRE(joined);

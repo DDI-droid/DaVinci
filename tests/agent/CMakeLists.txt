@@ -39,6 +39,7 @@ add_executable(dv_code_process_tests
   session_record_test.cpp
   shared_world_test.cpp
   systems_test.cpp
+  tree_systems_test.cpp
   turns_test.cpp
 )
 target_link_libraries(dv_code_process_tests PRIVATE dv_code_process dv_pairing dv_quic dv_doctest dv_warnings)
