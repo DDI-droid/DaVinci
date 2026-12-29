@@ -109,6 +109,16 @@ TEST_CASE("sync: an iPad that opens a full board asks for none of the payloads t
     CHECK(b.x.sync->held() == 0);
 }
 
+TEST_CASE("sync: an iPad that opens a full board over a slow line is sent hardly more than the board") {
+    FullBoard b;
+    b.joined();
+    CHECK(b.until([&] { return b.all_here() == kShapes; }));
+    const auto line = b.main.stack->link_stats(b.main.network->link_of(dv::machines::end_to(*b.main.world, dv::kMainMachine, b.xe)));
+    REQUIRE(line);
+    // A shape is 400 bytes of outline and about 130 of its own.
+    CHECK(line->bytes_sent < uint64_t(kShapes) * 1000);
+}
+
 TEST_CASE("sync: a payload that doesn't come is asked for again, each time after twice as long, and goes in once the other side has it") {
     Start main_start, x_start;
     main_start.sync.timing.summary_every = 1000000;
