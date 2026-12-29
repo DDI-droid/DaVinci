@@ -11,6 +11,7 @@
 #include <span>
 
 #include "davinci/process/hook.hpp"
+#include "gpu_file.hpp"
 #include "pictures.hpp"
 
 namespace dv::stream {
@@ -37,12 +38,17 @@ uint32_t opaque(uint32_t pixel, bool blue_first) {
     return blue_first ? kAlpha | (pixel & kGreen) | (pixel >> 16 & kByte) | (pixel & kByte) << 16 : kAlpha | pixel;
 }
 
+// Where the picture's far corner is on the entity that shows it.
+Vec2 far_corner(const ProgramPictures::Show& show, Vec2 frame) {
+    return show.max.x > show.min.x && show.max.y > show.min.y ? show.max : Vec2{show.min.x + frame.x, show.min.y + frame.y};
+}
+
 surface::Surface surface_of(const ProgramPictures::Show& show, const display::Frame& f) {
     surface::Surface s;
     s.width = f.width;
     s.height = f.height;
     s.min = show.min;
-    s.max = show.max.x > show.min.x && show.max.y > show.min.y ? show.max : Vec2{show.min.x + float(f.width), show.min.y + float(f.height)};
+    s.max = far_corner(show, {float(f.width), float(f.height)});
     s.colours = surface::Colours::Srgb;
     return s;
 }
@@ -79,6 +85,9 @@ void ProgramPictures::read(From from, Fd channel) {
 process::Windows ProgramPictures::windows() {
     process::Windows out;
     out.frames = [this](Id program, bool hook, Fd channel) { read({program, hook}, std::move(channel)); };
+    out.part = [this](Id stream, Vec2 at) { return part(stream, at); };
+    out.rate = [this](Id program) { return rate(program); };
+    out.gpu = gpu_file;
     return out;
 }
 
@@ -103,6 +112,25 @@ std::optional<Vec2> ProgramPictures::size(From from) const {
     const std::lock_guard lock(mu_);
     const auto at = sizes_.find(from);
     return at == sizes_.end() ? std::nullopt : std::optional(at->second);
+}
+
+std::optional<Vec2> ProgramPictures::part(Id stream, Vec2 at) const {
+    const std::lock_guard lock(mu_);
+    const auto wanted = wanted_.find(stream.v);
+    const auto size = wanted == wanted_.end() ? sizes_.end() : sizes_.find(wanted->second.show.from);
+    if (size == sizes_.end()) return std::nullopt;
+    const Vec2 min = wanted->second.show.min, max = far_corner(wanted->second.show, size->second);
+    return Vec2{(at.x - min.x) / (max.x - min.x), (at.y - min.y) / (max.y - min.y)};
+}
+
+float ProgramPictures::rate(Id program) const {
+    const std::lock_guard lock(mu_);
+    float most = 0;
+    for (const auto& [stream, wanted] : wanted_) {
+        const Show& show = wanted.show;
+        if (show.from.program == program) most = std::max(most, show.settings.video_rate > 0 ? std::min(show.settings.video_rate, show.rate) : show.rate);
+    }
+    return most > 0 ? most : Show{}.rate;
 }
 
 std::string ProgramPictures::failure(uint64_t stream) const {
@@ -225,8 +253,8 @@ void ProgramPictures::show(Shown& s) {
     s.picture->listen();
     if (std::string problem = s.picture->problem(); !problem.empty()) report(std::move(problem));
     Sending how = sending(s.show.settings, steps_a_second_, uint64_t(s.steps));
-    // A program draws by itself and in its display's size, so the rate that code wrote is the video's, and no side is too long for it.
-    if (s.show.settings.video_rate > 0) how.rate = std::max(s.show.settings.video_rate, kLeastRate);
+    // A program draws by itself and in its display's size, so its video has the rate that code wrote or else the iPad's, and no side is too long for it.
+    how.rate = std::max(s.show.settings.video_rate > 0 ? s.show.settings.video_rate : s.show.rate, kLeastRate);
     how.video_side = 0;
     const auto source = sources_.find(s.show.from);
     Source* from = source == sources_.end() || !source->second.newest || !source->second.broken.empty() ? nullptr : &source->second;

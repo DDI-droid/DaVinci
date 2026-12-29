@@ -62,6 +62,10 @@ public:
     void follow(const std::map<uint64_t, Show>& shows, float steps_a_second, uint64_t step, const OpenStream& open_stream);
     // The newest frame's size; nothing before the first.
     std::optional<Vec2> size(From from) const;
+    // Which part of a stream's picture is at a point of the entity that shows it, in its own units: 0 to 1 on each side. Nothing before the first frame.
+    std::optional<Vec2> part(Id stream, Vec2 at) const;
+    // The most pictures a second of a program that anyone can see: what the iPads show, or less when code wrote so.
+    float rate(Id program) const;
     // Why a stream has no picture, or nothing.
     std::string failure(uint64_t stream) const;
     // What to report, each once.

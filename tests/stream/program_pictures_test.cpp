@@ -19,6 +19,7 @@
 #include "process/board_rig.hpp"
 #include "process/packets.hpp"
 #include "process/vk_frames.hpp"
+#include "src/stream/gpu_file.hpp"
 #include "src/stream/program_pictures.hpp"
 #include "stage.hpp"
 
@@ -251,6 +252,16 @@ TEST_CASE("program pictures: a window that stands still is taken again some time
     REQUIRE(f.until([&] { return f.records() > 0; }));
     CHECK(first_colour(f.newest()) == kColour);
     CHECK(f.until([&] { return f.pictures.failure(kStream).empty(); }));
+}
+
+TEST_CASE("program pictures: the GPU that makes them says its device file, and a software GPU says none") {
+    std::string why;
+    const auto device = render::VulkanDevice::open({}, &why);
+    if (!device) return;
+    const std::string file = dv::stream::gpu_file();
+    MESSAGE(device->description() << ": '" << file << "'");
+    if (device->description().find("llvmpipe") != std::string::npos) CHECK(file.empty());
+    else CHECK((file.empty() || ::access(file.c_str(), R_OK | W_OK) == 0));
 }
 
 TEST_CASE("program pictures: a broken connect message of the hook ends its picture and says why") {
