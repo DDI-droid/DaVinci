@@ -108,3 +108,15 @@ TEST_CASE("render atlas: a blob nothing holds is freed after a while and its tex
     CHECK(next.blob->texels == texels);
     CHECK(next.blob->at == at);
 }
+
+TEST_CASE("render atlas: a blob that draws nothing, as a space does, frees no texels when it goes") {
+    Atlas atlas;
+    const Vec2 point[3] = {{1, 1}, {1, 1}, {1, 1}}, square[4] = {{0, 0}, {1, 0}, {1, 1}, {0, 1}};
+    REQUIRE(atlas.outline(Hash128{1, 1}, point).found == Found::Empty);
+    atlas.sweep(kKeepRenderings + 1);
+    CHECK(atlas.end() == 0);
+    REQUIRE(atlas.outline(Hash128{2, 2}, square).found == Found::Ready);
+    const std::vector<Written> written = atlas.take_written();
+    REQUIRE(written.size() == 1);
+    CHECK(written[0].at == 0);
+}
