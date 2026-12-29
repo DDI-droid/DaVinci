@@ -6,7 +6,7 @@
 #include "davinci/framework.hpp"
 #include "davinci/lib/ink.hpp"
 
-// The boards bench/big measures: a wide one of handwriting, one that also has text, images and agents' entities, and one of photos from a camera.
+// The boards bench/big measures: a wide one of handwriting, one that also has text, images and agents' entities, and one of photos from a camera. A centred board is the mixed one with images only in the view at its middle, to tell what the others cost.
 namespace big {
 
 // An agent's entity: data its code works with, drawn by nothing.

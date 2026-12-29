@@ -119,7 +119,7 @@ Id write_stroke(World& w, Id board, dv::Vec2d at, Random& random) {
 }
 
 Plan fill(World& w, Id board, const std::string& kind, size_t things, const std::function<void()>& step) {
-    const bool mixed = kind == "mixed", photos = kind == "photos";
+    const bool centred = kind == "centred", mixed = centred || kind == "mixed", photos = kind == "photos";
     if (!mixed && !photos && kind != "handwriting") throw std::runtime_error("no such board: " + kind);
     Random random;
     const dv::Author ipad{board.device(), dv::sync::kSyncAgent}, agent{dv::kNodeDevice, 1}, before = w.author();
@@ -131,14 +131,20 @@ Plan fill(World& w, Id board, const std::string& kind, size_t things, const std:
     plan.kind = kind;
     plan.things = things;
     for (size_t i = 0; i < things; ++i) {
+        const dv::Vec2d c = cell(i, things);
+        plan.side = std::max(plan.side, (std::max(c.x, c.y) + 1) * size);
+    }
+    plan.middle = {plan.side / 2, plan.side / 2};
+    // How far from the middle, in screens.
+    const auto off = [&](dv::Vec2d at) { return std::max(std::abs(at.x - plan.middle.x) / kScreen.x, std::abs(at.y - plan.middle.y) / kScreen.y); };
+    for (size_t i = 0; i < things; ++i) {
         const dv::Vec2d c = cell(i, things), at{c.x * size, c.y * size};
-        plan.side = std::max({plan.side, at.x + size, at.y + size});
         Id id;
         // Agents' entities stand among the others, so they are made all along.
         if (agents && i * agents / things != (i + 1) * agents / things) {
             write_as(w, agent);
             id = w.create(board, placed(at), AgentNote{{at.x, at.y, 0, 1}, uint32_t(i), 0});
-        } else if (photos || (mixed && i % kImageEvery == 1)) {
+        } else if (photos || (mixed && i % kImageEvery == 1 && (!centred || off(at) < 0.5))) {
             write_as(w, ipad);
             const std::vector<std::byte> file = photo(random, photos ? kPhotoWidth : kImageWidth, photos ? kPhotoHeight : kImageHeight);
             id = dv::image::create(w, file.data(), file.size(), placed(at, photos ? kPhotoScale : kImageScale), board);
@@ -159,12 +165,10 @@ Plan fill(World& w, Id board, const std::string& kind, size_t things, const std:
     plan.mark = w.create(board, Mark{});
     step();
     plan.kids = things + 1;
-    plan.middle = {plan.side / 2, plan.side / 2};
-    const auto off = [&](const auto& t) { return std::max(std::abs(t.first.x - plan.middle.x) / kScreen.x, std::abs(t.first.y - plan.middle.y) / kScreen.y); };
     const size_t near = std::min(kNear, all.size());
-    std::partial_sort(all.begin(), all.begin() + long(near), all.end(), [&](const auto& a, const auto& b) { return off(a) < off(b); });
+    std::partial_sort(all.begin(), all.begin() + long(near), all.end(), [&](const auto& a, const auto& b) { return off(a.first) < off(b.first); });
     for (size_t i = 0; i < near; ++i) {
-        plan.in_view += off(all[i]) < 0.5;
+        plan.in_view += off(all[i].first) < 0.5;
         plan.near.push_back(all[i].second);
     }
     return plan;

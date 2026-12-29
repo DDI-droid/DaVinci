@@ -43,7 +43,7 @@ constexpr int kSamplesASecond = 240, kStrokeSamples = 120;
 constexpr double kEraserRadius = 8, kHitRadius = 4;
 constexpr double kPanPointsASecond = 6000;
 constexpr const char* kUsage =
-    "bench_big make DIR handwriting|mixed|photos THINGS MAIN.pem MAIN.key IPAD.pem IPAD.key\n"
+    "bench_big make DIR handwriting|mixed|centred|photos THINGS MAIN.pem MAIN.key IPAD.pem IPAD.key\n"
     "bench_big main DIR LISTEN MAIN.pem MAIN.key shaders=DIR [snapshot_every=STEPS] [records=N]\n"
     "bench_big ipad DIR ENDPOINT IPAD.pem IPAD.key [ask_again=STEPS] [records=N]\n"
     "bench_big alone DIR shaders=DIR    the iPad's side on a board from the disk, without a main node\n"
@@ -544,23 +544,30 @@ private:
     const Clock::time_point began_ = Clock::now();
 };
 
-// What a joining iPad still lacks: its first view, then everything.
+// What a joining iPad still lacks: its first view, then everything; it notes how far that is, ever less often.
 class Arriving {
 public:
     explicit Arriving(const Plan& plan) : plan_(plan), view_(plan.near.begin(), plan.near.begin() + long(plan.in_view)) {}
 
     // After each frame, which had the board in it or not; true once everything is there.
     bool look(World& w, const dv::sync::TreeSync& sync, bool drawn, Clock::time_point dialled) {
+        if (ms_since(dialled) >= next_note_) note(w, sync, ms_since(dialled));
         if (!sync.joined()) return false;
         const Id board = dv::machines::own_board(w);
         if (joined_ < 0) {
             print("{\"case\":\"joined\",\"ms\":%.0f}", joined_ = ms_since(dialled));
             w.set(w.create(board), Mark{clock_us()});
+            next_note_ = 0;
         }
         if (pictured_ < 0) wait_for_shaders(w, board, dialled);
         if (drawn && pictured_ < 0) print("{\"case\":\"picture\",\"ms\":%.0f,\"shaders_ms\":[%s]}", pictured_ = ms_since(dialled), shaders_ms_.c_str());
-        std::erase_if(view_, [&](Id id) { return shows(w, id); });
-        if (view_.empty() && drawn && shown_ < 0) print("{\"case\":\"view\",\"ms\":%.0f}", shown_ = ms_since(dialled));
+        std::erase_if(view_, [&](Id id) {
+            const bool here = shows(w, id);
+            if (here) (w.has<dv::image::Image>(id) ? images_ms_ : w.has<dv::text::Text>(id) ? texts_ms_ : strokes_ms_) = ms_since(dialled);
+            return here;
+        });
+        if (view_.empty() && drawn && shown_ < 0)
+            print("{\"case\":\"view\",\"ms\":%.0f,\"strokes_ms\":%.0f,\"texts_ms\":%.0f,\"images_ms\":%.0f}", shown_ = ms_since(dialled), strokes_ms_, texts_ms_, images_ms_);
         if (!board || w.kids(board).size() < plan_.kids) return false;
         if (!asked_) {
             asked_ = true;
@@ -568,11 +575,19 @@ public:
         }
         std::erase_if(images_, [&](dv::Hash128 h) { return w.payloads().has(h); });
         if (shown_ < 0 || !images_.empty() || sync.held() || sync.wanted()) return false;
+        note(w, sync, ms_since(dialled));
         print("{\"case\":\"all\",\"ms\":%.0f,\"payload_mb\":%.1f}", ms_since(dialled), double(sync.payload_bytes()) / 1e6);
         return true;
     }
 
 private:
+    // Bytes that arrived more than once show as more arrived than are here.
+    void note(World& w, const dv::sync::TreeSync& sync, double ms) {
+        next_note_ = ms * 1.1 + 50;
+        print("{\"case\":\"arriving\",\"ms\":%.0f,\"arrived_mb\":%.2f,\"here_mb\":%.2f,\"here\":%zu,\"wanted\":%zu,\"asks\":%llu,\"held\":%zu,\"view_left\":%zu,\"images_left\":%zu}", ms,
+              double(sync.payload_bytes()) / 1e6, double(w.payloads().bytes()) / 1e6, w.payloads().count(), sync.wanted(), (unsigned long long)sync.asks(), sync.held(), view_.size(),
+              images_.size());
+    }
     // When each of the scene's shaders came, its records and then the code they name.
     void wait_for_shaders(World& w, Id board, Clock::time_point dialled) {
         const auto* scene = board ? w.get<dv::render::SceneShaders>(board) : nullptr;
@@ -600,7 +615,9 @@ private:
     std::vector<Id> view_;
     std::vector<dv::Hash128> images_, shaders_;
     std::string shaders_ms_;
-    double joined_ = -1, pictured_ = -1, shown_ = -1;
+    double joined_ = -1, pictured_ = -1, shown_ = -1, next_note_ = 0;
+    // When the last of each in the view came.
+    double strokes_ms_ = 0, texts_ms_ = 0, images_ms_ = 0;
     bool named_ = false, asked_ = false;
 };
 
