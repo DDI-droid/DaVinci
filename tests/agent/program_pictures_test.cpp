@@ -282,7 +282,7 @@ TEST_CASE("program pictures: steps of 200 ms hold up no frame") {
     CHECK(r.pad().shown() - shown > 4 * kSteps);
 }
 
-// Mesa's software GPU hands the compositor dmabufs through udmabuf, as a GPU's driver does.
+// Mesa's software GPU hands the compositor dmabufs through udmabuf, as a GPU's driver does. The compositor would pass this program's own shared memory straight on, so it has to draw.
 TEST_CASE("program pictures: a window that a GPU draws is read where it lies") {
     if (!process::test::can_export()) return;
     std::mutex mu;
@@ -292,7 +292,7 @@ TEST_CASE("program pictures: a window that a GPU draws is read where it lies") {
         sent = std::move(channel);
     });
     process::LaunchSpec spec = r.window(kShow);
-    spec.env = {"WLR_RENDERER=gles2", "WLR_RENDERER_FORCE_SOFTWARE=1"};
+    spec.env = {"WLR_RENDERER=gles2", "WLR_RENDERER_FORCE_SOFTWARE=1", "WLR_SCENE_DISABLE_DIRECT_SCANOUT=1"};
     const Id program = r.start(spec), window = r.show(r.pad(), r.stream_of(program));
 
     // Its first frame, only looked at, so the media thread still reads it.
