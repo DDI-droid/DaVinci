@@ -150,17 +150,22 @@ system("two", change<5, 2>);
 system("shows", [](Query<const Sum, StepRate> q) { q.each([](Id, const Sum& s, StepRate& r) { r.hz = s.v; }); });
 once([](World& w) { w.query<const StepRate, const SyncRate>().each([&](Id id, const StepRate&, const SyncRate&) { w.set(id, Sum{}); }); });
 )cpp");
-    const auto in_order = [&] {
+    const auto in_order = [&](bool with_three) {
         for (int i = 0; i < 20; ++i) {
-            const float one = std::fmod(b.a() * 3 + 1, 1009.f), two = std::fmod(one * 5 + 2, 1009.f);
+            const float three = with_three ? std::fmod(b.a() * 7 + 3, 1009.f) : b.a();
+            const float one = std::fmod(three * 3 + 1, 1009.f), two = std::fmod(one * 5 + 2, 1009.f);
             b.step();
             REQUIRE(b.a() == two);
         }
     };
     b.step();
-    in_order();
+    in_order(false);
     compile_as(b, 7, sum(" float more = 0;"));
-    in_order();
+    in_order(false);
+    // A new one that writes it runs after the others, and what "shows" shows is from before it.
+    compile_as(b, 7, std::string(kHeaders) + "dv::code_process::system(\"three\", change<7, 3>);\n");
+    b.step();
+    in_order(true);
 }
 
 TEST_CASE("agent system: a system starts as soon as those it needs are done, while a longer one still runs") {
@@ -180,19 +185,28 @@ system("c", [](Query<const SyncRate, Placement> q) {
 }
 
 TEST_CASE("agent system: of two that run together, the one that crashes or never ends is blamed and switched off, and what the other one changed is there") {
-    std::string ends;
-    SUBCASE("a crash") { ends = "std::abort();"; }
+    std::string ends, steady_ms = "0";
+    SUBCASE("a crash once the other has ended") { ends = "work(50); std::abort();"; }
+    SUBCASE("a crash while the other still runs") {
+        ends = "std::abort();";
+        steady_ms = "50";
+    }
     SUBCASE("an endless loop") { ends = "for (;;) work(1);"; }
     QueryBoard b;
     compile_as(b, 7, kMeet + R"cpp(
 std::atomic<int> times{0};
-system("steady", [](Query<StepRate> q) { const bool both = meet(); q.each([&](Id, StepRate& r) { r.hz += both ? 1000 : 1; }); });
 system("boom", [](Query<SyncRate> q) {
     const bool both = meet();
     q.each([&](Id, SyncRate& s) { s.hz += both; });
     if (!both || ++times < 3) return;
-    work(50);
-    )cpp" + ends + "\n});\n");
+    )cpp" + ends + R"cpp(
+});
+system("steady", [](Query<const StepRate> q, Commands& c) {
+    const bool both = meet();
+    if (both) work()cpp" + steady_ms + R"cpp();
+    q.each([&](Id id, const StepRate& r) { c.set(id, StepRate{r.hz + (both ? 1000 : 1)}); });
+});
+)cpp");
     REQUIRE(b.step_until([&] { return info_of(*b.world, "boom").crashed || info_of(*b.world, "steady").crashed; }));
     CHECK(info_of(*b.world, "boom").crashed);
     CHECK_FALSE(info_of(*b.world, "steady").crashed);
@@ -230,18 +244,48 @@ system("last", [](Query<Placement> q) { q.each([](Id, Placement& p) { p.pos.x +=
     CHECK(b.b() == 5);
 }
 
+TEST_CASE("agent system: one whose turn a crash took away runs as soon as the code process is back, however seldom it does") {
+    QueryBoard b;
+    compile_as(b, 7, kMeet + R"cpp(
+system("boom", [](Query<SyncRate> q) { q.each([](Id, SyncRate& s) { if (++s.hz == 2) std::abort(); }); }, every(200));
+system("seldom", [](Query<Placement> q) { q.each([](Id, Placement& p) { p.pos.x += 1; }); }, every(200));
+)cpp");
+    for (int i = 0; b.b() < 2 && i < 100'000; ++i) b.world->step();
+    REQUIRE(b.b() == 2);
+    REQUIRE(b.c() == 1);
+    REQUIRE(b.attach());
+    steps(b, 2);
+    CHECK(b.c() == 2);
+}
+
+TEST_CASE("agent system: what two that share a turn change and change back is recorded as in turns of their own") {
+    QueryBoard b;
+    compile_as(b, 7, kMeet + R"cpp(
+system("up", [](Query<StepRate> q) { q.each([](Id, StepRate& r) { r.hz += 1; }); });
+system("down", [](Query<StepRate> q) { q.each([](Id, StepRate& r) { r.hz -= 1; }); });
+)cpp");
+    int changes = 0;
+    b.world->system(World::Phase::Publish, "test.changes", [&](World& w) {
+        for (const Change& c : w.step_changes()) changes += c.id == b.e && c.type == w.type<StepRate>();
+    });
+    steps(b, 2);
+    changes = 0;
+    steps(b, 10);
+    CHECK(changes == 10);
+    CHECK(b.a() == 0);
+}
+
 TEST_CASE("agent system: DaVinci's own that take queries run in their place between agents'") {
     QueryBoard b;
-    const auto times = [](int by, int plus) {
-        return "[](Query<StepRate> q) { q.each([](Id, StepRate& r) { r.hz = std::fmod(r.hz * " + std::to_string(by) + " + " + std::to_string(plus) + ", 1009.f); }); }";
-    };
-    compile_as(b, 7, kMeet + "system(\"one\", " + times(3, 1) + ");\n");
-    b.world->agent_system("own", [](Query<StepRate> q) { q.each([](Id, StepRate& r) { r.hz = std::fmod(r.hz * 7 + 4, 1009.f); }); });
-    compile_as(b, 7, kMeet + "system(\"two\", " + times(5, 2) + ");\n");
+    compile_as(b, 7, kMeet + "system(\"one\", [](Query<StepRate> q) { q.each([](Id, StepRate& r) { r.hz += 1; }); });\n");
+    b.world->agent_system("own", [](Query<const StepRate, SyncRate> q) { q.each([](Id, const StepRate& r, SyncRate& s) { s.hz = r.hz; }); });
+    compile_as(b, 7, kMeet + "system(\"two\", [](Query<const SyncRate, Placement> q) { q.each([](Id, const SyncRate& s, Placement& p) { p.pos.x = s.hz; }); });\n");
     for (int i = 0; i < 30; ++i) {
-        const float one = std::fmod(b.a() * 3 + 1, 1009.f), own = std::fmod(one * 7 + 4, 1009.f), two = std::fmod(own * 5 + 2, 1009.f);
+        const float before = b.a();
         b.step();
-        REQUIRE(b.a() == two);
+        REQUIRE(b.a() == before + 1);
+        REQUIRE(b.b() == b.a());
+        REQUIRE(b.c() == b.a());
     }
 }
 
