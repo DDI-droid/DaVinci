@@ -98,6 +98,36 @@ struct FullBoard {
     int all_here() { return here(0, kShapes); }
 };
 
+// An iPad that frees bytes nothing names after ten steps, and shows a shape.
+struct FreesSoon {
+    Two two;
+    World& w = two.w();
+    World& xw = two.xw();
+    Id shape = w.create(two.xe);
+
+    FreesSoon() : two(settings(1000000, 600), settings(5, 10)) {}
+    static Start settings(uint32_t summary_every, uint64_t payload_grace) {
+        Start start;
+        start.sync.timing.summary_every = summary_every;
+        start.sync.timing.payload_grace = payload_grace;
+        return start;
+    }
+    dv::Hash128 put(const std::vector<std::byte>& bytes) { return w.payloads().put(bytes.data(), bytes.size(), w.step_number()); }
+    bool shows(dv::Hash128 h) {
+        const Shape* s = xw.alive(shape) ? xw.get<Shape>(shape) : nullptr;
+        return s && s->outline == h;
+    }
+    // The shape has one outline, then another, until the iPad has freed the first.
+    dv::Hash128 freed() {
+        const dv::Hash128 first = put(outline_of(1)), second = put(outline_of(2));
+        w.set(shape, Shape{first});
+        REQUIRE(two.forest.until([&] { return shows(first); }));
+        w.set(shape, Shape{second});
+        REQUIRE(two.forest.until([&] { return shows(second) && !xw.payloads().get(first); }));
+        return first;
+    }
+};
+
 } // namespace
 
 TEST_CASE("sync: an iPad that opens a full board asks for none of the payloads that come with it") {
@@ -144,6 +174,46 @@ TEST_CASE("sync: a payload that doesn't come is asked for again, each time after
     REQUIRE(t.forest.until([&] { return t.x.sync->held() == 0; }));
     REQUIRE(t.xw().get<Shape>(shape));
     CHECK(t.xw().get<Shape>(shape)->outline == h);
+}
+
+TEST_CASE("sync: a payload that won't come unasked is asked for, however much else the iPad's code goes on fetching") {
+    FreesSoon b;
+    const std::vector<std::byte> outline = outline_of(1);
+    const dv::Hash128 h = dv::content_hash(outline.data(), outline.size());
+    int bytes_at = 0;
+    SUBCASE("the iPad had it before and has freed it") { REQUIRE(b.freed() == h); }
+    SUBCASE("the main node gets its bytes only after it named them") { bytes_at = 10; }
+    b.w.set(b.shape, Shape{h});
+    for (int step = 0; step < 100 && !b.shows(h); ++step) {
+        if (step == bytes_at) b.put(outline);
+        if (step % 5 == 0) b.xw.payloads().fetch(b.put(bytes(2000, uint8_t(step))), b.xw.step_number());
+        b.two.forest.run(1);
+    }
+    CHECK(b.shows(h));
+}
+
+TEST_CASE("sync: a payload the iPad had before and has freed is asked for in the step that names it again") {
+    FreesSoon b;
+    const dv::Hash128 h = b.freed();
+    const uint64_t asks = b.two.x.sync->asks();
+    b.put(outline_of(1));
+    b.w.set(b.shape, Shape{h});
+    REQUIRE(b.two.forest.until([&] { return b.two.x.sync->held() == 1; }));
+    CHECK(b.two.x.sync->asks() == asks + 1);
+    CHECK(b.two.forest.until([&] { return b.shows(h); }));
+}
+
+TEST_CASE("sync: what is made on an iPad as its code asks for thousands of payloads at once is on the main node before a tenth of them have come") {
+    Two t;
+    std::vector<dv::Hash128> pictures;
+    for (int i = 0; i < kShapes; ++i) {
+        const std::vector<std::byte> picture = outline_of(i);
+        pictures.push_back(t.w().payloads().put(picture.data(), picture.size(), t.w().step_number()));
+    }
+    for (dv::Hash128 h : pictures) t.xw().payloads().fetch(h, t.xw().step_number());
+    const Id drawn = make(t.xw(), t.xe, 7);
+    CHECK(t.forest.until([&] { return note_of(t.w(), drawn) == 7; }));
+    CHECK(std::count_if(pictures.begin(), pictures.end(), [&](dv::Hash128 h) { return t.xw().payloads().get(h) != nullptr; }) < kShapes / 10);
 }
 
 TEST_CASE("sync: what an iPad's code asks for on a full board comes before most of what the board sends by itself") {

@@ -1934,7 +1934,7 @@ TEST_CASE("sync: a payload over the size limit does not cross and is reported on
     xw.set(shape, Shape{xw.payloads().put(big.data(), big.size(), xw.step_number())});
     const auto over = [&] { return std::count_if(reports.begin(), reports.end(), [](const std::string& m) { return m.find("over the limit") != std::string::npos; }); };
     REQUIRE(t.forest.until([&] { return t.main.sync->held() == 1 && over() > 0; }));
-    // The main node asks again every 10 steps.
+    // The main node asks again, first after 10 steps.
     t.forest.run(60);
     CHECK(over() == 1);
     CHECK(t.main.sync->held() == 1);
