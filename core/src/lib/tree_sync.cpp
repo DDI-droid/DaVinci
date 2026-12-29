@@ -2285,8 +2285,11 @@ void TreeSync::take_in(Peer& p, size_t at_most) {
         std::deque<net::Arrival>& from = p.new_to_take.empty() ? p.board_to_take : p.new_to_take;
         if (from.empty()) return;
         const Hash128 base = holds_several(from.front().channel) ? Hash128{} : lacking_base(from.front());
-        // It is still being checked.
-        if (base && w_.payloads().being_read(base)) return;
+        // It is still being checked, so nothing that waits here is late.
+        if (base && w_.payloads().being_read(base)) {
+            p.heard = w_.step_number();
+            return;
+        }
         net::Arrival a = std::move(from.front());
         from.pop_front();
         if (holds_several(a.channel)) {
