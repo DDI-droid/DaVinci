@@ -4,6 +4,7 @@
 #include <cmath>
 #include <limits>
 
+#include "davinci/process/display.hpp"
 #include "davinci/process/launch.hpp"
 
 using namespace dv::process;
@@ -35,6 +36,19 @@ TEST_CASE("process: a spec needs a program, named channels with variables, and l
     s.preload = {};
     s.limits.cpu_weight = kCpuWeightMax + 1;
     CHECK(invalid(s));
+}
+
+TEST_CASE("process: a display has both a width and a height, up to what the compositor makes") {
+    LaunchSpec s;
+    s.argv = {"true"};
+    for (DisplaySize fits : {DisplaySize{}, DisplaySize{1, 1}, DisplaySize{display::kMaxDimension, display::kMaxDimension}}) {
+        s.display = fits;
+        CHECK_FALSE(invalid(s));
+    }
+    for (DisplaySize wrong : {DisplaySize{640, 0}, DisplaySize{0, 360}, DisplaySize{display::kMaxDimension + 1, 360}, DisplaySize{640, display::kMaxDimension + 1}}) {
+        s.display = wrong;
+        CHECK(invalid(s));
+    }
 }
 
 TEST_CASE("process: channels may not share a variable or take one a preload writes") {
