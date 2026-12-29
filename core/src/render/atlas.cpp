@@ -185,7 +185,7 @@ void Atlas::sweep(uint64_t rendering) {
     for (auto it = impl_->entries.begin(); it != impl_->entries.end();) {
         const Impl::Entry& e = it->second;
         if (e.holders == 0 && rendering - e.idle_since > kKeepRenderings) {
-            impl_->ranges.give(e.blob.at - kCoverTexels, kCoverTexels + e.blob.texels);
+            if (e.blob.texels) impl_->ranges.give(e.blob.at - kCoverTexels, kCoverTexels + e.blob.texels);
             it = impl_->entries.erase(it);
         } else {
             ++it;
