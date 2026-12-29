@@ -28,6 +28,8 @@ struct HostSettings {
     // Largest message one turn carries each way; pages are committed only as they are written.
     size_t turn_bytes = size_t(64) << 20;
     WaitSettings wait;
+    // How many threads run agents' systems that don't clash.
+    uint32_t threads = threads_for_systems();
     RestartSettings restart;
     // Notices kept for the Clang CLI between looks, so many of each agent's; the oldest go first.
     size_t notices_kept = 64;

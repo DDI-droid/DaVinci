@@ -8,6 +8,7 @@
 #include <iterator>
 #include <map>
 #include <mutex>
+#include <optional>
 #include <random>
 #include <set>
 #include <stdexcept>
@@ -149,6 +150,18 @@ TEST_CASE("plan: two that clash never run together and keep the order they were 
     CHECK_FALSE(o.seen);
 }
 
+TEST_CASE("plan: a system starts as soon as those it needs are done, while others still run") {
+    auto w = world_on(2);
+    w->create({}, t::Pos{}, t::Vel{}, t::Mass{});
+    Meeting m;
+    std::atomic<int> met{0}, done{0};
+    w->system("long", [&](Query<t::Pos>) { met += m.wait(2); });
+    w->system("short", [&](Query<t::Vel>) { ++done; });
+    w->system("after short", [&](Query<const t::Vel, t::Mass>) { met += done == 1 && m.wait(2); });
+    w->step();
+    CHECK(met == 2);
+}
+
 TEST_CASE("plan: a system that takes the World runs alone, after those before it and before those that follow") {
     auto w = world_on(4);
     w->create({}, t::Pos{}, t::Vel{}, t::Mass{});
@@ -252,23 +265,24 @@ TEST_CASE("plan: a board has one thread until its machine gives more, and short 
 
 TEST_CASE("plan: long systems stay shared when another one comes or goes") {
     auto w = small_world();
-    w->create({}, t::Pos{}, t::Vel{}, t::Mass{});
+    w->create({}, t::Pos{}, t::Vel{});
     w->set_threads(4);
-    Work work;
-    w->system("a", [&](Query<t::Pos>) { work.run(kLong); });
-    w->system("b", [&](Query<t::Vel>) { work.run(kLong); });
-    w->system("c", [&](Query<t::Mass>) { work.run(kLong); });
-    for (int i = 0; i < 200 && !work.elsewhere; ++i) w->step();
-    REQUIRE(work.elsewhere);
-    // On a busy machine another thread may come too late to one of these steps.
-    int shared = 0;
-    for (int i = 0; i < 20; ++i) {
+    std::optional<Meeting> meeting;
+    std::atomic<int> met{0};
+    const auto work = [&] {
+        work_for(kLong);
+        if (meeting) met += meeting->wait(2);
+    };
+    w->system("a", [&](Query<t::Pos>) { work(); });
+    w->system("b", [&](Query<t::Vel>) { work(); });
+    w->step();
+    // They meet only while both run, however late the other thread comes.
+    for (int i = 1; i <= 20; ++i) {
         w->system("once", [](World&) {}, once());
-        work.elsewhere = false;
+        meeting.emplace();
         w->step();
-        shared += work.elsewhere;
+        REQUIRE(met == 2 * i);
     }
-    CHECK(shared > 10);
 }
 
 TEST_CASE("plan: long systems that run now and then are shared, also beside short ones that run in every step") {
