@@ -168,6 +168,25 @@ TEST_CASE("sync: a machine that only dials, as the app does, goes away twice in 
     }
 }
 
+TEST_CASE("sync: a machine that changes something in every step hears when the main node has saved what it had changed by then") {
+    Two t;
+    World& xw = t.xw();
+    const Id counted = make(xw, t.xe, 0);
+    REQUIRE(t.forest.until([&] { return note_of(t.w(), counted) == 0 && t.x.sync->outbox() == 0; }));
+    xw.system("count", [counted](World& w) { w.set(counted, Note{note_of(w, counted) + 1}); });
+    const Id last = make(xw, t.xe, 7);
+    const uint64_t left = xw.step_number();
+    CHECK_FALSE(t.x.sync->saved_through(left));
+    // The main node takes all of it, but has saved none.
+    t.w().set_durable_step(0);
+    REQUIRE(t.forest.until([&] { return note_of(t.w(), last) == 7; }));
+    t.forest.run(30);
+    CHECK_FALSE(t.x.sync->saved_through(left));
+    t.w().set_durable_step(t.w().step_number());
+    CHECK(t.forest.until([&] { return t.x.sync->saved_through(left); }));
+    CHECK(t.x.sync->outbox() > 0);
+}
+
 TEST_CASE("network: a machine paused before it ever reached its main node joins once it is back and the main node can be reached") {
     Machine main = main_with_types();
     UdpRelay relay(address_of(*main.stack));

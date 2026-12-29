@@ -386,8 +386,10 @@ public:
     Payloads& payloads();
     uint16_t device() const { return s_->device; }
     uint64_t step_number() const { return s_->step; }
-    // The measured seconds since this machine's last step; 0 in its first.
+    // The measured seconds since this machine's last step; 0 in its first, and in the first after skip_time.
     double step_seconds() const { return s_->step_seconds; }
+    // The time since the last step doesn't count, as for an app that comes back from the background.
+    void skip_time() {}
     // The time a frame is drawn for, in seconds of a steady clock: an iPad steps with its display, so its frames say how often.
     void shown_at(double seconds);
     // How long a step took of late by those times; 0 until two frames gave theirs.
