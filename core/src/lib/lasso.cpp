@@ -210,9 +210,13 @@ bool held_elsewhere(World& w, Id id, Id view) {
     return held && held->viewer != view;
 }
 
+bool may_move(World& w, Id id) { return w.has<ink::Stroke>(id) || w.has<Draggable>(id); }
+
 std::vector<Carried> taken_along(World& w, Id view) {
+    std::vector<Id> movable = selected_in(w, view);
+    std::erase_if(movable, [&](Id id) { return !may_move(w, id); });
     std::vector<Carried> out;
-    for (Id id : outermost(w, selected_in(w, view))) {
+    for (Id id : outermost(w, std::move(movable))) {
         const Placement* start = w.get<Placement>(id);
         if (!start || held_elsewhere(w, id, view)) continue;
         const Id parent = w.parent(id);
@@ -453,20 +457,28 @@ private:
 
 } // namespace
 
+Lasso lasso_of(World& w, Id view) {
+    if (const Lasso* in_use = active_tool<Lasso>(w, view)) return *in_use;
+    for (Handle kid : w.kids(view))
+        if (const Lasso* tool = w.get<Lasso>(kid)) return *tool;
+    return {};
+}
+
 Box2 selection_frame(World& w, Id viewer, double zoom, const PlaceOf& place) {
+    if (!w.has_system(kSelection)) return {};
     Box2 frame;
     for (Id id : selected_in(w, viewer))
         each_sized(w, id, [&](Id part, const Bounds&) {
             if (const WorldPlacement* at = place(part)) include(frame, box_of(*at));
         });
-    const double margin = board_units(kFrameMargin, zoom);
+    const double margin = board_units(lasso_of(w, viewer).margin, zoom);
     return {{frame.min.x - margin, frame.min.y - margin}, {frame.max.x + margin, frame.max.y + margin}};
 }
 
 bool moves_selection(Router& r, const Input& down) {
     const std::optional<Source> source = source_category(r.world(), down.source);
     const bool may = source == Source::Finger || (source == Source::Pencil && active_tool<Lasso>(r.world(), r.viewer()));
-    return may && r.world().has_system(kSelection) && frame_now(r).overlaps({down.at, down.at});
+    return may && frame_now(r).overlaps({down.at, down.at});
 }
 
 void register_lasso(World& w) {
@@ -487,6 +499,8 @@ void install_lasso(Router& router) {
         return Flow::Pass;
     });
     World& w = router.world();
+    // What was selected when the app was last open isn't any more.
+    deselect(w, router.viewer());
     if (w.in_library(kLasso)) return;
     w.system(kLasso, follow_loops);
     w.system(kSelection, [mover = std::make_shared<SelectionMover>()](World& w) { mover->move(w); });

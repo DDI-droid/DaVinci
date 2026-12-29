@@ -1,6 +1,7 @@
 #include "davinci/render/gpu_scene.hpp"
 
 #include <algorithm>
+#include <cstddef>
 #include <cstring>
 #include <limits>
 #include <utility>
@@ -245,7 +246,11 @@ void GpuScene::order_over() {
 void GpuScene::draw_over(const ItemBuilder& made, std::span<const ElementData> records) {
     const uint32_t n = uint32_t(records.size());
     const auto same = [](const ElementData& a, const ElementData& b) { return std::memcmp(&a, &b, sizeof(a)) == 0; };
-    if (n == over_.count && std::equal(records.begin(), records.end(), elements_.begin() + over_.slot, same)) return;
+    // All that an item says before the slot of its record.
+    const auto alike = [](const Item& a, const Item& b) { return std::memcmp(&a, &b, offsetof(Item, element)) == 0; };
+    if (n == over_.count && std::equal(records.begin(), records.end(), elements_.begin() + over_.slot, same) &&
+        std::equal(made.items.begin(), made.items.end(), items_.begin() + over_.first, alike))
+        return;
     for (const AtlasKey& k : made.held) atlas_.hold(k);
     for (const AtlasKey& k : over_.held) atlas_.release(k);
     pools_->items.give(over_.first, over_.count);
