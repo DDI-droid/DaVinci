@@ -99,6 +99,8 @@ struct SystemEntry {
     World::Place place;
     // An added one runs beside the steps.
     bool asynchronous = false;
+    // The machine whose tree it is for; none for the main node.
+    Id machine;
     bool operator==(const SystemEntry&) const = default;
     // Whether the answer to its snippet waits for it: code that runs once, now.
     bool awaited() const { return ask == Ask::Add && how_often == dv::once(); }
