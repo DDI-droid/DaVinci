@@ -1339,13 +1339,24 @@ void VulkanDevice::zero_buffer(DeviceHandle buffer) {
     m.mark(kFillStep);
 }
 
-void VulkanDevice::copy_buffer(DeviceHandle, DeviceHandle, uint64_t, uint64_t) {}
+void VulkanDevice::copy_buffer(DeviceHandle from, DeviceHandle to, uint64_t offset, uint64_t bytes) {
+    Impl& m = *impl_;
+    if (!m.usable(from, ObjectKind::Buffer) || !m.usable(to, ObjectKind::Buffer)) return m.fail("a copy between buffers that do not exist");
+    if (offset + bytes > std::min(m.at(from).bytes, m.at(to).bytes)) return m.fail("a copy outside a buffer");
+    m.begin();
+    m.transition(m.at(from), kTransferRead);
+    m.transition(m.at(to), kTransferWrite);
+    const VkBufferCopy copy{offset, offset, bytes};
+    vkCmdCopyBuffer(m.cmd, m.at(from).buffer, m.at(to).buffer, 1, &copy);
+    m.mark(kCopyStep);
+}
 
-void VulkanDevice::write_rows(DeviceHandle texture, uint32_t, std::span<const std::byte> pixels) {
+void VulkanDevice::write_rows(DeviceHandle texture, uint32_t first, std::span<const std::byte> pixels) {
     Impl& m = *impl_;
     if (!m.usable(texture, ObjectKind::Texture)) return m.fail("a write to a texture that does not exist");
     Object& o = m.at(texture);
-    if (pixels.size() != uint64_t(o.texture.width) * o.texture.height * bytes_per_pixel(o.texture.format)) return m.fail("a texture write of the wrong size");
+    const uint64_t row = uint64_t(o.texture.width) * bytes_per_pixel(o.texture.format), rows = pixels.size() / row;
+    if (pixels.size() % row || first + rows > o.texture.height) return m.fail("a texture write of the wrong size");
     Object stage = m.make_buffer(pixels.size(), VK_BUFFER_USAGE_TRANSFER_SRC_BIT, Memory::Upload);
     if (!stage.buffer) return m.fail("no memory to stage a texture write");
     std::memcpy(stage.mapped, pixels.data(), pixels.size());
@@ -1353,7 +1364,8 @@ void VulkanDevice::write_rows(DeviceHandle texture, uint32_t, std::span<const st
     m.transition(o, kTransferWrite);
     VkBufferImageCopy copy{};
     copy.imageSubresource = {o.aspect, 0, 0, 1};
-    copy.imageExtent = {o.texture.width, o.texture.height, 1};
+    copy.imageOffset = {0, int32_t(first), 0};
+    copy.imageExtent = {o.texture.width, uint32_t(rows), 1};
     vkCmdCopyBufferToImage(m.cmd, stage.buffer, o.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
     m.mark(kTextureCopyStep);
     m.retire(std::move(stage));

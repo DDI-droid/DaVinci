@@ -654,24 +654,28 @@ void MetalDevice::zero_buffer(DeviceHandle buffer) {
     [m.blitter() fillBuffer:o.buffer range:NSMakeRange(0, o.buffer.length) value:0];
 }
 
-void MetalDevice::copy_buffer(DeviceHandle, DeviceHandle, uint64_t, uint64_t) {}
+void MetalDevice::copy_buffer(DeviceHandle from, DeviceHandle to, uint64_t offset, uint64_t bytes) {
+    Impl& m = *impl_;
+    DV_CHECK(offset + bytes <= std::min(m.at(from).bytes, m.at(to).bytes), "a copy outside a buffer");
+    [m.blitter() copyFromBuffer:m.use(from).buffer sourceOffset:offset toBuffer:m.use(to).buffer destinationOffset:offset size:bytes];
+}
 
-void MetalDevice::write_rows(DeviceHandle texture, uint32_t, std::span<const std::byte> pixels) {
+void MetalDevice::write_rows(DeviceHandle texture, uint32_t first, std::span<const std::byte> pixels) {
     Impl& m = *impl_;
     Object& o = m.at(texture);
     uint64_t row = uint64_t(o.info.width) * bytes_per_pixel(o.info.format);
-    DV_CHECK(o.kind == ObjectKind::Texture && pixels.size() == row * o.info.height, "write_texture takes the whole texture, tightly packed");
+    DV_CHECK(o.kind == ObjectKind::Texture && pixels.size() % row == 0 && first + pixels.size() / row <= o.info.height, "a texture is written by whole rows, tightly packed");
     @autoreleasepool {
         id<MTLBuffer> stage = [m.device newBufferWithBytes:pixels.data() length:pixels.size() options:kShared];
         [m.blitter() copyFromBuffer:stage
                        sourceOffset:0
                   sourceBytesPerRow:row
                 sourceBytesPerImage:0
-                         sourceSize:MTLSizeMake(o.info.width, o.info.height, 1)
+                         sourceSize:MTLSizeMake(o.info.width, pixels.size() / row, 1)
                           toTexture:o.texture
                    destinationSlice:0
                    destinationLevel:0
-                  destinationOrigin:MTLOriginMake(0, 0, 0)];
+                  destinationOrigin:MTLOriginMake(0, first, 0)];
     }
 }
 
