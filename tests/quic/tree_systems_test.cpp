@@ -95,6 +95,20 @@ TEST_CASE("tree systems: a machine starts with the network and sync only; the re
     CHECK(main.w().systems(dv::Machine{other}).size() == on_nodes.size());
 }
 
+TEST_CASE("tree systems: the list comes with the tree, so what it names runs from the step that brings it") {
+    Node main;
+    Party pad("systems-pad", main.machine);
+    Forest forest{main.machine, {&pad.machine}};
+    const auto list = [&] {
+        const Id ipad = pad.machine.network->machine();
+        const dv::TreeSystems* systems = pad.w().alive(ipad) ? pad.w().get<dv::TreeSystems>(ipad) : nullptr;
+        return systems ? systems->list : dv::Hash128{};
+    };
+    REQUIRE(forest.until([&] { return bool(list()); }));
+    CHECK(pad.w().payloads().has(list()));
+    CHECK(runs(pad.w(), kDerive));
+}
+
 TEST_CASE("tree systems: a system that is switched off for one iPad runs on the other, and stays off when the iPad and then the main node start again, until it is switched on") {
     ScratchDir dir;
     std::string address;

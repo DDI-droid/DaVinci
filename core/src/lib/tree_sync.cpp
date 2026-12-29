@@ -277,7 +277,6 @@ TreeSync::TreeSync(World& w, net::Links& links, SyncConfig config) : w_(w), s_(w
         });
         share_ = std::make_unique<share::Share>(w_);
         library_system(w_, "dv.share", [this](World&) { share_->run(); });
-        tree_systems::open(w_);
     } else {
         systems_ = std::make_unique<tree_systems::Follower>(w_);
         w_.follow_registry(true);

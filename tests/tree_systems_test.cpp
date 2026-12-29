@@ -179,7 +179,6 @@ TEST_CASE("tree systems: a machine's list is saved with the board and read as th
     Main m(std::move(loaded.world));
     board::Library library(*m.w);
     library.open();
-    tree_systems::open(*m.w);
     for (int i = 0; i < 1000 && !m.w->payloads().has(m.w->get<TreeSystems>(ipad)->list); ++i) {
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
         m.w->step();

@@ -12,7 +12,7 @@ namespace dv {
 
 // On each machine's entity but the main node's.
 struct TreeSystems {
-    // Payload: the systems and observers, by name, each with its settings.
+    // Payload: the systems and observers, by name, each with its settings; it comes with the tree, so they run as soon as that is there.
     Hash128 list;
 };
 
@@ -23,9 +23,6 @@ std::vector<std::string> davincis(MachineKind kind);
 
 // The main node's two observers that put them there when a machine joins the board for the first time, on_join_ipad and on_join_node.
 void install(World& w);
-
-// Has every machine's list read from the board's files as it opens, so that none is still on its way when it is changed.
-void open(World& w);
 
 // On a machine: makes what runs there be what the list in its tree says.
 class Follower {
@@ -54,4 +51,5 @@ private:
 } // namespace dv
 
 DV_FIELDS(dv::TreeSystems, list)
+DV_DELIVERY(dv::TreeSystems, ::dv::Delivery::Pushed, list)
 DV_SPARSE(dv::TreeSystems)

@@ -138,10 +138,6 @@ void install(World& w) {
     if (!w.has_observer("on_join_node")) w.on_add<Node>("on_join_node", [](World& w, Id machine) { put_davincis(w, machine, MachineKind::Node); });
 }
 
-void open(World& w) {
-    w.query<const TreeSystems>().each([&](Id, const TreeSystems& systems) { w.payloads().fetch(systems.list, w.step_number()); });
-}
-
 Follower::Follower(World& w) : w_(w) {
     for (const Own& own : kOwn) stop(w_, own.name);
 }
