@@ -31,15 +31,40 @@ jobs:
         run: |
           sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
           sudo apt-get update -qq -o Acquire::Retries=3
+          sudo apt-get install -y -qq ninja-build
+      - name: Configure
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DDV_WERROR=ON -DDV_BUILD_BENCH=OFF -DDV_BUILD_NODE=OFF
+      - name: Build
+        run: cmake --build build --target dv_tests
+      - name: Test
+        run: ./build/tests/dv_tests
+
+  # Agent code takes longest to build and to test, so it has a job of its own.
+  code-process:
+    name: code-process (${{ matrix.slots }} slots)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        slots: [new, recycled]
+    env:
+      DV_TEST_SLOTS: ${{ matrix.slots }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: Toolchain
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
+          sudo apt-get update -qq -o Acquire::Retries=3
           sudo apt-get install -y -qq ninja-build libssl-dev llvm-18-dev libclang-18-dev libclang-cpp18-dev libclang-common-18-dev liblld-18-dev zlib1g-dev libzstd-dev libc++-18-dev-wasm32 libclang-rt-18-dev-wasm32 wasi-libc
           command -v cargo || { curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none; echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"; }
       # With what runs agents' code on an iPad, so an iPad of the tests runs it.
       - name: Configure
         run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DDV_WERROR=ON -DDV_BUILD_BENCH=OFF -DDV_BUILD_QUIC=ON -DDV_BUILD_IPAD_CODE=ON
       - name: Build
-        run: cmake --build build
-      - name: Test
-        run: ./build/tests/dv_tests
+        run: cmake --build build --target dv_code_process_tests
       # Each test prints its name and time as it ends; past the limit doctest names the one still running.
       - name: Agent code
         run: timeout 1200 stdbuf -oL ./build/tests/agent/dv_code_process_tests --duration=true
@@ -629,6 +654,8 @@ jobs:
     env:
       SLANG_VERSION: "2026.23.1"
       PROGRAMS: davinci-node-linux-${{ matrix.arch }}
+      # Half of the agents' tests by time, as all of them come close to one step's 900 s.
+      HALF: "compiled code:*,agent system:*,agent observer:*"
     steps:
       - uses: actions/checkout@v4
         with:
@@ -676,10 +703,15 @@ jobs:
           sudo modprobe udmabuf || { sudo apt-get install -y -qq "linux-modules-extra-$(uname -r)" && sudo modprobe udmabuf; }
           sudo chmod 0666 /dev/udmabuf
       # On the archive's own LLVM, headers and C++ library, with the scene, drawing on lavapipe, and in a cgroup of its own, where programs have to start.
-      - name: Agent code, programs, and an iPad's first use
+      - name: Agents' systems and observers
         run: >
           DV_REQUIRE_PROGRAMS=1 DV_REQUIRE_GPU=1 DV_REQUIRE_VKHOOK=1 XDG_RUNTIME_DIR="/run/user/$(id -u)"
-          systemd-run --user --scope --quiet -p Delegate=yes timeout 900 stdbuf -oL ./build/tests/agent/dv_code_process_tests --duration=true
+          systemd-run --user --scope --quiet -p Delegate=yes timeout 900 stdbuf -oL ./build/tests/agent/dv_code_process_tests --duration=true "-tc=$HALF"
+      # Exactly what the step before leaves out, so a new test is always in one of them.
+      - name: The rest of agent code, programs, and an iPad's first use
+        run: >
+          DV_REQUIRE_PROGRAMS=1 DV_REQUIRE_GPU=1 DV_REQUIRE_VKHOOK=1 XDG_RUNTIME_DIR="/run/user/$(id -u)"
+          systemd-run --user --scope --quiet -p Delegate=yes timeout 900 stdbuf -oL ./build/tests/agent/dv_code_process_tests --duration=true "-tce=$HALF"
       - name: Agents' shaders
         run: timeout 600 stdbuf -oL ./build/tests/agent_shaders/dv_agent_shader_tests --duration=true
       - name: Gather the programs with what they read
