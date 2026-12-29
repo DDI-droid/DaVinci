@@ -193,8 +193,8 @@ template <bool kFirst> void take_turn(World& w) {
     l->spent_ns += now_ns() - begin;
 }
 
-// A step's systems on several threads: those that take the World, those that take queries, and A long, B short and C long after B.
-enum Kind : int { kWorld, kQueries, kChain };
+// A step's systems on several threads: those that take the World, those that take queries, and A long, B short and C long after B, or with B first.
+enum Kind : int { kWorld, kQueries, kChain, kShortFirst };
 
 void take_world(World& w) {
     w.query<bench::Own<0>, const bench::Load>().each([](Id, bench::Own<0>& own, const bench::Load& l) { work_for(l.work_ns), ++own.value; });
@@ -405,7 +405,8 @@ void measure_threads(const std::string& agent_program) {
                              {"4 of 0.1 ms, take queries", kQueries, 4, 100},
                              {"2 of 5 ms, take queries", kQueries, 2, 5000},
                              {"4 of 5 ms, take queries", kQueries, 4, 5000},
-                             {"A 5 ms, B short, C 5 ms after B", kChain, 3, 5000}};
+                             {"A 5 ms, B short, C 5 ms after B", kChain, 3, 5000},
+                             {"B short, A 5 ms, C 5 ms after B", kShortFirst, 3, 5000}};
     constexpr uint32_t kThreads[] = {1, 2, 4};
     std::vector<std::unique_ptr<PacedBoard>> boards;
     for (const uint32_t threads : kThreads) boards.push_back(std::make_unique<PacedBoard>(int(boards.size()), agent_program, WaitSettings{}, threads));
@@ -455,9 +456,10 @@ extern "C" void bench_add_systems(uint64_t load, int from, int to) {
 
 extern "C" void bench_add_kind(int kind, int n) {
     using dv::code_process::system;
-    if (kind == kChain) {
-        system(name_of(0), take_queries<0>);
-        system(name_of(1), short_one);
+    if (kind == kChain || kind == kShortFirst) {
+        if (kind == kShortFirst) system(name_of(0), short_one);
+        system(name_of(1), take_queries<0>);
+        if (kind == kChain) system(name_of(0), short_one);
         return system(name_of(2), after_the_short_one);
     }
     for (int i = 0; i < n; ++i) {

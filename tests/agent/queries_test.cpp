@@ -168,11 +168,14 @@ once([](World& w) { w.query<const StepRate, const SyncRate>().each([&](Id id, co
     in_order(true);
 }
 
-TEST_CASE("agent system: a system starts as soon as those it needs are done, while a longer one still runs") {
+TEST_CASE("agent system: a system starts as soon as those it needs are done, while a longer one still runs, whichever of them was added first") {
+    const std::string longer = "system(\"a\", [](Query<StepRate> q) { const bool both = meet(); q.each([&](Id, StepRate& r) { r.hz += both; }); });\n";
+    const std::string needed = "system(\"b\", [](Query<SyncRate> q) { q.each([](Id, SyncRate& s) { s.hz += 1; }); });\n";
+    std::string first_two;
+    SUBCASE("the longer one") { first_two = longer + needed; }
+    SUBCASE("the one that is needed") { first_two = needed + longer; }
     QueryBoard b;
-    compile_as(b, 7, kMeet + R"cpp(
-system("a", [](Query<StepRate> q) { const bool both = meet(); q.each([&](Id, StepRate& r) { r.hz += both; }); });
-system("b", [](Query<SyncRate> q) { q.each([](Id, SyncRate& s) { s.hz += 1; }); });
+    compile_as(b, 7, kMeet + first_two + R"cpp(
 system("c", [](Query<const SyncRate, Placement> q) {
     const bool both = meet();
     q.each([&](Id, const SyncRate& s, Placement& p) { p.pos.x += both; p.pos.y = s.hz; });
@@ -182,6 +185,62 @@ system("c", [](Query<const SyncRate, Placement> q) {
     CHECK(b.a() >= 5);
     CHECK(b.c() == b.a());
     CHECK(b.world->get<Placement>(b.e)->pos.y == b.b());
+}
+
+TEST_CASE("agent system: two long ones that each need a short one run at the same time") {
+    QueryBoard b;
+    compile_as(b, 7, kMeet + R"cpp(
+struct Ticks { float n = 0; };
+system("b", [](Query<SyncRate> q) { q.each([](Id, SyncRate& s) { s.hz += 1; }); });
+system("d", [](Query<Ticks> q) { q.each([](Id, Ticks& t) { t.n += 1; }); });
+system("after b", [](Query<const SyncRate, StepRate> q) { const bool both = meet(); q.each([&](Id, const SyncRate&, StepRate& r) { r.hz += both; }); });
+system("after d", [](Query<const Ticks, Placement> q) { const bool both = meet(); q.each([&](Id, const Ticks&, Placement& p) { p.pos.x += both; }); });
+once([](World& w) { w.query<const StepRate, const SyncRate>().each([&](Id id, const StepRate&, const SyncRate&) { w.set(id, Ticks{}); }); });
+)cpp");
+    CHECK(b.step_until([&] { return b.a() >= 5 || b.notices("crashed"); }));
+    CHECK(b.a() >= 5);
+    CHECK(b.c() == b.a());
+}
+
+TEST_CASE("agent system: two short ones share a turn, also when nothing keeps them from running at the same time") {
+    QueryBoard b;
+    compile_as(b, 7, kMeet + R"cpp(
+std::atomic<std::thread::id> ran_on;
+system("a", [](Query<StepRate> q) { ran_on = std::this_thread::get_id(); q.each([](Id, StepRate& r) { r.hz += 1; }); });
+system("b", [](Query<SyncRate> q) { const bool same = ran_on.load() == std::this_thread::get_id(); q.each([&](Id, SyncRate& s) { s.hz += same; }); });
+)cpp");
+    // Each has its first turn alone.
+    steps(b, 2);
+    const float shared = b.b();
+    CHECK(b.step_until([&] { return b.b() >= shared + 10; }));
+}
+
+TEST_CASE("agent system: one that first used a component on another thread, in the turn before that got another field, never asks for the old ones again") {
+    QueryBoard b;
+    compile_as(b, 7, kMeet + R"cpp(
+struct Speed { float x = 1; };
+system("beside", [](Query<StepRate> q) { work(1); q.each([](Id, StepRate& r) { r.hz += 1; }); });
+system("gives", [](Query<const Placement, const SyncRate> q, Commands& c) {
+    work(1);
+    q.each([&](Id id, const Placement& p, const SyncRate&) { if (p.pos.x > 0) c.set(id, Speed{}); });
+});
+)cpp");
+    steps(b, 3);
+    REQUIRE(b.world->store().find_type("Speed") == kNoType);
+    b.world->write<Placement>(b.e)->pos.x = 1;
+    b.step();
+    REQUIRE(b.world->store().find_type("Speed") != kNoType);
+    // The new field comes before the next step.
+    Host& host = b.code_process_controller->host();
+    const size_t answered = b.compiled.size();
+    host.compile(kHeaders + std::string("struct Speed { float x = 1; float y = 2; };\n"), 8);
+    const auto until = std::chrono::steady_clock::now() + kPatience;
+    for (; b.compiled.size() == answered && std::chrono::steady_clock::now() < until; std::this_thread::sleep_for(std::chrono::milliseconds(1))) host.poll();
+    REQUIRE(b.compiled.size() == answered + 1);
+    REQUIRE_MESSAGE(b.compiled.back().ok, b.compiled.back().diagnostics);
+    steps(b, 5);
+    CHECK(b.world->store().type(b.world->store().find_type("Speed")).size == 8);
+    CHECK(b.notices("other fields") == 0);
 }
 
 TEST_CASE("agent system: of two that run together, the one that crashes or never ends is blamed and switched off, and what the other one changed is there") {
@@ -277,15 +336,32 @@ system("down", [](Query<StepRate> q) { q.each([](Id, StepRate& r) { r.hz -= 1; }
 
 TEST_CASE("agent system: DaVinci's own that take queries run in their place between agents'") {
     QueryBoard b;
-    compile_as(b, 7, kMeet + "system(\"one\", [](Query<StepRate> q) { q.each([](Id, StepRate& r) { r.hz += 1; }); });\n");
-    b.world->agent_system("own", [](Query<const StepRate, SyncRate> q) { q.each([](Id, const StepRate& r, SyncRate& s) { s.hz = r.hz; }); });
-    compile_as(b, 7, kMeet + "system(\"two\", [](Query<const SyncRate, Placement> q) { q.each([](Id, const SyncRate& s, Placement& p) { p.pos.x = s.hz; }); });\n");
+    const auto now = [] { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); };
+    // Nothing keeps "one" from running beside "own" but where it runs.
+    compile_as(b, 7, kMeet + R"cpp(
+double now() { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
+system("one", [](Query<Placement> q) {
+    const double began = now();
+    work(1);
+    q.each([&](Id, Placement& p) { p.pos.x = began, p.pos.y = now(); });
+});
+)cpp");
+    double began = 0, ended = 0, last_ended = 0;
+    b.world->agent_system("own", [&](Query<StepRate> q) {
+        began = now();
+        q.each([](Id, StepRate& r) { r.hz += 1; });
+        ended = now();
+    });
+    compile_as(b, 7, kMeet + "system(\"two\", [](Query<const StepRate, SyncRate> q) { q.each([](Id, const StepRate& r, SyncRate& s) { s.hz = r.hz; }); });\n");
     for (int i = 0; i < 30; ++i) {
         const float before = b.a();
         b.step();
+        const Vec3d one = b.world->get<Placement>(b.e)->pos;
+        REQUIRE(one.x > last_ended);
+        REQUIRE(one.y < began);
         REQUIRE(b.a() == before + 1);
         REQUIRE(b.b() == b.a());
-        REQUIRE(b.c() == b.a());
+        last_ended = ended;
     }
 }
 
