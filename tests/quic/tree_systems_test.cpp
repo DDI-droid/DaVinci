@@ -84,6 +84,7 @@ std::string run_text(World& w, const std::string& name, std::span<const std::byt
                      std::function<void(const std::string&)> ended) {
     const std::string text(reinterpret_cast<const char*>(code.data()), code.size());
     if (text == "is broken") return "it is broken";
+    if (w.has_system(name)) return name + " is already there";
     const bool before = !place.before.empty();
     w.agent_system(name, World::SystemFn([text, ended](World&) { if (text == "ends") ended("it ended"); }), {}, author, World::Place{World::Phase::Systems, before ? place.before : place.after, before});
     return {};
@@ -276,6 +277,21 @@ TEST_CASE("tree systems: an iPad that opens a full board over a slow link has it
     CHECK(forest.until([&] { return runs(pad.w(), "dv.receive_events"); }));
     const uint64_t came = pad.machine.sync->payload_bytes();
     CHECK_MESSAGE(came < kThings * kOutline / 2, came << " bytes came before it");
+}
+
+TEST_CASE("tree systems: code by the name of something that an iPad runs from the start ends there, and that goes on") {
+    Node main;
+    Start start;
+    start.sync.run_code = &run_text;
+    Party pad("systems-pad", main.machine, dv::MachineKind::IPad, std::move(start));
+    Forest forest{main.machine, {&pad.machine}};
+    const Id ipad = join(forest, pad.machine);
+    put_code(main.w(), ipad, "dv.sync", "runs");
+    CHECK(forest.until([&] { return why_off(main.w(), ipad, "dv.sync") == "dv.sync is already there"; }));
+    forest.run(5);
+    CHECK(runs(pad.w(), "dv.sync"));
+    const Id later = main.w().create(dv::machines::board_of(main.w(), ipad), at_x(3));
+    CHECK(forest.until([&] { return x_of(pad.w(), later) == 3; }));
 }
 
 TEST_CASE("tree systems: agents' code runs on an iPad in the order of its list; what ends there is off on both sides with the reason, until other code takes its place") {

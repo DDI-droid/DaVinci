@@ -57,6 +57,9 @@ dv::code_process::once([](dv::World& w) {
 )cpp";
 }
 
+// Code that puts the iPad's own at its top level.
+std::string with_ipad(Id ipad) { return kIncludes + "constexpr dv::Machine kIPad{dv::Id(" + std::to_string(ipad.v) + "ull)};\n"; }
+
 // The app, which can run agents' code.
 struct App : Pad {
     explicit App(const Pairing& pairing, const std::string& name = "n7-app-pad") : Pad(pairing, {}, 0, name, &dv::ipad_code::add) {}
@@ -130,7 +133,7 @@ TEST_CASE("agents' code on an iPad: a snippet's top level puts it there too; tap
     REQUIRE_MESSAGE(attached(board), text_of(log));
     App app(pairing_in(log));
     REQUIRE_MESSAGE(app.joined(), text_of(log));
-    const Run put = clang(board, "", kIncludes + "constexpr dv::Machine kIPad{dv::Id(" + std::to_string(app.ipad().v) + "ull)};\n" + R"cpp(
+    const Run put = clang(board, "", with_ipad(app.ipad()) + R"cpp(
 struct Lamp { bool on = false; };
 dv::code_process::once([](dv::World& w) { w.set(w.create(kIPad.id), Lamp{}); });
 dv::code_process::on<dv::input::Tap>(kIPad, "toggle", [](dv::World& w, dv::Id tapped, const dv::input::Tap&) {
@@ -152,6 +155,89 @@ dv::code_process::replace_system(kIPad, "dv.video.clock", [](dv::World&) {});
     app.w().emit(app.with("Lamp"), dv::input::Tap{});
     app.run(1);
     CHECK_FALSE(app.value<bool>("Lamp"));
+}
+
+TEST_CASE("agents' code on an iPad: where one name stands for other code on the main node than on the iPad, each runs its own") {
+    ScratchDir dir;
+    const std::string board = dir.path + "/board", log = dir.path + "/node.log";
+    Node node(board, log, kCompileMs, kForIPads);
+    REQUIRE_MESSAGE(attached(board), text_of(log));
+    App app(pairing_in(log));
+    REQUIRE_MESSAGE(app.joined(), text_of(log));
+    const Run put = clang(board, "", with_ipad(app.ipad()) + R"cpp(
+struct MainHeard { int32_t by = 0; };
+struct IPadHeard { int32_t by = 0; };
+struct MainRan { int32_t by = 0; };
+struct IPadRan { int32_t by = 0; };
+dv::code_process::once([](dv::World& w) {
+    const dv::Id all = w.create(kIPad.id);
+    w.set(all, MainHeard{});
+    w.set(all, IPadHeard{});
+    w.set(all, MainRan{});
+    w.set(all, IPadRan{});
+});
+dv::code_process::on<dv::input::Tap>("toggle", [](dv::World& w, dv::Id id, const dv::input::Tap&) {
+    if (auto heard = w.try_write<MainHeard>(id)) heard->by = 1 + w.device();
+});
+dv::code_process::on<dv::input::Tap>(kIPad, "toggle", [](dv::World& w, dv::Id id, const dv::input::Tap&) {
+    if (auto heard = w.try_write<IPadHeard>(id)) heard->by = 1 + w.device();
+});
+dv::code_process::system(kIPad, "mark", [](dv::World& w) { w.query<IPadRan>().each([&](dv::Id, IPadRan& ran) { ran.by = 1 + w.device(); }); });
+dv::code_process::system("mark", [](dv::World& w) { w.query<MainRan>().each([&](dv::Id, MainRan& ran) { ran.by = 1 + w.device(); }); });
+)cpp");
+    REQUIRE_MESSAGE(put.code == 0, put.output);
+    const int32_t main = 1 + dv::kMainMachine.device(), ipad = 1 + app.w().device();
+    const auto by = [&](const char* component) { return app.value<int32_t>(component); };
+    CHECK_MESSAGE(app.until([&] { return by("MainRan") && by("IPadRan"); }), (put.output + text_of(log)));
+    CHECK(by("MainRan") == main);
+    CHECK(by("IPadRan") == ipad);
+    REQUIRE_MESSAGE(app.until([&] { return app.with("IPadHeard") && app.w().has_observer("toggle"); }), text_of(log));
+    app.w().emit(app.with("IPadHeard"), dv::input::Tap{});
+    app.run(1);
+    CHECK(by("IPadHeard") == ipad);
+    CHECK(by("MainHeard") == 0);
+    const Run tap = clang(board, "", kIncludes + "dv::code_process::once([](dv::World& w) { w.query<const MainHeard>().each([&](dv::Id id, const MainHeard&) { w.send(id, dv::input::Tap{}); }); });\n");
+    CHECK_MESSAGE(app.until([&] { return by("MainHeard") == main; }), (tap.output + text_of(log)));
+    CHECK(by("IPadHeard") == ipad);
+}
+
+TEST_CASE("agents' code on an iPad: a new version that is handed in while the iPad is away runs there once it is back") {
+    ScratchDir dir;
+    const std::string board = dir.path + "/board", log = dir.path + "/node.log";
+    Node node(board, log, kCompileMs, kForIPads);
+    REQUIRE_MESSAGE(attached(board), text_of(log));
+    App app(pairing_in(log));
+    REQUIRE_MESSAGE(app.joined(), text_of(log));
+    const auto version = [](const std::string& n) { return "\"tell\", [](dv::World& w) { w.query<Version>().each([](dv::Id, Version& v) { v.is = " + n + "; }); });\n"; };
+    const Run first = clang(board, "", with_ipad(app.ipad()) + "struct Version { int32_t is = 0; };\ndv::code_process::once([](dv::World& w) { w.set(w.create(kIPad.id), Version{}); });\n" +
+                                           "dv::code_process::system(kIPad, " + version("1"));
+    REQUIRE_MESSAGE(app.until([&] { return app.value<int32_t>("Version") == 1; }), (first.output + text_of(log)));
+    app.machine.stack->pause();
+    const Run second = clang(board, "", kIncludes + "dv::code_process::replace_system(kIPad, " + version("2"));
+    REQUIRE_MESSAGE(second.code == 0, second.output);
+    app.run(20);
+    CHECK(app.value<int32_t>("Version") == 1);
+    app.machine.stack->unpause();
+    CHECK_MESSAGE(app.until([&] { return app.value<int32_t>("Version") == 2; }), (second.output + text_of(log)));
+}
+
+TEST_CASE("agents' code on an iPad: what an agent wrote is off there too while the agent is switched off") {
+    ScratchDir dir;
+    const std::string board = dir.path + "/board", log = dir.path + "/node.log";
+    Node node(board, log, kCompileMs, kForIPads);
+    REQUIRE_MESSAGE(attached(board), text_of(log));
+    App app(pairing_in(log));
+    REQUIRE_MESSAGE(app.joined(), text_of(log));
+    std::string said;
+    for (const char* agent : {"7", "8"})
+        said += clang(board, std::string("--agent ") + agent, for_every_ipad("", std::string("w.system(ipad, \"of agent ") + agent + "\", [](dv::World&) {});")).output;
+    const auto of = [&](const char* name) { return app.w().has_system(name); };
+    REQUIRE_MESSAGE(app.until([&] { return of("of agent 7") && of("of agent 8"); }), (said + text_of(log)));
+    const Run off = clang(board, "", kIncludes + "dv::code_process::enable_author(7, false);\n");
+    CHECK_MESSAGE(app.until([&] { return !of("of agent 7"); }), (off.output + text_of(log)));
+    CHECK(of("of agent 8"));
+    const Run on = clang(board, "", kIncludes + "dv::code_process::enable_author(7, true);\n");
+    CHECK_MESSAGE(app.until([&] { return of("of agent 7"); }), (on.output + text_of(log)));
 }
 
 TEST_CASE("agents' code on an iPad: when a component it uses gets another field, it goes on with new code and the values it had") {
@@ -178,6 +264,19 @@ TEST_CASE("agents' code on an iPad: when a component it uses gets another field,
     CHECK_MESSAGE(unfit.output.find("doesn't fit") != std::string::npos, unfit.output);
     CHECK_MESSAGE(app.bounces(), text_of(log));
     CHECK(app.w().has_system("fall"));
+
+    // Also with code that does fit it, unless that is handed in to replace the one there.
+    std::string springs = kFalls;
+    for (size_t at; (at = springs.find("bounce")) != std::string::npos;) springs.replace(at, 6, "spring");
+    const dv::Hash128 there = app.listed("fall").code;
+    const Run added = clang(board, "", with_ipad(app.ipad()) + springs + "dv::code_process::system(kIPad, \"fall\", fall);\n");
+    CHECK(added.code != 0);
+    CHECK_MESSAGE(added.output.find("doesn't fit") != std::string::npos, added.output);
+    CHECK_MESSAGE(app.bounces(), (added.output + text_of(log)));
+    const Run replaced = clang(board, "", with_ipad(app.ipad()) + springs + "dv::code_process::replace_system(kIPad, \"fall\", fall);\n");
+    CHECK_MESSAGE(replaced.code == 0, replaced.output);
+    CHECK(app.until([&] { return app.listed("fall").code && app.listed("fall").code != there; }));
+    CHECK_MESSAGE(app.bounces(), (replaced.output + text_of(log)));
 }
 
 TEST_CASE("agents' code on an iPad: what never ends is off there, also when the iPad comes back; its author is told, and corrected code runs") {
@@ -226,15 +325,20 @@ TEST_CASE("agents' code on an iPad: what can't go into its tree is refused with 
         w.system(ipad, "at once", idle, dv::once());
         w.system(ipad, "dv.derive", idle);
         w.replace_system(ipad, "nobody", idle);
+        w.system(ipad, "dv.sync", idle);
+        w.replace_system(ipad, "dv.order", idle);
         w.system(dv::Machine{dv::root(w)}, "nowhere", idle);
         w.system(dv::Machine{dv::kMainMachine}, "here", idle);
     )cpp"));
     CHECK_MESSAGE(put.code == 0, put.output);
     for (const char* why : {"system beside is not put", "an asynchronous system has a process of its own", "system at once is not put", "none there runs once",
-                            "system dv.derive is not put", "taken there by DaVinci's own", "system nobody is not put", "none of that name to replace", "this is no iPad"})
+                            "system dv.derive is not put", "taken there by DaVinci's own", "system nobody is not put", "none of that name to replace", "this is no iPad",
+                            "no system or observer named dv.sync for an iPad's tree", "no system named dv.order there to replace: it is one of DaVinci's observers"})
         CHECK_MESSAGE(put.output.find(why) != std::string::npos, (std::string(why) + " is missing in: " + put.output));
     app.run(50);
     for (const char* name : {"beside", "at once", "nobody", "here"}) CHECK_MESSAGE(app.listed(name).name.empty(), name);
     const Run look = clang(board, "", for_every_ipad("", "for (const auto& s : w.systems(dv::Machine{dv::kMainMachine})) if (s.name == \"here\") dv::code_process::print(\"it is here\");"));
     CHECK_MESSAGE(look.output.find("it is here") != std::string::npos, look.output);
+    const Run later = clang(board, "", for_every_ipad("struct Later { int32_t n = 0; };\n", "w.set(w.create(ipad.id), Later{});"));
+    CHECK_MESSAGE(app.until([&] { return bool(app.with("Later")); }), (later.output + text_of(log)));
 }
