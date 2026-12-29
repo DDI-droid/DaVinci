@@ -2,6 +2,7 @@
 #include <dirent.h>
 #include <signal.h>
 #include <sys/mman.h>
+#include <time.h>
 #include <unistd.h>
 
 #include <cstdarg>
@@ -31,7 +32,8 @@ constexpr uint32_t kSeatVersion = 8;
 constexpr uint32_t kCompositorVersion = 4;
 constexpr uint32_t kXkbEvdevOffset = 8;
 constexpr size_t kUtf8Max = 16;
-constexpr useconds_t kSaveUs = 300000;
+constexpr useconds_t kSaveUs = 300000, kBusyUs = 900000;
+constexpr uint32_t kAnswerColour = 0xCC8844;
 // What the modes ask for, and what the tests look for.
 constexpr int kRegionX = 10, kRegionY = 10, kRegionSide = 40;
 constexpr double kHintX = 11, kHintY = 22;
@@ -40,6 +42,7 @@ constexpr int kCaretX = 5, kCaretY = 6, kCaretWidth = 7, kCaretHeight = 8;
 constexpr int kCursorSide = 16, kHotspotX = 3, kHotspotY = 4;
 
 struct App {
+    wl_display* display = nullptr;
     wl_compositor* compositor = nullptr;
     wl_shm* shm = nullptr;
     xdg_wm_base* wm = nullptr;
@@ -55,6 +58,7 @@ struct App {
     uint32_t colour = 0;
     int code = 0;
     int width = kFallbackWidth, height = kFallbackHeight;
+    int drawn_width = 0, drawn_height = 0;
     bool configured = false;
     bool entered = false;
     uint32_t enter_serial = 0;
@@ -146,15 +150,26 @@ void draw(App& a, uint32_t colour) {
     wl_surface_attach(a.surface, fill(a, a.width, a.height, colour), 0, 0);
     wl_surface_damage_buffer(a.surface, 0, 0, a.width, a.height);
     wl_surface_commit(a.surface);
+    a.drawn_width = a.width;
+    a.drawn_height = a.height;
 }
 
 void on_surface_configure(void* data, xdg_surface* xs, uint32_t serial) {
     App* a = static_cast<App*>(data);
     xdg_surface_ack_configure(xs, serial);
-    if (a->configured) return;
+    if (a->configured) {
+        if (a->width == a->drawn_width && a->height == a->drawn_height) return;
+        draw(*a, a->colour);
+        say("resized %dx%d\n", a->width, a->height);
+        return;
+    }
     a->configured = true;
     draw(*a, a->colour);
     say("mapped %dx%d\n", a->width, a->height);
+    if (a->mode == "busy") {
+        wl_display_flush(a->display);
+        usleep(kBusyUs);
+    }
     if (a->mode == "exit") std::exit(a->code);
     if (a->mode == "signal") raise(SIGUSR1);
 }
@@ -272,8 +287,16 @@ const wl_pointer_listener kPointer = {on_pointer_enter, on_pointer_leave, on_poi
                                       on_pointer_axis,  on_pointer_frame, on_axis_source,    on_axis_stop,
                                       on_axis_discrete, on_axis_value120, on_axis_direction};
 
-void on_touch_down(void*, wl_touch*, uint32_t, uint32_t, wl_surface*, int32_t id, wl_fixed_t x, wl_fixed_t y) {
+// "answer" says when a finger came, by the clock that all programs of the machine share, and shows another colour.
+void on_touch_down(void* data, wl_touch*, uint32_t, uint32_t, wl_surface*, int32_t id, wl_fixed_t x, wl_fixed_t y) {
+    timespec now{};
+    clock_gettime(CLOCK_MONOTONIC, &now);
     say("touch-down %d %.1f %.1f\n", id, wl_fixed_to_double(x), wl_fixed_to_double(y));
+    App* a = static_cast<App*>(data);
+    if (a->mode != "answer") return;
+    a->colour ^= kAnswerColour;
+    draw(*a, a->colour);
+    say("answered %lld\n", static_cast<long long>(now.tv_sec) * 1000000000 + now.tv_nsec);
 }
 void on_touch_up(void*, wl_touch*, uint32_t, uint32_t, int32_t id) { say("touch-up %d\n", id); }
 void on_touch_motion(void*, wl_touch*, uint32_t, int32_t id, wl_fixed_t x, wl_fixed_t y) {
@@ -323,6 +346,12 @@ void on_tool_added(void* data, zwp_tablet_seat_v2*, zwp_tablet_tool_v2* tool) { 
 void on_pad_added(void*, zwp_tablet_seat_v2*, zwp_tablet_pad_v2*) {}
 const zwp_tablet_seat_v2_listener kTabletSeat = {on_tablet_added, on_tool_added, on_pad_added};
 
+void on_text_enabled(void*, wl_callback* cb, uint32_t) {
+    wl_callback_destroy(cb);
+    say("text-enabled\n");
+}
+const wl_callback_listener kTextEnabled = {on_text_enabled};
+
 // Text input: enabled on enter with a caret, and disabled after the first edit arrives.
 void on_text_enter(void* data, zwp_text_input_v3* text, wl_surface*) {
     say("text-enter\n");
@@ -332,6 +361,7 @@ void on_text_enter(void* data, zwp_text_input_v3* text, wl_surface*) {
     zwp_text_input_v3_set_content_type(text, ZWP_TEXT_INPUT_V3_CONTENT_HINT_NONE, ZWP_TEXT_INPUT_V3_CONTENT_PURPOSE_TERMINAL);
     zwp_text_input_v3_set_cursor_rectangle(text, kCaretX, kCaretY, kCaretWidth, kCaretHeight);
     zwp_text_input_v3_commit(text);
+    wl_callback_add_listener(wl_display_sync(a->display), &kTextEnabled, a);
 }
 void on_text_leave(void*, zwp_text_input_v3*, wl_surface*) { say("text-leave\n"); }
 void on_preedit(void*, zwp_text_input_v3*, const char* text, int32_t begin, int32_t end) {
@@ -355,7 +385,7 @@ void attach_input(App& a) {
     a.pointer = wl_seat_get_pointer(a.seat);
     wl_pointer_add_listener(a.pointer, &kPointer, &a);
     wl_keyboard_add_listener(wl_seat_get_keyboard(a.seat), &kKeyboard, &a);
-    wl_touch_add_listener(wl_seat_get_touch(a.seat), &kTouch, &a);
+    if (a.mode != "mouse") wl_touch_add_listener(wl_seat_get_touch(a.seat), &kTouch, &a);
     bool constrained = a.mode == "lock" || a.mode == "confine";
     if (constrained && a.relative) {
         zwp_relative_pointer_v1_add_listener(zwp_relative_pointer_manager_v1_get_relative_pointer(a.relative, a.pointer), &kRelative, &a);
@@ -407,6 +437,7 @@ int show(App& a) {
     if (a.mode == "save") sigprocmask(SIG_BLOCK, &term, nullptr);
     wl_display* d = wl_display_connect(nullptr);
     if (!d) return 1;
+    a.display = d;
     a.xkb = xkb_context_new(XKB_CONTEXT_NO_FLAGS);
     wl_registry_add_listener(wl_display_get_registry(d), &kRegistry, &a);
     wl_display_roundtrip(d);

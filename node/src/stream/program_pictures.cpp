@@ -76,6 +76,12 @@ void ProgramPictures::read(From from, Fd channel) {
     ::eventfd_write(wake_.get(), 1);
 }
 
+process::Windows ProgramPictures::windows() {
+    process::Windows out;
+    out.frames = [this](Id program, bool hook, Fd channel) { read({program, hook}, std::move(channel)); };
+    return out;
+}
+
 void ProgramPictures::follow(const std::map<uint64_t, Show>& shows, float steps_a_second, uint64_t step, const OpenStream& open_stream) {
     steps_a_second_ = steps_a_second;
     step_ = step;

@@ -32,8 +32,8 @@ struct BoardRig {
     std::unique_ptr<Processes> processes;
     std::chrono::steady_clock::duration longest_step{0};
 
-    explicit BoardRig(std::unique_ptr<World> w = test_world(0, size_t(1) << 30), SupervisorSettings settings = Rig::settings(), TakeFrames frames = {})
-        : world(std::move(w)), processes(std::make_unique<Processes>(*world, std::move(settings), nullptr, std::move(frames))) {}
+    explicit BoardRig(std::unique_ptr<World> w = test_world(0, size_t(1) << 30), SupervisorSettings settings = Rig::settings(), Windows windows = {})
+        : world(std::move(w)), processes(std::make_unique<Processes>(*world, std::move(settings), nullptr, std::move(windows))) {}
 
     bool until(const std::function<bool()>& done, std::chrono::milliseconds limit = kWait) {
         const auto deadline = std::chrono::steady_clock::now() + limit;

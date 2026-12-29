@@ -386,16 +386,16 @@ int run_board(const Args& args, const dv::node_process::Tell& tell) {
     sync_config.main = true;
     sync_config.board = board_id;
     sync_config.timing.steps_per_second = rate();
-    process::TakeFrames frames;
+    process::Windows windows;
 #if DV_SHADER_COMPILER
     stream::ProgramPictures program_pictures(beside("shaders"));
-    frames = [&](Id program, bool hook, process::Fd channel) { program_pictures.read({program, hook}, std::move(channel)); };
+    windows = program_pictures.windows();
 #endif
     // Outlives the saver, so programs get their grace once the save is closed.
 #if DV_CODE_PROCESS
-    process::Processes processes(*world, {}, shared.get(), frames);
+    process::Processes processes(*world, {}, shared.get(), windows);
 #else
-    process::Processes processes(*world, {}, nullptr, frames);
+    process::Processes processes(*world, {}, nullptr, windows);
 #endif
     device::Devices devices(*world, library.picking());
     save::Saver saver(*world, args.board, board_id);

@@ -45,7 +45,7 @@ constexpr uint32_t kCursorFormat = fourcc('A', 'R', '2', '4');
 enum class Kind : uint32_t {
     Frame = 1,          // compositor to node: the output's new contents (M8 surfaces read these)
     FrameDone = 2,      // node to compositor: the buffer of that frame may be reused
-    Resize = 3,         // node to compositor: the output's new size (fullscreen on the iPad)
+    Resize = 3,         // node to compositor: the output's size and rate from now on
     Cursor = 4,         // compositor to node: the cursor the app set, drawn on the iPad
     PointerState = 5,   // compositor to node: the pointer locked, confined or moved by the compositor
     TextInputState = 6, // compositor to node: the app's text field, so the iPad raises its keyboard
@@ -88,6 +88,7 @@ struct FrameDone {
 struct Resize {
     Header header{Kind::Resize, sizeof(Resize)};
     uint32_t width = 0, height = 0;
+    double rate = 60; // frames a second
 };
 
 enum class CursorKind : uint32_t { Hidden = 0, Named = 1, Image = 2 };
@@ -161,8 +162,10 @@ struct PointerAxis {
 };
 
 enum class TouchPhase : uint32_t { Down = 0, Move = 1, Up = 2, Cancel = 3 };
+// What a contact is to the app; Either: a touch when it listens for touch, else its mouse.
+enum class TouchAs : uint32_t { Either = 0, Touch = 1, Mouse = 2 };
 
-// One contact of native multitouch; contacts of the same instant set more on all but the last.
+// One contact, whose first message says what it is; contacts of the same instant set more on all but the last.
 struct Touch {
     Header header{Kind::Touch, sizeof(Touch)};
     uint32_t time_ms = 0;
@@ -170,6 +173,7 @@ struct Touch {
     TouchPhase phase = TouchPhase::Down;
     uint32_t more = 0;
     double x = 0, y = 0; // output pixels
+    TouchAs as = TouchAs::Either;
 };
 
 enum PenFlag : uint32_t { kPenNear = 1, kPenDown = 2, kPenEraser = 4 };
