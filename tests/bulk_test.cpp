@@ -100,15 +100,19 @@ size_t tests_of(const std::function<void(bulk::Limits)>& search) {
     return enough;
 }
 
-// The least time that `run` kept the processor.
-double seconds_of(const std::function<void()>& run) {
-    double least = kInfinity;
-    for (int i = 0; i < 9; ++i) {
+// How many times as long `run` keeps the processor as `other`: the least of nine each, in turn, so that a machine that slows down slows both.
+double times_as_long(const std::function<void()>& run, const std::function<void()>& other) {
+    const auto seconds_of = [](const std::function<void()>& one) {
         const std::clock_t start = std::clock();
-        run();
-        least = std::min(least, double(std::clock() - start) / CLOCKS_PER_SEC);
+        one();
+        return double(std::clock() - start) / CLOCKS_PER_SEC;
+    };
+    double mine = kInfinity, others = kInfinity;
+    for (int i = 0; i < 9; ++i) {
+        mine = std::min(mine, seconds_of(run));
+        others = std::min(others, seconds_of(other));
     }
-    return least;
+    return mine / others;
 }
 
 // How much memory `run` needs beyond what the program has, in MB, in a process of its own.
@@ -210,7 +214,6 @@ TEST_CASE("bulk: a body that is far away costs a search for near pairs nothing")
     const auto points = [](const Bodies& of) { return [&of](bulk::Limits most) { of.near_points(most); }; };
     const auto boxes = [](const Bodies& of) { return [&of](bulk::Limits most) { of.in_boxes(most); }; };
     const size_t point_tests = tests_of(points(near)), box_tests = tests_of(boxes(near));
-    const double point_seconds = seconds_of([&] { near.near_points(); }), box_seconds = seconds_of([&] { near.in_boxes(); });
     for (const float far : {1e3f, 1e5f, 1e7f, kInfinity}) {
         CAPTURE(far);
         Bodies all = near;
@@ -218,8 +221,8 @@ TEST_CASE("bulk: a body that is far away costs a search for near pairs nothing")
         CHECK(all.near_points() == near.near_points());
         CHECK(double(tests_of(points(all))) < 1.1 * double(point_tests));
         CHECK(double(tests_of(boxes(all))) < 1.1 * double(box_tests));
-        CHECK(seconds_of([&] { all.near_points(); }) < 3 * point_seconds);
-        CHECK(seconds_of([&] { all.in_boxes(); }) < 3 * box_seconds);
+        CHECK(times_as_long([&] { all.near_points(); }, [&] { near.near_points(); }) < 3);
+        CHECK(times_as_long([&] { all.in_boxes(); }, [&] { near.in_boxes(); }) < 3);
         CHECK(memory_of([&] { all.near_points(); }) < 16);
         CHECK(memory_of([&] { all.in_boxes(); }) < 16);
     }
