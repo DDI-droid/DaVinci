@@ -363,7 +363,7 @@ TEST_CASE("node draws: the agent that put an entity on the node hears why it get
 
     // One that takes it over hears it too.
     heard.clear();
-    agent(b.board, draw_on(first, "VulkanHook"), 8);
+    agent(b.board, draw_on(first, "None"), 8);
     agent(b.board, draw_on(first, "NodeEncode"), 8);
     CHECK_MESSAGE(v.until([&] {
         heard += clang(b.board, "--status").output;
@@ -372,7 +372,7 @@ TEST_CASE("node draws: the agent that put an entity on the node hears why it get
     CHECK_MESSAGE(times(heard, "gets no picture") == 1, heard);
 }
 
-TEST_CASE("node draws: an entity whose stream is gone says so, one with a program's or a hook's picture too, until code wires it again") {
+TEST_CASE("node draws: an entity whose stream is gone or is no program's says so, until code wires it again") {
     if (!device()) return;
     Board b;
     Viewer v(b.log, "draws-pad");
@@ -381,15 +381,65 @@ TEST_CASE("node draws: an entity whose stream is gone says so, one with a progra
     Viewer::Shown& shown = v.show(line);
     REQUIRE_MESSAGE(v.until([&] { return !shown.pixels.shown.empty() && v.w().has<dv::StreamSink>(hook); }), text_of(b.log));
     v.run(100);
-    const auto told = [&] { return v.told(line) + v.told(program) + v.told(hook); };
-    CHECK(told() == "");
+    CHECK(v.told(line) == "");
+    const auto no_program = [&](Id id) { return v.told(id).find("its StreamSource has to be on a child of the program") != std::string::npos; };
+    CHECK_MESSAGE(v.until([&] { return no_program(program) && no_program(hook); }), v.told(program));
     const auto stream_of = [](Id id) { return "w.get<dv::StreamSink>(" + id_of(id) + ")->stream"; };
     b.run("w.remove<dv::StreamSource>(" + stream_of(line) + "); w.destroy(" + stream_of(program) + "); w.remove<dv::StreamSource>(" + stream_of(hook) + ");");
     for (const Id id : {line, program, hook})
         CHECK_MESSAGE(v.until([&] { return v.told(id).find("names no entity with a StreamSource") != std::string::npos; }), v.told(id));
     b.run(wire(line) + wire(program) + wire(hook));
-    CHECK_MESSAGE(v.until([&] { return told().empty(); }), told());
+    CHECK_MESSAGE(v.until([&] { return v.told(line).empty() && no_program(program) && no_program(hook); }), v.told(line));
 }
+
+#ifdef DV_TEST_CLIENT
+TEST_CASE("node draws: agents' code starts a program with a window and wires its picture by hand; the iPad shows it until the wire goes, and the program runs on") {
+    if (!device()) return;
+    Board b;
+    Viewer v(b.log, "draws-pad");
+    const Run made = clang(b.board, "", R"cpp(
+#include "agent/api.hpp"
+#include "davinci/framework.hpp"
+#include "davinci/lib/process.hpp"
+#include "davinci/net/streams.hpp"
+dv::code_process::once([](dv::World& w) {
+    dv::process::LaunchSpec spec;
+    spec.argv = {")cpp" DV_TEST_CLIENT R"cpp(", "animate", "336600"};
+    spec.display = {320, 200};
+    const dv::Id program = w.create(dv::root(w)), stream = w.create(program), window = w.create()cpp" + id_of(v.pad.board()) + R"cpp();
+    w.set(program, dv::process::DaVinciProcess{dv::process::store(w, spec), dv::process::Wanted::Running});
+    w.set(stream, dv::StreamSource{});
+    w.set(window, dv::Placement{});
+    w.set(window, dv::StreamSink{stream});
+    w.set(window, dv::RenderOn{dv::RenderMethod::Process});
+});
+)cpp");
+    REQUIRE_MESSAGE(made.code == 0, made.output);
+    REQUIRE_MESSAGE(v.until([&] { return !v.pad.on_board<dv::StreamSink>().empty(); }), text_of(b.log));
+    const Id window = v.pad.on_board<dv::StreamSink>().front(), wired = v.w().get<dv::StreamSink>(window)->stream;
+    Viewer::Shown& shown = v.show(window);
+    REQUIRE_MESSAGE(v.until([&] { return shown.pixels.shown.size() > 2 || v.told(window).find("cgroup") != std::string::npos; }), (v.told(window) + text_of(b.log)));
+    if (shown.pixels.shown.empty()) {
+        REQUIRE_FALSE_MESSAGE(std::getenv("DV_REQUIRE_PROGRAMS"), v.told(window));
+        MESSAGE("programs can't start on this machine: " << v.told(window));
+        return;
+    }
+    const MemoryPicture::Shown& picture = shown.pixels.shown.back();
+    const surface::Surface& s = picture.head.surface;
+    CHECK((s.width == 320 && s.height == 200 && s.max.x == 320 && s.max.y == 200));
+    CHECK((picture.rgba[0] == 0x33 && picture.rgba[1] >= 0x66 && picture.rgba[3] == 255));
+
+    b.run("w.remove<dv::StreamSink>(" + id_of(window) + ");");
+    REQUIRE_MESSAGE(v.until([&] { return v.told(window).find("has no StreamSink") != std::string::npos; }), v.told(window));
+    v.run(200);
+    const size_t last = shown.taken;
+    v.run(500);
+    CHECK(shown.taken == last);
+
+    b.run("w.set(" + id_of(window) + ", dv::StreamSink{" + id_of(wired) + "});");
+    CHECK_MESSAGE(v.until([&] { return shown.taken > last && v.told(window).empty(); }), v.told(window));
+}
+#endif
 
 TEST_CASE("node draws: an entity the GPU has no memory for says so, until it is smaller") {
     if (!device()) return;

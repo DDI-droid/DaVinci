@@ -20,7 +20,7 @@ namespace dv::process {
 class Processes {
 public:
     // After a board loads every program is stopped, until code asks for it again. Programs can connect to a board that is in shared memory.
-    explicit Processes(World& w, SupervisorSettings settings = {}, const code_process::SharedWorld* shared = nullptr);
+    explicit Processes(World& w, SupervisorSettings settings = {}, const code_process::SharedWorld* shared = nullptr, TakeFrames frames = {});
     // Stops every program.
     ~Processes();
     Processes(const Processes&) = delete;

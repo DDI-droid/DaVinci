@@ -60,6 +60,13 @@ if(TARGET dv_stream)
   target_sources(dv_code_process_tests PRIVATE node_draws_test.cpp)
   target_link_libraries(dv_code_process_tests PRIVATE dv_stream)
   target_compile_definitions(dv_code_process_tests PRIVATE DV_SHADERS_DIR="${PROJECT_SOURCE_DIR}/shaders" DV_HARFBUZZ_DIR="${PROJECT_SOURCE_DIR}/third_party/harfbuzz/src")
+  # ... and sends them the pictures of programs with a window.
+  if(TARGET davinci-compositor)
+    target_sources(dv_code_process_tests PRIVATE program_pictures_test.cpp)
+    target_compile_definitions(dv_code_process_tests PRIVATE DV_PROCESS_LAUNCHER="$<TARGET_FILE:davinci-launch>" DV_COMPOSITOR="$<TARGET_FILE:davinci-compositor>"
+                                                      DV_TEST_CLIENT="$<TARGET_FILE:dv_test_wayland_client>")
+    add_dependencies(dv_code_process_tests davinci-launch davinci-compositor dv_test_wayland_client)
+  endif()
 endif()
 target_compile_definitions(dv_code_process_tests PRIVATE DV_TEST_CODE_PROCESS="$<TARGET_FILE:dv_agent_test_code_process>" DV_AGENT_PROCESS_BIN="$<TARGET_FILE:davinci-agent-process>" DV_TEST_ASYNC_SYSTEM="$<TARGET_FILE:dv_agent_test_async_system>"
                                                   DV_CLANG_CLI="$<TARGET_FILE:davinci-clang>" DV_NODE="$<TARGET_FILE:davinci-node>"

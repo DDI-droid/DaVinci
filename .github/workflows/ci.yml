@@ -530,15 +530,24 @@ jobs:
         run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DDV_WERROR=ON -DDV_BUILD_BENCH=OFF "-DDV_SLANG_DIR=$RUNNER_TEMP/slang"
       - name: Build
         run: cmake --build build --target dv_stream_tests
+      # A real Vulkan program under the hook runs in a cgroup of its own, and lavapipe exports its dmabufs through udmabuf.
+      - name: What programs need of a machine
+        run: |
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          sudo loginctl enable-linger "$USER"
+          timeout 30 bash -c 'until test -S "/run/user/$(id -u)/systemd/private"; do sleep 0.2; done'
+          sudo modprobe udmabuf || { sudo apt-get install -y -qq "linux-modules-extra-$(uname -r)" && sudo modprobe udmabuf; }
+          sudo chmod 0666 /dev/udmabuf
       - name: Pictures on lavapipe
         env:
           DV_REQUIRE_GPU: "1"
+          DV_REQUIRE_VKHOOK: "1"
           DV_VULKAN_VALIDATION: "1"
           DV_STREAM_IMAGES: ${{ runner.temp }}/pictures
         run: |
           mkdir -p "$DV_STREAM_IMAGES"
-          export VK_DRIVER_FILES="$(ls /usr/share/vulkan/icd.d/lvp_icd*.json | head -1)"
-          ./build/tests/stream/dv_stream_tests
+          export VK_DRIVER_FILES="$(ls /usr/share/vulkan/icd.d/lvp_icd*.json | head -1)" XDG_RUNTIME_DIR="/run/user/$(id -u)"
+          systemd-run --user --scope --quiet -p Delegate=yes ./build/tests/stream/dv_stream_tests
       - name: Keep what a reader of the streams shows
         uses: actions/upload-artifact@v4
         with:
@@ -663,10 +672,13 @@ jobs:
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           sudo loginctl enable-linger "$USER"
           timeout 30 bash -c 'until test -S "/run/user/$(id -u)/systemd/private"; do sleep 0.2; done'
+          # Mesa's software GPU hands on dmabufs through udmabuf.
+          sudo modprobe udmabuf || { sudo apt-get install -y -qq "linux-modules-extra-$(uname -r)" && sudo modprobe udmabuf; }
+          sudo chmod 0666 /dev/udmabuf
       # On the archive's own LLVM, headers and C++ library, with the scene, drawing on lavapipe, and in a cgroup of its own, where programs have to start.
       - name: Agent code, programs, and an iPad's first use
         run: >
-          DV_REQUIRE_PROGRAMS=1 DV_REQUIRE_GPU=1 XDG_RUNTIME_DIR="/run/user/$(id -u)"
+          DV_REQUIRE_PROGRAMS=1 DV_REQUIRE_GPU=1 DV_REQUIRE_VKHOOK=1 XDG_RUNTIME_DIR="/run/user/$(id -u)"
           systemd-run --user --scope --quiet -p Delegate=yes timeout 900 stdbuf -oL ./build/tests/agent/dv_code_process_tests --duration=true
       - name: Agents' shaders
         run: timeout 600 stdbuf -oL ./build/tests/agent_shaders/dv_agent_shader_tests --duration=true

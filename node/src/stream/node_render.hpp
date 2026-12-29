@@ -9,6 +9,7 @@
 #include "davinci/lib/tree_systems.hpp"
 #include "davinci/net/streams.hpp"
 #include "pictures.hpp"
+#include "program_pictures.hpp"
 
 // dv.render on the main node: draws the entities RenderOn puts there, and sends each picture into the stream that code wired it to.
 namespace dv::stream {
@@ -16,7 +17,8 @@ namespace dv::stream {
 class NodeRender {
 public:
     // `shaders` is the folder with surface.slang; the scene's shaders are the ones the iPads draw with. No GPU is opened before RenderOn first names this node.
-    NodeRender(World& w, const order::Index& order, streams::Streams& streams, std::string shaders, Hash128 scene_cull, Hash128 scene_draw);
+    NodeRender(World& w, const order::Index& order, streams::Streams& streams, std::string shaders, Hash128 scene_cull, Hash128 scene_draw,
+               ProgramPictures* programs = nullptr);
     ~NodeRender();
     NodeRender(const NodeRender&) = delete;
     NodeRender& operator=(const NodeRender&) = delete;

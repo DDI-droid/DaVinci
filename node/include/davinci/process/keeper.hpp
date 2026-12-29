@@ -1,6 +1,7 @@
 #pragma once
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -52,6 +53,9 @@ struct News {
     // Input devices that could not be plugged into a running program, or taken from it.
     std::vector<std::string> problems;
 };
+
+// Takes the node's end of a channel on which a program that has just started sends its frames: its display's, or its Vulkan hook's. Any thread may call it.
+using TakeFrames = std::function<void(Id program, bool hook, Fd channel)>;
 
 class Keeper {
 public:
