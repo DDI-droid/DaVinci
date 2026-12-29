@@ -1,5 +1,6 @@
 // Programs with a window whose pictures agents' code wires to iPads: the real programs and compositor, with the main node's parts in this process, whose frames a test can count.
 #include <doctest/doctest.h>
+#include <sys/socket.h>
 
 #include <chrono>
 #include <cstring>
@@ -7,6 +8,7 @@
 #include <fstream>
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <thread>
@@ -88,8 +90,9 @@ struct Rig {
     quic_test::Forest forest{main, {}};
     std::vector<std::unique_ptr<IPad>> pads;
 
-    explicit Rig(int ipads = 1, process::SupervisorSettings with = settings())
-        : processes(w, std::move(with), nullptr, [this](Id program, bool hook, process::Fd channel) { pictures.read({program, hook}, std::move(channel)); }) {
+    // The media thread reads what programs send, unless a test takes it first.
+    explicit Rig(int ipads = 1, process::SupervisorSettings with = settings(), process::TakeFrames frames = {})
+        : processes(w, std::move(with), nullptr, frames ? std::move(frames) : [this](Id program, bool hook, process::Fd channel) { pictures.read({program, hook}, std::move(channel)); }) {
         for (int i = 0; i < ipads; ++i) {
             IPad& pad = *pads.emplace_back(std::make_unique<IPad>("programs-pad-" + std::to_string(i), main));
             forest.machines.push_back(&pad.machine);
@@ -282,10 +285,24 @@ TEST_CASE("program pictures: steps of 200 ms hold up no frame") {
 // Mesa's software GPU hands the compositor dmabufs through udmabuf, as a GPU's driver does.
 TEST_CASE("program pictures: a window that a GPU draws is read where it lies") {
     if (!process::test::can_export()) return;
-    Rig r;
+    std::mutex mu;
+    process::Fd sent;
+    Rig r(1, settings(), [&](Id, bool, process::Fd channel) {
+        const std::lock_guard lock(mu);
+        sent = std::move(channel);
+    });
     process::LaunchSpec spec = r.window(kShow);
     spec.env = {"WLR_RENDERER=gles2", "WLR_RENDERER_FORCE_SOFTWARE=1"};
-    const Id window = r.show(r.pad(), r.stream_of(r.start(spec)));
+    const Id program = r.start(spec), window = r.show(r.pad(), r.stream_of(program));
+
+    // Its first frame, only looked at, so the media thread still reads it.
+    process::display::Frame first;
+    REQUIRE_MESSAGE(r.until([&] {
+        const std::lock_guard lock(mu);
+        return sent && ::recv(sent.get(), &first, sizeof(first), MSG_PEEK | MSG_DONTWAIT) == ssize_t(sizeof(first)) && first.header.kind == process::display::Kind::Frame;
+    }), r.why(window));
+    CHECK(first.shared_memory == 0);
+    r.pictures.read({program, false}, std::move(sent));
     REQUIRE_MESSAGE(r.until([&] { return r.pad().shown() > 0; }), r.why(window));
     CHECK(colour(r.pad().pixels.shown.back()) == kColour);
 }
