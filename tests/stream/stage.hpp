@@ -29,8 +29,15 @@ struct Spot {
 using Clock = std::chrono::steady_clock;
 
 bool env_on(const char* name);
+// A GPU that can take long to compile a pipeline, and counts how many it was asked for.
+class TestDevice final : public dv::render::VulkanDevice {
+public:
+    explicit TestDevice(dv::render::VulkanDevice&& opened) : VulkanDevice(std::move(opened)) {}
+    std::function<dv::render::DeviceHandle()> compile_pipeline(const dv::render::PipelineInfo& info, std::string* error) override;
+    std::atomic<int> compiling_ms{0}, asked{0};
+};
 // The GPU every test draws on, or null when this machine has none and need not have one.
-dv::render::VulkanDevice* device();
+TestDevice* device();
 // What validation found wrong so far; empty when nothing.
 std::string problems();
 dv::render::Compiled compiled(const std::string& directory, const std::string& name);
@@ -149,6 +156,8 @@ public:
 
     std::unique_ptr<dv::World> w;
     dv::board::Library lib{*w};
+    // How spot() draws an entity, and another look by a shader of its own.
+    dv::Hash128 patterned, flat;
     dv::Id view;
     std::unique_ptr<dv::stream::Pictures> pictures;
     // What was reported to the board; a test that expects one takes it out.
@@ -159,7 +168,6 @@ private:
 
     std::map<uint64_t, std::shared_ptr<Stream>> streams_;
     std::map<uint64_t, size_t> read_;
-    dv::Hash128 description_;
 };
 
 } // namespace streamtest

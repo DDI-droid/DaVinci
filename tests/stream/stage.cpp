@@ -10,6 +10,7 @@
 #include <thread>
 
 #include "davinci/net/streams.hpp"
+#include "slow_files.hpp"
 #include "test_world.hpp"
 
 namespace streamtest {
@@ -23,7 +24,7 @@ namespace {
 constexpr size_t kReferences = 4, kDecoded = 16;
 constexpr std::chrono::seconds kPatience{60};
 
-std::unique_ptr<VulkanDevice> open_device() {
+std::unique_ptr<TestDevice> open_device() {
     std::string error;
     const bool validate = env_on("DV_VULKAN_VALIDATION"), required = env_on("DV_REQUIRE_GPU");
     std::unique_ptr<VulkanDevice> d = VulkanDevice::open({validate, ""}, &error);
@@ -31,7 +32,7 @@ std::unique_ptr<VulkanDevice> open_device() {
     else if (required) FAIL("no Vulkan device: " << error);
     else MESSAGE("picture tests skipped: " << error);
     if (d && validate && !d->validating()) FAIL("validation asked for, but the Khronos validation layer is not installed");
-    return d;
+    return d ? std::make_unique<TestDevice>(std::move(*d)) : nullptr;
 }
 
 Resource world_resource(std::string name, Kind kind, Source source, std::string type = {}) {
@@ -44,14 +45,14 @@ Resource world_resource(std::string name, Kind kind, Source source, std::string 
     return r;
 }
 
-Description spot_description(Hash128 shader) {
+Description spot_description(Hash128 shader, const std::string& fragment) {
     Description d;
     d.resources = {world_resource("target", Kind::Texture, Source::Target), world_resource("view", Kind::Buffer, Source::View),
                    world_resource("entity", Kind::Buffer, Source::Element), world_resource("spot", Kind::Buffer, Source::Component, "streamtest::Spot")};
     Pipeline p;
     p.shader = shader;
     p.vertex = "spot_vertex";
-    p.fragment = "spot_fragment";
+    p.fragment = fragment;
     p.topology = Topology::TriangleStrip;
     d.pipelines = {p};
     Command draw;
@@ -147,8 +148,14 @@ bool env_on(const char* name) {
     return v && *v && std::string(v) != "0";
 }
 
-VulkanDevice* device() {
-    static const std::unique_ptr<VulkanDevice> d = open_device();
+std::function<DeviceHandle()> TestDevice::compile_pipeline(const PipelineInfo& info, std::string* error) {
+    ++asked;
+    std::this_thread::sleep_for(std::chrono::milliseconds(compiling_ms));
+    return VulkanDevice::compile_pipeline(info, error);
+}
+
+TestDevice* device() {
+    static const std::unique_ptr<TestDevice> d = open_device();
     return d.get();
 }
 
@@ -279,8 +286,10 @@ Stage::Stage(stream::Encoders* encoders, Vec2 screen) : w(test_world(0, size_t(1
     s.size = screen;
     w->set(display, s);
     w->set(display, ScreenView{view});
-    Compiled spot = compiled(DV_STREAM_TESTS_DIR, "spot");
-    description_ = put(*w, spot_description(store(*w, spot)));
+    Compiled compiled_spot = compiled(DV_STREAM_TESTS_DIR, "spot");
+    const Hash128 shader = store(*w, compiled_spot);
+    patterned = put(*w, spot_description(shader, "spot_fragment"));
+    flat = put(*w, spot_description(shader, "flat_fragment"));
     Compiled cull = compiled(DV_SHADERS_DIR, "scene_cull"), draw = compiled(DV_SHADERS_DIR, "scene");
     stream::PicturesConfig config;
     config.device = device();
@@ -313,7 +322,7 @@ Id Stage::spot(Vec3d at, Vec2 size, const Spot& look) {
     w->set(id, p);
     w->set(id, Bounds{{-size.x / 2, -size.y / 2, 0}, {size.x / 2, size.y / 2, 0}});
     w->set(id, look);
-    w->set(id, RenderDescription{description_});
+    w->set(id, RenderDescription{patterned});
     draw_on_node(id);
     return id;
 }
@@ -342,6 +351,11 @@ bool Stage::busy() {
 void Stage::step(int count) {
     for (int i = 0; i < count; ++i) {
         w->step();
+        // What this step first draws with is compiled beside the steps, so its pictures come some steps later.
+        for (bool compiles = !nothing_loads(*w); compiles; w->step()) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            compiles = !nothing_loads(*w);
+        }
         const Clock::time_point enough = Clock::now() + kPatience;
         while (busy()) {
             REQUIRE(Clock::now() < enough);

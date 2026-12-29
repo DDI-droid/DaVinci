@@ -17,6 +17,7 @@
 
 #if DV_RENDER_NODE
 #include "gpu/gpu_device.hpp"
+#include "gpu/render_whole.hpp"
 
 #define STB_IMAGE_WRITE_IMPLEMENTATION
 #include "stb_image_write.h"
@@ -117,7 +118,7 @@ public:
     // What it refused, by name.
     std::vector<Refusal> draw(const std::string& name) {
         if (!d_) return {};
-        const RenderResult result = renderer_->render({{kSize / 2.0, kSize / 2.0, 0}, 1, {float(kSize), float(kSize)}, 1}, target_, kSize, kSize);
+        const RenderResult result = render_whole(*b_.world, *renderer_, {{kSize / 2.0, kSize / 2.0, 0}, 1, {float(kSize), float(kSize)}, 1}, target_, kSize, kSize);
         std::vector<std::byte> bytes;
         REQUIRE(d_->read_texture(target_, bytes));
         half_.resize(bytes.size() / sizeof(uint16_t));

@@ -831,6 +831,7 @@ bool VulkanDevice::Impl::finish(std::string* error) {
 }
 
 VulkanDevice::VulkanDevice(std::unique_ptr<Impl> impl) : impl_(std::move(impl)) {}
+VulkanDevice::VulkanDevice(VulkanDevice&&) noexcept = default;
 VulkanDevice::~VulkanDevice() = default;
 
 std::unique_ptr<VulkanDevice> VulkanDevice::open(const VulkanOptions& options, std::string* error) {
@@ -1125,16 +1126,22 @@ VkResult VulkanDevice::Impl::make_graphics(const PipelineInfo& info, const Modul
     return vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1, &gi, nullptr, &o.pipeline);
 }
 
-DeviceHandle VulkanDevice::create_pipeline(const PipelineInfo& info, std::string* error) {
+// Vulkan compiles on any thread; only add() touches what drawing does.
+std::function<DeviceHandle()> VulkanDevice::compile_pipeline(const PipelineInfo& info, std::string* error) {
     Impl& m = *impl_;
     std::string why;
     Modules modules;
     if (!m.make_modules(info, modules, why)) {
         if (error) *error = why;
-        return kNoHandle;
+        return nullptr;
     }
     bool compute = info.state->is_compute();
-    Object o;
+    // One that nobody takes in goes with the last copy of what is returned.
+    const std::shared_ptr<Object> made(new Object, [&m](Object* gone) {
+        m.release(*gone);
+        delete gone;
+    });
+    Object& o = *made;
     o.kind = ObjectKind::Pipeline;
     o.step = step_name(info);
     o.bind_point = compute ? VK_PIPELINE_BIND_POINT_COMPUTE : VK_PIPELINE_BIND_POINT_GRAPHICS;
@@ -1142,11 +1149,10 @@ DeviceHandle VulkanDevice::create_pipeline(const PipelineInfo& info, std::string
     VkResult r = VK_ERROR_INITIALIZATION_FAILED;
     if (m.make_layout(*info.shader, stages, o)) r = compute ? m.make_compute(modules, o) : m.make_graphics(info, modules, o);
     if (r != VK_SUCCESS) {
-        m.release(o);
         if (error) *error = vk_error("creating the pipeline", r);
-        return kNoHandle;
+        return nullptr;
     }
-    return m.add(std::move(o));
+    return [&m, made] { return m.add(std::exchange(*made, Object{})); };
 }
 
 void VulkanDevice::destroy(DeviceHandle h) {

@@ -612,15 +612,16 @@ DeviceHandle MetalDevice::create_sampler(const SamplerInfo& info) {
     return o.sampler ? impl_->add(std::move(o)) : kNoHandle;
 }
 
-DeviceHandle MetalDevice::create_pipeline(const PipelineInfo& info, std::string* error) {
+// Metal compiles on any thread; only add() touches what drawing does.
+std::function<DeviceHandle()> MetalDevice::compile_pipeline(const PipelineInfo& info, std::string* error) {
     Object o;
     o.kind = ObjectKind::Pipeline;
     std::string why;
     @autoreleasepool {
-        if (impl_->make_pipeline(info, o, why)) return impl_->add(std::move(o));
+        if (impl_->make_pipeline(info, o, why)) return [&m = *impl_, o = std::move(o)] { return m.add(o); };
     }
     if (error) *error = why;
-    return kNoHandle;
+    return nullptr;
 }
 
 // Recorded work keeps what it uses: command buffers retain their resources until the GPU is done.

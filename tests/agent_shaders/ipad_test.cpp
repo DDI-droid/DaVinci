@@ -35,7 +35,9 @@ public:
     render::DeviceHandle create_buffer(const render::BufferInfo&) override { return ++made_; }
     render::DeviceHandle create_texture(const render::TextureInfo&) override { return ++made_; }
     render::DeviceHandle create_sampler(const render::SamplerInfo&) override { return ++made_; }
-    render::DeviceHandle create_pipeline(const render::PipelineInfo&, std::string*) override { return ++made_; }
+    std::function<render::DeviceHandle()> compile_pipeline(const render::PipelineInfo&, std::string*) override {
+        return [this] { return ++made_; };
+    }
     void destroy(render::DeviceHandle) override {}
     void write_buffer(render::DeviceHandle, uint64_t, std::span<const std::byte>) override {}
     void zero_buffer(render::DeviceHandle) override {}

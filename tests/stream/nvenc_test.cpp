@@ -127,9 +127,11 @@ struct Movie {
     void go(int steps, float alpha = 1) {
         for (int i = 0; i < steps; ++i) {
             s.w->set(id, scene(at, alpha));
-            changed[s.w->step_number()] = Clock::now();
+            const Clock::time_point from = Clock::now();
             s.step();
-            if (at++ % 10 == 0) kept[s.stream(id).puts.back().step] = s.pixels(id);
+            const uint64_t step = s.stream(id).puts.back().step;
+            changed[step] = from;
+            if (at++ % 10 == 0) kept[step] = s.pixels(id);
         }
     }
     // Follows the stream without those records, compares every picture that was kept, and says which came out worst.

@@ -125,12 +125,17 @@ std::vector<unsigned char> picture_of_width(int width) {
     return out;
 }
 
-// Keeps the size of every picture it was given, and draws nothing.
+// Keeps the size of every picture it was given, can take long to compile, and draws nothing.
 struct PictureDevice : render::Device {
+    const render::Code runs;
     using Handle = render::DeviceHandle;
     Handle next = 1;
     std::map<Handle, uint32_t> widths;
     std::vector<uint32_t> written;
+    milliseconds compiling{0};
+    std::atomic<int> compiled{0};
+
+    explicit PictureDevice(render::Code code = render::Code::Spirv) : runs(code) {}
 
     uint32_t features() const override { return render::kAllFeatures; }
     render::Limits limits() const override {
@@ -140,7 +145,7 @@ struct PictureDevice : render::Device {
         out.dispatch[0] = out.dispatch[1] = out.dispatch[2] = 65535;
         return out;
     }
-    render::Code code() const override { return render::Code::Spirv; }
+    render::Code code() const override { return runs; }
     bool clip_y_down() const override { return true; }
     uint64_t binding_alignment() const override { return 16; }
     Handle create_buffer(const render::BufferInfo&) override { return next++; }
@@ -149,7 +154,11 @@ struct PictureDevice : render::Device {
         return next++;
     }
     Handle create_sampler(const render::SamplerInfo&) override { return next++; }
-    Handle create_pipeline(const render::PipelineInfo&, std::string*) override { return next++; }
+    std::function<Handle()> compile_pipeline(const render::PipelineInfo& info, std::string*) override {
+        std::this_thread::sleep_for(compiling);
+        compiled += info.stages.size() == 2;
+        return [this] { return next++; };
+    }
     void destroy(Handle) override {}
     void write_buffer(Handle, uint64_t, std::span<const std::byte>) override {}
     void zero_buffer(Handle) override {}
@@ -192,6 +201,44 @@ struct Screened {
     }
     size_t pictures(uint32_t width) const { return size_t(std::count(device.written.begin(), device.written.end(), width)); }
 };
+
+// A description that draws a triangle with each of so many shaders.
+Hash128 triangles(World& w, uint32_t shaders) {
+    const auto code = [&](uint32_t which) {
+        const std::vector<std::byte> bytes(16, std::byte(which));
+        return w.payloads().put(bytes.data(), bytes.size(), w.step_number());
+    };
+    render::Description d;
+    d.resources.resize(1);
+    d.resources[0].name = "target";
+    d.resources[0].kind = render::Kind::Texture;
+    d.resources[0].origin = render::Origin::World;
+    d.resources[0].world.source = render::Source::Target;
+    d.passes.resize(1);
+    d.passes[0].name = "draw";
+    d.passes[0].color = {{0, render::Load::Keep, {}}};
+    for (uint32_t i = 0; i < shaders; ++i) {
+        render::Shader shader;
+        shader.entries.resize(2);
+        shader.entries[0].name = "vertex";
+        shader.entries[1].name = "fragment";
+        shader.entries[1].stage = render::Stage::Fragment;
+        shader.spirv = code(3 * i);
+        shader.entries[0].msl = code(3 * i + 1);
+        shader.entries[1].msl = code(3 * i + 2);
+        render::Pipeline with;
+        with.shader = render::put(w, shader);
+        with.vertex = "vertex";
+        with.fragment = "fragment";
+        d.pipelines.push_back(with);
+        render::Command draw;
+        draw.pipeline = i;
+        draw.count[0] = render::Count::of(3);
+        d.passes[0].commands.push_back(draw);
+    }
+    REQUIRE(render::validate(d) == "");
+    return render::put(w, d);
+}
 
 // A screen of 800 by 600 at a point of the board.
 void look_at(World& w, Vec3d at) {
@@ -540,4 +587,71 @@ TEST_CASE("loading: the tests' own check hears a step that reads a file, and onl
         CHECK(heard > 0);
     }
     on_step_read = kept;
+}
+
+TEST_CASE("loading: no frame waits for a shader to compile, two renderers wait for the same one, and one that goes meanwhile takes nothing with it") {
+    const std::unique_ptr<World> w = test_world(0, size_t(1) << 30);
+    board::Library lib(*w);
+    const Id shown = w->create(lib.open());
+    w->set(shown, Placement{});
+    w->set(shown, RenderDescription{triangles(*w, 1)});
+
+    PictureDevice device;
+    device.compiling = kSlowRead;
+    const render::DeviceHandle target = device.create_texture({64, 64, render::kWorkingFormat, render::kUseAttachment});
+    render::Renderer stays(*w, device, lib.order());
+    Longest frames;
+    const auto drawn = [&](render::Renderer& r) {
+        render::RenderResult out;
+        frames.of([&] {
+            w->step();
+            out = r.render({{0, 0, 0}, 1, {64, 64}, 1}, target, 64, 64);
+        });
+        return out.drawn;
+    };
+    {
+        render::Renderer goes(*w, device, lib.order());
+        CHECK(drawn(goes) == 0);
+        CHECK(drawn(stays) == 0);
+        CHECK(drawn(goes) == 0);
+    }
+    const auto end = std::chrono::steady_clock::now() + kPatience;
+    int waited = 0;
+    for (; drawn(stays) == 0 && std::chrono::steady_clock::now() < end; ++waited) std::this_thread::sleep_for(milliseconds(1));
+    CHECK(waited > 0);
+    CHECK(drawn(stays) == 1);
+    CHECK_MESSAGE(frames.ms < kLongStep, frames.ms << " ms");
+    CHECK(device.compiled >= 1);
+    CHECK_FALSE(w->has<RenderFailure>(shown));
+}
+
+TEST_CASE("loading: all the code that a description's shaders lack is asked for at once") {
+    const std::unique_ptr<World> has_all = test_world(0, size_t(1) << 30), w = test_world(0, size_t(1) << 30);
+    board::Library lib(*w);
+    const Id shown = w->create(lib.open());
+    w->set(shown, Placement{});
+    w->set(shown, RenderDescription{triangles(*has_all, 2)});
+    std::vector<Hash128> asked;
+    w->payloads().ask_peers = [&](Hash128 h) {
+        if (std::find(asked.begin(), asked.end(), h) == asked.end()) asked.push_back(h);
+    };
+
+    PictureDevice device(render::Code::Msl);
+    const render::DeviceHandle target = device.create_texture({64, 64, render::kWorkingFormat, render::kUseAttachment});
+    render::Renderer r(*w, device, lib.order());
+    std::string rounds;
+    do {
+        for (const Hash128 h : std::exchange(asked, {})) {
+            const PayloadBytes* sent = has_all->payloads().get(h);
+            REQUIRE(sent);
+            w->payloads().put(sent->data(), sent->size(), w->step_number());
+        }
+        w->step();
+        r.render({{0, 0, 0}, 1, {64, 64}, 1}, target, 64, 64);
+        rounds += std::to_string(asked.size()) + " ";
+    } while (!asked.empty());
+    // The description, its shaders, and the code of each stage.
+    CHECK(rounds == "1 2 4 0 ");
+    load_all(*w);
+    CHECK(r.render({{0, 0, 0}, 1, {64, 64}, 1}, target, 64, 64).drawn == 1);
 }
