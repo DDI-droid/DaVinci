@@ -537,8 +537,7 @@ void TreeSync::ask_for_late() {
         Want& want = entry.second;
         // It isn't late while others still come from there, unless they were named after it.
         const auto late = [&](const Peer* p) {
-            const Came& came = want.board ? p->came_board : p->came_new;
-            const uint64_t since = want.at < came.passed ? want.at : std::max(want.at, came.last);
+            const uint64_t since = want.at < (want.board ? p->passed_board : p->passed_new) ? want.at : std::max(want.at, p->heard);
             return !want.at || now - since >= want.wait;
         };
         if (w_.payloads().get(h)) return true;
@@ -627,7 +626,7 @@ void TreeSync::join_main() {
     p.unsent.clear();
     p.payloads.clear();
     p.asks.w.clear();
-    p.came_new = p.came_board = {};
+    p.heard = p.passed_new = p.passed_board = 0;
     p.new_to_take.clear();
     p.board_to_take.clear();
     p.offered.clear();
@@ -783,7 +782,7 @@ void TreeSync::on_join(Peer& p, Reader& r) {
     p.payloads.clear();
     p.asks.w.clear();
     p.buckets.clear();
-    p.came_new = p.came_board = {};
+    p.heard = p.passed_new = p.passed_board = 0;
     p.new_to_take.clear();
     p.board_to_take.clear();
     p.offered.clear();
@@ -2337,10 +2336,10 @@ void TreeSync::on_payload(Peer& p, net::Arrival& a, std::span<const std::byte> b
     // What code here fetches says nothing of what comes unasked.
     if (const auto found = wanted_.find(h); found != wanted_.end() && !found->second.read) {
         const Want& want = found->second;
-        Came& came = want.board ? p.came_board : p.came_new;
-        came.last = w_.step_number();
+        p.heard = w_.step_number();
         // Only these come in the order they were named: one on a channel of its own overtakes them.
-        if (holds_several(a.channel) && want.wait == config_.timing.pull_wait) came.passed = std::max(came.passed, want.at);
+        uint64_t& passed = want.board ? p.passed_board : p.passed_new;
+        if (holds_several(a.channel) && want.wait == config_.timing.pull_wait) passed = std::max(passed, want.at);
     }
     const auto whole = std::make_shared<Payloads::NewBytes>(payloads.new_bytes(size_t(from) + tail.size()));
     if (!*whole) {
