@@ -23,6 +23,11 @@ void system(Id entity, std::string name, EntityFn fn, HowOften how_often = {});
 // A system that runs beside the steps until it returns, on a copy of the ECS and in a process of its own: pull, push and wait (davinci/copy.hpp).
 void system(std::string name, SystemFn fn, Asynchronous);
 
+// The same in the tree of a machine. For an iPad the code is compiled to WebAssembly too, so its name is a string literal.
+void system(Machine machine, std::string name, SystemFn fn, HowOften how_often = {});
+void system(Machine machine, std::string name, SystemFn fn, Asynchronous);
+void replace_system(Machine machine, std::string name, SystemFn fn);
+
 // A system without a name that runs once, in the step its snippet arrives in; what it prints comes back with the snippet's answer.
 void once(SystemFn fn);
 
@@ -36,6 +41,7 @@ void enable_author(uint16_t agent, bool on);
 
 // What the calls below register, with E or T known only by how to describe it. A name that another agent has is refused, with a notice.
 void observe(World::Hears what, Id entity, std::string name, TypeDesc (*describe)(), World::ObserverFn fn, Existing existing = Existing::Skip);
+void observe(Machine machine, std::string name, TypeDesc (*describe)(), World::ObserverFn fn);
 
 // An observer of one entity, which it goes away with: fn(World&, Id, const E&) per event of type E that the entity gets.
 template <class E, class F> void on(Id entity, std::string name, F&& fn) {
@@ -43,6 +49,10 @@ template <class E, class F> void on(Id entity, std::string name, F&& fn) {
 }
 // An observer of all of the main node's entities. An agent's observers, of whatever they hear, take one turn per round.
 template <class E, class F> void on(std::string name, F&& fn) { on<E>(Id{}, std::move(name), std::forward<F>(fn)); }
+// An observer in the tree of a machine, as system() has it; an iPad's hears the events of that iPad, such as a tap.
+template <class E, class F> void on(Machine machine, std::string name, F&& fn) {
+    observe(machine, std::move(name), &describe_registered<E>, dv::detail::with_value<E>(std::forward<F>(fn)));
+}
 
 // fn(World&, Id) when an entity gets a T, with also_existing also if it has one. The T or the entity can be gone by then: check what get gives.
 template <class T, class F> void on_add(Id entity, std::string name, F&& fn, Existing existing = Existing::Skip) {

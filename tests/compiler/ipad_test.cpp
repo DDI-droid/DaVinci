@@ -53,6 +53,10 @@ TEST_CASE("for an iPad: what code puts into a machine's tree is in its WebAssemb
     CHECK(back.ipad.module == code.ipad.module);
     CHECK(components(back) == components(code));
 
+    const Code by_function = compiled(*compiler, defined + "static void give(dv::World& w, dv::Machine ipad) { w.system(ipad, \"fall\", fall); }\n" + on_main_node("    give(w, ipad);\n"));
+    CHECK(by_function.ipad.names == Strings{"fall"});
+    CHECK(components(by_function) == Strings{"Falls"});
+
     const Code other = compiled(*compiler, defined + "test::system(\"here\", fall);\n");
     CHECK(other.ipad.names.empty());
     CHECK(other.ipad.module.empty());
@@ -95,6 +99,7 @@ TEST_CASE("for an iPad: code that can't go there is refused, with the reason and
         for (const std::string& each : said) CHECK_MESSAGE(c.diagnostics.find(each) != std::string::npos, c.diagnostics);
     };
     refused(std::string(kFalls) + kFall + "void put(dv::World& w, const char* name) {\n    w.system(dv::Machine{dv::Id(7)}, name, fall);\n}\n", {"snippet-", ":7:", "string literal"});
+    refused(std::string(kFalls) + kFall + on_main_node("    w.system(ipad, \"fall\", fall);\n    w.replace_system(ipad, \"fall\", [](dv::World&) {});\n"), {":9:", "by the same name"});
     refused("static void stop(dv::World& w) {\n    w.remove_system(\"fall\");\n}\n" + on_main_node("    w.system(ipad, \"stop\", stop);\n"), {"for an iPad", "remove_system", "snippet-", ":5:"});
     refused("struct Count { long n = 0; };\nstatic void count(dv::World& w) { w.query<Count>().each([](dv::Id, Count& c) { ++c.n; }); }\n" + on_main_node("    w.system(ipad, \"count\", count);\n"),
             {"for an iPad", "Count", "int64_t"});

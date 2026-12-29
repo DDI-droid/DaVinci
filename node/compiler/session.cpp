@@ -361,12 +361,37 @@ bool Session::parse(Code& code, const Outside& outside, Modules* parts) {
     if (parts) look_over(code, snippet, body != nullptr);
     if (!body) return false;
     if (parts) shaders_ = shaders_in(ci.getASTContext(), body);
+    if (parts) ipad_calls_ = ipad_calls_in(ci.getASTContext(), body);
     const std::vector<StatementSpan> statements = top_level_statements(ci, body, head.size(), split_.body);
     if (!statements.empty() && !input(head + statements_as_initializers(split_.body, statements) + "\n}\n", parts)) return false;
     taken_[code.number] = snippet;
+    ipad_texts_[code.number] = as_ipad_text(code, outside, statements);
     for (const Line& l : code.lines)
         if (l.text.starts_with('#')) macros_now_[l.name] = l.text;
     return true;
+}
+
+// What the names of earlier snippets mean around it is written out, as another compiler doesn't look them up here.
+IPadText Session::as_ipad_text(const Code& code, const Outside& outside, const std::vector<StatementSpan>& statements) {
+    constexpr std::string_view kUsing = "using namespace ::";
+    const std::string own = kSnippetPrefix + std::to_string(code.number), space = "namespace " + std::string(kSessionNs) + "::" + own;
+    std::string before, around;
+    for (const Line& l : outside.lines) {
+        if (l.text.starts_with(kUsing)) around += l.text + "\n";
+        // A header only another snippet includes may be where it comes from.
+        before += l.text.starts_with(kUsing) ? "namespace " + l.text.substr(kUsing.size(), l.text.size() - kUsing.size() - 1) + " {}\n" : l.text + "\n";
+    }
+    clang::IdentifierTable& identifiers = clang_->getCompilerInstance()->getASTContext().Idents;
+    for (const Use& u : code.uses) {
+        const auto now = outside.names.find(u.name);
+        if (now == outside.names.end()) continue;
+        const std::string from = kSnippetPrefix + std::to_string(now->second.number), there = "::" + std::string(kSessionNs) + "::" + from + "::" + from + "::" + u.name;
+        const auto declared = declarations_of(taken_.at(now->second.number), &identifiers.get(u.name));
+        const bool space_of_its_own = !declared.empty() && llvm::isa<clang::NamespaceDecl, clang::NamespaceAliasDecl>(declared.front());
+        around += (space_of_its_own ? "namespace " + u.name + " = " : std::string("using ")) + there + ";\n";
+    }
+    return {split_.includes, before + space + " {\n" + around + "}\n" + space + "::" + own + " {\n#line 1 \"" + file_name(code.number) + "\"\n" +
+                                 without_statements(split_.body, statements) + "\n}\n"};
 }
 
 // What Clang made of a snippet, or of as much of it as it parsed.

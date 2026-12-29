@@ -6,6 +6,7 @@
 
 #include "agent/api.hpp"
 #include "agent/once.hpp"
+#include "davinci/framework.hpp"
 
 namespace dv::code_process {
 
@@ -25,6 +26,9 @@ std::string named(std::string name) {
     if (name.empty()) throw std::invalid_argument("a system needs a name");
     return name;
 }
+
+// None for the main node, whose world this is.
+Id other(Machine machine) { return machine.id == kMainMachine ? Id{} : machine.id; }
 
 PlainCode function(PlainCode code) {
     if (!code.at) throw std::invalid_argument("the code of a system or an observer is a plain function, not a lambda that captures");
@@ -68,16 +72,16 @@ void Behaviors::stage(SystemEntry entry, PlainCode code) {
     staged_systems_.push_back({std::move(entry), taken ? PlainCode{} : code});
 }
 
-void Behaviors::add_system(std::string name, PlainCode code, HowOften how_often, Id entity) {
+void Behaviors::add_system(std::string name, PlainCode code, HowOften how_often, Id entity, Id machine) {
     require_scope("dv::code_process::system");
     const uint64_t behavior = behavior_of(t_snippet, name);
-    stage({.name = named(std::move(name)), .behavior = behavior, .how_often = how_often, .entity = entity}, function(code));
+    stage({.name = named(std::move(name)), .behavior = behavior, .how_often = how_often, .entity = entity, .machine = machine}, function(code));
 }
 
-void Behaviors::add_system(std::string name, PlainCode code, Asynchronous) {
+void Behaviors::add_system(std::string name, PlainCode code, Asynchronous, Id machine) {
     require_scope("dv::code_process::system");
     const uint64_t behavior = behavior_of(t_snippet, name);
-    stage({.name = named(std::move(name)), .behavior = behavior, .asynchronous = true}, function(code));
+    stage({.name = named(std::move(name)), .behavior = behavior, .asynchronous = true, .machine = machine}, function(code));
 }
 
 void Behaviors::add_once(PlainCode code) {
@@ -86,10 +90,10 @@ void Behaviors::add_once(PlainCode code) {
     stage({"", behavior, SystemEntry::Ask::Add, once()}, function(code));
 }
 
-void Behaviors::replace_system(std::string name, PlainCode code) {
+void Behaviors::replace_system(std::string name, PlainCode code, Id machine) {
     require_scope("dv::code_process::replace_system");
     const uint64_t behavior = behavior_of(t_snippet, name);
-    stage({named(std::move(name)), behavior, SystemEntry::Ask::Replace}, function(code));
+    stage({.name = named(std::move(name)), .behavior = behavior, .ask = SystemEntry::Ask::Replace, .machine = machine}, function(code));
 }
 
 void Behaviors::set_how_often(std::string name, HowOften how_often) {
@@ -175,6 +179,16 @@ void system(Id entity, std::string name, EntityFn fn, HowOften how_often) {
 
 void system(std::string name, SystemFn fn, Asynchronous) { Behaviors::get().add_system(std::move(name), fn.plain(), asynchronous); }
 
+void system(Machine machine, std::string name, SystemFn fn, HowOften how_often) {
+    Behaviors::get().add_system(std::move(name), fn.plain(), how_often, {}, other(machine));
+}
+
+void system(Machine machine, std::string name, SystemFn fn, Asynchronous) {
+    Behaviors::get().add_system(std::move(name), fn.plain(), asynchronous, other(machine));
+}
+
+void replace_system(Machine machine, std::string name, SystemFn fn) { Behaviors::get().replace_system(std::move(name), fn.plain(), other(machine)); }
+
 void replace_system(std::string name, SystemFn fn) { Behaviors::get().replace_system(std::move(name), fn.plain()); }
 
 void set_how_often(std::string name, HowOften how_often) { Behaviors::get().set_how_often(std::move(name), how_often); }
@@ -183,6 +197,10 @@ void enable_author(uint16_t agent, bool on) { Behaviors::get().enable_author(age
 
 void observe(World::Hears what, Id entity, std::string name, TypeDesc (*describe)(), World::ObserverFn fn, Existing existing) {
     Behaviors::get().add_observer({.name = std::move(name), .hears = what, .entity = entity, .existing = existing}, describe, fn.plain());
+}
+
+void observe(Machine machine, std::string name, TypeDesc (*describe)(), World::ObserverFn fn) {
+    Behaviors::get().add_observer({.name = std::move(name), .machine = other(machine)}, describe, fn.plain());
 }
 
 } // namespace dv::code_process

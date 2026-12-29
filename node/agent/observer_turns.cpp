@@ -72,6 +72,7 @@ void ObserverTurns::open(const std::vector<KeptObserver>& kept) {
 void ObserverTurns::add(const std::vector<ObserverEntry>& observers, uint16_t agent) {
     forget_ended();
     for (const ObserverEntry& e : observers) {
+        if (e.machine) continue;
         const Observer* had = named(e.name);
         if (e.removed) take_away(e.name);
         else if (e.name.empty()) refuse("an observer of agents' code needs a name, by which it is replaced and removed, so this one is not added");

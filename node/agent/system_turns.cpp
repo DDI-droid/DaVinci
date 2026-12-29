@@ -121,17 +121,8 @@ void SystemTurns::apply_setting(const KeptSystem& k) {
 
 void SystemTurns::add(const std::vector<SystemEntry>& asked, uint16_t agent) {
     forget_ended();
-    for (const SystemEntry& s : asked) s.machine ? change_elsewhere(s) : change(s, agent);
-}
-
-// What was asked is done to the machine's list as it is now.
-void SystemTurns::change_elsewhere(const SystemEntry& s) {
-    using Ask = SystemEntry::Ask;
-    const Machine machine{s.machine};
-    if (s.ask == Ask::Start) w_.system(machine, s.name);
-    else if (s.ask == Ask::SetHowOften) w_.set_how_often(machine, s.name, s.how_often);
-    else if (s.ask == Ask::Enable) w_.enable_system(machine, s.name, s.on);
-    else if (s.ask == Ask::Remove) w_.remove_system(machine, s.name);
+    for (const SystemEntry& s : asked)
+        if (!s.machine) change(s, agent);
 }
 
 void SystemTurns::change(const SystemEntry& s, uint16_t agent) {

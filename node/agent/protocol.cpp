@@ -92,6 +92,7 @@ void put_observer(Writer& w, const ObserverEntry& o) {
     w.id(o.entity);
     w.u8(uint8_t(o.existing));
     w.u8(o.removed);
+    w.id(o.machine);
 }
 
 ObserverEntry get_observer(Reader& r) {
@@ -103,6 +104,7 @@ ObserverEntry get_observer(Reader& r) {
     o.entity = r.id();
     o.existing = Existing(r.u8());
     o.removed = r.u8() != 0;
+    o.machine = r.id();
     return o;
 }
 

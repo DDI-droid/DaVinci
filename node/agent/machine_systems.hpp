@@ -1,0 +1,55 @@
+#pragma once
+#include <cstdint>
+#include <map>
+#include <optional>
+#include <set>
+#include <string>
+#include <utility>
+
+#include "agent/host.hpp"
+#include "davinci/lib/tree_systems.hpp"
+
+namespace dv::code_process {
+
+// Agents' own systems and observers in the trees of iPads, whose WebAssembly the session has. They run there; here is only the list of each tree.
+class MachineSystems {
+public:
+    MachineSystems(World& w, Host& host) : w_(w), host_(host) {}
+
+    // What was asked for another machine's tree; what can't go there is reported with the reason.
+    void change(const Registered& asked, uint16_t agent);
+    // The snippets whose code runs there, without what `asked` replaces.
+    std::set<uint32_t> snippets(const Registered& asked) const;
+    // Each gets the code that its snippet has now, such as for a component's new fields.
+    void follow_code();
+    // Once a step: the author of what crashed or ran too long hears so.
+    void tell_ended();
+
+private:
+    // One to put into a tree.
+    struct New {
+        Id machine;
+        std::string name;
+        uint64_t behavior = 0;
+        HowOften how_often;
+        bool replaces = false, observer = false;
+    };
+    void put(const SystemEntry& s, uint16_t agent);
+    // Why it can't go there, or empty.
+    std::string put(const New& n, uint16_t agent);
+    std::optional<std::pair<uint32_t, compiler::IPadCode>> compiled(const New& n) const;
+    // Has its components on the board, so that every iPad knows them before the code; none when one can't be.
+    Hash128 store(const compiler::IPadCode& code);
+
+    // A machine's list as it was last looked at, and which of its systems had ended.
+    struct Seen {
+        Hash128 list;
+        std::set<std::pair<std::string, uint64_t>> ended;
+    };
+
+    World& w_;
+    Host& host_;
+    std::map<uint64_t, Seen> seen_;
+};
+
+} // namespace dv::code_process

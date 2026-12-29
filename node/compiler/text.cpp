@@ -69,6 +69,12 @@ std::string statements_as_initializers(std::string_view body, const std::vector<
     return out;
 }
 
+std::string without_statements(std::string body, const std::vector<StatementSpan>& spans) {
+    for (const StatementSpan& s : spans)
+        std::replace_if(body.begin() + ptrdiff_t(s.begin), body.begin() + ptrdiff_t(s.end), [](char c) { return c != '\n'; }, ' ');
+    return body;
+}
+
 Split text_of(const Code& code) {
     Split s = split_includes(code.source, code.number);
     for (auto e = code.edits.rbegin(); e != code.edits.rend(); ++e) s.body.replace(e->begin, e->size, e->text);
@@ -85,11 +91,16 @@ void replace_definition(Code& code, const Record& definition, uint32_t home, std
     code.edits.insert(after, {definition.desc.name, definition.begin, definition.size, home, std::move(text)});
 }
 
-std::string alias_of(const Record& elsewhere) {
+std::string whole_name(const Record& defined) {
     constexpr std::string_view kUnnamed = "(anonymous namespace)::";
-    std::string there = elsewhere.cxx_name;
-    for (size_t at; (at = there.find(kUnnamed)) != std::string::npos;) there.erase(at, kUnnamed.size());
-    return "using " + there.substr(there.rfind(':') + 1) + " = ::" + there;
+    std::string name = "::" + defined.cxx_name;
+    for (size_t at; (at = name.find(kUnnamed)) != std::string::npos;) name.erase(at, kUnnamed.size());
+    return name;
+}
+
+std::string alias_of(const Record& elsewhere) {
+    const std::string there = whole_name(elsewhere);
+    return "using " + there.substr(there.rfind(':') + 1) + " = " + there;
 }
 
 uint32_t place_before(const std::vector<Edit>& edits, uint32_t at) {

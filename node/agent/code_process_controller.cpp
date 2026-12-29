@@ -6,7 +6,7 @@
 namespace dv::code_process {
 
 CodeProcessController::CodeProcessController(SharedWorld& shared, World& w, Id board, HostSettings settings)
-    : w_(w), record_(w, board), components_(w), host_(shared, std::move(settings)), telling_(w, host_), systems_(w, host_, telling_), observers_(w, host_, telling_) {
+    : w_(w), record_(w, board), components_(w), host_(shared, std::move(settings)), machines_(w, host_), telling_(w, host_), systems_(w, host_, telling_), observers_(w, host_, telling_) {
     std::optional<SessionState> saved = record_.read();
     // A saved session this node cannot read stays as it is, for whoever can; this run's session is not saved over it.
     if (saved) host_.set_session(std::move(*saved));
@@ -17,7 +17,9 @@ CodeProcessController::CodeProcessController(SharedWorld& shared, World& w, Id b
     host_.set_components(&components_);
     host_.on_session = [this, saving = saved.has_value()](const SessionState& s, SessionPart part) {
         if (saving) record_.write(s, part);
+        if (part == SessionPart::Snippets) machines_.follow_code();
     };
+    host_.runs_on_ipads = [this](const Registered& asked) { return machines_.snippets(asked); };
     host_.on_registered = [this](const Registered& r, uint16_t agent) {
         const ProblemsTo told(w_, [&](const std::string& why) { host_.tell(agent, why); });
         carry_out(r, agent);
@@ -59,6 +61,7 @@ void CodeProcessController::poll() {
     host_.poll();
     observers_.follow_types(components_.take_changed());
     drawing_failures_.tell_new(w_, host_);
+    machines_.tell_ended();
     cli_->poll();
     show_systems();
 }
@@ -73,6 +76,7 @@ void CodeProcessController::open_systems() {
 void CodeProcessController::carry_out(const Registered& asked, uint16_t agent) {
     last_agent_ = agent;
     kept_.reset();
+    machines_.change(asked, agent);
     systems_.add(asked.systems, agent);
     observers_.add(asked.observers, agent);
 }

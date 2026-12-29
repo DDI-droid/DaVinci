@@ -33,10 +33,15 @@ struct StatementSpan {
 // The statements alone, each an initializer on its own lines, blank lines kept so messages keep their line numbers.
 std::string statements_as_initializers(std::string_view body, const std::vector<StatementSpan>& spans);
 
+// The rest without them, which keeps its lines.
+std::string without_statements(std::string body, const std::vector<StatementSpan>& spans);
+
 // A snippet as it's compiled, its edits made.
 Split text_of(const Code& code);
 // Puts another text in place of a definition of `code`; the lines after it keep their numbers.
 void replace_definition(Code& code, const Record& definition, uint32_t home, std::string text);
+// How any code names a struct that a snippet defines.
+std::string whole_name(const Record& defined);
 // What stands in place of a definition whose component is defined elsewhere.
 std::string alias_of(const Record& elsewhere);
 // Where a place in the edited text was before.

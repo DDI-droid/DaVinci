@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "compiler/compiler.hpp"
+#include "compiler/ipad.hpp"
 #include "compiler/names.hpp"
 #include "compiler/text.hpp"
 
@@ -47,6 +48,9 @@ public:
     bool parse(Code& code, const Outside& outside, Modules* parts);
     // Makes a parsed snippet's library. It leaves this session unfit for more, so it belongs in a forked child.
     bool link(Code& code, Modules parts, const Names& names, const Owner& owner);
+    // What the parsed snippet puts into the trees of iPads, and the text of any that it took in or parsed, as that code has it.
+    const std::vector<IPadCall>& ipad_calls() const { return ipad_calls_; }
+    const IPadText& ipad_text(uint32_t number) const { return ipad_texts_.at(number); }
     // Past its limit of errors Clang 18 may go on for ever, so `answer` must not return.
     void at_error_limit(std::function<void(const std::string&)> answer);
     // What Clang said about the last snippet.
@@ -63,6 +67,7 @@ private:
     bool read_new_headers(const std::string& includes, const std::vector<Line>& lines, Modules* parts);
     const clang::TranslationUnitDecl* input(const std::string& code, Modules* parts);
     void look_over(Code& code, clang::NamespaceDecl* snippet, bool whole);
+    IPadText as_ipad_text(const Code& code, const Outside& outside, const std::vector<StatementSpan>& statements);
     std::string messages(bool at_limit) const;
 
     std::string said_;
@@ -83,6 +88,8 @@ private:
     Split split_;
     size_t body_at_ = 0;
     std::vector<ShaderSource> shaders_;
+    std::vector<IPadCall> ipad_calls_;
+    std::map<uint32_t, IPadText> ipad_texts_;
     decltype(Settings::shader) compile_shader_;
 };
 
