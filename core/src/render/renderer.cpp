@@ -1,6 +1,7 @@
 #include "davinci/render/renderer.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <bit>
 #include <cmath>
 #include <cstdio>
@@ -123,6 +124,8 @@ struct Renderer::Prepared {
     std::vector<const Shader*> shaders;
     std::vector<DeviceHandle> pipelines;
     Pipelines compiled;
+    // Whether all its shaders are here and compiled.
+    bool has_code = false;
     WorldPlacement at;
     Bounds local;
     uint32_t instances = 0, segments = 0;
@@ -168,7 +171,7 @@ struct Renderer::Compiled {
 
     // Held while the device compiles; without a renderer it is not to begin.
     std::mutex at_work;
-    bool unwanted = false;
+    std::atomic<bool> unwanted = false;
     std::function<DeviceHandle()> take_in;
 };
 
@@ -181,9 +184,9 @@ bool Renderer::PersistentKey::operator<(const PersistentKey& o) const {
 }
 
 Renderer::~Renderer() {
+    for (auto& [key, c] : pipelines_) c->unwanted = true;
     for (auto& [key, c] : pipelines_) {
         const std::lock_guard<std::mutex> g(c->at_work);
-        c->unwanted = true;
         c->take_in = nullptr;
         d_.destroy(c->handle);
     }
@@ -860,6 +863,7 @@ bool Renderer::make_pipelines(Prepared& p, std::string& error) {
             }
             made->used = rendering_;
             compile(made, p.asks);
+            p.compiled.push_back(made);
             if (made->done && made->take_in) made->handle = std::exchange(made->take_in, nullptr)();
             if (made->done && !made->handle) {
                 error = "pipeline: " + made->failed;
@@ -867,7 +871,6 @@ bool Renderer::make_pipelines(Prepared& p, std::string& error) {
             }
             still_compiling |= !made->done;
             p.pipelines[c.pipeline] = made->handle;
-            p.compiled.push_back(made);
         }
     }
     if (still_compiling) {
@@ -905,9 +908,12 @@ bool Renderer::find_shaders(Prepared& p, std::string& error) {
     return true;
 }
 
-// What every description goes through once its own data is known: features, shaders, resources, counts, pipelines.
+// What every description goes through once its own data is known: features, shaders, resources, counts, pipelines; a payload on its way holds up no compile.
 bool Renderer::prepare_described(Prepared& p, uint32_t width, uint32_t height, std::string& error) {
-    return find_shaders(p, error) && bind_resources(p, width, height, error) && check_commands(p, width, height, error) && make_pipelines(p, error);
+    if (!find_shaders(p, error)) return false;
+    const bool bound = bind_resources(p, width, height, error) && check_commands(p, width, height, error);
+    p.has_code = (bound || to_come_) && make_pipelines(p, error);
+    return bound && p.has_code;
 }
 
 bool Renderer::prepare(Id id, Hash128 with, Prepared& p, uint32_t width, uint32_t height, std::string& error) {
@@ -1064,8 +1070,12 @@ RenderResult Renderer::render(const ViewParams& view, DeviceHandle target, uint3
             continue;
         }
         Shown& shown = shown_[id.v];
-        // One whose new description isn't all here yet is drawn by the one before.
+        // One whose new description isn't all here yet is drawn by the one before; alone only while a payload is missing, as its last picture stays until the code is here.
         if (!prepared && to_come_ && shown.description && shown.description != p.hash) {
+            if (options.only && !p.has_code) {
+                result.awaits_code = true;
+                continue;
+            }
             p = {};
             prepared = prepare(id, shown.description, p, width, height, error);
         }
@@ -1073,7 +1083,7 @@ RenderResult Renderer::render(const ViewParams& view, DeviceHandle target, uint3
         scene_->set_plain(id, !prepared);
         if (failed) tell_failure(id, error);
         shown.description = prepared ? p.hash : Hash128{};
-        shown.pipelines = prepared ? std::move(p.compiled) : Pipelines{};
+        shown.pipelines = std::move(p.compiled);
         if (!prepared) {
             result.refused.push_back({id, error, loading_});
             continue;
@@ -1097,16 +1107,18 @@ RenderResult Renderer::render(const ViewParams& view, DeviceHandle target, uint3
             std::string error;
             to_come_ = loading_ = false;
             scene_ready = prepare_scene(scene_description_, options.only, scene, width, height, result.refused, error);
-            // One whose new shaders aren't all here yet is drawn by those before.
-            if (!scene_ready && to_come_) {
-                result.to_come = true;
+            const bool waits = !scene_ready && to_come_, failed = !scene_ready && !to_come_;
+            result.to_come |= waits;
+            if (failed) result.refused.push_back({Id{}, "the GPU scene: " + error, false});
+            // One whose new shaders aren't all here yet, or can't be used, is drawn by those before.
+            if (!scene_ready && scene_shown_.description && scene_shown_.description != scene_description_) {
                 scene = {};
-                scene_ready = scene_shown_.description && prepare_scene(scene_shown_.description, options.only, scene, width, height, result.refused, error);
+                scene_ready = prepare_scene(scene_shown_.description, options.only, scene, width, height, result.refused, error);
             }
             if (scene_ready) {
                 scene_shown_ = {scene.hash, {}, std::move(scene.compiled)};
                 bind_frame(scene);
-            } else {
+            } else if (waits) {
                 result.refused.push_back({Id{}, "the GPU scene: " + error, loading_});
             }
         }
