@@ -6,6 +6,7 @@
 #include <spawn.h>
 #include <sys/prctl.h>
 #include <sys/wait.h>
+#include <unistd.h>
 
 #include <algorithm>
 #include <cerrno>
@@ -147,6 +148,8 @@ bool Compositor::watch_display_channel() {
 }
 
 bool Compositor::watch_signals() {
+    // A stop signals the whole tree, and an app that is still saving keeps its display until it ends.
+    auto stay = [](int, void*) { return 0; };
     auto terminate = [](int, void* d) {
         wl_display_terminate(static_cast<wl_display*>(d));
         return 0;
@@ -155,7 +158,7 @@ bool Compositor::watch_signals() {
         static_cast<Compositor*>(s)->on_children_exited();
         return 0;
     };
-    return wl_event_loop_add_signal(server_.loop, SIGTERM, terminate, server_.display) &&
+    return wl_event_loop_add_signal(server_.loop, SIGTERM, stay, nullptr) &&
            wl_event_loop_add_signal(server_.loop, SIGINT, terminate, server_.display) &&
            wl_event_loop_add_signal(server_.loop, SIGCHLD, children, this);
 }
@@ -208,7 +211,8 @@ bool Compositor::spawn(char** app, bool outlives_app, const std::vector<int>& ch
     const char* socket = wl_display_add_socket_auto(server_.display);
     if (!socket) return false;
     setenv("WAYLAND_DISPLAY", socket, 1);
-    setenv("DISPLAY", xwayland_.display_name(), 1);
+    unsetenv("DISPLAY");
+    if (const char* x_display = xwayland_.display_name()) setenv("DISPLAY", x_display, 1);
     setenv("XAUTHORITY", xwayland_.authority().c_str(), 1);
     posix_spawn_file_actions_t actions;
     posix_spawnattr_t attr;
@@ -226,6 +230,8 @@ bool Compositor::spawn(char** app, bool outlives_app, const std::vector<int>& ch
     if (rc == 0) rc = posix_spawnp(&app_, app[0], &actions, &attr, app, environ);
     posix_spawn_file_actions_destroy(&actions);
     posix_spawnattr_destroy(&attr);
+    // Only the app holds its channels from here on, so the node sees when it closes one.
+    for (int fd : channels) close(fd);
     return rc == 0;
 }
 

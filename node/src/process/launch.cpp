@@ -7,6 +7,7 @@
 #include <iterator>
 #include <set>
 
+#include "davinci/process/display.hpp"
 #include "davinci/process/launcher.hpp"
 #include "python/handover.hpp"
 
@@ -108,6 +109,10 @@ std::optional<std::string> invalid_channels(const std::vector<Channel>& channels
     return std::nullopt;
 }
 
+bool fits(const DisplaySize& d) {
+    return d.width > 0 && d.height > 0 && d.width <= display::kMaxDimension && d.height <= display::kMaxDimension;
+}
+
 } // namespace
 
 std::optional<std::string> invalid(const Limits& l) {
@@ -125,6 +130,9 @@ std::optional<std::string> invalid(const LaunchSpec& spec) {
         if (reserved(e)) return "the variable " + e.substr(0, e.find('=')) + " is reserved for davinci-launch";
     }
     if (auto why = invalid_channels(spec.channels)) return why;
+    if (spec.display != DisplaySize{} && !fits(spec.display)) {
+        return "a display's width and height must be from 1 to " + std::to_string(display::kMaxDimension);
+    }
     for (const auto& p : spec.preload) {
         if (p.path.empty()) return "a preload has no path";
         if (p.kind == PreloadKind::VulkanLayer && p.layer.empty()) return "Vulkan layer " + p.path + " has no name";

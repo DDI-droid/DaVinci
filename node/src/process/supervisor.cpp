@@ -234,7 +234,7 @@ void stash_loader_variables(std::vector<std::string>& env) {
 }
 
 // davinci-launch writes "ERRNO what" when it cannot start the app; an exec closes the pipe instead.
-std::optional<std::string> read_report(int fd, milliseconds wait) {
+std::optional<std::string> read_report(int fd, milliseconds wait, bool has_display = false) {
     auto deadline = Clock::now() + wait;
     std::string text;
     char buf[kReportMax];
@@ -248,10 +248,24 @@ std::optional<std::string> read_report(int fd, milliseconds wait) {
         if (n <= 0) break;
         text.append(buf, size_t(n));
     }
-    if (text.empty()) return std::nullopt;
+    if (text == (has_display ? kDisplayUp : "")) return std::nullopt;
+    if (text.empty()) return "cannot start its display; the program's log says why";
     auto space = text.find(' ');
     int err = std::atoi(text.c_str());
     return text.substr(space == std::string::npos ? 0 : space + 1) + ": " + std::strerror(err);
+}
+
+// The program through davinci-launch, inside its compositor when it has a display.
+std::vector<std::string> command(const SupervisorSettings& settings, const LaunchSpec& spec, const std::string& report) {
+    std::vector<std::string> args{settings.launcher, report};
+    if (spec.display != DisplaySize{}) {
+        args = {settings.launcher, kIsolateMode, report, settings.compositor, "--size",
+                std::to_string(spec.display.width) + "x" + std::to_string(spec.display.height)};
+        if (spec.outlives_main) args.push_back("--outlives-app");
+        args.insert(args.end(), {"--", settings.launcher, kRunMode, report});
+    }
+    args.insert(args.end(), spec.argv.begin(), spec.argv.end());
+    return args;
 }
 
 bool wait_for_frozen(const Cgroup& group, bool frozen) {
@@ -307,6 +321,7 @@ struct Supervisor::Proc {
 Supervisor::Supervisor(Cgroup root, Cgroup apps, SupervisorSettings settings)
     : root_(std::move(root)), apps_(std::move(apps)), settings_(std::move(settings)) {
     if (settings_.launcher.empty()) settings_.launcher = beside_this_program(kLauncherName);
+    if (settings_.compositor.empty()) settings_.compositor = beside_this_program(kCompositorName);
 }
 
 std::unique_ptr<Supervisor> Supervisor::open(const SupervisorSettings& settings, std::string* error) {
@@ -581,8 +596,7 @@ std::optional<std::string> Supervisor::spawn(Proc& p, const LaunchSpec& spec) {
         for (const auto& node : plugged.nodes) nodes += node + "\n";
     }
     child.env.push_back(std::string(kDevicesVar) + "=" + nodes);
-    child.args = {settings_.launcher, std::to_string(report_fd)};
-    child.args.insert(child.args.end(), spec.argv.begin(), spec.argv.end());
+    child.args = command(settings_, spec, std::to_string(report_fd));
     child.cwd = spec.cwd;
     child.report = report_write.get();
     child.report_as = report_fd;
@@ -593,7 +607,7 @@ std::optional<std::string> Supervisor::spawn(Proc& p, const LaunchSpec& spec) {
     p.pidfd = std::move(started.pidfd);
     p.pid = started.pid;
     report_write.reset();
-    auto why = read_report(report_read.get(), settings_.launch_wait);
+    auto why = read_report(report_read.get(), settings_.launch_wait, spec.display != DisplaySize{});
     if (why) {
         // davinci-launch exits right after reporting; one that never answered is killed.
         p.group->kill();

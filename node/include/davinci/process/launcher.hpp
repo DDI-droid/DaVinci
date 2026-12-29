@@ -5,6 +5,12 @@
 namespace dv::process {
 
 constexpr const char* kLauncherName = "davinci-launch";
+constexpr const char* kCompositorName = "davinci-compositor";
+// With a compositor between them, one davinci-launch isolates the tree and a second runs the app inside.
+constexpr const char* kIsolateMode = "--isolate";
+constexpr const char* kRunMode = "--run";
+// What the second one reports before anything else: the app's display is up.
+constexpr const char* kDisplayUp = "\n";
 constexpr int kLaunchFailedExit = 127;
 // The app's loader variables (LD_*) travel under this prefix, so they act in the app and never in davinci-launch.
 constexpr const char* kLauncherPrefix = "DAVINCI_LAUNCH_";

@@ -56,7 +56,8 @@ bool Xwayland::start(Server& server, wlr_compositor* compositor, Keyboard& keybo
     options.terminate_delay = kTerminateDelay;
     options.auth_file = authority_.c_str();
     xserver_ = wlr_xwayland_server_create(server.display, &options);
-    xwayland_ = xserver_ ? wlr_xwayland_create_with_server(server.display, compositor, xserver_) : nullptr;
+    if (!xserver_) return true; // no Xwayland on this machine: Wayland apps still run
+    xwayland_ = wlr_xwayland_create_with_server(server.display, compositor, xserver_);
     if (!xwayland_) return false;
     xwayland_->shell_v1 = shell_;
     wlr_xwayland_set_seat(xwayland_, server.seat);
