@@ -50,9 +50,8 @@ int stops_of_this_process() {
 class NodeProcess {
 public:
     explicit NodeProcess(const Settings& s)
-        : paired_(s.folder + "/" + kPaired), list_(s.folder + "/" + kBoards), processes_(s.command, s.port ? std::uint16_t(s.port + 1) : 0),
-          cluster_(s.identity, (s.all_interfaces ? "0.0.0.0:" : "127.0.0.1:") + std::to_string(s.port), paired_,
-                   [this](net::LinkId from, const net::Ask& ask) { answer(from, ask); }) {}
+        : paired_(s.folder + "/" + kPaired), list_(s.folder + "/" + kBoards), processes_(s.command, host(s), s.port ? std::uint16_t(s.port + 1) : 0),
+          cluster_(s.identity, host(s) + ":" + std::to_string(s.port), paired_, [this](net::LinkId from, const net::Ask& ask) { answer(from, ask); }) {}
 
     // False, once it has said why, when it can't.
     bool start(const Settings& s) {
@@ -74,6 +73,7 @@ public:
 
     int run(int stops) {
         for (pollfd asked{stops, POLLIN, 0}; ::poll(&asked, 1, kLookEveryMs) <= 0;) {
+            cluster_.poll();
             for (const BoardProcesses::Ended& ended : processes_.poll()) {
                 for (Opener& o : openers_)
                     if (o.answer.board == ended.board) o.answer.why = kCannotOpen;
@@ -81,8 +81,9 @@ public:
                 processes_.stop();
                 return ended.code;
             }
+            // Once it has listened it is a board like the others.
+            if (processes_.port(first_)) first_ = 0;
             answer_openers();
-            cluster_.poll();
             if (invitation_) invitation_->poll();
             if (Clock::now() < next_look_) continue;
             next_look_ = Clock::now() + std::chrono::seconds(1);
@@ -98,6 +99,8 @@ private:
         net::LinkId device = 0;
         net::Answer answer;
     };
+
+    static std::string host(const Settings& s) { return s.all_interfaces ? "0.0.0.0" : "127.0.0.1"; }
 
     bool cannot(const std::string& what) const {
         std::fprintf(stderr, "cannot %s: %s\n", what.c_str(), std::strerror(errno));
@@ -116,7 +119,7 @@ private:
                             s.address.empty() ? std::string() : s.address + ":" + port_of(listening));
     }
 
-    // Starts the board unless it runs, and keeps when it was opened; false if that isn't saved.
+    // Has the board started unless it runs, and keeps when it was opened; false if that isn't saved.
     bool open(Board board) {
         board.opened_ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
         if (!list_.put(board)) return false;
@@ -178,7 +181,7 @@ private:
     Cluster cluster_;
     std::optional<pairing::Invitation> invitation_;
     std::vector<Opener> openers_;
-    std::uint64_t first_ = 0;
+    std::uint64_t first_ = 0; // The board of the settings until it first listens.
     Clock::time_point next_look_{};
 };
 

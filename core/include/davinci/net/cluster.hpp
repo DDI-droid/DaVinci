@@ -59,7 +59,7 @@ bool send_message(Stack& stack, LinkId link, std::vector<std::byte> message);
 // Puts the messages together that arrive as a link's events.
 class MessageReader {
 public:
-    // Hands on each that is whole; false once one is too long, or when the link is gone.
+    // Hands on each that is whole; false once one is too long or longer than it says, or when the link is gone.
     bool read(Stack& stack, LinkId link, const std::function<void(std::span<const std::byte>)>& heard);
 
 private:
