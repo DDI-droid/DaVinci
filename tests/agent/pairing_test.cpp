@@ -626,6 +626,7 @@ TEST_CASE("cluster link: with an address where nothing answers it still finds th
             return !device->problem().empty();
         },
         quic_test::kJoinMs));
+    CHECK_FALSE(device->heard());
     Front again(paired, true, reached);
     REQUIRE_MESSAGE(again.cluster.stack().error().empty(), again.cluster.stack().error());
     const std::uint32_t ask = device->list();
