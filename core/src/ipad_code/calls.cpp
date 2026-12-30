@@ -130,10 +130,7 @@ void field(Code& c, std::string_view name, uint32_t offset, uint32_t size, uint3
 }
 
 uint32_t type_done(Code& c, uint32_t value) {
-    if (value) {
-        const auto* bytes = c.room.memory().at<const std::byte>(value, c.described.size);
-        c.described.defaults.assign(bytes, bytes + c.described.size);
-    }
+    if (value) c.described.defaults = field_bytes(c.described, c.room.memory().at<const std::byte>(value, c.described.size));
     // An agent's, which the board tells from its own by their source; the source itself stays with the author.
     c.described.source = "compiled into " + c.name;
     const auto known = std::ranges::find(c.components, c.described.name, &TypeDesc::name);

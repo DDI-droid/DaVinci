@@ -802,6 +802,8 @@ template <class F> void Store::drain_changes_of(TypeId t, F&& f) {
 }
 
 uint64_t layout_hash(const TypeDesc& d);
+// A value's fields with zeros between them, where its memory may hold what lay there before.
+std::vector<std::byte> field_bytes(const TypeDesc& d, const void* value);
 // Converts a value between two layouts by field name: same names kept, new fields keep dst, removed fields dropped.
 bool convert_by_name(const TypeInfo& from, const void* src, const TypeInfo& to, void* dst);
 
@@ -845,9 +847,8 @@ template <class T> TypeDesc describe(std::string name = {}, Storage storage = St
         for (FieldDesc& f : d.fields)
             if (int mode = Deliveries<T>::of(f.name); mode >= 0 && f.kind == Scalar::Hash128) f.delivery = Delivery(mode);
         if constexpr (!Reflect<T>::tag && std::is_default_constructible_v<T>) {
-            T v{};
-            d.defaults.resize(sizeof(T));
-            std::memcpy(d.defaults.data(), &v, sizeof(T));
+            const T v{};
+            d.defaults = field_bytes(d, &v);
         }
     } else if (name.empty()) {
         CompiledLayout find = compiled_layouts();

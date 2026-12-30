@@ -58,6 +58,16 @@ uint64_t layout_hash(const TypeDesc& d) {
     return XXH3_64bits_digest(&st);
 }
 
+std::vector<std::byte> field_bytes(const TypeDesc& d, const void* value) {
+    std::vector<std::byte> out(d.size);
+    for (const FieldDesc& f : d.fields) {
+        const size_t size = size_t(f.size) * f.count;
+        // An agent's code may say anything of its fields.
+        if (f.offset + size <= out.size()) std::memcpy(out.data() + f.offset, static_cast<const std::byte*>(value) + f.offset, size);
+    }
+    return out;
+}
+
 namespace {
 std::atomic<CompiledLayout> compiled_layouts_{nullptr};
 } // namespace
