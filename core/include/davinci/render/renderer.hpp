@@ -44,6 +44,8 @@ struct Refusal {
 // What the renderer keeps between renderings, on the device and in memory.
 struct RenderStats {
     size_t pooled = 0, kept = 0, payloads = 0, persistent = 0, descriptions = 0, shaders = 0;
+    // Bytes made of payloads that aren't all on the device yet.
+    size_t made_bytes = 0;
 };
 
 struct RenderResult {

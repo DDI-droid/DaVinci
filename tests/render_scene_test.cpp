@@ -1,9 +1,13 @@
 #include <doctest/doctest.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <fstream>
 #include <iterator>
+#include <set>
+#include <string>
+#include <thread>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -18,6 +22,7 @@
 #include "davinci/render/colour.hpp"
 #include "davinci/render/gpu_scene.hpp"
 #include "davinci/render/renderer.hpp"
+#include "draws_from.hpp"
 #include "test_world.hpp"
 
 using namespace dv;
@@ -125,6 +130,8 @@ struct AllocationDevice : Device {
     std::unordered_set<DeviceHandle> uploads;
     uint32_t fail_next_buffer_allocations = 0;
     bool invalid_buffer_write = false;
+    // What the draws have bound last, by the name it has there.
+    std::unordered_map<std::string, DeviceHandle> drawn_from;
     std::vector<DeviceHandle> created_buffers;
     std::vector<uint64_t> failed_buffer_sizes;
     std::unordered_map<DeviceHandle, std::vector<std::byte>> buffers;
@@ -181,12 +188,6 @@ struct AllocationDevice : Device {
         first_of[to] = first_of.at(from);
         copied += bytes;
     }
-    // What the last of the buffers that began with this one holds.
-    const std::vector<std::byte>& newest(DeviceHandle first) const {
-        const auto last = std::find_if(created_buffers.rbegin(), created_buffers.rend(), [&](DeviceHandle h) { return first_of.at(h) == first && buffers.contains(h); });
-        REQUIRE(last != created_buffers.rend());
-        return buffers.at(*last);
-    }
     void zero_buffer(DeviceHandle handle) override {
         auto it = buffers.find(handle);
         if (it != buffers.end()) std::fill(it->second.begin(), it->second.end(), std::byte{});
@@ -194,7 +195,9 @@ struct AllocationDevice : Device {
     void write_rows(DeviceHandle, uint32_t, std::span<const std::byte>) override {}
     void begin_render_pass(const RenderPassInfo&) override {}
     void end_render_pass() override {}
-    void execute(const Call&) override {}
+    void execute(const Call& call) override {
+        for (const Binding& b : call.bindings) drawn_from[b.param->name] = b.resource;
+    }
     bool submit(std::string*) override { return true; }
     bool read_texture(DeviceHandle, std::vector<std::byte>&) override { return false; }
     bool read_buffer(DeviceHandle handle, uint64_t offset, uint64_t size, std::vector<std::byte>& out) override {
@@ -249,6 +252,13 @@ struct Display {
         options.shown_at = double(++frames) / 120;
         return renderer.render({{kRow * kApart, 0, 0}, 1, {64, 64}, 1}, target, 64, 64, options);
     }
+    // The record an entity's items are drawn with; none has them all 0.
+    ElementData record(Id id) {
+        const GpuScene& s = renderer.scene();
+        for (uint32_t item : s.order())
+            if (element_of(s, item) == id) return s.elements()[s.items()[item].element];
+        return {};
+    }
     // The colour each entity is drawn in.
     std::unordered_map<uint64_t, Vec4> drawn() {
         std::unordered_map<uint64_t, Vec4> out;
@@ -258,12 +268,12 @@ struct Display {
     }
 };
 
-// Whether the frames in which a row came to be so run from its end to its start, but for the few that are as near.
+// Whether the frames in which a row came to be so run from its end to its start, but for the few that are as near and one in each frame that has waited longest.
 bool nearest_first(const std::vector<int>& frame_of) {
     constexpr size_t kAsNear = 30;
-    for (size_t i = kAsNear; i < frame_of.size(); ++i)
-        if (frame_of[i] > frame_of[i - kAsNear]) return false;
-    return true;
+    int early = 0;
+    for (size_t i = kAsNear; i < frame_of.size(); ++i) early += frame_of[i] > frame_of[i - kAsNear];
+    return early <= *std::max_element(frame_of.begin(), frame_of.end());
 }
 
 } // namespace
@@ -507,7 +517,8 @@ TEST_CASE("renderer: what is drawn, changed or moved here is in the very next fr
     const auto drawn = d.drawn();
     REQUIRE(drawn.contains(farthest.v));
     CHECK(drawn.at(farthest.v).y > 0.5f);
-    CHECK(d.renderer.scene().drawn_at(moved)->pos.y == 7);
+    CHECK(d.record(moved).pos_hi.y == 7);
+    CHECK(d.record(farthest).pos_hi.y == 0);
     CHECK(drawn.size() < d.row.size());
 
     b.w->destroy(d.row[1]);
@@ -547,11 +558,55 @@ TEST_CASE("renderer: what is shown keeps its look until a frame has time for the
     CHECK(nearest_first(frame_of));
 }
 
+TEST_CASE("render scene: with time for one thing in each frame, what waited longest is made, also beside one that changes in every step") {
+    Fixture b;
+    GpuScene& s = b.start();
+    const auto stroke_at = [&](double x) {
+        Placement at;
+        at.pos = {x, 0, 0};
+        return ink::create(*b.w, line({0, 0}, {40, 0}), red_brush(), {}, at);
+    };
+    Id far, older, busy;
+    by_the_main_node(*b.w, [&] {
+        far = stroke_at(50000);
+        older = stroke_at(10);
+        busy = stroke_at(20);
+    });
+    std::set<uint64_t> drawn;
+    for (int frame = 0; frame < 6; ++frame) {
+        by_the_main_node(*b.w, [&] { b.w->write<ink::Stroke>(busy)->brush.color = {0, float(frame) / 8, 0, 1}; });
+        b.w->step();
+        s.update(~0u, {std::chrono::steady_clock::time_point::min(), {}});
+        for (uint32_t item : s.order()) drawn.insert(element_of(s, item).v);
+    }
+    CHECK(drawn.contains(busy.v));
+    CHECK(drawn.contains(older.v));
+    CHECK(drawn.contains(far.v));
+}
+
 TEST_CASE("renderer: a scene buffer that grows takes over what it held on the device, some of it in each frame, and none is written again") {
     constexpr int kRound = 10, kSamples = 600;
     constexpr size_t kAtlasBytes = size_t(12) << 20;
     Fixture b;
     Display d(b);
+    Description scene = draws_from(*b.w, Scope::Instances,
+        {from_world("items", Kind::Buffer, {Source::Instances}), from_world("records", Kind::Buffer, {Source::Elements}), from_world("order", Kind::Buffer, {Source::Order}),
+         from_world("atlas", Kind::Buffer, {Source::Atlas})});
+    scene.query = d.renderer.scene().kinds();
+    REQUIRE(validate(scene) == "");
+    d.renderer.set_scene(put(*b.w, scene));
+    b.stroke(0);
+    while (d.device.drawn_from.empty() && d.frames < 1000) {
+        d.frame();
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    REQUIRE(d.device.drawn_from.size() == 4);
+    const DeviceHandle atlas = d.device.first_of.at(d.device.drawn_from.at("atlas"));
+    // Whether the buffer that the last frame drew from holds all of these.
+    const auto holds = [&](const char* name, std::span<const std::byte> all) {
+        const std::vector<std::byte>& bytes = d.device.buffers.at(d.device.drawn_from.at(name));
+        return bytes.size() >= all.size() && std::equal(all.begin(), all.end(), bytes.begin());
+    };
     std::vector<ink::Sample> scribble;
     for (int i = 0; i < kSamples; ++i) scribble.push_back({float(i) * 4, 60 * std::sin(float(i) / 5), 0.5f, float(i) * kSampleMs});
     std::vector<uint64_t> written;
@@ -565,10 +620,12 @@ TEST_CASE("renderer: a scene buffer that grows takes over what it held on the de
         CHECK(d.frame().refused.empty());
         written.push_back(d.device.written);
         most_copied = std::max(most_copied, d.device.copied);
+        const GpuScene& s = d.renderer.scene();
+        CHECK(holds("items", std::as_bytes(std::span(s.items()))));
+        CHECK(holds("records", std::as_bytes(std::span(s.elements()))));
+        CHECK(holds("order", std::as_bytes(std::span(s.order()))));
+        CHECK(holds("atlas", d.device.line[atlas]));
     };
-    round();
-    REQUIRE(d.device.created_buffers.size() >= 4);
-    const DeviceHandle items = d.device.created_buffers[0], records = d.device.created_buffers[1], order = d.device.created_buffers[2], atlas = d.device.created_buffers[3];
     // Each scribble takes a good part of a hundred kilobytes, so this many rounds are more than enough.
     while (d.device.line[atlas].size() < kAtlasBytes && written.size() < 150) round();
     CHECK(d.device.line[atlas].size() >= kAtlasBytes);
@@ -579,16 +636,6 @@ TEST_CASE("renderer: a scene buffer that grows takes over what it held on the de
     CHECK(most_copied > 0);
     CHECK(most_copied < kAtlasBytes / 2);
     CHECK_FALSE(d.device.invalid_buffer_write);
-
-    const GpuScene& s = d.renderer.scene();
-    const auto holds = [&](DeviceHandle first, std::span<const std::byte> all) {
-        const std::vector<std::byte>& bytes = d.device.newest(first);
-        return bytes.size() >= all.size() && std::equal(all.begin(), all.end(), bytes.begin());
-    };
-    CHECK(holds(items, std::as_bytes(std::span(s.items()))));
-    CHECK(holds(records, std::as_bytes(std::span(s.elements()))));
-    CHECK(holds(order, std::as_bytes(std::span(s.order()))));
-    CHECK(holds(atlas, d.device.line[atlas]));
 }
 
 TEST_CASE("renderer keeps changed order after an earlier scene buffer allocation fails") {

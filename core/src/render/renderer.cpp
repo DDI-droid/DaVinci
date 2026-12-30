@@ -251,8 +251,10 @@ DeviceHandle Renderer::persistent(Id element, Hash128 description, std::string_v
 }
 
 RenderStats Renderer::stats() const {
+    size_t made = 0;
+    for (const auto& [key, m] : made_) made += m->data.bytes.size();
     return {pool_.size(), pipelines_.size() + samplers_.size() + constants_.size(), payload_data_.size(), persistent_.size(), descriptions_.size(),
-            shaders_.size()};
+            shaders_.size(), made};
 }
 
 // What an empty hash names never comes.
