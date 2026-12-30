@@ -3276,7 +3276,6 @@ void TreeSync::replay_outbox(const Mark& mark) {
                     s_.destroy(id);
                     return;
                 }
-                head.id();
                 const Id parent = head.id();
                 if (!head.failed()) place(id, parent);
                 return;
