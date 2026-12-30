@@ -196,6 +196,24 @@ TEST_CASE("metal video: each second of a file has its colours, whichever codec a
     }
 }
 
+TEST_CASE("metal video: a file's colours are those it was made with, by BT.601 too, in full range, and when it names nothing") {
+    MetalDevice* d = metal_device();
+    if (!d) return;
+    for (const char* name : {"bt601.mp4", "full-range.mp4", "unnamed-180.mp4", "unnamed-720.mp4"}) {
+        INFO(name);
+        Ipad s(*d, 320, 320);
+        const Id id = s.video(media(name));
+        for (size_t i = 0; i < std::size(kColours); ++i) {
+            video::seek(*s.w, id, 0.1 * double(i) + 0.05);
+            s.w->step();
+            const Vec4 want = working_colour(kColours[i]);
+            const bool good = s.until(90, 90, want);
+            INFO("colour " << i << " is " << rgba(s.pixels.at(90, 90)) << " and not " << rgba(want) << "; " << s.why(id));
+            CHECK(good);
+        }
+    }
+}
+
 TEST_CASE("metal video: a file whose camera was held any way stands upright") {
     MetalDevice* d = metal_device();
     if (!d) return;
@@ -260,12 +278,15 @@ TEST_CASE("metal video: a file with a damaged picture plays on right after it") 
 TEST_CASE("metal video: one in HDR, as phones film it, isn't shown in wrong colours but says so") {
     MetalDevice* d = metal_device();
     if (!d) return;
-    Ipad s(*d, 320, 180);
-    const Id id = s.video(media("hlg.mp4"));
-    const auto end = Clock::now() + 10s;
-    while (s.why(id).empty() && Clock::now() < end) s.draw();
-    CHECK(s.why(id).starts_with("its file is in HDR"));
-    CHECK(alike(s.draw().at(160, 90), working_colour(kPlainLook)));
+    for (const char* name : {"hlg.mp4", "pq.mp4"}) {
+        INFO(name);
+        Ipad s(*d, 320, 180);
+        const Id id = s.video(media(name));
+        const auto end = Clock::now() + 10s;
+        while (s.why(id).empty() && Clock::now() < end) s.draw();
+        CHECK(s.why(id).starts_with("its file is in HDR"));
+        CHECK(alike(s.draw().at(160, 90), working_colour(kPlainLook)));
+    }
 }
 
 namespace {

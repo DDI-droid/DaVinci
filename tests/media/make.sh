@@ -21,12 +21,29 @@ run "${quarters[@]}" -filter_complex "$corners" -map "[v]" "${exact[@]}" -c:v li
 # One column in four is white: shown small, it is a quarter of white's light.
 columns="format=yuv420p,geq=lum='if(mod(X,4),16,235)':cb=128:cr=128,setparams=range=tv:color_primaries=bt709:color_trc=bt709:colorspace=bt709"
 run -f lavfi -i "color=c=black:s=320x180:r=30:d=0.1,$columns" "${exact[@]}" -c:v libx264 -crf 1 "$out/columns.mp4"
-# As phones film light: HLG with BT.2020's colours in 10 bits. The five colours are white, half grey, red, green and blue.
-light=()
-for c in white gray red lime blue; do light+=(-f lavfi -i "color=c=$c:s=320x180:r=30:d=0.1,format=gbrp"); done
-hlg="concat=n=5:v=1:a=0,zscale=tin=iec61966-2-1:pin=bt709:min=gbr:rin=pc:t=arib-std-b67:p=bt2020:m=bt2020nc:r=tv:npl=203,format=yuv420p10le[v]"
-run "${light[@]}" -filter_complex "$hlg" -map "[v]" "${exact[@]}" -c:v libx265 -tag:v hvc1 -crf 18 -color_primaries bt2020 -color_trc arib-std-b67 -colorspace bt2020nc \
-  -x265-params colorprim=bt2020:transfer=arib-std-b67:colormatrix=bt2020nc:info=0:log-level=error "$out/hlg.mp4"
+# The same ten colours: their size, the matrix and range they are written with, and what the file says of itself.
+ten() {
+  local of=()
+  for c in red lime blue yellow magenta cyan white gray orange black; do of+=(-f lavfi -i "color=c=$c:s=$2:r=30:d=0.1,format=gbrp"); done
+  run "${of[@]}" -filter_complex "concat=n=10:v=1:a=0,scale=out_color_matrix=$3:out_range=$4,format=yuv420p,setparams=$5[v]" -map "[v]" "${exact[@]}" -c:v libx264 -crf 18 "$out/$1.mp4"
+}
+nothing=color_primaries=unknown:color_trc=unknown:colorspace=unknown
+ten bt601 320x180 bt601 tv range=tv:color_primaries=bt709:color_trc=bt709:colorspace=smpte170m
+ten full-range 320x180 bt601 pc range=pc:color_primaries=bt709:color_trc=bt709:colorspace=smpte170m
+ten unnamed-180 320x180 bt601 tv "range=tv:$nothing"
+ten unnamed-720 1280x720 bt709 tv "range=tv:$nothing"
+# As phones film light, in BT.2020's colours and 10 bits: above, sixteen greys from none of the signal to all of it; below, eight colours whose white has 203 nits.
+light() {
+  local of=() places="" i=0
+  for c in white gray red lime blue yellow magenta cyan; do of+=(-f lavfi -i "color=c=$c:s=40x90:r=30:d=0.1,format=gbrp"); places+="${places:+|}$((40 * i++))_0"; done
+  local greys="color=c=black:s=320x90:r=30:d=0.1,format=yuv420p10le,geq=lum='64+876*floor(X/20)/15':cb=512:cr=512"
+  local colours="[0][1][2][3][4][5][6][7]xstack=inputs=8:layout=$places,zscale=tin=iec61966-2-1:pin=bt709:min=gbr:rin=pc:t=$2:p=bt2020:m=bt2020nc:r=tv:npl=203,format=yuv420p10le"
+  local says="range=tv:color_primaries=bt2020:color_trc=$2:colorspace=bt2020nc"
+  run "${of[@]}" -filter_complex "$greys,setparams=$says[above];$colours,setparams=$says[below];[above][below]vstack[v]" -map "[v]" "${exact[@]}" -c:v libx265 -tag:v hvc1 -crf 4 \
+    -x265-params "colorprim=bt2020:transfer=$2:colormatrix=bt2020nc:info=0:log-level=error" "$out/$1.mp4"
+}
+light hlg arib-std-b67
+light pq smpte2084
 run -i "$out/colours.mp4" -c copy "${exact[@]}" -movflags +frag_keyframe+empty_moov "$out/fragments.mp4"
 for f in colours.mp4 colours-hevc.mp4 phone.mov; do
   ffprobe -v error -select_streams v -show_entries packet=pts,size,pos,flags -of csv=p=0 "$out/$f" > "$out/$f.csv"
