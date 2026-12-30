@@ -14,8 +14,8 @@ static_assert(sizeof(Placement::order) == kKeyBytes);
 // Salts and room: a second jitter word from the id, and the least room between keys that holds one more.
 constexpr uint64_t kJitterSalt = 0x5bd1e995ull;
 constexpr Key kLeastRoom = 2;
-// The room a rank usually leaves before it, the least, and what those after it make once there is less.
-constexpr uint64_t kRankStep = uint64_t(1) << 32, kLeastRankStep = uint64_t(1) << 16, kNewRankStep = uint64_t(1) << 24;
+// The first rank, the room between two at either end, and what those in between make once there is none left.
+constexpr uint64_t kFirstRank = uint64_t(1) << 63, kRankStep = uint64_t(1) << 40, kNewRankStep = uint64_t(1) << 24;
 
 uint64_t mix(uint64_t x) {
     x += 0x9E3779B97F4A7C15ull;
@@ -359,15 +359,18 @@ void Index::rank_new() const {
         if (!at_.contains(id) || ranks_.contains(id)) continue;
         uint64_t under = before(id), over = id;
         for (; under && !ranks_.contains(under); under = before(under)) over = under;
-        uint64_t rank = rank_of(under, 0), step = 0, least = kLeastRankStep;
+        const uint64_t low = rank_of(under, 0);
+        uint64_t high = 0, step = 0, least = 1;
         std::vector<uint64_t> run;
         for (;; over = next(over)) {
-            step = std::min(kRankStep, (rank_of(over, UINT64_MAX) - rank) / (run.size() + 1));
+            high = rank_of(over, UINT64_MAX);
+            step = std::min(kRankStep, (high - low) / (run.size() + 1));
             const bool ranked = ranks_.contains(over);
             if (!over || (ranked && step >= least)) break;
             if (ranked) least = kNewRankStep;
             run.push_back(over);
         }
+        uint64_t rank = under ? low : over ? high - step * (run.size() + 1) : kFirstRank;
         for (uint64_t one : run) ranks_[one] = rank += step;
         ranked_.insert(ranked_.end(), run.begin(), run.end());
     }
