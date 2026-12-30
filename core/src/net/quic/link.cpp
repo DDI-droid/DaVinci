@@ -370,13 +370,16 @@ void QuicStack::Impl::choose_endpoint(Link& link) {
 
 // Probes every address the peer may be at from this stack's own port, so the routers on the way let its connection through; quick at first, then once a second.
 void QuicStack::Impl::punch(Link& link, std::uint64_t now_us) {
-    // Where an IPv4 address leads over IPv6 is probed from the next round on.
+    // Where an IPv4 address leads over IPv6 is probed once that is known.
     const auto also_probe = [this, id = link.id](const sockaddr_storage& over_ipv6) {
         Lock lock(mutex);
         const auto found = links.find(id);
         if (found == links.end()) return;
         std::vector<sockaddr_storage>& all = found->second->punch_to;
-        if (std::none_of(all.begin(), all.end(), [&](const sockaddr_storage& to) { return quic::same_address(to, over_ipv6); })) all.push_back(over_ipv6);
+        if (std::any_of(all.begin(), all.end(), [&](const sockaddr_storage& to) { return quic::same_address(to, over_ipv6); })) return;
+        all.push_back(over_ipv6);
+        found->second->punch_at_us = 0;
+        wake();
     };
     for (const sockaddr_storage& to : link.punch_to) {
         send_punch(to, false);
