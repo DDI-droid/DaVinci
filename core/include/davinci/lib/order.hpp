@@ -61,6 +61,7 @@ private:
     void unrank(uint64_t id) const;
     uint64_t rank_by_key(uint64_t id) const;
     void rank_new() const;
+    void rank_anew(uint64_t any) const;
 
     std::unordered_map<uint64_t, std::set<Entry>> children_;
     std::unordered_map<uint64_t, std::pair<uint64_t, Key>> at_;
