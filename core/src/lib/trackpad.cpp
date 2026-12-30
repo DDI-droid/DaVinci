@@ -166,6 +166,7 @@ void follow_cursors(World& w) {
 
 void register_trackpad(World& w) {
     w.type<TouchMode>();
+    w.type<process::ControlledBy>();
     w.component<WindowCursor>(Storage::Sparse, kTypeNoSave | kTypeNoCopy);
     w.component<CursorPlace>(Storage::Sparse, kTypeNoSync | kTypeNoSave | kTypeNoCopy);
 }
