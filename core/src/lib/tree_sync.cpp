@@ -51,6 +51,8 @@ constexpr size_t kTakenByIpad = 64, kTakenByMain = 1000;
 constexpr size_t kCheckedInStep = size_t(256) << 10;
 // Steps not yet handed to the link are merged once this many wait.
 constexpr size_t kUnsentMerge = 64;
+// How many values of a component wait for their payloads, so that each shows however fast it changes; one more replaces the newest.
+constexpr size_t kHeldValues = 8;
 // Step numbers a machine reserves in its session file at a time; it reserves the next block once half is used.
 constexpr uint64_t kStepBlock = uint64_t(1) << 16;
 constexpr size_t kMainSlots = sizeof(MainChanges::types) / sizeof(MainChanges::types[0]);
@@ -197,6 +199,15 @@ template <class F> void each_whole(std::span<const std::byte> b, F&& f) {
 }
 
 Reader body_of(std::span<const std::byte> whole) { return Reader(whole.data() + kHeaderBytes, whole.size() - kHeaderBytes); }
+
+// The component a change sets or removes, by wire type; none for one that is about its entity.
+TypeId component_in(std::span<const std::byte> change) {
+    const Msg kind = frame_kind(change.data());
+    if (kind != Msg::Set && kind != Msg::Remove) return kNoType;
+    Reader r = body_of(change);
+    r.id();
+    return r.u32();
+}
 
 } // namespace
 
@@ -2088,19 +2099,12 @@ bool TreeSync::names(Msg kind, Reader r, Hash128 h) {
     return found;
 }
 
-// A held element takes each later change after the earlier; a later value of a component replaces the held one, so a hold never grows past the element's components.
+// A held entity takes each later change after the earlier.
 void TreeSync::hold(Waiting& wt, uint64_t step, uint64_t applied, bool state, std::span<const std::byte> whole) {
-    const Msg kind = frame_kind(whole.data());
-    if (kind == Msg::Set || kind == Msg::Remove) {
-        Reader head = body_of(whole);
-        const Id id = head.id();
-        const TypeId wire = head.u32();
-        std::erase_if(wt.frames, [&](const HeldFrame& f) {
-            const Msg k = frame_kind(f.bytes.data());
-            if (k != Msg::Set && k != Msg::Remove) return false;
-            Reader fr = body_of(f.bytes);
-            return fr.id() == id && fr.u32() == wire && f.state == state && !in_check(f);
-        });
+    if (const TypeId t = component_in(whole); t != kNoType) {
+        const auto same = [&](const HeldFrame& f) { return component_in(f.bytes) == t && f.state == state; };
+        const auto newest = std::find_if(wt.frames.rbegin(), wt.frames.rend(), same);
+        if (size_t(std::ranges::count_if(wt.frames, same)) >= kHeldValues) wt.frames.erase(std::prev(newest.base()));
     }
     wt.frames.push_back({step, hold_from_ ? hold_from_ : step, applied, state, std::vector<std::byte>(whole.begin(), whole.end())});
     count_missing(wt);
@@ -2110,28 +2114,21 @@ bool TreeSync::in_check(Hash128 h) const {
     return std::ranges::any_of(checks_, [&](const auto& c) { return c->payload == h; });
 }
 
-// Whether a payload the frame names is being checked.
-bool TreeSync::in_check(const HeldFrame& f) {
-    if (checks_.empty()) return false;
-    std::vector<Hash128> missing;
-    missing_in(frame_kind(f.bytes.data()), body_of(f.bytes), missing);
-    return std::ranges::any_of(missing, [&](Hash128 h) { return in_check(h); });
-}
-
-// What the frames that go next lack: the pushed payloads each component's latest value names. A value a later one replaced never shows, but one being checked does, however fast it changes.
+// What a hold lacks, the pushed payloads its changes name, and how many of its changes can go without it.
 void TreeSync::count_missing(Waiting& wt) {
-    const auto checked = std::ranges::find_if(wt.frames, [&](const HeldFrame& f) { return in_check(f); });
-    wt.go = checked == wt.frames.end() ? wt.frames.size() : size_t(checked - wt.frames.begin()) + 1;
     wt.missing.clear();
-    std::vector<TypeId> replaced;
-    for (auto f = wt.frames.rend() - std::ptrdiff_t(wt.go); f != wt.frames.rend(); ++f) {
-        const Msg kind = frame_kind(f->bytes.data());
-        missing_in(kind, body_of(f->bytes), wt.missing, &replaced);
-        if (kind != Msg::Set && kind != Msg::Remove) continue;
-        Reader r = body_of(f->bytes);
-        r.id();
-        replaced.push_back(r.u32());
-    }
+    for (const HeldFrame& f : wt.frames) missing_in(frame_kind(f.bytes.data()), body_of(f.bytes), wt.missing);
+    const auto lacking = [&](size_t n) {
+        std::vector<Hash128> missing;
+        std::vector<TypeId> replaced;
+        while (n-- && missing.empty()) {
+            const std::vector<std::byte>& change = wt.frames[n].bytes;
+            missing_in(frame_kind(change.data()), body_of(change), missing, &replaced);
+            replaced.push_back(component_in(change));
+        }
+        return !missing.empty();
+    };
+    for (wt.go = wt.frames.size(); wt.go && lacking(wt.go); --wt.go) {}
     // A payload comes with what names it, unless the other side sent it before and this one has freed it.
     const Peer* from = peer_by_machine(wt.peer);
     for (Hash128 h : wt.missing) wanted_.try_emplace(h, Want{from && from->has.count(h) ? 0 : clock_, config_.timing.pull_wait, false, snapshot_ != nullptr});
@@ -2159,7 +2156,7 @@ bool TreeSync::waits_for_place(const HeldFrame& f, uint64_t peer) const {
 // On a machine, a hold on a loop of holds whose payloads are all here, each waiting for the next to make its place; none if there is no such loop.
 uint64_t TreeSync::looped_hold() const {
     for (const auto& [v, wt] : waiting_) {
-        if (!wt.missing.empty()) continue;
+        if (!wt.go) continue;
         std::unordered_set<uint64_t> seen{v};
         const Waiting* at = &wt;
         for (;;) {
@@ -2172,7 +2169,7 @@ uint64_t TreeSync::looped_hold() const {
                     break;
                 }
             const auto next = place ? waiting_.find(place.v) : waiting_.end();
-            if (next == waiting_.end() || !next->second.missing.empty()) break;
+            if (next == waiting_.end() || !next->second.go) break;
             if (!seen.insert(place.v).second) return place.v;
             at = &next->second;
         }
@@ -2180,10 +2177,10 @@ uint64_t TreeSync::looped_hold() const {
     return 0;
 }
 
-// A hold whose payloads are here lets those frames go in order, up to the first placing the element under one a hold will make, or all of them; whether any went.
+// A hold lets those that can go in order, up to the first placing the entity under one a hold will make, or all of them, each component once with its latest value; whether any went.
 bool TreeSync::let_go(uint64_t v, bool all, std::unordered_set<uint64_t>& touched) {
     const auto held = waiting_.find(v);
-    if (held == waiting_.end() || !held->second.missing.empty()) return false;
+    if (held == waiting_.end() || !held->second.go) return false;
     Waiting& wt = held->second;
     size_t n = 0;
     while (n < wt.go && (all || !waits_for_place(wt.frames[n], wt.peer))) ++n;
@@ -2200,7 +2197,11 @@ bool TreeSync::let_go(uint64_t v, bool all, std::unordered_set<uint64_t>& touche
     const Author was = w_.author();
     w_.set_author(author_of(*p));
     releasing_ = true;
-    for (const HeldFrame& f : go) {
+    for (auto at = go.begin(); at != go.end(); ++at) {
+        const HeldFrame& f = *at;
+        const TypeId t = component_in(f.bytes);
+        const auto replaces = [&](const HeldFrame& later) { return component_in(later.bytes) == t && later.state == f.state; };
+        if (t != kNoType && std::any_of(at + 1, go.end(), replaces)) continue;
         hold_from_ = config_.main ? f.from : 0;
         if (!config_.main) {
             apply_main(*p, f.step, f.applied, f.state, f.bytes);
@@ -2224,13 +2225,14 @@ bool TreeSync::let_go(uint64_t v, bool all, std::unordered_set<uint64_t>& touche
 void TreeSync::release_waiting() {
     if (waiting_.empty()) return;
     if (w_.payloads().arrivals() != arrivals_seen_)
-        for (auto& [id, wt] : waiting_) std::erase_if(wt.missing, [&](Hash128 h) { return w_.payloads().get(h) != nullptr; });
+        for (auto& [id, wt] : waiting_)
+            if (std::erase_if(wt.missing, [&](Hash128 h) { return w_.payloads().get(h) != nullptr; })) count_missing(wt);
     arrivals_seen_ = w_.payloads().arrivals();
     std::unordered_set<uint64_t> touched;
     for (;;) {
         std::vector<uint64_t> ready;
         for (const auto& [id, wt] : waiting_)
-            if (wt.missing.empty()) ready.push_back(id);
+            if (wt.go) ready.push_back(id);
         bool moved = false;
         for (uint64_t v : ready) moved = let_go(v, false, touched) || moved;
         if (moved) continue;
@@ -2434,7 +2436,7 @@ void TreeSync::put(Check& c) {
     else w_.report("sync: payload %016llx%016llx arrived damaged; dropped", (unsigned long long)c.payload.hi, (unsigned long long)c.payload.lo);
 }
 
-// What was checked since the last step shows before what comes now replaces it.
+// What was checked since the last step shows before what comes now.
 void TreeSync::put_checked() {
     const bool any = std::erase_if(checks_, [&](const std::shared_ptr<Check>& c) {
         const bool done = c->done.load(std::memory_order_acquire);
