@@ -311,13 +311,17 @@ void Share::copy_into(size_t tree, Id id) {
 
 // What stands for the entity in a tree, if anything does; one that is still being filled gets it at once.
 Id Share::bring(size_t tree, Id id) {
-    const bool filling = !trees_[tree].fill.empty();
-    if (filling && s_.alive(id) && !numbers_.contains(id.v)) place(id);
-    const uint32_t* n = numbers_.find(id.v);
-    if (!n) return {};
-    const uint32_t number = *n;
-    if (filling && !trees_[tree].at[number] && !trees_[tree].kept.count(originals_[number].v)) copy_into(tree, id);
-    return trees_[tree].at[number];
+    const auto there = [&] {
+        const uint32_t* n = numbers_.find(id.v);
+        return n ? trees_[tree].at[*n] : Id{};
+    };
+    if (there() || trees_[tree].fill.empty() || !s_.alive(id)) return there();
+    const Author by = w_.author();
+    write_as(kFilling);
+    if (!numbers_.contains(id.v)) place(id);
+    if (const uint32_t* n = numbers_.find(id.v); n && !trees_[tree].kept.count(originals_[*n].v)) copy_into(tree, id);
+    write_as(by);
+    return there();
 }
 
 // A tree no longer has this one; a number no tree has is free again.
