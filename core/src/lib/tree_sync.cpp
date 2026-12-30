@@ -750,6 +750,7 @@ void TreeSync::arrive(Peer& p, net::Arrival& a) {
         return;
     }
     const std::vector<std::byte>& b = a.bytes;
+    const bool more = p.in_step;
     size_t off = 0;
     while (b.size() - off >= kHeaderBytes) {
         const uint32_t len = frame_length(b.data() + off);
@@ -759,6 +760,8 @@ void TreeSync::arrive(Peer& p, net::Arrival& a) {
         off += kLengthBytes + len;
     }
     if (off != b.size()) refuse(p, "a damaged record");
+    // A step of several records takes most of the line, so nothing is late while it comes.
+    if (more || p.in_step) p.heard = clock_;
     // Together, as a record each would fill the channel, and no step goes until all of them have.
     if (p.check.w.size()) queue(p, p.check);
     // From the first piece of a board on the machine works with what it has.
@@ -1212,8 +1215,6 @@ void TreeSync::apply_step(Peer& p, StepIn& s) {
             });
             for (const auto& [v, h] : hidden_) add(Id(v));
         }
-        // What a piece shows comes after it.
-        p.heard = clock_;
         each_batch_frame(s.frames, [&](size_t, size_t, Msg kind, Reader& fr) {
             if (kind == Msg::Create) had.erase(fr.id().v);
         });
