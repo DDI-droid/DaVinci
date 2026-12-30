@@ -20,6 +20,8 @@ constexpr int kKeyBitsBelowRank = 24;
 constexpr uint64_t kRankStep = uint64_t(kStep >> kKeyBitsBelowRank), kFarthest = uint64_t(1) << 57;
 // The room that entities get on average where there was none left.
 constexpr uint64_t kNewRankStep = uint64_t(1) << 24;
+// A parent's first child gets the middle of its room while that leaves so much on either side; groups that come one after another would use it up.
+constexpr uint64_t kWideRoom = uint64_t(1) << 59;
 
 uint64_t mix(uint64_t x) {
     x += 0x9E3779B97F4A7C15ull;
@@ -366,6 +368,13 @@ uint64_t Index::rank_by_key(uint64_t id) const {
     return lowest ? rank - uint64_t(away) : rank + uint64_t(away);
 }
 
+// Gives all a new rank, as nothing is left above the last.
+void Index::rank_anew(uint64_t any) const {
+    ranks_.clear();
+    moved_ = {any};
+    rank_new();
+}
+
 // Each run of entities without a rank gets some between those beside it; where there is no room, so do some after it, all as far apart.
 void Index::rank_new() const {
     const std::vector<uint64_t> moved = std::exchange(moved_, {});
@@ -390,12 +399,12 @@ void Index::rank_new() const {
             }
             run.push_back(over);
         }
+        if (!over && (high - rank) / (run.size() + 1) < kNewRankStep) return rank_anew(id);
         for (size_t left = run.size(); left; --left) {
             const uint64_t one = run[run.size() - left], room = high - rank, by_key = crowded ? 0 : rank_by_key(one);
-            const bool first_of_all = !crowded && !by_key && !at_.contains(at_.at(one).first);
             uint64_t step = std::min(kRankStep, room / (left + 1));
-            if (first_of_all && room / 2 >= left) step = room / 2;
-            else if (by_key > rank && by_key < high && high - by_key >= left) step = by_key - rank;
+            if (by_key > rank && by_key < high && high - by_key >= left) step = by_key - rank;
+            else if (!crowded && !by_key && room / 2 >= kWideRoom) step = room / 2;
             ranks_[one] = rank += step;
         }
         ranked_.insert(ranked_.end(), run.begin(), run.end());
