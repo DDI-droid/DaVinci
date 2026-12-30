@@ -430,11 +430,12 @@ bool WindowInput::wired(Id on) const {
     return wire && wire->machine == kMainMachine;
 }
 
-// Whether what is held down there still is: its entity shows the same program, and to a finger or the Pencil its picture; its source is there, and over its wire the iPad can still say when it ends.
+// Whether what is held down there still is: its entity shows the same program, to a finger or the Pencil its picture, and is a trackpad if its fingers were on one; its source is there, and over its wire the iPad can still say when it ends.
 bool WindowInput::stands(Id source, const Held& held) const {
     const auto shown = shown_on(held.on);
     if (!shown || shown->program != held.program || (source && !w_.alive(source))) return false;
     if (!std::holds_alternative<display::Key>(held.last) && !pixel(held.on, *shown, {})) return false;
+    if (std::holds_alternative<display::PointerButton>(held.last) && !is_trackpad(w_, held.on)) return false;
     if (!source || machines::in_own_tree(w_, source)) return true;
     const Id end = machines::end_to(w_, kMainMachine, machines::machine_of(w_, source));
     const auto* link = end ? w_.get<ConnectionState>(end) : nullptr;
