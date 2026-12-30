@@ -200,6 +200,7 @@ TEST_CASE("held: an iPad whose app ends without a goodbye and is back between tw
 }
 
 TEST_CASE("held: a finger that rests on a ball while its iPad's connection is replaced has it again by itself, and the drag goes on from there") {
+    int marks = 0;
     Table t;
     const Vec2d start = t.grab();
     REQUIRE(t.forest.until([&] { return t.pad.sync->outbox() == 0; }));
@@ -225,7 +226,10 @@ TEST_CASE("held: a finger that rests on a ball while its iPad's connection is re
     t.run(kSettle);
     REQUIRE(t.w().has<Held>(t.ball));
     const Vec2d rests = t.at(t.w());
+    t.pw().on_set<Held>("test.marks", [&](World&, Id, const Held&) { ++marks; });
     t.run(kSettle);
+    CHECK(marks == 0);
+    CHECK(t.pad.sync->outbox() == 0);
     CHECK(t.is_at(t.w(), rests));
     CHECK(t.is_at(t.pw(), rests));
 
