@@ -4,6 +4,7 @@
 #include <algorithm>
 
 #include "davinci/lib/interact.hpp"
+#include "davinci/lib/trackpad.hpp"
 #include "davinci/payloads.hpp"
 
 namespace dv::input {
@@ -352,7 +353,7 @@ Id Router::focused() const {
 
 bool Router::deliver_to(Id element, Input in) {
     if (!w_.alive(element) || (may_change && !may_change(w_, element))) return false;
-    in = as_shown(element, in);
+    in = on_trackpad(w_, element, as_shown(element, in));
     in.target = element;
     if (machines::in_own_tree(w_, element)) w_.emit(element, in);
     else out_.push(in);

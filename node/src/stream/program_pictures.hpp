@@ -66,6 +66,7 @@ public:
     std::optional<Vec2> part(Id stream, Vec2 at) const;
     // The most pictures a second of a program that anyone can see: what the iPads show, or less when code wrote so.
     float rate(Id program) const;
+    process::PointerNews pointer(Id program) const;
     // Why a stream has no picture, or nothing.
     std::string failure(uint64_t stream) const;
     // What to report, each once.
@@ -105,6 +106,7 @@ private:
         // What came that no compositor and no hook sends; its picture ends there.
         std::string broken;
         std::vector<Image> images;
+        process::PointerNews pointer;
         // The pixels of a program that draws without a GPU, and which frame's they are.
         render::DeviceHandle uploaded = render::kNoHandle;
         uint32_t uploaded_width = 0, uploaded_height = 0;
@@ -155,6 +157,7 @@ private:
     std::vector<std::pair<From, process::Fd>> started_;
     std::map<uint64_t, Wanted> wanted_;
     std::map<From, Vec2> sizes_;
+    std::map<From, process::PointerNews> pointers_;
     std::map<uint64_t, std::string> failures_;
     std::vector<std::string> problems_;
 

@@ -2,19 +2,24 @@
 
 #include <linux/input-event-codes.h>
 #include <sys/socket.h>
+#include <unistd.h>
 
 #include <algorithm>
 #include <cerrno>
 #include <cmath>
+#include <cstring>
+#include <set>
 #include <string>
 #include <unordered_map>
 #include <utility>
 
 #include "davinci/lib/board.hpp"
+#include "davinci/lib/interact.hpp"
 #include "davinci/lib/machines.hpp"
 #include "davinci/lib/picking.hpp"
 #include "davinci/lib/wires.hpp"
 #include "davinci/net/streams.hpp"
+#include "davinci/payloads.hpp"
 #include "devices/usages.hpp"
 
 namespace dv::process {
@@ -25,7 +30,9 @@ using input::Phase;
 
 namespace {
 
-constexpr uint64_t kNanosPerMilli = 1000000;
+constexpr uint64_t kNanosPerMicro = 1000, kNanosPerMilli = 1000000;
+// The longest that a tap takes, and that a finger is up between two of them.
+constexpr uint64_t kTapNs = input::InteractSettings{}.double_tap_ns;
 
 uint32_t time_ms(const Input& in) { return uint32_t(in.time_ns / kNanosPerMilli); }
 
@@ -44,6 +51,11 @@ uint32_t code_of(uint32_t usage) {
 // Whether it went out, or its program has ended; false when the program has to read first.
 bool went(int channel, std::span<const char> packet) {
     return ::send(channel, packet.data(), packet.size(), MSG_DONTWAIT | MSG_NOSIGNAL) >= 0 || errno != EAGAIN;
+}
+
+bool is_trackpad(World& w, Id on) {
+    const TouchMode* mode = w.get<TouchMode>(on);
+    return mode && mode->as == TouchAs::Trackpad;
 }
 
 display::TouchAs touch_as(World& w, Id on) {
@@ -67,9 +79,34 @@ double turn(World& w, Id on) {
     return 2 * std::atan2(q.z, q.w);
 }
 
-void let_go(display::Touch& t) { t.phase = display::TouchPhase::Cancel; }
-void let_go(display::Pen& p) { p.flags = 0; }
-void let_go(display::Key& k) { k.pressed = 0; }
+// Whether that is something to tell the program.
+bool let_go(display::Touch& t) {
+    t.phase = display::TouchPhase::Cancel;
+    return true;
+}
+bool let_go(display::Pen& p) {
+    p.flags = 0;
+    return true;
+}
+bool let_go(display::Key& k) { return std::exchange(k.pressed, 0); }
+bool let_go(display::PointerButton& b) { return std::exchange(b.pressed, 0); }
+
+// The cursor as a file that every renderer reads: a TGA, whose pixels are blue first and not multiplied by their alpha, from the top row down.
+std::vector<uint8_t> file_of(const display::ReceivedCursor& from) {
+    const display::Cursor& c = from.cursor;
+    const auto low = [](uint32_t v) { return uint8_t(v); };
+    const auto high = [](uint32_t v) { return uint8_t(v >> 8); };
+    std::vector<uint8_t> file{0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, low(c.width), high(c.width), low(c.height), high(c.height), 32, 0x28};
+    const size_t header = file.size(), row = size_t(c.width) * display::kBytesPerPixel;
+    file.resize(header + row * c.height);
+    for (size_t y = 0; y < c.height; ++y)
+        if (::pread(from.image.get(), &file[header + y * row], row, off_t(y * c.stride)) != ssize_t(row)) return {};
+    for (size_t p = header; p < file.size(); p += display::kBytesPerPixel) {
+        const uint32_t alpha = file[p + 3];
+        for (size_t i = p; i < p + 3; ++i) file[i] = alpha ? uint8_t(std::min(255u, (file[i] * 255u + alpha / 2) / alpha)) : uint8_t(0);
+    }
+    return file;
+}
 
 } // namespace
 
@@ -124,6 +161,7 @@ void WindowInput::step() {
         send_message(program, now);
     }
     lift_if([&](Id source, const Held& held) { return !stands(source, held); });
+    show_cursors();
 }
 
 void WindowInput::finger(Id on, const Input& in) {
@@ -131,6 +169,7 @@ void WindowInput::finger(Id on, const Input& in) {
     const Holder by{in.source, in.kind, in.pointer};
     auto held = held_.find(by);
     const bool down = in.phase == Phase::Down;
+    if (down ? is_trackpad(w_, on) : held == held_.end()) return trackpad(on, in);
     if (down != (held == held_.end())) return;
     const auto shown = shown_on(on);
     const auto at = shown ? pixel(on, *shown, in.at) : std::nullopt;
@@ -150,6 +189,137 @@ void WindowInput::finger(Id on, const Input& in) {
     }
     send_message(held->second.program, t);
     if (t.phase == display::TouchPhase::Up || t.phase == display::TouchPhase::Cancel) held_.erase(held);
+}
+
+// One finger moves the pointer, and two scroll until all have lifted. A tap clicks where the pointer is, and a finger that is down again soon after it holds the button.
+void WindowInput::trackpad(Id on, const Input& in) {
+    const auto shown = shown_on(on);
+    const auto at = shown ? pixel(on, *shown, in.at) : std::nullopt;
+    const Holder by{in.source, in.kind, on.v};
+    auto found = held_.find(by);
+    const bool down = in.phase == Phase::Down;
+    if (down && at) {
+        if (found == held_.end()) found = held_.emplace(by, Held{on, shown->program, false, display::PointerButton{}}).first;
+        put_down(found->second, in);
+    }
+    if (found == held_.end()) return;
+    Held& held = found->second;
+    Trackpad& t = held.trackpad;
+    const auto finger = t.fingers.find(in.pointer);
+    if (finger == t.fingers.end()) return;
+    t.moved |= std::hypot(in.screen.x - finger->second.x, in.screen.y - finger->second.y) >= input::RouterSettings{}.slop;
+    if (at) move_pointer(held, in, *shown, *at);
+    if (down && t.most == 1 && t.tapped_ns && in.time_ns - *t.tapped_ns < kTapNs) press(held, BTN_LEFT, in);
+    if (in.phase != Phase::Up && in.phase != Phase::Cancel) return;
+    t.fingers.erase(finger);
+    if (t.fingers.empty()) all_lifted(held, in);
+}
+
+void WindowInput::put_down(Held& held, const Input& in) {
+    Trackpad& t = held.trackpad;
+    if (t.fingers.empty()) {
+        t.most = 0;
+        t.since_ns = in.time_ns;
+        t.moved = false;
+    }
+    t.fingers[in.pointer] = in.screen;
+    t.most = std::max(t.most, t.fingers.size());
+    held.wired = wired(held.on);
+}
+
+void WindowInput::all_lifted(Held& held, const Input& in) {
+    Trackpad& t = held.trackpad;
+    const bool tapped = in.phase == Phase::Up && !t.moved && in.time_ns - t.since_ns < kTapNs;
+    // A scroll of no distance ends it.
+    if (t.most > 1) scroll(held, in, {});
+    auto& button = std::get<display::PointerButton>(held.last);
+    if (tapped && t.most <= 2 && !button.pressed) press(held, t.most == 1 ? BTN_LEFT : BTN_RIGHT, in);
+    button.time_ms = time_ms(in);
+    lift(held);
+    t.tapped_ns = tapped && t.most == 1 ? std::optional(in.time_ns) : std::nullopt;
+}
+
+void WindowInput::move_pointer(Held& held, const Input& in, const Shown& shown, Vec2d at) {
+    const auto before = pixel(held.on, shown, {in.at.x - in.delta.x, in.at.y - in.delta.y});
+    if (!before) return;
+    const Vec2d way{at.x - before->x, at.y - before->y};
+    const bool stays = way.x == 0 && way.y == 0;
+    if (held.trackpad.most > 1) {
+        if (!stays) scroll(held, in, way);
+    } else if (windows_.pointer && windows_.pointer(held.program).state.constraint == display::Constraint::Locked) {
+        display::PointerRelative moved;
+        moved.time_us = in.time_ns / kNanosPerMicro;
+        moved.dx = moved.dx_raw = way.x;
+        moved.dy = moved.dy_raw = way.y;
+        if (!stays) send_message(held.program, moved);
+    } else {
+        display::PointerMotion to;
+        to.time_ms = time_ms(in);
+        to.x = at.x;
+        to.y = at.y;
+        send_message(held.program, to);
+    }
+}
+
+// What is under the fingers goes along with their mean way.
+void WindowInput::scroll(Held& held, const Input& in, Vec2d way) {
+    const double fingers = double(std::max<size_t>(held.trackpad.fingers.size(), 1));
+    display::PointerAxis axis;
+    axis.time_ms = time_ms(in);
+    axis.source = display::AxisSource::Finger;
+    axis.dx = -way.x / fingers;
+    axis.dy = -way.y / fingers;
+    send_message(held.program, axis);
+}
+
+void WindowInput::press(Held& trackpad, uint32_t button, const Input& in) {
+    auto& b = std::get<display::PointerButton>(trackpad.last);
+    b.time_ms = time_ms(in);
+    b.button = button;
+    b.pressed = 1;
+    send_message(trackpad.program, b);
+}
+
+// What a program has said of its pointer goes onto the windows in trackpad mode that show it, whenever it differs.
+void WindowInput::show_cursors() {
+    std::set<Id> windows;
+    w_.query<const TouchMode>().each([&](Id on, const TouchMode&) { windows.insert(on); });
+    w_.query<const WindowCursor>().each([&](Id on, const WindowCursor&) { windows.insert(on); });
+    for (const Id on : windows) {
+        const auto now = cursor_on(on);
+        const WindowCursor* had = w_.get<WindowCursor>(on);
+        if (!now) w_.remove<WindowCursor>(on);
+        else if (!had || std::memcmp(had, &*now, sizeof(*had)) != 0) w_.set(on, *now);
+    }
+}
+
+std::optional<WindowCursor> WindowInput::cursor_on(Id on) {
+    const auto shown = windows_.pointer && is_trackpad(w_, on) ? shown_on(on) : std::nullopt;
+    const auto first = shown && shown->stream ? windows_.part(shown->stream, {0, 0}) : std::nullopt;
+    const auto second = first ? windows_.part(shown->stream, {1, 1}) : std::nullopt;
+    if (!second) return std::nullopt;
+    Display& d = displays_.at(shown->program);
+    const PointerNews said = windows_.pointer(shown->program);
+    WindowCursor out;
+    out.moves = said.moves;
+    out.locked = said.state.constraint == display::Constraint::Locked;
+    // A pixel of the display in the window's own units, and where its first one is.
+    const Vec2 pixel{1 / ((second->x - first->x) * float(d.size.width)), 1 / ((second->y - first->y) * float(d.size.height))};
+    const Vec2 corner{-first->x / (second->x - first->x), -first->y / (second->y - first->y)};
+    out.moved_to = {corner.x + float(said.state.x) * pixel.x, corner.y + float(said.state.y) * pixel.y};
+    if (!said.cursor || said.cursor->cursor.kind != display::CursorKind::Image) return out;
+    if (d.cursor != said.cursor || !w_.payloads().held(d.picture, w_.step_number())) {
+        const std::vector<uint8_t> file = file_of(*said.cursor);
+        d.cursor = said.cursor;
+        d.picture = file.empty() ? Hash128{} : w_.payloads().put(file.data(), file.size(), w_.step_number());
+    }
+    const display::Cursor& c = d.cursor->cursor;
+    out.picture = d.picture;
+    out.width = c.width;
+    out.height = c.height;
+    out.pixel = {pixel.x / float(c.scale), pixel.y / float(c.scale)};
+    out.hot_spot = {float(c.hotspot_x) * out.pixel.x, float(c.hotspot_y) * out.pixel.y};
+    return out;
 }
 
 // A hover and a contact are two pointers of one Pencil, and while it touches only the contact counts.
@@ -273,8 +443,7 @@ bool WindowInput::stands(Id source, const Held& held) const {
 
 void WindowInput::lift(Held& held) {
     std::visit([&](auto& last) {
-        let_go(last);
-        send_message(held.program, last);
+        if (let_go(last)) send_message(held.program, last);
     }, held.last);
 }
 

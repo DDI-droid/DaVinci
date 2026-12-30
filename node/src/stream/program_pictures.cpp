@@ -87,6 +87,7 @@ process::Windows ProgramPictures::windows() {
     out.frames = [this](Id program, bool hook, Fd channel) { read({program, hook}, std::move(channel)); };
     out.part = [this](Id stream, Vec2 at) { return part(stream, at); };
     out.rate = [this](Id program) { return rate(program); };
+    out.pointer = [this](Id program) { return pointer(program); };
     out.gpu = gpu_file;
     return out;
 }
@@ -131,6 +132,12 @@ float ProgramPictures::rate(Id program) const {
         if (show.from.program == program) most = std::max(most, show.settings.video_rate > 0 ? std::min(show.settings.video_rate, show.rate) : show.rate);
     }
     return most > 0 ? most : Show{}.rate;
+}
+
+process::PointerNews ProgramPictures::pointer(Id program) const {
+    const std::lock_guard lock(mu_);
+    const auto at = pointers_.find(From{program});
+    return at == pointers_.end() ? process::PointerNews{} : at->second;
 }
 
 std::string ProgramPictures::failure(uint64_t stream) const {
@@ -231,6 +238,11 @@ bool ProgramPictures::read_message(Source& from, Connection& connection) {
         from.newest = std::move(*f);
         from.owed = channel;
         from.frame = ++came_;
+    } else if (auto* cursor = message ? std::get_if<display::ReceivedCursor>(&*message) : nullptr) {
+        from.pointer.cursor = std::make_shared<const display::ReceivedCursor>(std::move(*cursor));
+    } else if (const auto* state = message ? std::get_if<display::PointerState>(&*message) : nullptr) {
+        from.pointer.state = *state;
+        from.pointer.moves += state->constraint != display::Constraint::Locked;
     } else if (why == display::kClosed) {
         if (from.owed == channel) from.owed = -1;
         connection.channel.reset();
@@ -355,8 +367,11 @@ void ProgramPictures::forget(Source& from) {
 
 void ProgramPictures::tell() {
     std::map<From, Vec2> sizes;
-    for (const auto& [of, source] : sources_)
+    std::map<From, process::PointerNews> pointers;
+    for (const auto& [of, source] : sources_) {
+        pointers[of] = source.pointer;
         if (source.newest) sizes[of] = {float(source.newest->frame.width), float(source.newest->frame.height)};
+    }
     std::map<uint64_t, std::string> failures;
     for (const auto& [stream, s] : shown_) {
         const auto source = sources_.find(s.show.from);
@@ -365,6 +380,7 @@ void ProgramPictures::tell() {
     }
     const std::lock_guard lock(mu_);
     sizes_ = std::move(sizes);
+    pointers_ = std::move(pointers);
     failures_ = std::move(failures);
 }
 

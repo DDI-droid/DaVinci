@@ -14,6 +14,7 @@
 #include "davinci/lib/input_device.hpp"
 #include "davinci/lib/process.hpp"
 #include "davinci/payloads.hpp"
+#include "davinci/process/display.hpp"
 #include "davinci/process/fd.hpp"
 #include "davinci/process/supervisor.hpp"
 #include "davinci/process/uhid_device.hpp"
@@ -57,6 +58,15 @@ struct News {
 // Takes the node's end of a channel on which a program that has just started sends its frames: its display's, or its Vulkan hook's. Any thread may call it.
 using TakeFrames = std::function<void(Id program, bool hook, Fd channel)>;
 
+// What a program's display has said of its pointer since the program started.
+struct PointerNews {
+    // The cursor that the program set last; null before the first.
+    std::shared_ptr<const display::ReceivedCursor> cursor;
+    display::PointerState state;
+    // How often the display has moved it by itself, the last time to where `state` says.
+    uint32_t moves = 0;
+};
+
 // What the pictures of programs' windows do for dv.processes; a node that makes none leaves them out.
 struct Windows {
     TakeFrames frames;
@@ -64,6 +74,7 @@ struct Windows {
     std::function<std::optional<Vec2>(Id stream, Vec2 at)> part;
     // How many pictures a second are shown of a program at most.
     std::function<float(Id program)> rate;
+    std::function<PointerNews(Id program)> pointer;
     // The device file of the GPU that makes the pictures, or nothing. The keeper's thread asks for it.
     std::function<std::string()> gpu;
 };

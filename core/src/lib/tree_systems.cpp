@@ -45,6 +45,7 @@ constexpr struct Own {
     {"dv.video.clock", Phase::Systems},
     {"dv.lasso", Phase::Systems, true},
     {"dv.selection", Phase::Systems, true},
+    {"dv.cursor", Phase::Systems, true},
     {"dv.parent_gone", Phase::Observers},
     {"dv.order", Phase::Observers},
     {"dv.held", Phase::Observers, true},

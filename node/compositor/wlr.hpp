@@ -49,6 +49,7 @@ extern "C" {
 #include <wlr/types/wlr_xdg_shell.h>
 #include <wlr/util/log.h>
 #include <wlr/util/region.h>
+#include <wlr/xcursor.h>
 #include <wlr/xwayland.h>
 #include <wlr/xwayland/shell.h>
 #undef class

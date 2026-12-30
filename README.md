@@ -187,6 +187,16 @@ w.set(window, dv::process::TouchMode{dv::process::TouchAs::Mouse}); // only to h
 ```
 
 Fingers are touches for a program that listens for touch. For any other they are its mouse: one finger moves it and holds its left button, two scroll.
+As a trackpad, the window has the program's cursor on it, which lies over everything on that iPad's board:
+
+```cpp
+w.set(window, dv::process::TouchMode{.as = dv::process::TouchAs::Trackpad, .speed = 1.5f}); // the cursor goes 1.5 times as far as the finger
+```
+
+One finger anywhere on the window moves the cursor, a tap clicks where the cursor is, a tap and then a finger that stays down drags, two fingers scroll, and two that
+tap are the right button. The iPad moves the cursor itself, in the step of the touch. It is an entity there with a `dv::input::CursorPlace` and an `Image`, which
+`dv.cursor` draws; agents' code can stop that system, replace it and start it again like any other. The cursor's picture, where the program has put it and whether
+the program has locked it stand in the window's `dv::process::WindowCursor`.
 The Pencil is a tablet's pen, with its pressure, tilt and roll, or the mouse where a program knows no pen. The keys of a keyboard whose `InputBinding` names the
 program's entity reach the program too, and so does an `Input` of kind `Text` that agents' code raises there or on the window. One holds 16 bytes: longer text goes
 as several, cut between characters. Taps made while a program is paused arrive when it goes on; agents' code that doesn't want them takes the wire off as it

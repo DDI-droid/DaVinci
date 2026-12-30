@@ -2,6 +2,7 @@
 #include <cstdint>
 #include <deque>
 #include <map>
+#include <memory>
 #include <optional>
 #include <span>
 #include <utility>
@@ -42,6 +43,9 @@ private:
         display::Resize told;
         // What found no room, while the program reads nothing.
         std::deque<std::vector<char>> waiting;
+        // The cursor of the program that an iPad's trackpad shows, and the payload with its picture.
+        std::shared_ptr<const display::ReceivedCursor> cursor;
+        Hash128 picture;
     };
     struct Shown {
         Id program;
@@ -55,23 +59,43 @@ private:
         uint64_t number = 0;
         auto operator<=>(const Holder&) const = default;
     };
-    // What it holds down, or the Pencil that is near.
+    // The fingers of a source on a window in trackpad mode, from when the first of them came down.
+    struct Trackpad {
+        // Where on the screen each came down.
+        std::map<uint64_t, Vec2> fingers;
+        size_t most = 0;
+        uint64_t since_ns = 0;
+        // Whether one has gone further than a tap does.
+        bool moved = false;
+        // When the last tap of one finger ended.
+        std::optional<uint64_t> tapped_ns;
+    };
+    // What it holds down, or the Pencil that is near, or a trackpad's button.
     struct Held {
         Id on, program;
         // Whether the entity had the wire that input from another machine comes over.
         bool wired = false;
-        std::variant<display::Touch, display::Pen, display::Key> last;
+        std::variant<display::Touch, display::Pen, display::Key, display::PointerButton> last;
         // The Pencil's contact, and whether a pressure of it has settled.
         uint64_t contact = 0;
         bool settled = false;
+        Trackpad trackpad;
     };
 
     void finger(Id on, const input::Input& in);
+    void trackpad(Id on, const input::Input& in);
+    void put_down(Held& trackpad, const input::Input& in);
+    void all_lifted(Held& trackpad, const input::Input& in);
+    void move_pointer(Held& trackpad, const input::Input& in, const Shown& shown, Vec2d at);
+    void scroll(Held& trackpad, const input::Input& in, Vec2d way);
+    void press(Held& trackpad, uint32_t button, const input::Input& in);
     void pencil(Id on, const input::Input& in);
     void move_pencil(Held& pencil, const input::Input& in, Vec2d at);
     void press(Held& pencil, const input::Input& in);
     void key(Id on, const input::Input& in);
     void text(Id on, const input::Input& in);
+    void show_cursors();
+    std::optional<WindowCursor> cursor_on(Id on);
     std::optional<Shown> shown_on(Id on) const;
     std::optional<Vec2d> pixel(Id on, const Shown& shown, Vec2d at) const;
     bool wired(Id on) const;
