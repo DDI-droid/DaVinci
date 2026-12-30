@@ -140,6 +140,15 @@ carry() {
     ip -n far-home route add default via "$3" dev net
 }
 
+# The way home through the router is the quicker one: the main node's direct answers take 5 ms longer.
+detour() {
+    local tc="ip netns exec far-node tc"
+    $tc qdisc add dev net root handle 1: prio bands 3 priomap 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+    $tc qdisc add dev net parent 1:3 netem delay 5ms
+    $tc filter add dev net parent 1: protocol ip prio 1 u32 match ip dst 10.7.0.1/32 flowid 1:1
+    $tc filter add dev net parent 1: protocol ip prio 2 u32 match ip dst 10.7.0.0/24 flowid 1:3
+}
+
 down() {
     stop
     for ns in "${NAMESPACES[@]}"; do ip netns del "$ns" 2>/dev/null || true; done
@@ -155,5 +164,8 @@ case "${1:-}" in
     silence) kill -STOP "$(cat "$FILES/pid")" ;;
     leave) carry wan "${OUTSIDE%.*}.3" "$OUTSIDE" ;;
     return) carry lan 10.7.0.3 10.7.0.1 ;;
-    *) echo "usage: $0 up|down|restart|silence|leave|return" >&2; exit 2 ;;
+    # At home it gets another address.
+    renew) carry lan 10.7.0.4 10.7.0.1 ;;
+    detour) detour ;;
+    *) echo "usage: $0 up|down|restart|silence|leave|return|renew|detour" >&2; exit 2 ;;
 esac
