@@ -22,7 +22,9 @@
 #include "apple/video_pictures.hpp"
 #include "assets.hpp"
 #include "davinci/lib/board.hpp"
+#include "davinci/lib/ink.hpp"
 #include "davinci/lib/media.hpp"
+#include "davinci/lib/video_file.hpp"
 #include "davinci/payloads.hpp"
 #include "davinci/render/colour.hpp"
 #include "davinci/render/renderer.hpp"
@@ -329,7 +331,35 @@ double percentile(std::vector<double> all, double part) {
     return all[size_t(part * double(all.size() - 1))];
 }
 
-// Frames at 120 a second with a step for every second of them, each handed to the GPU as the app does.
+double ms_since(Clock::time_point from) { return std::chrono::duration<double, std::milli>(Clock::now() - from).count(); }
+
+void show_now(Ipad& s) { s.r.scene().show_at(std::chrono::duration<double>(Clock::now().time_since_epoch()).count()); }
+
+// Handed to the GPU as the app does, and not waited for.
+void send(Ipad& s) {
+    gpu::draw_and_go_on([&] {
+        RenderOptions options;
+        options.methods = 1u << uint32_t(RenderMethod::IPadNative);
+        s.r.render(s.view, s.target, s.width, s.height, options);
+    });
+}
+
+// How long a frame takes until the GPU has drawn it.
+double drawn_ms(Ipad& s) {
+    std::vector<double> all;
+    const auto began = Clock::now();
+    for (int i = 0; i < 120; ++i) {
+        std::this_thread::sleep_until(began + i * 1s / 60.0);
+        s.w->step();
+        show_now(s);
+        const auto start = Clock::now();
+        s.render();
+        all.push_back(ms_since(start));
+    }
+    return percentile(all, 0.5);
+}
+
+// Frames at 120 a second with a step for every second of them.
 void measure(Ipad& s, const char* what, int frames) {
     std::vector<double> player_ms, frame_ms;
     std::map<uint64_t, DeviceHandle> shown;
@@ -343,15 +373,11 @@ void measure(Ipad& s, const char* what, int frames) {
             ++left_out;
             continue;
         }
-        s.r.scene().show_at(std::chrono::duration<double>(Clock::now().time_since_epoch()).count());
+        show_now(s);
         const double start = thread_ran_ms();
         s.player.update(s.view);
         const double updated = thread_ran_ms();
-        gpu::draw_and_go_on([&] {
-            RenderOptions options;
-            options.methods = 1u << uint32_t(RenderMethod::IPadNative);
-            s.r.render(s.view, s.target, s.width, s.height, options);
-        });
+        send(s);
         player_ms.push_back(updated - start);
         frame_ms.push_back(thread_ran_ms() - start);
         s.w->query<const video::Video>().each([&](Id id, const video::Video&) {
@@ -361,9 +387,9 @@ void measure(Ipad& s, const char* what, int frames) {
     }
     s.d.submit(nullptr);
     const double seconds = std::chrono::duration<double>(Clock::now() - began).count();
-    std::printf("%-28s player %.3f ms (p95 %.3f, most %.3f)  whole frame %.3f ms (p95 %.3f, most %.3f)  %.1f new pictures a second, %d of %d frames left out\n", what,
+    std::printf("%-28s player %.3f ms (p95 %.3f, most %.3f)  whole frame %.3f ms (p95 %.3f, most %.3f)  drawn after %.1f ms  %.1f new pictures a second, %d of %d frames left out\n", what,
                 percentile(player_ms, 0.5), percentile(player_ms, 0.95), percentile(player_ms, 1), percentile(frame_ms, 0.5), percentile(frame_ms, 0.95), percentile(frame_ms, 1),
-                pictures / seconds, left_out, frames);
+                drawn_ms(s), pictures / seconds, left_out, frames);
 }
 
 } // namespace
@@ -399,5 +425,73 @@ TEST_CASE("metal video bench: a frame's own work on the CPU with a video that pl
         stand(true, 400);
         measure(s, "and one that plays", 1200);
     }
+    // Across the video, from its left side to its right.
+    for (int k = 0; k < 300; ++k) {
+        std::vector<ink::Sample> path(41);
+        for (int i = 0; i <= 40; ++i) {
+            path[size_t(i)].x = 420 + 47 * float(i);
+            path[size_t(i)].y = 420 + 3.4f * float(k) + 12 * std::sin(float(i) / 3);
+            path[size_t(i)].t = float(i) * 8;
+        }
+        ink::Brush brush;
+        brush.size = 6;
+        ink::create(*s.w, path, brush, {}, Placement{}, s.root);
+    }
+    for (int round = 0; round < 2; ++round) {
+        s.w->set(id, RenderOn{RenderMethod::None});
+        stand(false, 400);
+        measure(s, "300 strokes, no video", 600);
+        s.w->set(id, RenderOn{RenderMethod::IPadNative});
+        stand(true, 400);
+        measure(s, "300 strokes over one", 1200);
+    }
     CHECK(s.w->alive(still));
+}
+
+TEST_CASE("metal video bench: from play until a video moves that was paused for long, near its key picture and far from it" * doctest::skip(!std::getenv(kBench))) {
+    MetalDevice* d = metal_device();
+    if (!d) return;
+    const Bytes bytes = read_file(std::getenv(kBench));
+    std::string problem;
+    const std::optional<video::File> file = video::read({bytes.data(), bytes.size()}, problem);
+    REQUIRE(file);
+    Ipad s(*d, 2732, 2048);
+    const Id id = s.video(bytes, {400, 400});
+    const auto shown = [&] { return s.r.scene().picture(id) ? s.r.scene().picture(id)->texture : kNoHandle; };
+    const auto frames = [&](std::chrono::milliseconds time, auto&& each) {
+        const auto began = Clock::now();
+        for (int i = 0; Clock::now() < began + time; ++i) {
+            std::this_thread::sleep_until(began + i * 1s / 120.0);
+            if (i % 2 == 0) s.w->step();
+            if (s.d.busy(4ms)) continue;
+            show_now(s);
+            s.player.update(s.view);
+            send(s);
+            each();
+        }
+    };
+    for (const double at : {4.05, 5.0, 5.95}) {
+        const size_t picture = file->shown_at(at);
+        for (const auto pause : {1000ms, 4500ms}) {
+            video::play(*s.w, id, false);
+            video::seek(*s.w, id, at);
+            frames(pause, [] {});
+            const bool open = s.player.decoding() != 0;
+            DeviceHandle last = shown();
+            REQUIRE(last);
+            video::play(*s.w, id, true);
+            const auto pressed = Clock::now();
+            double moves = 0;
+            int pictures = 0;
+            frames(2000ms, [&] {
+                if (shown() == std::exchange(last, shown())) return;
+                if (!moves) moves = ms_since(pressed);
+                ++pictures;
+            });
+            std::printf("play, %3zu pictures after the key picture, decoder %-6s moves after %.0f ms, then %.1f new pictures a second\n", picture - file->start_for(picture),
+                        open ? "open" : "closed", moves, pictures * 1000.0 / (2000 - moves));
+            CHECK(moves > 0);
+        }
+    }
+    s.d.submit(nullptr);
 }
