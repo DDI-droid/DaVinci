@@ -435,6 +435,11 @@ TEST_CASE("create: a board made with values in one call is saved in the same byt
     const auto each = files_in(each_dir.path), one = files_in(one_dir.path);
     REQUIRE(!each.empty());
     CHECK(one == each);
+    for (const auto& [name, bytes] : each) {
+        const std::string other = one.count(name) ? one.at(name) : std::string();
+        const auto from = std::mismatch(bytes.begin(), bytes.end(), other.begin(), other.end()).first - bytes.begin();
+        CHECK_MESSAGE((other == bytes), (name + " differs from byte " + std::to_string(from)));
+    }
 
     save::Loaded opened = save::load(one_dir.path);
     REQUIRE(opened.world);
