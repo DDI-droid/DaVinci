@@ -1,5 +1,6 @@
 #pragma once
 #include <chrono>
+#include <cstring>
 #include <deque>
 #include <functional>
 #include <map>
@@ -20,11 +21,11 @@
 #include "davinci/render/draw_order.hpp"
 #include "davinci/spatial.hpp"
 
-// Item-maker elements become ordered quads drawn by one kind-branching instances description.
 namespace dv::input {
 class Picking;
 }
 
+// Item-maker elements become ordered quads drawn by one kind-branching instances description.
 namespace dv::render {
 
 class Smoothing;
@@ -78,8 +79,9 @@ constexpr Vec4 kPlainLook{0.91f, 0.91f, 0.92f, 1};
 // Where an item maker puts one element's items.
 class ItemBuilder {
 public:
-    // With a loader, for an entity whose outline may be encoded beside the frame.
-    explicit ItemBuilder(Atlas& atlas, Id entity = {}, Loader* beside = nullptr) : atlas_(atlas), entity_(entity), beside_(beside) {}
+    // With a loader, for an entity whose outline may be encoded beside the frame; one that isn't needed at once leaves some room in the atlas.
+    explicit ItemBuilder(Atlas& atlas, Id entity = {}, Loader* beside = nullptr, bool at_once = true)
+        : atlas_(atlas), entity_(entity), beside_(beside), at_once_(at_once), turned_away_(atlas.turned_away()) {}
     Atlas& atlas() { return atlas_; }
     // The blob of a closed outline; Waiting while it is encoded beside the frame, after which the entity is made again.
     Lookup encoded(std::vector<Vec2> points);
@@ -96,12 +98,15 @@ public:
     std::vector<AtlasKey> held;
     bool has_image = false, has_area = false;
     bool waiting() const { return waiting_; }
+    // Whether some of it waits because the atlas has no room.
+    bool no_room() const { return atlas_.turned_away() != turned_away_; }
 
 private:
     Atlas& atlas_;
     Id entity_;
     Loader* beside_;
-    bool waiting_ = false;
+    bool at_once_, waiting_ = false;
+    uint64_t turned_away_;
 };
 
 // Turns one element into items; the renderer registers the library's kinds, and agent code may add its own.
@@ -209,8 +214,18 @@ private:
     };
     struct Pools;
 
+    // What is in the first box comes, and what isn't in the second goes.
+    struct Near {
+        Box2 comes, goes;
+        bool operator==(const Near& o) const { return std::memcmp(this, &o, sizeof(o)) == 0; }
+    };
+
     void observe(std::span<const Change> changes, std::span<const LoggedOp> ops);
     void make_in_time(Id id);
+    void follow(const Box2& shown);
+    void line_up(std::chrono::steady_clock::time_point until);
+    bool is_far(Id id) const;
+    void let_go(const MakingTime& time);
     const ItemMaker* maker_for(Id id) const;
     RenderMethod method_of(Id id) const;
     bool drawn_here(Id id) const;
@@ -231,6 +246,11 @@ private:
 
     World& w_;
     const order::Index& order_index_;
+    const input::Picking* places_;
+    // What is near the view since it was given one, what came near and isn't lined up yet, and the entity's record that was looked at last for whether it goes, of so many still to be looked at.
+    std::optional<Near> near_;
+    std::deque<Id> came_;
+    size_t looked_at_ = 0, to_look_at_ = 0;
     // The system that follows the world for this scene; a second scene of the world has one of its own, "dv.scene.2".
     std::string system_ = "dv.scene";
     std::map<std::string, Maker> makers_;

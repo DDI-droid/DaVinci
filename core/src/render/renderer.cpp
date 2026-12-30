@@ -906,12 +906,13 @@ std::string Renderer::check_component_binds(const Prepared& p, uint32_t index, c
     return {};
 }
 
-// Whether the scene's buffer holds so many bytes. One that is nearly full is taken over by a larger one: some of what it holds in each frame, and the more, the faster it fills.
-bool Renderer::make_room(SceneBuffer& b, uint64_t bytes) {
+// Whether the scene's buffer holds so many bytes. One that is nearly full is taken over by a larger one: some of what it holds in each frame, and the more, the faster it fills. The last one, where there is to be one, takes over from one of a third of its size at most.
+bool Renderer::make_room(SceneBuffer& b, uint64_t bytes, uint64_t last) {
     bytes = align_up(std::max<uint64_t>(bytes, 1), kWorldDataAlign);
     if (b.next && bytes > b.next_capacity) d_.destroy(std::exchange(b.next, kNoHandle));
-    if (!b.next && bytes > b.capacity / 8 * 7) {
+    if (!b.next && bytes > b.capacity / 8 * 7 && (!last || b.capacity < last)) {
         b.next_capacity = std::max<uint64_t>(kLeastSceneBuffer, align_up(bytes + bytes / 2, kWorldDataAlign));
+        if (last && b.next_capacity > last / 3) b.next_capacity = align_up(last, kWorldDataAlign);
         b.next = d_.create_buffer({b.next_capacity, kUseStorage});
         b.copied = 0;
     }
@@ -934,7 +935,7 @@ bool Renderer::make_room(SceneBuffer& b, uint64_t bytes) {
 bool Renderer::sync_scene(std::string& error) {
     GpuScene& s = *scene_;
     const bool room = make_room(scene_items_, s.items().size() * sizeof(Item)) && make_room(scene_elements_, s.elements().size() * sizeof(ElementData)) &&
-                      make_room(scene_order_, s.order().size() * sizeof(uint32_t)) && make_room(scene_atlas_, uint64_t(s.atlas().end()) * sizeof(Texel));
+                      make_room(scene_order_, s.order().size() * sizeof(uint32_t)) && make_room(scene_atlas_, uint64_t(s.atlas().end()) * sizeof(Texel), s.atlas().last_buffer());
     if (!room) {
         error = "the device could not hold the scene's items, records, order or atlas";
         return false;
@@ -1398,8 +1399,12 @@ RenderResult Renderer::render(const ViewParams& view, DeviceHandle target, uint3
     if (!options.only || w_.step_number() != rendered_at_) ++rendering_;
     rendered_at_ = w_.step_number();
     const Clock::time_point began = Clock::now();
-    making_ = {options.shown_at ? began + kPrepareTime : Clock::time_point::max(), {view.camera.x, view.camera.y}};
+    making_ = {options.shown_at ? began + kPrepareTime : Clock::time_point::max(), {view.camera.x, view.camera.y}, {}};
     view_ = options.only ? std::nullopt : std::optional(view);
+    if (view_) {
+        const double x = view.screen.x / 2.0 / view.zoom, y = view.screen.y / 2.0 / view.zoom;
+        making_.shown = Box2{{view.camera.x - x, view.camera.y - y}, {view.camera.x + x, view.camera.y + y}};
+    }
     if (options.shown_at) scene_->show_at(*options.shown_at);
     give_turn();
     bring_payloads(options.shown_at ? began + kPrepareTime / 2 : making_.until);
