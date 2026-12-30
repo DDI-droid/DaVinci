@@ -20,6 +20,11 @@ struct Upright {
     float4 red;
     float4 green;
     float4 blue;
+    // How many of the file's pixels one stands for in a row, as the picture is shown small.
+    uint side;
+    uint pad0;
+    uint pad1;
+    uint pad2;
 };
 
 ConstantBuffer<Video> video;
@@ -63,7 +68,12 @@ float4 video_fragment(float4 position : SV_Position) : SV_Target {
 
 [shader("fragment")]
 float4 upright_fragment(float4 position : SV_Position) : SV_Target {
-    float3 shown = float3(position.xy, 1.0);
-    float3 colour = light_at(float2(dot(upright.x.xyz, shown), dot(upright.y.xyz, shown)));
+    float3 colour = float3(0.0, 0.0, 0.0);
+    for (uint y = 0; y < upright.side; ++y)
+        for (uint x = 0; x < upright.side; ++x) {
+            float3 shown = float3(floor(position.xy) + (float2(float(x), float(y)) + 0.5) / float(upright.side), 1.0);
+            colour += light_at(float2(dot(upright.x.xyz, shown), dot(upright.y.xyz, shown)));
+        }
+    colour /= float(upright.side * upright.side);
     return float4(dot(upright.red.xyz, colour), dot(upright.green.xyz, colour), dot(upright.blue.xyz, colour), 1.0);
 }

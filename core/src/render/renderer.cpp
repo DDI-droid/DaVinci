@@ -29,8 +29,6 @@ constexpr std::chrono::microseconds kPrepareTime{3000};
 constexpr uint64_t kPieceBytes = 1 << 20;
 // How many bytes made of payloads may wait for their turn on the device; one that is larger waits alone.
 constexpr uint64_t kMadeAhead = 256 << 20;
-// A picture on the device is kept until it has so many halvings fewer than it needs, so that none changes back and forth between two sizes; and so many it has at most.
-constexpr double kSpareHalvings = 1.5, kMostHalvings = 8;
 // The scene's buffers are made half as large again as they need to be, and grow by a copy: so much in a frame, or for each new byte what ends it before the smaller one is full.
 constexpr uint64_t kLeastSceneBuffer = 64 << 10, kCopiedPerFrame = 4 << 20, kCopiedPerNewByte = 8;
 
@@ -594,8 +592,7 @@ Renderer::PayloadKey Renderer::asked(Id entity, const Resource& r, Hash128 paylo
     key.halvings = 0;
     const WorldPlacement* at = scene_->drawn_at(entity);
     if (!at || !view_) return key;
-    const double pixels = std::max(std::abs(at->scale.x), std::abs(at->scale.y)) * double(view_->zoom) * view_->scale;
-    const double halvings = std::clamp(-std::log2(pixels), 0.0, kMostHalvings);
+    const double halvings = halvings_shown(*view_, *at);
     const bool shown = in_view(*view_, *at, w_.has<Bounds>(entity));
     const auto first_of = [&](const auto& sizes, auto&& fits) {
         auto size = sizes.lower_bound(key);

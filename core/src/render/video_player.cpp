@@ -34,6 +34,8 @@ constexpr std::chrono::seconds kKeepDecoder{3};
 constexpr std::chrono::seconds kAskAgain{1};
 // A video that its decoder is too slow for still moves: after this long a picture is shown though it comes late.
 constexpr std::chrono::milliseconds kStill{50};
+// A picture that is on show for so many seconds is worth the way from its key picture to have it in another size.
+constexpr double kStays = 0.5;
 // The most that the last pictures of videos out of view take together.
 constexpr uint64_t kUnseenBytes = 128u << 20;
 constexpr const char* kCantDecode = "holds pictures that this iPad can't decode: ffmpeg -i <the file> -pix_fmt yuv420p out.mp4 makes one that plays";
@@ -80,24 +82,27 @@ public:
 
     struct Ready {
         size_t place = 0;
+        uint32_t halvings = 0;
         std::shared_ptr<const DecodedPicture> picture;
     };
-    // Says which picture is due in this frame and whether those after it are too soon, and gives one that is nearer to it than what is shown.
-    std::optional<Ready> newest(size_t due, bool plays, bool loops, size_t shown) {
+    // Says which picture is due in this frame, whether those after it are too and in which size, and gives one that is nearer to it than what is shown, or that one in this size.
+    std::optional<Ready> newest(size_t due, bool plays, bool loops, uint32_t halvings, size_t shown, uint32_t shown_halvings) {
         std::optional<Ready> out;
         bool news = false;
         {
             const std::lock_guard lock(mutex_);
             const auto now = Clock::now();
-            news = now >= watched_until_ || due != due_ || plays != plays_ || loops != loops_;
+            news = now >= watched_until_ || due != due_ || plays != plays_ || loops != loops_ || halvings != halvings_;
             watched_until_ = now + kWatch;
             due_ = due;
             plays_ = plays;
             loops_ = loops;
+            halvings_ = halvings;
             const auto away = [&](size_t place) { return place > due ? place - due : due - place; };
             if (const auto after = ready_.upper_bound(due); after != ready_.begin()) {
-                const auto& [place, picture] = *std::prev(after);
-                if (shown == kNone || away(place) < away(shown)) out = {place, picture};
+                const Ready& last = std::prev(after)->second;
+                const bool resized = last.place == shown && last.halvings == halvings && shown_halvings != halvings;
+                if (shown == kNone || away(last.place) < away(shown) || resized) out = last;
             }
             std::erase_if(ready_, [&](const auto& ready) { return !soon(ready.first); });
         }
@@ -151,9 +156,17 @@ private:
         for (size_t k = 0; k <= (plays_ ? kAhead : 0); ++k) {
             const size_t place = loops_ ? (due_ + k) % count : due_ + k;
             if (place >= count) break;
-            if (!ready_.contains(place) && !spoilt_.contains(place)) return place;
+            if (spoilt_.contains(place)) continue;
+            const auto at = ready_.find(place);
+            if (at == ready_.end() || (place == due_ && at->second.halvings != halvings_ && stays())) return place;
         }
         return std::nullopt;
+    }
+
+    // Whether the one that is due is on show for a while.
+    bool stays() const {
+        const std::vector<uint32_t>& shown = file_->in_time;
+        return !plays_ || due_ + 1 == shown.size() || file_->pictures[shown[due_ + 1]].from - file_->pictures[shown[due_]].from > kStays;
     }
 
     // Whether it is due now or in the next few pictures.
@@ -170,18 +183,20 @@ private:
         const bool goes_on = next_ <= needed && start <= next_;
         const size_t now = goes_on ? next_ : start;
         next_ = now + 1;
-        const bool wanted = place_of_[now] != kNone && (!goes_on || is_wanted(place_of_[now]));
-        std::shared_ptr<const DecodedPicture> decoded = decoder_->decode(now, wanted ? std::optional(0u) : std::nullopt);
-        if (wanted && now == needed) {
+        const std::optional<uint32_t> halvings = size_of(place_of_[now], !goes_on);
+        std::shared_ptr<const DecodedPicture> decoded = decoder_->decode(now, halvings);
+        if (halvings && now == needed) {
             if (!decoded) return begin_again(place);
             failed_ = 0;
         }
-        if (decoded) take(place_of_[now], std::move(decoded));
+        if (decoded) take({place_of_[now], *halvings, std::move(decoded)});
     }
 
-    bool is_wanted(size_t place) const {
+    // How often a picture is halved that is to be shown; nothing for one that isn't.
+    std::optional<uint32_t> size_of(size_t place, bool first) const {
         const std::lock_guard lock(mutex_);
-        return soon(place) || (plays_ && place > taken_ && Clock::now() - taken_at_ > kStill);
+        const bool late = plays_ && place > taken_ && Clock::now() - taken_at_ > kStill;
+        return place != kNone && (first || soon(place) || late) ? std::optional(halvings_) : std::nullopt;
     }
 
     bool open() {
@@ -196,12 +211,12 @@ private:
         return open_;
     }
 
-    void take(size_t place, std::shared_ptr<const DecodedPicture> picture) {
+    void take(Ready ready) {
         worked_ = true;
-        taken_ = place;
+        taken_ = ready.place;
         taken_at_ = Clock::now();
         const std::lock_guard lock(mutex_);
-        ready_[place] = std::move(picture);
+        ready_[ready.place] = std::move(ready);
     }
 
     // The app may have been away and lost its decoder, so one that fails is tried once more with another.
@@ -232,9 +247,10 @@ private:
     // Set once, by the thread, which reads it freely.
     std::shared_ptr<const File> file_;
     std::string problem_;
-    std::map<size_t, std::shared_ptr<const DecodedPicture>> ready_;
+    std::map<size_t, Ready> ready_;
     std::set<size_t> spoilt_;
     size_t due_ = 0;
+    uint32_t halvings_ = 0;
     bool plays_ = false, loops_ = false, ending_ = false;
     Clock::time_point watched_until_;
     std::atomic<bool> open_ = false, ended_ = false;
@@ -263,7 +279,7 @@ void VideoPlayer::update(const ViewParams& view) {
         const WorldPlacement* at = scene_.drawn_at(id);
         if (!at || !in_view(view, *at, w_.has<Bounds>(id))) continue;
         s.seen = now;
-        follow(id, v, s);
+        follow(id, v, halvings_shown(view, *at), s);
     }
     std::erase_if(shown_, [&](auto& known) {
         const bool gone = !draws(Id(known.first));
@@ -311,17 +327,19 @@ void VideoPlayer::read_another(Shown& s, Hash128 source) {
     s.place = s.gave_up = kNone;
 }
 
-void VideoPlayer::follow(Id id, const Video& v, Shown& s) {
+void VideoPlayer::follow(Id id, const Video& v, double halvings, Shown& s) {
     if (!s.feed && !s.problem.empty()) return;
     const size_t due = s.file ? s.file->place_at(video::position(w_, id, scene_.shown_time())) : 0;
     const bool plays = v.playing && v.rate > 0;
     if (s.gave_up != due) s.gave_up = kNone;
+    if (s.place == kNone || s.asked > halvings || halvings >= s.asked + kSpareHalvings) s.asked = uint32_t(halvings);
     if (!s.feed) {
-        if (s.file && (s.place == due || s.gave_up == due) && !plays) return;
+        const bool there = s.place == due && s.halvings == s.asked;
+        if (s.file && (there || s.gave_up == due) && !plays) return;
         s.feed = open_feed(id, s);
     }
     if (!s.feed || !s.file) return;
-    if (auto ready = s.feed->newest(due, plays, v.loop, s.place)) show(id, s, ready->place, std::move(ready->picture));
+    if (auto ready = s.feed->newest(due, plays, v.loop, s.asked, s.place, s.halvings)) show(id, s, ready->place, ready->halvings, std::move(ready->picture));
     if (s.feed->gave_up(due)) s.gave_up = due;
 }
 
@@ -332,7 +350,7 @@ std::unique_ptr<VideoPlayer::Feed> VideoPlayer::open_feed(Id id, const Shown& s)
     return decoder ? std::make_unique<Feed>(w_.payloads().share(s.source), s.file, std::move(decoder)) : nullptr;
 }
 
-void VideoPlayer::show(Id id, Shown& s, size_t place, std::shared_ptr<const DecodedPicture> picture) {
+void VideoPlayer::show(Id id, Shown& s, size_t place, uint32_t halvings, std::shared_ptr<const DecodedPicture> picture) {
     const DeviceHandle texture = picture->texture(device_);
     Bounds b;
     if (!texture || !video::bounds(w_, id, b)) return;
@@ -345,6 +363,7 @@ void VideoPlayer::show(Id id, Shown& s, size_t place, std::shared_ptr<const Deco
     device_.destroy(std::exchange(s.texture, texture));
     s.before = std::exchange(s.picture, std::move(picture));
     s.place = place;
+    s.halvings = halvings;
 }
 
 void VideoPlayer::take_away(Id id, Shown& s) {
@@ -366,7 +385,7 @@ void VideoPlayer::end(std::unique_ptr<Feed> feed) {
 
 // Those that were in view last stay.
 void VideoPlayer::drop_unseen(Clock::time_point now) {
-    const auto bytes = [](const Shown& s) { return s.file ? uint64_t(s.file->width) * s.file->height * 4 : 0; };
+    const auto bytes = [](const Shown& s) { return s.file ? uint64_t(s.file->width) * s.file->height * 4 >> 2 * s.halvings : 0; };
     uint64_t kept = 0;
     std::vector<std::pair<Clock::time_point, uint64_t>> unseen;
     for (auto& [v, s] : shown_) {

@@ -19,6 +19,10 @@ Vec2 pixel_of(const ViewParams& v, Vec3d board);
 Vec3d board_of(const ViewParams& v, Vec2 pixel);
 // Whether the view shows some of an entity's bounds on the board; one without bounds always counts as shown.
 bool in_view(const ViewParams& v, const WorldPlacement& at, bool has_bounds);
+// How often the sides of a picture can be halved while it has a pixel for each on the screen, shown one point for each of its own.
+double halvings_shown(const ViewParams& v, const WorldPlacement& at);
+// One is kept until it has so many halvings fewer than it can have, so that none changes back and forth between two sizes.
+constexpr double kSpareHalvings = 1.5;
 
 // A double as a float and the float remainder, so positions far from the origin keep their precision on the GPU.
 struct Split {
