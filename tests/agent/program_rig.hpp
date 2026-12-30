@@ -17,6 +17,7 @@
 #include "davinci/net/streams.hpp"
 #include "davinci/process/processes.hpp"
 #include "davinci/render/description.hpp"
+#include "node_support.hpp"
 #include "quic/forest.hpp"
 #include "scratch_dir.hpp"
 #include "src/stream/node_render.hpp"
@@ -32,7 +33,7 @@ namespace stream = dv::stream;
 namespace surface = dv::surface;
 
 constexpr uint32_t kWidth = 320, kHeight = 200;
-// A GPU is opened and its shaders are compiled before the first picture.
+// A GPU is opened before the first picture.
 constexpr int kPatienceMs = 60000;
 constexpr uint32_t kColour = 0x336699;
 inline const std::string kShow = "exec " DV_TEST_CLIENT " show 336699";
@@ -96,9 +97,9 @@ struct Rig {
     Id root = library.open();
     dv::streams::Streams streams{w, *main.network};
     dv::wires::Wires wires{w, *main.network};
-    stream::ProgramPictures pictures{DV_SHADERS_DIR};
+    stream::ProgramPictures pictures{node_run::node_shaders()};
     process::Processes processes;
-    stream::NodeRender render{w, library.order(), streams, DV_SHADERS_DIR, {}, {}, pictures};
+    stream::NodeRender render{w, library.order(), streams, node_run::node_shaders(), {}, {}, pictures};
     quic_test::Forest forest{main, {}};
     std::vector<std::unique_ptr<IPad>> pads;
 
