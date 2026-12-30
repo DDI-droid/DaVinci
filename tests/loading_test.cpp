@@ -1181,6 +1181,7 @@ TEST_CASE("loading: at the border between two sizes a photo doesn't change back 
     Reopened b([](World&, Id) {}, milliseconds(1));
     Screened screen(b);
     screen.draw_images(*b.w);
+    Gate gate(screen.renderer.views());
     const auto photo = picture_of_width(1024, 512);
     image::create(*b.w, photo.data(), photo.size(), Placement{}, b.lib->root());
     b.step();
@@ -1210,6 +1211,17 @@ TEST_CASE("loading: at the border between two sizes a photo doesn't change back 
     for (uint64_t i = 0; i <= render::kKeepRenderings; ++i) show(0.06f);
     CHECK_FALSE(screen.device.filled.contains(larger));
     CHECK(screen.width() == 64);
+
+    // The size that is on its way counts as well.
+    gate.shut(true);
+    for (const float zoom : {0.26f, 0.24f, 0.26f, 0.24f}) show(zoom);
+    gate.shut(false);
+    for (int i = 0; i < 40; ++i) {
+        b.until([&] { return nothing_loads(*b.w); });
+        show(0.24f);
+    }
+    CHECK(screen.width() == 512);
+    CHECK(gate.began() == std::vector<uint32_t>{1, 4, 1});
 }
 
 TEST_CASE("loading: only the photos in view have all their pixels once the view is close, the others once it comes to them") {
@@ -1283,6 +1295,31 @@ TEST_CASE("loading: after a quick zoom the photo one looks at is decoded next, a
     REQUIRE(began.size() > held);
     CHECK(began[held] == 0);
     CHECK(began.size() == held + 1);
+}
+
+TEST_CASE("loading: a photo that is zoomed in on, left and zoomed in on again gets sharp") {
+    constexpr uint32_t kWidth = 1024;
+    Reopened b([&](World& w, Id root) {
+        const auto photo = picture_of_width(int(kWidth), 512);
+        image::create(w, photo.data(), photo.size(), Placement{}, root);
+    }, milliseconds(1));
+    Screened screen(b);
+    Gate gate(screen.renderer.views());
+    const auto show = [&](float zoom) {
+        screen.view.zoom = zoom;
+        const uint32_t shown = screen.frame().scene_items;
+        b.step();
+        return shown == 1;
+    };
+    REQUIRE(b.until([&] { return show(0.125f); }));
+    // While one is decoded, the sharpest is asked for, and then nobody needs it.
+    gate.shut(true);
+    REQUIRE(b.until([&] { return show(0.25f) && gate.began().size() == 2; }));
+    for (const float zoom : {1.0f, 1.0f, 0.125f}) show(zoom);
+    gate.shut(false);
+    REQUIRE(b.until([&] { return nothing_loads(*b.w); }));
+    CHECK(b.until([&] { return show(1) && screen.pictures(kWidth) == 1; }));
+    CHECK(gate.began() == std::vector<uint32_t>{3, 2, 0});
 }
 
 TEST_CASE("loading: a photo that shows nothing yet is there as soon as its first version is, however the view zooms meanwhile, and gets sharp after that") {
