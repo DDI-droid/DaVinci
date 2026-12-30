@@ -59,7 +59,7 @@ if(TARGET dv_shader_compiler)
 endif()
 # ... and draws for them what RenderOn puts on it.
 if(TARGET dv_stream)
-  target_sources(dv_code_process_tests PRIVATE node_draws_test.cpp)
+  target_sources(dv_code_process_tests PRIVATE board_start_test.cpp node_draws_test.cpp)
   target_link_libraries(dv_code_process_tests PRIVATE dv_stream)
   target_compile_definitions(dv_code_process_tests PRIVATE DV_SHADERS_DIR="${PROJECT_SOURCE_DIR}/shaders" DV_HARFBUZZ_DIR="${PROJECT_SOURCE_DIR}/third_party/harfbuzz/src")
   # ... and sends them the pictures of programs with a window.
