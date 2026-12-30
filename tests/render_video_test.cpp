@@ -210,12 +210,13 @@ struct Pad {
         return known == device.shown_from.end() ? kNothing : known->second;
     }
     // And of the one that it should be.
-    double due(Id id) {
+    double due(Id id) { return due(id, double(w->board_step())); }
+    double due(Id id, double step) {
         const PayloadBytes& bytes = *w->payloads().get(w->get<Video>(id)->source);
         std::string problem;
         const std::optional<File> file = video::read({bytes.data(), bytes.size()}, problem);
         REQUIRE(file);
-        return file->pictures[file->shown_at(video::position(*w, id))].from;
+        return file->pictures[file->shown_at(video::position(*w, id, step))].from;
     }
     bool shows_what_is_due(Id id) {
         const double wanted = due(id);
@@ -244,15 +245,19 @@ Bytes bytes_of(std::string_view text) {
     return out;
 }
 
-// A second of 8000 by 8000 pixels, by what its file says.
-Bytes huge() {
+// The H.264 file with other bytes at a place in one of its boxes.
+Bytes changed(std::string_view box, size_t at, const Bytes& bytes) {
     Bytes file = media(kH264);
-    const Bytes box = bytes_of("stsd"), size = {std::byte{0x1F}, std::byte{0x40}, std::byte{0x1F}, std::byte{0x40}};
-    const auto at = std::ranges::search(file, box).begin();
-    REQUIRE(at != file.end());
-    std::ranges::copy(size, at + 4 + 40);
+    const auto found = std::ranges::search(file, bytes_of(box)).begin();
+    REQUIRE(found != file.end());
+    std::ranges::copy(bytes, found + std::ptrdiff_t(box.size() + at));
     return file;
 }
+
+// A second of 8000 by 8000 pixels, by what its file says.
+Bytes huge() { return changed("stsd", 40, {std::byte{0x1F}, std::byte{0x40}, std::byte{0x1F}, std::byte{0x40}}); }
+// All its pictures build on the first.
+Bytes one_key() { return changed("stss", 4, {std::byte{0}, std::byte{0}, std::byte{0}, std::byte{1}}); }
 
 } // namespace
 
@@ -370,6 +375,18 @@ TEST_CASE("video player: a loop goes round without a gap") {
     }
 }
 
+TEST_CASE("video player: a loop of three pictures goes round too") {
+    Pad p;
+    // Its table of sizes says that there are three.
+    const Id id = p.video(changed("stsz", 8, {std::byte{0}, std::byte{0}, std::byte{0}, std::byte{3}}));
+    video::loop(*p.w, id, true);
+    video::play(*p.w, id, true);
+    for (int i = 0; i < 20; ++i) {
+        if (!p.shows_what_is_due(id)) return;
+        p.step();
+    }
+}
+
 TEST_CASE("video player: one that ends stays on its last picture") {
     Pad p;
     const Id id = p.video(kH264);
@@ -459,6 +476,52 @@ TEST_CASE("video player: no frame waits for a decoder that takes long, and keeps
     CHECK(p.shown(id) == last);
     p.decoders.hold(false);
     p.shows_what_is_due(id);
+}
+
+TEST_CASE("video player: with a decoder that is slower than the video the picture still moves") {
+    Pad p;
+    const Id id = p.video(one_key());
+    p.shows_what_is_due(id);
+    // Pictures 33 ms long.
+    p.decoders.takes = 50ms;
+    video::play(*p.w, id, true);
+    using Clock = std::chrono::steady_clock;
+    const auto began = Clock::now();
+    auto since = began;
+    double last = p.shown(id), longest = 0;
+    for (int i = 1; i <= 57; ++i) {
+        std::this_thread::sleep_until(began + i * 1s / 60.0);
+        p.step();
+        p.frame();
+        const double shown = p.shown(id);
+        CHECK(shown >= last);
+        if (shown != std::exchange(last, shown)) since = Clock::now();
+        longest = std::max(longest, std::chrono::duration<double>(Clock::now() - since).count());
+    }
+    INFO("the same picture stayed for " << longest << " s");
+    CHECK(longest < 0.4);
+}
+
+TEST_CASE("video player: the board's clock goes back a little after a step that came late, and no picture is decoded again") {
+    Pad p;
+    const Id id = p.video(kH264);
+    p.shows_what_is_due(id);
+    video::play(*p.w, id, true);
+    double time = 0, last = 0;
+    int back = 0;
+    for (int i = 0; i < 70; ++i) {
+        // Two of nine frames have no step.
+        if (i % 9 < 7) p.step();
+        p.scene.show_at(1000 + i / 60.0);
+        back += p.scene.shown_time() < std::exchange(time, p.scene.shown_time());
+        const double wanted = p.due(id, time);
+        REQUIRE(p.until([&] { return p.shown(id) >= wanted; }));
+        CHECK(p.shown(id) >= std::exchange(last, p.shown(id)));
+    }
+    CHECK(back > 3);
+    std::vector<size_t> decoded = p.decoders.so_far();
+    std::ranges::sort(decoded);
+    CHECK(std::ranges::adjacent_find(decoded) == decoded.end());
 }
 
 TEST_CASE("video player: one that comes late goes on from the next key picture that is due") {
