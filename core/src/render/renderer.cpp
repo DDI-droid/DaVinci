@@ -172,6 +172,10 @@ struct Renderer::Coming {
     // Whether one of them was changed here, and where the first of them is.
     bool first = false;
     Vec3d at;
+    // Whether another size of the picture is there already.
+    bool replaces = false;
+    // Whether nobody asks for it any more, so that no thread is to begin it.
+    std::atomic<bool> unwanted = false;
     // The payload until a view makes it, how many bytes that will be, those, and what went wrong.
     std::shared_ptr<const PayloadBytes> payload;
     uint64_t bytes = 0;
@@ -186,11 +190,12 @@ struct Renderer::Coming {
 
     // Whether it goes to the device in one piece, and so waits for nothing larger.
     bool small() const { return bytes <= kPieceBytes; }
+    bool begun() const { return state == State::Working || state == State::Made; }
     // What it takes of the room for what is made ahead.
-    uint64_t ahead() const { return !small() && (state == State::Working || state == State::Made) ? bytes : 0; }
-    // What is small goes first, then the one that is there in part, then what was changed here, then the nearest to a place.
-    using Turn = std::tuple<bool, bool, bool, double>;
-    Turn turn(const Vec2d& around) const { return {!small(), !sent, !first, std::hypot(at.x - around.x, at.y - around.y)}; }
+    uint64_t ahead() const { return !small() && begun() && !(state == State::Working && unwanted) ? bytes : 0; }
+    // What is small goes first, then the one that is there in part, then what shows nothing yet, then what was changed here, then the nearest to a place.
+    using Turn = std::tuple<bool, bool, bool, bool, double>;
+    Turn turn(const Vec2d& around) const { return {!small(), !sent, replaces, !first, std::hypot(at.x - around.x, at.y - around.y)}; }
     // Its address names it among what the loader has under way, as another renderer may have the same payload made.
     Hash128 name() const { return {uint64_t(reinterpret_cast<uintptr_t>(this)), 0}; }
 };
@@ -503,7 +508,15 @@ bool Renderer::payload_of(Id entity, const Resource& r, Hash128& h, std::string&
     return false;
 }
 
-// What an entity asks for: its payload, and of a picture in the scene as many pixels as it shows. A size that is there or on its way will do while it has as many, or the picture is out of view, and not far more.
+// How often a picture's sides are halved until it goes to the device in one piece.
+uint32_t Renderer::halvings_to_a_piece(const PayloadKey& key) const {
+    const PayloadBytes* payload = w_.payloads().get(key.payload);
+    uint32_t halvings = 0;
+    for (uint64_t bytes = payload ? views_.size(key.view, *payload) : 0; bytes > kPieceBytes; bytes /= 4) ++halvings;
+    return halvings;
+}
+
+// What an entity asks for: its payload, and of a picture in the scene as many pixels as it shows. A size that is there or on its way will do while it has as many, or the picture is out of view, and not far more; while none is there, the one that is being made will.
 Renderer::PayloadKey Renderer::asked(Id entity, const Resource& r, Hash128 payload, uint32_t usage, bool in_scene) const {
     PayloadKey key{payload, r.world.view, payload_usage(r, usage), {}};
     if (!in_scene || key.view != kImageView) return key;
@@ -513,14 +526,20 @@ Renderer::PayloadKey Renderer::asked(Id entity, const Resource& r, Hash128 paylo
     const double pixels = std::max(std::abs(at->scale.x), std::abs(at->scale.y)) * double(view_->zoom) * view_->scale;
     const double halvings = std::clamp(-std::log2(pixels), 0.0, kMostHalvings);
     const bool shown = in_view(*view_, *at, w_.has<Bounds>(entity));
-    const auto will_do = [&](const auto& sizes) {
+    const auto first_of = [&](const auto& sizes, auto&& fits) {
         auto size = sizes.lower_bound(key);
-        const auto fits = [&](uint32_t has) { return (has <= halvings || !shown) && halvings < has + kSpareHalvings; };
-        while (size != sizes.end() && size->first.same_picture(key) && !fits(*size->first.halvings)) ++size;
+        while (size != sizes.end() && size->first.same_picture(key) && !fits(*size)) ++size;
         return size != sizes.end() && size->first.same_picture(key) ? size->first.halvings : std::nullopt;
     };
-    std::optional<uint32_t> size = will_do(payload_data_);
-    if (!size) size = will_do(coming_);
+    const auto will_do = [&](const auto& size) {
+        const uint32_t has = *size.first.halvings;
+        return (has <= halvings || !shown) && halvings < has + kSpareHalvings;
+    };
+    const bool empty = !first_of(payload_data_, [](const auto&) { return true; });
+    std::optional<uint32_t> size = first_of(payload_data_, will_do);
+    if (!size) size = first_of(coming_, will_do);
+    if (!size && empty) size = first_of(coming_, [](const auto& coming) { return coming.second->begun(); });
+    if (!size && empty && !shown) size = std::max(uint32_t(halvings), halvings_to_a_piece(key));
     key.halvings = size.value_or(uint32_t(halvings));
     return key;
 }
@@ -543,6 +562,7 @@ std::shared_ptr<Renderer::Coming> Renderer::ask_for(Id entity, const Resource& r
     c->as = r;
     c->payload = w_.payloads().share(key.payload);
     c->bytes = views_.size(key.view, *bytes) >> 2 * key.halvings.value_or(0);
+    c->replaces = there(key);
     if (const WorldPlacement* at = scene_->drawn_at(entity)) c->at = at->pos;
     return coming_[key] = c;
 }
@@ -608,6 +628,7 @@ void Renderer::bring_payloads(Clock::time_point until) {
     std::vector<std::pair<Coming::Turn, const PayloadKey*>> small, large, asked;
     ahead_ = 0;
     for (const auto& [key, c] : coming_) {
+        if (c->replaces && c->state == Coming::State::Working) c->unwanted = !wanted(key, *c);
         ahead_ += c->ahead();
         if (c->state == Coming::State::Made) (c->small() ? small : large).push_back({c->turn(making_.around), &key});
         if (c->state == Coming::State::Asked) asked.push_back({c->turn(making_.around), &key});
@@ -636,13 +657,19 @@ void Renderer::bring_payloads(Clock::time_point until) {
     in_turn(asked, [&](const PayloadKey& key, const std::shared_ptr<Coming>& c) { return make_ahead(key, c) && Clock::now() < until; });
 }
 
-// Has a view make it, beside the steps where the world loads there; false while a display's pictures made ahead leave no room for it.
+// Has a view make it, beside the steps where the world loads there, unless nobody wants it by then; false while a display's pictures made ahead leave no room for it.
 bool Renderer::make_ahead(const PayloadKey& key, const std::shared_ptr<Coming>& c) {
     const bool limited = making_.until != Clock::time_point::max() && !c->small();
     if (limited && ahead_ && ahead_ + c->bytes > kMadeAhead) return false;
     c->state = Coming::State::Working;
     ahead_ += c->ahead();
     const auto work = [c, view = key.view, halvings = key.halvings.value_or(0), make = *views_.find(key.view), bytes = std::exchange(c->payload, nullptr)]() -> Loader::Done {
+        const auto ask_again = [c, bytes](World&) {
+            c->payload = bytes;
+            c->state = Coming::State::Asked;
+            c->unwanted = false;
+        };
+        if (c->unwanted) return {ask_again, 0};
         auto data = std::make_shared<GpuData>();
         data->halvings = halvings;
         std::string error;
