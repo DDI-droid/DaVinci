@@ -44,8 +44,6 @@
 #include "agent/code_process_controller.hpp"
 #endif
 #if DV_SHADER_COMPILER
-#include <iterator>
-
 #include "davinci/render/gpu_scene.hpp"
 #include "render/slang_compiler.hpp"
 #include "stream/node_render.hpp"
@@ -262,37 +260,21 @@ int unpair(const Args& args, const std::string& device) {
 }
 
 #if DV_SHADER_COMPILER
-// Compiles one of the library's shaders and stores it with its code; nothing, and why, on failure.
-std::optional<dv::Hash128> scene_shader(dv::World& w, dv::render::SlangCompiler& compiler, const std::string& dir, const std::string& name,
-                                        std::string* why) {
-    const std::string path = dir + "/" + name + ".slang";
-    std::ifstream file(path);
-    if (!file) {
-        *why = "cannot read " + path;
-        return std::nullopt;
-    }
-    const std::string source{std::istreambuf_iterator<char>(file), {}};
-    std::optional<dv::render::Compiled> compiled = compiler.compile(name, source, why);
-    if (!compiled) return std::nullopt;
-    return dv::render::store(w, *compiled);
-}
-
 // The scene everything on a board is drawn with, by the iPads and by this node: its shader records.
 struct Scene {
     dv::Hash128 cull, draw;
 };
 
-// Compiles what every iPad draws with, from the shaders beside this program, and names it on their board entities; nothing, and why, on failure.
+// Names what every iPad draws with, compiled when this program was built, on their board entities; nothing, and why, on failure.
 std::optional<Scene> share_scene(dv::World& w, std::string* why) {
-    const std::string dir = beside("shaders");
-    dv::render::SlangCompiler compiler({dir});
-    const std::optional<dv::Hash128> cull = scene_shader(w, compiler, dir, "scene_cull", why);
-    const std::optional<dv::Hash128> draw = cull ? scene_shader(w, compiler, dir, "scene", why) : std::nullopt;
-    const std::optional<dv::Hash128> video = draw ? scene_shader(w, compiler, dir, "video", why) : std::nullopt;
-    const std::optional<dv::Hash128> model = video ? scene_shader(w, compiler, dir, "model", why) : std::nullopt;
-    if (!model) return std::nullopt;
-    *why = dv::render::share_scene(w, *cull, *draw, *video, *model);
-    return why->empty() ? std::optional(Scene{*cull, *draw}) : std::nullopt;
+    std::vector<dv::Hash128> records;
+    for (const char* name : {"/scene_cull", "/scene", "/video", "/model"}) {
+        std::optional<dv::render::Compiled> shader = dv::render::read_compiled(beside("shaders") + name, why);
+        if (!shader) return std::nullopt;
+        records.push_back(dv::render::store(w, *shader));
+    }
+    *why = dv::render::share_scene(w, records[0], records[1], records[2], records[3]);
+    return why->empty() ? std::optional(Scene{records[0], records[1]}) : std::nullopt;
 }
 #endif
 
@@ -422,7 +404,7 @@ int run_board(const Args& args) {
     std::string shader_error;
     const std::optional<Scene> scene = share_scene(*world, &shader_error);
     if (!scene) {
-        std::fprintf(stderr, "cannot compile the scene the iPads draw with: %s\n", shader_error.c_str());
+        std::fprintf(stderr, "cannot read the scene the iPads draw with: %s\n", shader_error.c_str());
         return 1;
     }
     stream::NodeRender node_render(*world, library.order(), record_streams, beside("shaders"), scene->cull, scene->draw, program_pictures);
