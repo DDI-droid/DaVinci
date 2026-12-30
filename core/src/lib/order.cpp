@@ -14,8 +14,12 @@ static_assert(sizeof(Placement::order) == kKeyBytes);
 // Salts and room: a second jitter word from the id, and the least room between keys that holds one more.
 constexpr uint64_t kJitterSalt = 0x5bd1e995ull;
 constexpr Key kLeastRoom = 2;
-// The first rank, the room between two at either end, and what those in between make once there is none left.
-constexpr uint64_t kFirstRank = uint64_t(1) << 63, kRankStep = uint64_t(1) << 40, kNewRankStep = uint64_t(1) << 24;
+// Siblings' ranks are as far apart as their keys, less these low bits.
+constexpr int kKeyBitsBelowRank = 24;
+// So far for two that are made one after the other, and never farther than the second, or the ranks would run out.
+constexpr uint64_t kRankStep = uint64_t(kStep >> kKeyBitsBelowRank), kFarthest = uint64_t(1) << 57;
+// The room that entities get on average where there was none left.
+constexpr uint64_t kNewRankStep = uint64_t(1) << 24;
 
 uint64_t mix(uint64_t x) {
     x += 0x9E3779B97F4A7C15ull;
@@ -347,7 +351,22 @@ void Index::unrank(uint64_t id) const {
         for (const Entry& e : *kids) unrank(e.id.v);
 }
 
-// Each run of entities without a rank gets numbers between those beside it, and where there is little room, so do some after it.
+// The rank that an entity's key asks for beside a sibling's, so that it doesn't matter in which order they come; 0 when no sibling near it has one.
+uint64_t Index::rank_by_key(uint64_t id) const {
+    const auto [parent, key] = at_.at(id);
+    const std::set<Entry>& siblings = children_.at(parent);
+    auto beside = siblings.find({key, Id(id)});
+    const bool lowest = beside == siblings.begin();
+    if (!lowest) --beside;
+    while (beside != siblings.end() && !ranks_.contains(beside->id.v)) ++beside;
+    if (beside == siblings.end()) return 0;
+    const Key away = (lowest ? beside->key - key : key - beside->key) >> kKeyBitsBelowRank;
+    if (away > kFarthest) return 0;
+    const uint64_t rank = ranks_.at(beside->id.v);
+    return lowest ? rank - uint64_t(away) : rank + uint64_t(away);
+}
+
+// Each run of entities without a rank gets some between those beside it; where there is no room, so do some after it, all as far apart.
 void Index::rank_new() const {
     const std::vector<uint64_t> moved = std::exchange(moved_, {});
     for (uint64_t id : moved) unrank(id);
@@ -359,19 +378,26 @@ void Index::rank_new() const {
         if (!at_.contains(id) || ranks_.contains(id)) continue;
         uint64_t under = before(id), over = id;
         for (; under && !ranks_.contains(under); under = before(under)) over = under;
-        const uint64_t low = rank_of(under, 0);
-        uint64_t high = 0, step = 0, least = 1;
+        uint64_t rank = rank_of(under, 0), high = UINT64_MAX;
+        bool crowded = false;
         std::vector<uint64_t> run;
-        for (;; over = next(over)) {
-            high = rank_of(over, UINT64_MAX);
-            step = std::min(kRankStep, (high - low) / (run.size() + 1));
-            const bool ranked = ranks_.contains(over);
-            if (!over || (ranked && step >= least)) break;
-            if (ranked) least = kNewRankStep;
+        for (; over; over = next(over)) {
+            if (ranks_.contains(over)) {
+                high = ranks_.at(over);
+                if ((high - rank) / (run.size() + 1) >= (crowded ? kNewRankStep : 1)) break;
+                high = UINT64_MAX;
+                crowded = true;
+            }
             run.push_back(over);
         }
-        uint64_t rank = under ? low : over ? high - step * (run.size() + 1) : kFirstRank;
-        for (uint64_t one : run) ranks_[one] = rank += step;
+        for (size_t left = run.size(); left; --left) {
+            const uint64_t one = run[run.size() - left], room = high - rank, by_key = crowded ? 0 : rank_by_key(one);
+            const bool first_of_all = !crowded && !by_key && !at_.contains(at_.at(one).first);
+            uint64_t step = std::min(kRankStep, room / (left + 1));
+            if (first_of_all && room / 2 >= left) step = room / 2;
+            else if (by_key > rank && by_key < high && high - by_key >= left) step = by_key - rank;
+            ranks_[one] = rank += step;
+        }
         ranked_.insert(ranked_.end(), run.begin(), run.end());
     }
     if (ranked_.size() <= 2 * at_.size()) return;

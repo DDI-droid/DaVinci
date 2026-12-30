@@ -59,6 +59,7 @@ private:
     uint64_t next(uint64_t id) const;
     void leave_siblings(uint64_t id);
     void unrank(uint64_t id) const;
+    uint64_t rank_by_key(uint64_t id) const;
     void rank_new() const;
 
     std::unordered_map<uint64_t, std::set<Entry>> children_;
