@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "davinci/lib/board.hpp"
+#include "davinci/lib/interact.hpp"
 #include "davinci/lib/process.hpp"
 #include "davinci/lib/trackpad.hpp"
 #include "davinci/lib/wires.hpp"
