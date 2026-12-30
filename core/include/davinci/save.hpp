@@ -83,8 +83,8 @@ public:
 
 private:
     struct Disk;
-    void open_history();
-    void continue_history(bool crashed, bool damaged);
+    void open_history(const Journals& read);
+    void continue_history(bool crashed, bool damaged, Journals journals);
     // A component value the save rate holds back, by element and type.
     struct HeldKey {
         Id id;
