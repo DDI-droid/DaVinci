@@ -327,7 +327,7 @@ void WindowInput::press(Held& trackpad, uint32_t button) {
 // Who controls a program goes onto every entity that shows it, and what it has said of its pointer onto those in trackpad mode, whenever it differs.
 void WindowInput::tell_windows() {
     std::set<Id> windows;
-    w_.query<const StreamSink>().each([&](Id on, const StreamSink&) { windows.insert(on); });
+    if (!displays_.empty()) w_.query<const StreamSink>().each([&](Id on, const StreamSink&) { windows.insert(on); });
     w_.query<const WindowCursor>().each([&](Id on, const WindowCursor&) { windows.insert(on); });
     w_.query<const ControlledBy>().each([&](Id on, const ControlledBy&) { windows.insert(on); });
     for (const Id on : windows) {
