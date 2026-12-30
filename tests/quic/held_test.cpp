@@ -236,5 +236,29 @@ TEST_CASE("held: a finger that rests on a ball while its iPad's connection is re
     CHECK(t.forest.until([&] { return !t.w().has<Held>(t.ball); }));
 }
 
+TEST_CASE("held: a ball that another finger took while its iPad was away stays with that one, and the drag here is over") {
+    Table t;
+    t.grab();
+    const Id other = t.w().create();
+    t.pad.stack->pause();
+    REQUIRE(wait_until(
+        [&] {
+            t.w().step();
+            return !t.w().has<Held>(t.ball);
+        },
+        kJoinMs));
+    t.w().set(t.ball, Held{other});
+    t.pad.stack->unpause();
+    REQUIRE(t.forest.until([&] { return up(t.w(), dv::kMainMachine, t.machine) && up(t.pw(), t.machine, dv::kMainMachine); }));
+    t.run(kSettle);
+    const Vec2d there = t.at(t.w());
+    t.touch(Phase::Move, {there.x + 500, there.y});
+    t.run(kSettle);
+    REQUIRE(t.w().has<Held>(t.ball));
+    CHECK(t.w().get<Held>(t.ball)->viewer == other);
+    CHECK(t.is_at(t.w(), there));
+    CHECK(t.is_at(t.pw(), there));
+}
+
 } // namespace
 } // namespace quic_test
