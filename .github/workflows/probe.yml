@@ -1,0 +1,68 @@
+name: probe store-pages-tests
+# The core's tests in both slot modes, and under the sanitizers; never merged.
+on:
+  push:
+    branches: [probe/store-pages-tests]
+concurrency:
+  group: probe-store-pages-tests
+  cancel-in-progress: true
+jobs:
+  tests:
+    name: ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: x64, os: ubuntu-24.04, flags: "" }
+          - { name: arm64, os: ubuntu-24.04-arm, flags: "" }
+          - { name: address, os: ubuntu-24.04, flags: "-fsanitize=address,undefined -fno-sanitize-recover=undefined -fno-omit-frame-pointer" }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: What the kernel does
+        run: uname -r && g++ -O1 probe/untouched.cpp -o untouched && ./untouched
+      - name: Build
+        run: |
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=RelWithDebInfo -DDV_WERROR=ON -DDV_BUILD_BENCH=OFF -DDV_BUILD_NODE=OFF -DDV_BUILD_CODE_PROCESS=OFF "-DCMAKE_CXX_FLAGS=${{ matrix.flags }}" "-DCMAKE_C_FLAGS=${{ matrix.flags }}" > configure.txt || { tail -40 configure.txt; exit 1; }
+          cmake --build build --target dv_tests -j 4 > build.txt || { grep -E "error" -A8 build.txt | head -80; exit 1; }
+      - name: Test
+        env:
+          ASAN_OPTIONS: detect_leaks=0:abort_on_error=1
+          UBSAN_OPTIONS: print_stacktrace=1
+        run: |
+          status=0
+          for slots in new recycled; do DV_TEST_SLOTS=$slots ./build/tests/dv_tests || status=1; done
+          exit $status
+  # As ci's code-process-threads: systems at the same time, and turns over a shared arena.
+  threads:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: Toolchain
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
+          sudo apt-get update -qq -o Acquire::Retries=3
+          sudo apt-get install -y -qq ninja-build libssl-dev llvm-18-dev libclang-18-dev libclang-cpp18-dev libclang-common-18-dev liblld-18-dev zlib1g-dev libzstd-dev
+      - name: Address randomness the thread sanitizer supports
+        run: sudo sysctl -w vm.mmap_rnd_bits=28
+      - name: Build
+        run: |
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DDV_BUILD_BENCH=OFF -DDV_BUILD_NODE=ON -DDV_BUILD_CODE_PROCESS=ON -DDV_BUILD_QUIC=ON \
+            "-DCMAKE_CXX_FLAGS=-fsanitize=thread -fno-omit-frame-pointer" "-DCMAKE_C_FLAGS=-fsanitize=thread -fno-omit-frame-pointer" \
+            "-DCMAKE_EXE_LINKER_FLAGS=-fsanitize=thread" "-DCMAKE_SHARED_LINKER_FLAGS=-fsanitize=thread" "-DCMAKE_MODULE_LINKER_FLAGS=-fsanitize=thread" > configure.txt || { tail -40 configure.txt; exit 1; }
+          cmake --build build --target dv_tests dv_code_process_tests > build.txt || { grep -E "error" -A8 build.txt | head -80; exit 1; }
+      - name: Systems at the same time
+        env:
+          TSAN_OPTIONS: halt_on_error=1
+        run: timeout 1200 stdbuf -oL ./build/tests/dv_tests --duration=true "-tc=plan:*,par_each:*,commands:*"
+      - name: Turns and code processes
+        env:
+          DV_TEST_WORLD_ADDRESS: "7e8000000000"
+          TSAN_OPTIONS: halt_on_error=1:handle_segv=0:handle_sigbus=0:handle_sigill=0:handle_sigfpe=0
+        run: timeout 3600 stdbuf -oL ./build/tests/agent/dv_code_process_tests --duration=true "-tc=turns:*,code process:*,compiled code:*,agent system:*,agent observer:*,agent writes:*,commands:*"
