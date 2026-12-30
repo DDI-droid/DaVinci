@@ -150,6 +150,7 @@ struct Renderer::Prepared {
     bool has_code = false;
     WorldPlacement at;
     Bounds local;
+    // Whether it has any, and is drawn as they say.
     bool has_bounds = false;
     uint32_t instances = 0, segments = 0;
     // For each segment, its own binding of each resource bound per segment (segments x resources).
@@ -976,7 +977,12 @@ bool Renderer::bind_world(Prepared& p, uint32_t index, const Resource& r, uint32
         return true;
     }
     case Source::Payload:
-        if (p.d->scope == Scope::Element) return bind_payload(p.id, r, component_here(p, r.world.type), usage, false, b, error);
+        if (p.d->scope == Scope::Element) {
+            const bool here = component_here(p, r.world.type);
+            // Until then it is drawn with those before, whose shape may lie outside the bounds.
+            p.has_bounds &= here;
+            return bind_payload(p.id, r, here, usage, false, b, error);
+        }
         if (r.kind != Kind::Texture) {
             error = "payload '" + r.name + "' is bound per segment, which only textures are";
             return false;
@@ -1426,6 +1432,7 @@ RenderResult Renderer::render(const ViewParams& view, DeviceHandle target, uint3
             }
             p = {};
             prepared = prepare(id, shown.description, p, width, height, error);
+            p.has_bounds = false;
         }
         // Without any it shows its plain look, which for a model is the library's description.
         if (!prepared && own && library) {
