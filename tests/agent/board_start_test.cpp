@@ -99,7 +99,7 @@ TEST_CASE("boards: a shader whose files are cut off is refused, and the reason n
     namespace fs = std::filesystem;
     const ScratchDir dir;
     const std::string shaders = dir.path + "/shaders", scene = shaders + "/scene";
-    fs::copy(fs::path(node_program()).parent_path() / "shaders", shaders);
+    fs::copy(node_shaders(), shaders);
     std::string why;
     const std::optional<dv::render::Compiled> whole = dv::render::read_compiled(scene, &why);
     REQUIRE_MESSAGE(whole, why);

@@ -289,6 +289,23 @@ TEST_CASE("node draws: a wired iPad shows the node's picture bit by bit, also ch
     CHECK(b.run(kCountStreams).output.find("1 streams to 1 machines, 1 shown") != std::string::npos);
 }
 
+TEST_CASE("node draws: a node that starts to draw has its shaders from the build and compiles none") {
+    if (!device()) return;
+    const ScratchDir dir;
+    const std::string loads = dir.path + "/loads";
+    // Each process writes what it loads; Slang loads its SPIR-V tools with the first shader that a compiler is given.
+    const Variable debug{"LD_DEBUG", "files"}, to{"LD_DEBUG_OUTPUT", loads};
+    Board b;
+    Viewer v(b.log, "draws-pad");
+    const Id line = v.pad.draw();
+    b.run(draw_on(line, "NodeEncode") + wire(line));
+    Viewer::Shown& shown = v.show(line);
+    REQUIRE_MESSAGE(v.until([&] { return !shown.pixels.shown.empty(); }), text_of(b.log));
+    const std::string loaded = text_of(loads + "." + std::to_string(board_process(b.node.pid)));
+    REQUIRE(count_of(loaded, "libvulkan") > 0);
+    CHECK(count_of(loaded, "slang-glslang") == 0);
+}
+
 TEST_CASE("node draws: RenderOn alone sends nothing and says on the entity that it has no StreamSink, until code has wired it to a stream of the main node") {
     if (!device()) return;
     Board b;
@@ -695,8 +712,8 @@ TEST_CASE("node draws: one change is one drawing, though the machines go on writ
     dv::streams::Streams streams(w, *main.network);
     dv::render::Compiled cull = compiled("scene_cull"), draw = compiled("scene");
     const dv::Hash128 scene_cull = dv::render::store(w, cull), scene_draw = dv::render::store(w, draw);
-    stream::ProgramPictures programs(DV_SHADERS_DIR);
-    stream::NodeRender render(w, library.order(), streams, DV_SHADERS_DIR, scene_cull, scene_draw, programs);
+    stream::ProgramPictures programs(node_shaders());
+    stream::NodeRender render(w, library.order(), streams, node_shaders(), scene_cull, scene_draw, programs);
 
     quic_test::Machine pad = quic_test::joining("draws-pad", dv::MachineKind::IPad, main);
     World& there = *pad.world;

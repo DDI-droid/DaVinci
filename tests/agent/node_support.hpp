@@ -111,6 +111,9 @@ inline std::string node_program() {
     return archive ? archive + std::string("/davinci-node") : std::string(DV_NODE);
 }
 
+// The folder beside it with DaVinci's own shaders, as the build compiled them.
+inline std::string node_shaders() { return (std::filesystem::path(node_program()).parent_path() / "shaders").string(); }
+
 // davinci-node, with the board in this directory opened unless it is empty, with the real code process and under a hard open-files limit if given.
 struct Node {
     pid_t pid = 0;
