@@ -842,7 +842,7 @@ TEST_CASE("sync: sharing: a full board is copied for a second iPad in pieces, an
         most = std::max(most, now - std::min(now, had));
         return had = now;
     };
-    // Its copies come 50 a step.
+    // Its copies come 100 a step.
     s.pads.push_back(std::make_unique<Pad>(kNames[1], s.main, Start{}));
     Pad& b = s.pad(1);
     s.forest.machines.push_back(&b.m);
@@ -907,7 +907,7 @@ struct Filling {
     }
     static Start pieces() {
         Start start;
-        start.sync.piece = 20;
+        start.sync.piece = 10;
         return start;
     }
     bool has(Id id) {
@@ -944,6 +944,21 @@ TEST_CASE("sync: sharing: what an iPad moves before it has all that is in it get
     f.s.settle();
     CHECK(f.s.w().parent(f.in_it) == f.a.board);
     CHECK(f.has(f.deep));
+}
+
+TEST_CASE("sync: sharing: what one iPad moves into something as another one deletes that, not having all of it yet, stays where it was") {
+    Filling f;
+    // Both reach the main node in one step.
+    f.b->w().destroy(f.s.at(*f.b, f.group));
+    f.b->w().step();
+    Shared::travel();
+    REQUIRE(f.a.w().set_parent(f.beside, f.last));
+    f.a.w().step();
+    Shared::travel();
+    f.s.settle();
+    CHECK_FALSE(f.s.w().alive(f.last));
+    REQUIRE(f.a.w().alive(f.beside));
+    CHECK(f.s.w().parent(f.beside) == f.a.board);
 }
 
 TEST_CASE("sync: sharing: an iPad that still gets the board gets nothing twice when much is made and moved in one step") {
@@ -1236,7 +1251,7 @@ public:
     // With small pieces a fourth iPad joins in the middle of it, and gets the board a few entities a step.
     explicit Play(uint64_t seed, bool small_pieces = false) : rng_(seed), small_pieces_(small_pieces) {
         Start start = unaided();
-        if (small_pieces) start.sync.piece = 8;
+        if (small_pieces) start.sync.piece = 6;
         shared_ = std::make_unique<Shared>(0, std::move(start));
         for (int i = 0; i < 3; ++i) add();
         shared_->w().system("test.play", [this](World& w) {
