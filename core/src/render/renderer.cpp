@@ -725,15 +725,16 @@ bool Renderer::send(const PayloadKey& key, const std::shared_ptr<Coming>& c, Clo
     return gpu.kept.handle != kNoHandle;
 }
 
-// Takes it from those on their way; a large copy in memory is given back beside the steps, as that takes long.
+// Takes it from those on their way; a copy in memory that is large, or that another thread made, is given back beside the steps, as that takes long.
 void Renderer::let_go(const PayloadKey& key) {
     const auto at = coming_.find(key);
     const std::shared_ptr<Coming> c = at->second;
     ahead_ -= c->ahead();
     if (c == sending_) sending_ = nullptr;
+    const bool made_beside = key.view != kBytesView && !c->data.bytes.empty();
     coming_.erase(at);
-    if (const std::shared_ptr<Loader>& loader = w_.payloads().loader; loader && c->data.bytes.size() > kPieceBytes)
-        loader->compute(c->name(), {}, [c] {
+    if (const std::shared_ptr<Loader>& loader = w_.payloads().loader; loader && (made_beside || c->data.bytes.size() > kPieceBytes))
+        loader->encode(c->name(), {}, [c] {
             c->data = {};
             return Loader::Done{[c](World&) {}, 0};
         });
