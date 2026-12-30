@@ -9,6 +9,7 @@
 #include "davinci/lib/ink.hpp"
 #include "davinci/lib/lasso.hpp"
 #include "davinci/lib/machines.hpp"
+#include "davinci/lib/order.hpp"
 #include "davinci/lib/surface_stream.hpp"
 #include "davinci/lib/tree_sync.hpp"
 #include "davinci/net/streams.hpp"
@@ -72,6 +73,17 @@ Id raised_on(World& w, Id entity) {
     return w.alive(original) && !kept_own(w, entity) && !kept_own(w, original) ? original : entity;
 }
 
+Id topmost(World& w, Id board) {
+    Id top;
+    order::Key highest = 0;
+    for (Handle kid : w.kids(board))
+        if (const Placement* at = w.get<Placement>(kid); at && order::key_of(*at) > highest) {
+            highest = order::key_of(*at);
+            top = kid.id;
+        }
+    return top;
+}
+
 Share::Share(World& w, size_t piece) : w_(w), s_(w.store()), piece_(piece), turn_(w.step_number()) {
     w_.type<Copy>();
     w_.type<NotShared>();
@@ -86,7 +98,7 @@ void Share::run() {
 }
 
 void Share::keep_up() {
-    if (trees_.size() > 1 && w_.step_number() <= turn_ + 1) copy_changes(false, false);
+    if (boards_of(w_).count > 1 && w_.step_number() <= turn_ + 1) copy_changes(false, false);
 }
 
 bool Share::filling(Id machine) const {
@@ -255,6 +267,7 @@ void Share::add_tree(Id board, bool fresh) {
     if (!fresh) return;
     for (size_t k = 0; k < tree; ++k) {
         trees_[tree].fill.push_back(trees_[k].board);
+        if (const Id top = topmost(w_, trees_[k].board)) bring(tree, top);
         for (Id id : mine) copy_into(k, id);
     }
 }

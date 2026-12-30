@@ -35,6 +35,9 @@ Id in_tree(World& w, Id entity, Id machine);
 // Where an event on this entity is raised on the main node: on the one it was copied from, as what observers change there reaches every copy, or on itself when either is one iPad's own.
 Id raised_on(World& w, Id entity);
 
+// The topmost of what is right on a board. It goes to an iPad with the board itself, as what is drawn there gets its place above what has come.
+Id topmost(World& w, Id board);
+
 // Giving an iPad what the others have is nobody's change, so what that iPad does meanwhile still counts.
 extern const Author kFilling;
 
@@ -46,7 +49,7 @@ public:
 
     // What dv.share does in its turn of each step: whatever changed since it last looked, as whoever changed it.
     void run();
-    // The same after each iPad's changes arrived, while dv.share has its turns and there are several iPads.
+    // The same before the main node reads what arrived and after each iPad's changes, while dv.share has its turns and there are several iPads.
     void keep_up();
     // Whether that iPad's board lacks some of what the others have, and dv.share still brings it.
     bool filling(Id machine) const;
