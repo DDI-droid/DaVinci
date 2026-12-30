@@ -9,6 +9,7 @@
 #include <thread>
 #include <utility>
 
+#include "agent/red_png.hpp"
 #include "davinci/lib/ink.hpp"
 #include "davinci/lib/media.hpp"
 #include "davinci/net/streams.hpp"
@@ -1099,6 +1100,33 @@ TEST_CASE("node picture: an image is drawn once it is decoded, and one that chan
     s.step(2);
     shows(2, 0);
     CHECK(s.reports.empty());
+}
+
+TEST_CASE("node picture: a node never sends the area, neither of an image that isn't decoded yet nor of what it can't draw") {
+    if (!device()) return;
+    Stage s;
+    Placement large;
+    large.scale = {16, 16, 1};
+    const Id photo = image::create(*s.w, kRedPng, sizeof(kRedPng), large, s.lib.root()), broken = s.w->create(s.lib.root());
+    s.w->set(broken, Placement{});
+    s.w->set(broken, Bounds{{-30, -30, 0}, {30, 30, 0}});
+    // Its shader reads a Spot, which this one has none of.
+    s.w->set(broken, RenderDescription{s.patterned});
+    s.draw_on_node(photo);
+    s.draw_on_node(broken);
+    s.w->step();
+    CHECK(s.pictures->drawings() == 0);
+    load_all(*s.w);
+    s.step(2 * kStill);
+    REQUIRE(s.w->has<RenderFailure>(broken));
+    CHECK(s.records(broken).empty());
+    CHECK(s.pictures->drawings() == 1);
+    CHECK(beginnings(s.records(photo)) == 1);
+    Follower f{RawDecoder{}};
+    f.follow(s.stream(photo));
+    CHECK(f.exact());
+    CHECK(f.shown().rgba == s.pixels(photo));
+    CHECK(std::exchange(s.reports, {}).size() == 1);
 }
 
 TEST_CASE("node picture: a description that is still being read from the files is no error, and what it draws comes once it is there") {

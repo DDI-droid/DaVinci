@@ -62,6 +62,9 @@ struct MakingTime {
     Vec2d around;
 };
 
+// The area over an entity's box while its own look is on its way or can't be drawn, in sRGB.
+constexpr Vec4 kPlainLook{0.91f, 0.91f, 0.92f, 1};
+
 // Where an item maker puts one element's items.
 class ItemBuilder {
 public:

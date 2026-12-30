@@ -1426,6 +1426,67 @@ TEST_CASE("scene: an entity this device can't draw by its description shows its 
     check_clean();
 }
 
+TEST_CASE("scene: an entity with only a description shows the area over its box until it can be drawn, and nothing of it once it is") {
+    Device* d = scene_device();
+    if (!d) return;
+    Scene s;
+    s.use_gpu_scene();
+    const Vec4 area = working_colour(kPlainLook);
+    const ToCome tinted{encode(fill(s.shader, world_resource("color", Kind::Buffer, Source::Component, "gputest::Tint"), Cull::Back))};
+    const Id id = s.square({32, 32, 0}, 8, kHalfRed, 0, tinted.hash);
+    Watched watched(s, *d);
+    const Image to_come = watched.look("area-to-come");
+    check_pixel(to_come, 32, 32, area);
+    check_pixel(to_come, 25, 39, area);
+    check_pixel(to_come, 22, 32, kClear);
+    CHECK_FALSE(s.w->has<RenderFailure>(id));
+
+    s.w->set(id, Bounds{{-16, -16, 0}, {8, 8, 0}});
+    check_pixel(watched.look("area-larger"), 18, 18, area);
+
+    Resource unknown = world_resource("color", Kind::Buffer, Source::Payload, "gputest::Palette");
+    unknown.world.field = "colors";
+    unknown.world.view = "dv.unknown";
+    s.w->set(id, gputest::Palette{});
+    s.w->set(id, RenderDescription{put(*s.w, fill(s.shader, unknown))});
+    check_pixel(watched.look("area-failed"), 32, 32, area);
+    CHECK(s.w->has<RenderFailure>(id));
+
+    // See-through, so the area would show behind it.
+    s.w->set(id, RenderDescription{s.tinted});
+    check_pixel(watched.look("area-gone"), 32, 32, kHalfRed);
+    check_clean();
+}
+
+TEST_CASE("scene: a photo whose pixels can't be read and a video that can't be played show the area over their boxes") {
+    Device* d = scene_device();
+    if (!d) return;
+    Scene s;
+    s.use_gpu_scene();
+    const std::vector<uint8_t> texels(size_t(kImageSide * kImageSide * 4), 255);
+    int length = 0;
+    unsigned char* png = stbi_write_png_to_mem(texels.data(), int(kImageSide) * 4, int(kImageSide), int(kImageSide), 4, &length);
+    REQUIRE(png);
+    const Id torn = image::create(*s.w, png, size_t(length) - 20, Placement{}, s.lib.root());
+    STBIW_FREE(png);
+    REQUIRE(torn);
+    Placement at;
+    at.pos = {0, 32, 0};
+    at.scale = {0.1f, 0.1f, 1};
+    const Id video = video::create(*s.w, "no video", 8, at, s.lib.root());
+    CHECK(s.w->has<RenderFailure>(video));
+    Watched watched(s, *d);
+    const Image img = watched.look("area-unreadable");
+    check_pixel(img, 8, 8, working_colour(kPlainLook));
+    check_pixel(img, 16, 40, working_colour(kPlainLook));
+    check_pixel(img, 40, 8, kClear);
+    check_pixel(img, 16, 56, kClear);
+    REQUIRE(watched.result.refused.size() == 1);
+    CHECK(watched.result.refused[0].element == torn);
+    CHECK_FALSE(watched.result.refused[0].loading);
+    check_clean();
+}
+
 TEST_CASE("scene: an image draws in a segment of its own, over the strokes before it and under those after") {
     Device* d = scene_device();
     if (!d) return;
@@ -1732,7 +1793,9 @@ TEST_CASE("scene: an image that changes shows its old picture until the new one 
         gpu::exchange_image(name, img.rgba, img.width);
         return img;
     };
-    check_pixel(drawn("scene-image-to-come"), 8, 8, kClear);
+    const Image to_come = drawn("scene-image-to-come");
+    check_pixel(to_come, 8, 8, working_colour(kPlainLook));
+    check_pixel(to_come, 8, kImageSide + 2, kClear);
     load_all(*s.w);
     check_pixel(drawn("scene-image-here"), 8, 8, working_colour({1, 0, 0, 1}));
     s.w->set(shown, image::Image{s.w->payloads().put(blue.data(), blue.size(), s.w->step_number()), kImageSide, kImageSide, 4, 0});
