@@ -2115,21 +2115,23 @@ bool TreeSync::in_check(Hash128 h) const {
     return std::ranges::any_of(checks_, [&](const auto& c) { return c->payload == h; });
 }
 
+// Whether one of a hold's first n changes lacks a payload that no later one of them replaces.
+bool TreeSync::lacking(const Waiting& wt, size_t n) {
+    std::vector<Hash128> missing;
+    std::vector<TypeId> replaced;
+    while (n-- && missing.empty()) {
+        const std::vector<std::byte>& change = wt.frames[n].bytes;
+        missing_in(frame_kind(change.data()), body_of(change), missing, &replaced);
+        replaced.push_back(component_in(change));
+    }
+    return !missing.empty();
+}
+
 // What a hold lacks, the pushed payloads its changes name, and how many of its changes can go without it.
 void TreeSync::count_missing(Waiting& wt) {
     wt.missing.clear();
     for (const HeldFrame& f : wt.frames) missing_in(frame_kind(f.bytes.data()), body_of(f.bytes), wt.missing);
-    const auto lacking = [&](size_t n) {
-        std::vector<Hash128> missing;
-        std::vector<TypeId> replaced;
-        while (n-- && missing.empty()) {
-            const std::vector<std::byte>& change = wt.frames[n].bytes;
-            missing_in(frame_kind(change.data()), body_of(change), missing, &replaced);
-            replaced.push_back(component_in(change));
-        }
-        return !missing.empty();
-    };
-    for (wt.go = wt.frames.size(); wt.go && lacking(wt.go); --wt.go) {}
+    for (wt.go = wt.frames.size(); wt.go && lacking(wt, wt.go); --wt.go) {}
     // A payload comes with what names it, unless the other side sent it before and this one has freed it.
     const Peer* from = peer_by_machine(wt.peer);
     for (Hash128 h : wt.missing) wanted_.try_emplace(h, Want{from && from->has.count(h) ? 0 : clock_, config_.timing.pull_wait, false, snapshot_ != nullptr});
@@ -2185,6 +2187,8 @@ bool TreeSync::let_go(uint64_t v, bool all, std::unordered_set<uint64_t>& touche
     Waiting& wt = held->second;
     size_t n = 0;
     while (n < wt.go && (all || !waits_for_place(wt.frames[n], wt.peer))) ++n;
+    // The one that would have replaced a value without its payload may be among those that still wait.
+    while (n && lacking(wt, n)) --n;
     if (!n) return false;
     std::vector<HeldFrame> go(std::make_move_iterator(wt.frames.begin()), std::make_move_iterator(wt.frames.begin() + std::ptrdiff_t(n)));
     wt.frames.erase(wt.frames.begin(), wt.frames.begin() + std::ptrdiff_t(n));
