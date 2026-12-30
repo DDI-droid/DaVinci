@@ -119,7 +119,10 @@ up() {
     ip -n far-router addr add 2001:db8:7::1/64 dev lan
     link far-router node far-node 10.7.0.2/24 2001:db8:7::2/64 10.7.0.1 fe80::1
     link far-router home far-home 10.7.0.3/24 2001:db8:7::3/64 10.7.0.1 fe80::1
-    link far-router wan far-away "${OUTSIDE%.*}.2/24" 2001:db8:11::2/64 "$OUTSIDE" 2001:db8:11::1
+    ip -n far-router link add wan type bridge
+    ip -n far-router link set wan up
+    link far-router away far-away "${OUTSIDE%.*}.2/24" 2001:db8:11::2/64 "$OUTSIDE" 2001:db8:11::1
+    ip -n far-router link set away master wan
     ip -n far-router link set node master lan
     ip -n far-router link set home master lan
     ip -n far-router addr add "$OUTSIDE/24" dev wan
@@ -127,6 +130,14 @@ up() {
     place_outside "${AWAY:-4}"
     rules
     start
+}
+
+# The iPad's machine in the home goes to another network with everything on it running: carry <the router's side there> <address> <router>
+carry() {
+    ip -n far-router link set home master "$1"
+    ip -n far-home addr flush dev net scope global
+    ip -n far-home addr add "$2/24" dev net
+    ip -n far-home route add default via "$3" dev net
 }
 
 down() {
@@ -142,5 +153,7 @@ case "${1:-}" in
     restart) stop; rules; start ;;
     # It goes on sending every port where it did, and answers no one who asks.
     silence) kill -STOP "$(cat "$FILES/pid")" ;;
-    *) echo "usage: $0 up|down|restart|silence" >&2; exit 2 ;;
+    leave) carry wan "${OUTSIDE%.*}.3" "$OUTSIDE" ;;
+    return) carry lan 10.7.0.3 10.7.0.1 ;;
+    *) echo "usage: $0 up|down|restart|silence|leave|return" >&2; exit 2 ;;
 esac
