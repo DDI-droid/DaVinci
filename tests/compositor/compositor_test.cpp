@@ -162,9 +162,17 @@ struct Rig {
     std::string output() const { return slurp(log.string()); }
     bool printed(const std::string& line) const { return output().find(line + "\n") != std::string::npos; }
 
+    // A display that has ended since it sent the frame takes no answer; any other answer that fails is an error.
+    void answer(uint64_t sequence) {
+        const display::FrameDone done{{display::Kind::FrameDone, sizeof(display::FrameDone)}, sequence};
+        const bool sent = ::send(display, &done, sizeof(done), MSG_NOSIGNAL) == ssize_t(sizeof(done));
+        pollfd p{display, 0, 0};
+        REQUIRE((sent || (::poll(&p, 1, 0) == 1 && (p.revents & POLLHUP))));
+    }
+
     void keep(display::Message&& m) {
         if (auto* f = std::get_if<display::ReceivedFrame>(&m)) {
-            if (acknowledge) send_message(display, display::FrameDone{{display::Kind::FrameDone, sizeof(display::FrameDone)}, f->frame.sequence});
+            if (acknowledge) answer(f->frame.sequence);
             ++came;
             frames.push_back(std::move(*f));
             if (frames.size() > kKeptFrames) frames.erase(frames.begin());
