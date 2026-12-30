@@ -7,6 +7,7 @@
 #include <deque>
 #include <limits>
 #include <map>
+#include <numeric>
 #include <utility>
 
 #include "davinci/lib/board.hpp"
@@ -33,6 +34,8 @@ public:
         by_age_.push_back({id, next_++});
     }
     void remove(Id id) { numbers_.erase(id); }
+    // Whether any came since the last were taken.
+    bool something_new() const { return new_from_ != next_; }
     // Takes them out for `make`, first the one that has waited longest and then the nearest squares, until that says it is enough; it hears which were left over before.
     template <class F> void take(const Vec2d& around, F&& make) {
         const uint64_t new_from = std::exchange(new_from_, next_);
@@ -85,6 +88,11 @@ private:
     std::map<Square, std::vector<Entry>> squares_;
     std::deque<Entry> by_age_;
 };
+
+std::chrono::steady_clock::time_point halfway(std::chrono::steady_clock::time_point until) {
+    using Time = std::chrono::steady_clock::time_point;
+    return Time(Time::duration(std::midpoint(std::chrono::steady_clock::now().time_since_epoch().count(), until.time_since_epoch().count())));
+}
 
 } // namespace
 
@@ -268,13 +276,18 @@ void GpuScene::update(uint32_t methods, const MakingTime& time) {
         remake(id, false, left_over ? loader : nullptr);
         return std::chrono::steady_clock::now() < time.until;
     };
-    for (bool time_left = true; time_left && !next_.empty();) {
-        const Id id = next_.front();
-        next_.pop_front();
-        pools_->later.remove(id);
-        time_left = in_time(id, true);
-    }
+    const auto make_told = [&](std::chrono::steady_clock::time_point until) {
+        for (bool time_left = true; time_left && !next_.empty(); time_left = std::chrono::steady_clock::now() < until) {
+            const Id id = next_.front();
+            next_.pop_front();
+            pools_->later.remove(id);
+            remake(id, false, loader);
+        }
+    };
+    // What was told leaves half of the time to what just came, and takes what that doesn't need.
+    make_told(pools_->later.something_new() ? halfway(time.until) : time.until);
     pools_->later.take(time.around, in_time);
+    if (std::chrono::steady_clock::now() < time.until) make_told(time.until);
     changed_here_.clear();
     const Store& s = w_.store();
     const auto moves = [&](uint64_t v) { return smoothing_ && smoothing_->moves(Id(v)); };
