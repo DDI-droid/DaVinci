@@ -55,6 +55,7 @@ namespace dv::video {
 // Playback runs from `anchor_position` seconds at `anchor_step`, at `rate`, with the board stepping `anchor_hz` times a second.
 struct Video {
     Hash128 source;
+    // As it is shown, upright; these and `duration`, in seconds, are 0 for a file that can't be read.
     uint32_t width = 0;
     uint32_t height = 0;
     double duration = 0;
@@ -66,12 +67,19 @@ struct Video {
     float anchor_hz = 0;
 };
 
+// How big one shows whose file says no size.
+inline constexpr Vec2 kUnknownSize{320, 180};
+
 void register_types(World& w);
-// Installs "dv.video.clock": loops or stops videos in this machine's tree at their end, re-anchors them when the step rate changes.
+// Installs "dv.video.clock": stops videos in this machine's tree at their end, re-anchors them when the step rate changes.
 void install(World& w);
+// From an MP4 or MOV file with H.264 or HEVC. Any other bytes make an entity too, whose RenderFailure says why it can't play.
 Id create(World& w, const void* data, size_t n, const Placement& at = {}, Id parent = {});
-// Seconds into the video at the current step.
+// Its size in pixels, one point per pixel.
+bool bounds(World& w, Id id, Bounds& out);
+// Seconds into the video at the current step; one that loops begins again by itself.
 double position(World& w, Id id);
+// One that has ended plays from its start.
 void play(World& w, Id id, bool on);
 void seek(World& w, Id id, double seconds);
 

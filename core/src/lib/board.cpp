@@ -150,6 +150,7 @@ Id Library::open() {
     derive_bounds([](World& w) { return w.type<text::Text>(); }, text::bounds);
     derive_bounds([](World& w) { return w.type<image::Image>(); }, image::bounds);
     derive_bounds([](World& w) { return w.type<model::Model>(); }, model::bounds);
+    derive_bounds([](World& w) { return w.type<video::Video>(); }, video::bounds);
     ink_input::register_hits(*picking_);
     library_system(w_, "dv.derive", [this, missed = MissedSteps(w_)](World& w) mutable {
         if (missed(w)) update_all();
