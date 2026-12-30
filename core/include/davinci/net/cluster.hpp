@@ -38,10 +38,14 @@ struct Ask {
 };
 
 struct Answer {
-    std::uint32_t number = 0;
+    std::uint32_t number = 0; // 0 when nobody asked: where the cluster is dialed has changed.
     std::uint64_t board = 0; // As it was asked.
-    std::uint16_t port = 0; // Where an opened board listens; 0 while it still loads, and then a second answer follows.
+    std::uint16_t port = 0; // Where an opened board listens; 0 while it still loads.
+    std::string outside; // Where its router lets an opened board be reached from outside, "ip:port"; empty while none is known.
+    bool more = false; // Another answer to the same ask follows, once the board listens or its router has said where it is reached.
     std::string why; // Why it wasn't done; empty if it was.
+    std::vector<std::string> cluster; // Where the cluster is dialed at home and at the address its user named, in this order.
+    std::string cluster_outside; // The same from outside, after those; empty while its router gives it none.
     std::vector<BoardInfo> boards; // The whole list.
 };
 
@@ -69,7 +73,7 @@ private:
 // A machine's connection to a cluster, kept only in memory. What it asks waits until the cluster is reached, goes again when that is reached anew, and is answered under the number it gives.
 class ClusterLink {
 public:
-    // The cluster as its pairing link names it, "host:port#key", with the link's code in hex if it has one.
+    // The cluster as its pairing link or cluster() names it, "host:port,host:port#key", with the link's code in hex if it has one.
     ClusterLink(QuicIdentity identity, MachineKind machine, const std::string& cluster, const std::string& code = {});
 
     std::uint32_t list();
@@ -79,8 +83,10 @@ public:
     // The next answer that has come, without waiting; call it at every step, from one thread.
     std::optional<Answer> poll();
 
-    // Where to reach a board that listens on this port, "host:port#key": at the host where the cluster was reached.
-    std::string board_endpoint(std::uint16_t port) const;
+    // The cluster as it named itself last, to keep with the pairing.
+    std::string cluster() const;
+    // Where to reach the board this answer opened, "host:port,host:port#key": at the host where the cluster was reached, then from outside; from outside only there, so empty until the answer that says where.
+    std::string board_endpoint(const Answer& answer) const;
     // The cluster is dialed at this "host:port" too from now on, before the ones it had.
     void set_address(const std::string& address);
     bool connected() const { return connected_; }

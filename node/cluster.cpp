@@ -42,6 +42,8 @@ void Cluster::poll() {
     }
 }
 
+void Cluster::tell(const net::Answer&) {}
+
 // False for a device that has no place here.
 bool Cluster::hear(net::LinkId link, Device& device) {
     const bool was_paired = std::exchange(device.paired, paired_.has(device.key));

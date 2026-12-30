@@ -22,7 +22,7 @@
 // An iPad of the tests, which joins the davinci-node they start.
 namespace node_run {
 
-inline const std::vector<std::string> kForIPads = {"--all-interfaces"};
+inline const std::vector<std::string> kForIPads = {"--all-interfaces", "--no-port-mapping"};
 
 // What an iPad reads from the pairing link.
 struct Pairing {
@@ -70,7 +70,7 @@ struct Asking {
     std::string open(std::uint64_t board) {
         const std::uint32_t number = link.open(board);
         for (auto answered = answer(number); answered && answered->why.empty(); answered = answer(number))
-            if (answered->port) return link.board_endpoint(answered->port);
+            if (const std::string at = link.board_endpoint(*answered); answered->port && !at.empty()) return at;
         return {};
     }
     // The same for the board that was opened last.
