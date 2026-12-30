@@ -781,6 +781,7 @@ public:
     void run(QuerySystem& system);
     void dispatch() { dispatch_observers(); }
     void collect(Author author);
+    void collect_ops(Author author);
     // This step's changes and structural ops so far, pending ones collected first; in Publish the step's final lists.
     std::span<const Change> step_changes();
     std::span<const LoggedOp> step_ops();

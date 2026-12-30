@@ -1016,6 +1016,11 @@ void World::emit_raw(TypeId t, Id id, const void* data, size_t size, uint64_t st
 void World::collect(Author author) {
     if (author.device == kLocalDevice) author.device = s_->device;
     s_->drain_changes([&](Id id, TypeId t, const void*) { changes_.push_back({id, t, author}); });
+    collect_ops(author);
+}
+
+void World::collect_ops(Author author) {
+    if (author.device == kLocalDevice) author.device = s_->device;
     if (s_->last_values.n) take_last_values();
     s_->drain_log([&](const StructOp& op) {
         ops_.push_back({op, author});
@@ -1129,6 +1134,7 @@ void World::step() {
     run_phase(Phase::Systems);
     collect(own);
     dispatch_observers();
+    collect(author_);
     author_ = own;
     last_values_.clear();
     last_bytes_.clear();
@@ -1354,7 +1360,8 @@ void World::dispatch_observers() {
         hear_changes(changes);
         hear_events();
         run_phase(Phase::Observers);
-        collect(author_);
+        if (told_.empty()) collect_ops(author_);
+        else collect(author_);
         if (ops_.size() == ops && changes_.size() == changes && events_.empty()) break;
     }
 }
