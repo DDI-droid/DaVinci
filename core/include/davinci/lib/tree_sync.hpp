@@ -238,7 +238,7 @@ private:
     struct Waiting {
         uint64_t peer = 0, since = 0;
         std::vector<HeldFrame> frames;
-        // What the first `go` of them lack, which then go together.
+        // What they lack, and how many of the first can go: up to the last after which no component's latest value lacks anything.
         std::vector<Hash128> missing;
         size_t go = 0;
     };
@@ -299,7 +299,6 @@ private:
     void missing_in(Msg kind, Reader r, std::vector<Hash128>& missing, const std::vector<TypeId>* replaced = nullptr);
     void count_missing(Waiting& wt);
     bool in_check(Hash128 h) const;
-    bool in_check(const HeldFrame& f);
     bool names(Msg kind, Reader r, Hash128 h);
     void hold(Waiting& wt, uint64_t step, uint64_t applied, bool state, std::span<const std::byte> whole);
     void release_waiting();
