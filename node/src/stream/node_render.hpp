@@ -17,7 +17,7 @@ namespace dv::stream {
 
 class NodeRender {
 public:
-    // `shaders` is the folder with surface.slang; the scene's shaders are the ones the iPads draw with. No GPU is opened before RenderOn first names this node.
+    // `shaders` is the build's folder of compiled shaders; the scene's shaders are the ones the iPads draw with. No GPU is opened before RenderOn first names this node.
     NodeRender(World& w, const order::Index& order, streams::Streams& streams, std::string shaders, Hash128 scene_cull, Hash128 scene_draw,
                ProgramPictures& programs);
     ~NodeRender();

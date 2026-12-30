@@ -18,7 +18,7 @@ struct Gpu {
     std::string no_video;
 };
 
-// Takes long, so on a thread of its own. `shaders` is the folder with surface.slang.
+// Takes long, so on a thread of its own. `shaders` is the build's folder of compiled shaders.
 Gpu open_gpu(const std::string& shaders);
 
 } // namespace dv::stream
