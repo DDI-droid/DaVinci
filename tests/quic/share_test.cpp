@@ -881,6 +881,34 @@ TEST_CASE("sync: sharing: a full board is copied for a second iPad in pieces, an
     CHECK(count(w) == count(aw) * 2);
 }
 
+TEST_CASE("sync: sharing: an iPad that still gets the board can erase something although the main node just named what the iPad lacks of it") {
+    Start small;
+    small.sync.piece = 50;
+    Shared s(1, std::move(small));
+    Pad& a = s.pad(0);
+    const Id group = s.make(a, {1, 1, 1}), other = s.make(a, {2, 2, 2});
+    std::vector<Id> inside;
+    for (int i = 0; i < 2000; ++i) inside.push_back(a.w().create(group));
+    REQUIRE(s.forest.until([&] { return s.w().alive(inside.back()); }));
+    s.pads.push_back(std::make_unique<Pad>(kNames[1], s.main, Start{}));
+    Pad& b = s.pad(1);
+    s.forest.machines.push_back(&b.m);
+    Id there;
+    REQUIRE(s.forest.until([&] {
+        b.machine = s.forest.element(b.m);
+        there = b.machine ? s.at(b, group) : Id{};
+        return there && b.w().alive(there) && b.w().alive(s.at(b, other));
+    }));
+    REQUIRE_FALSE(s.at(b, inside.back()));
+    Shared::in_a_step(s.w(), [&](World& w) { w.set(other, Link{inside.back()}); });
+    REQUIRE(s.at(b, inside.back()));
+    b.w().destroy(there);
+    CHECK(s.forest.until([&] { return !s.w().alive(group) && !a.w().alive(group) && !s.w().alive(there); }));
+    CHECK_FALSE(b.w().alive(there));
+    b.board = machines::own_board(b.w());
+    s.settle();
+}
+
 TEST_CASE("sync: sharing: a component that names another entity of the board names each iPad's own copy of it") {
     Shared s(3);
     Pad& b = s.pad(1);

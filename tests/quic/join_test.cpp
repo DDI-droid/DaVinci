@@ -985,6 +985,24 @@ TEST_CASE("sync: what is drawn, erased, moved and picked on an iPad while a full
     CHECK(b.x.sync->hidden() == 0);
 }
 
+TEST_CASE("sync: what is made on an iPad while a full board comes, and moved in the next step, stays where it was moved to") {
+    PlainBoard b;
+    b.joined();
+    World &w = *b.main.world, &xw = b.xw();
+    const Id from = make(xw, b.xe, 1), to = make(xw, b.xe, 2);
+    bool whole = false;
+    xw.on<dv::BoardJoined>([&](World&, Id, const dv::BoardJoined&) { whole = true; });
+    std::vector<Id> made;
+    REQUIRE(b.until([&] {
+        if (!made.empty()) xw.set_parent(made.back(), to);
+        if (!whole) made.push_back(xw.create(from));
+        return whole;
+    }));
+    b.pass(100);
+    for (World* world : {&w, &xw}) CHECK(std::ranges::all_of(made, [&](Id id) { return world->parent(id) == to; }));
+    CHECK(b.x.sync->repairs() == 0);
+}
+
 TEST_CASE("sync: what is made in something far away while a full board comes shows with what it is in, ahead of the rest") {
     PlainBoard b;
     b.joined();
