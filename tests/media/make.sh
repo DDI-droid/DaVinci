@@ -32,6 +32,12 @@ ten bt601 320x180 bt601 tv range=tv:color_primaries=bt709:color_trc=bt709:colors
 ten full-range 320x180 bt601 pc range=pc:color_primaries=bt709:color_trc=bt709:colorspace=smpte170m
 ten unnamed-180 320x180 bt601 tv "range=tv:$nothing"
 ten unnamed-720 1280x720 bt709 tv "range=tv:$nothing"
+# The same ten in BT.2020's colours and 10 bits, without HDR.
+wide=()
+for c in red lime blue yellow magenta cyan white gray orange black; do wide+=(-f lavfi -i "color=c=$c:s=320x180:r=30:d=0.1,format=gbrp"); done
+join="concat=n=10:v=1:a=0,zscale=tin=iec61966-2-1:pin=bt709:min=gbr:rin=pc:t=iec61966-2-1:p=bt2020:m=bt2020nc:r=tv,format=yuv420p10le,setparams=color_trc=bt2020-10[v]"
+run "${wide[@]}" -filter_complex "$join" -map "[v]" "${exact[@]}" -c:v libx265 -tag:v hvc1 -crf 12 \
+  -x265-params colorprim=bt2020:transfer=bt2020-10:colormatrix=bt2020nc:info=0:log-level=error "$out/bt2020.mp4"
 # As phones film light, in BT.2020's colours and 10 bits: above, sixteen greys from none of the signal to all of it; below, eight colours whose white has 203 nits.
 light() {
   local of=() places="" i=0
