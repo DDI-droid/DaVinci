@@ -425,6 +425,8 @@ void QuicStack::Impl::heard_from(Link& link, const sockaddr_storage& from) {
         return std::find_if(link.punch_to.begin(), link.punch_to.end(), [&](const sockaddr_storage& to) { return quic::same_address(to, address); });
     };
     if (link.answered && (link.session_confirmed || place(from) >= place(link.heard))) return;
+    // After a change of network the address named first has the first round of probes to itself, as at home a router that turns traffic round may answer sooner.
+    if (link.session_confirmed && link.punches < 2 && place(from) != link.punch_to.begin()) return;
     if (link.session_confirmed && !quic::same_address(from, link.path_peer)) {
         if (link.cnx != nullptr) on_connection_end(link, link.cnx);
         end_connection(link, picoquic_current_time());
