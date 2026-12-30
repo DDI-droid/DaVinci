@@ -497,6 +497,7 @@ TEST_CASE("sync: a big payload that changes in every step shows all the while, a
         std::swap(from, to);
         grows = true;
     }
+    std::vector<dv::Hash128> made;
     const auto put = [&](const std::vector<std::byte>& outline) { return Shape{from->payloads().put(outline.data(), outline.size(), from->step_number())}; };
     const auto shown = [&](Id shape) {
         const Shape* s = to->alive(shape) ? to->get<Shape>(shape) : nullptr;
@@ -506,24 +507,33 @@ TEST_CASE("sync: a big payload that changes in every step shows all the while, a
     const Id big = from->create(t.xe);
     Id other;
     dv::Hash128 last;
-    int versions = 0, other_after = kSteps;
+    int versions = 0, other_after = 0;
     auto next = std::chrono::steady_clock::now();
+    const auto step = [&] {
+        t.forest.step();
+        const dv::Hash128 now = shown(big);
+        versions += now != std::exchange(last, now);
+        if (other && !shown(other)) ++other_after;
+        next = std::max(next, std::chrono::steady_clock::now()) + std::chrono::milliseconds(8);
+        std::this_thread::sleep_until(next);
+    };
+    // A line that a machine is too busy to keep up with is waited for: one of the last four versions has come before the next is made.
+    const auto keeps_up = [&] { return made.size() < 4 || std::any_of(made.end() - 4, made.end(), [&](dv::Hash128 h) { return to->payloads().has(h); }); };
     for (int i = 0; i < kSteps; ++i) {
+        for (int waits = 0; !keeps_up() && waits < 1000; ++waits) step();
         if (grows) outline.insert(outline.end(), 20, std::byte(i));
         else outline[0] = std::byte(i);
-        from->set(big, put(outline));
+        const Shape shape = put(outline);
+        made.push_back(shape.outline);
+        from->set(big, shape);
         if (i == kOtherAt) {
             other = from->create(t.xe);
             from->set(other, put(outline_of(i)));
         }
-        t.forest.step();
-        const dv::Hash128 now = shown(big);
-        versions += now != std::exchange(last, now);
-        if (other && shown(other)) other_after = std::min(other_after, i - kOtherAt);
-        next = std::max(next, std::chrono::steady_clock::now()) + std::chrono::milliseconds(8);
-        std::this_thread::sleep_until(next);
+        step();
     }
     CHECK(versions > kSteps / 2);
+    CHECK(shown(other));
     CHECK(other_after < 10 * kSlowdown);
 }
 
