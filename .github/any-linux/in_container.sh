@@ -6,7 +6,7 @@ echo "system: $PRETTY_NAME, $(ldd --version 2>&1 | head -n 1), $(g++ --version 2
 cd /root
 programs=./$(echo davinci-node-linux-*)
 
-"$programs/davinci-node" --board board --all-interfaces 9< /any-linux/hello.txt > node.log 2>&1 &
+"$programs/davinci-node" --board board --all-interfaces --no-port-mapping 9< /any-linux/hello.txt > node.log 2>&1 &
 node=$!
 tries=0
 until grep -qs davinci://join node.log && "$programs/davinci-clang" --board board --status 2>/dev/null | grep -q attached; do

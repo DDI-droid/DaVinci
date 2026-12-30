@@ -302,7 +302,7 @@ TEST_CASE("boards: each listens on the next port after the node process's that i
     const int port = free_ports(4);
     const auto taken = hold(port + 1);
     REQUIRE(taken);
-    const Node node({}, cluster.log, kCompileMs, {"--all-interfaces", "--port", std::to_string(port)});
+    const Node node({}, cluster.log, kCompileMs, {"--all-interfaces", "--no-port-mapping", "--port", std::to_string(port)});
     Asking asking(pairing_in(cluster.log), kAsker);
     const std::string first = asking.open(asking.make("First")), second = asking.open(asking.make("Second"));
     REQUIRE_MESSAGE(!first.empty(), text_of(cluster.log));
@@ -313,7 +313,7 @@ TEST_CASE("boards: each listens on the next port after the node process's that i
 
 TEST_CASE("boards: an iPad whose board listens on another port after a restart, as another board has its old one, brings what it drew meanwhile") {
     const Cluster cluster;
-    const std::vector<std::string> fixed = {"--all-interfaces", "--port", std::to_string(free_ports(3))};
+    const std::vector<std::string> fixed = {"--all-interfaces", "--no-port-mapping", "--port", std::to_string(free_ports(3))};
     std::optional<Node> node(std::in_place, "", cluster.log, kCompileMs, fixed);
     Asking asking(pairing_in(cluster.log), kAsker);
     const std::uint64_t first = asking.make("First"), second = asking.make("Second");
@@ -337,7 +337,7 @@ TEST_CASE("boards: an iPad whose board listens on another port after a restart, 
 
 TEST_CASE("boards: an iPad that its board has found again after a restart, on another port, keeps that connection once it is told the port") {
     const Cluster cluster;
-    const std::vector<std::string> fixed = {"--all-interfaces", "--port", std::to_string(free_ports(3))};
+    const std::vector<std::string> fixed = {"--all-interfaces", "--no-port-mapping", "--port", std::to_string(free_ports(3))};
     std::optional<Node> node(std::in_place, "", cluster.log, kCompileMs, fixed);
     Asking asking(pairing_in(cluster.log), kAsker);
     const std::uint64_t first = asking.make("First");
