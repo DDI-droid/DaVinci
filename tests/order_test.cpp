@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstring>
 #include <map>
+#include <numeric>
 #include <random>
 #include <set>
 #include <unordered_map>
@@ -443,6 +444,26 @@ TEST_CASE("order: an entity that comes, goes or moves gives no other a new rank,
     }
     MESSAGE(kThere << " entities put in one place gave " << moved << " others a new rank");
     CHECK(moved < 10 * kThere);
+    CHECK(by_rank(w, b.lib.order()) == whole_tree(w));
+}
+
+TEST_CASE("order: thousands of siblings that arrive in any order, as a board does by sync, give few others a new rank") {
+    Board b;
+    World& w = *b.w;
+    constexpr size_t kArrive = 100000, kAtOnce = 250;
+    std::vector<uint32_t> places(kArrive);
+    std::iota(places.begin(), places.end(), 1u);
+    std::shuffle(places.begin(), places.end(), std::mt19937(3));
+    size_t ranked = 0;
+    uint64_t seen = 0;
+    for (size_t i = 0; i < kArrive; ++i) {
+        b.set_key(b.place(), Key(places[i]) << 100);
+        if ((i + 1) % kAtOnce) continue;
+        w.step();
+        REQUIRE(b.lib.order().follow_ranks(seen, [&](Id) { ++ranked; }));
+    }
+    MESSAGE(kArrive << " that arrived took " << ranked << " ranks");
+    CHECK(ranked < 2 * kArrive);
     CHECK(by_rank(w, b.lib.order()) == whole_tree(w));
 }
 
