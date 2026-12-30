@@ -171,7 +171,7 @@ if(slang_FOUND)
     set_target_properties(davinci-node PROPERTIES BUILD_RPATH "$ORIGIN")
     file(GLOB DV_HB_GPU_SHADERS ${PROJECT_SOURCE_DIR}/third_party/harfbuzz/src/hb-gpu*.hlsl)
     file(GLOB DV_SHADERS CONFIGURE_DEPENDS ${PROJECT_SOURCE_DIR}/shaders/*.slang)
-    foreach(shader scene_cull scene video model)
+    foreach(shader scene_cull scene video model surface)
       set(record ${CMAKE_CURRENT_BINARY_DIR}/shaders/${shader}.record)
       add_custom_command(OUTPUT ${record}
         COMMAND dv-shaderc ${PROJECT_SOURCE_DIR}/shaders/${shader}.slang ${CMAKE_CURRENT_BINARY_DIR}/shaders -I ${PROJECT_SOURCE_DIR}/third_party/harfbuzz/src
