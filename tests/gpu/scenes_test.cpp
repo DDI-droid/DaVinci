@@ -185,7 +185,7 @@ void check_pixel(const Image& img, uint32_t x, uint32_t y, Vec4 want) {
     CHECK(std::abs(got.w - want.w) < kHalfTolerance);
 }
 
-// A pixel of an opaque 8-bit sRGB picture: the step of the sRGB curve that its texture holds, which a GPU may read a fraction of a step off.
+// A pixel of an 8-bit sRGB picture: the step of the sRGB curve that its texture holds, which a GPU may read a fraction of a step off.
 void check_picture_pixel(const Image& img, uint32_t x, uint32_t y, const uint8_t* rgba) {
     const std::vector<std::byte> px = srgb8_to_working(std::span(rgba, 4), 1);
     const Vec4 got = img.at(x, y);
@@ -194,7 +194,7 @@ void check_picture_pixel(const Image& img, uint32_t x, uint32_t y, const uint8_t
     CHECK(step(got.x) == int(px[0]));
     CHECK(step(got.y) == int(px[1]));
     CHECK(step(got.z) == int(px[2]));
-    CHECK(std::abs(got.w - 1) < kHalfTolerance);
+    CHECK(std::abs(got.w - float(px[3]) / 255) < kHalfTolerance);
 }
 
 bool same_pixel(const Image& img, uint32_t x, uint32_t y, Vec4 want) {
