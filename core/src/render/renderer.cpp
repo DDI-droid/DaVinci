@@ -28,6 +28,8 @@ constexpr std::chrono::microseconds kPrepareTime{3000};
 constexpr uint64_t kPieceBytes = 1 << 20;
 // How many bytes made of payloads may wait for their turn on the device; one that is larger waits alone.
 constexpr uint64_t kMadeAhead = 256 << 20;
+// A picture on the device is kept until it has so many halvings fewer than it needs, so that none changes back and forth between two sizes; and so many it has at most.
+constexpr double kSpareHalvings = 1.5, kMostHalvings = 8;
 // The scene's buffers are made half as large again as they need to be, and grow by a copy: so much in a frame, or for each new byte what ends it before the smaller one is full.
 constexpr uint64_t kLeastSceneBuffer = 64 << 10, kCopiedPerFrame = 4 << 20, kCopiedPerNewByte = 8;
 
@@ -213,7 +215,11 @@ struct Renderer::Compiled {
 };
 
 bool Renderer::PayloadKey::operator<(const PayloadKey& o) const {
-    return std::tie(payload.hi, payload.lo, view, usage) < std::tie(o.payload.hi, o.payload.lo, o.view, o.usage);
+    return std::tie(payload.hi, payload.lo, view, usage, halvings) < std::tie(o.payload.hi, o.payload.lo, o.view, o.usage, o.halvings);
+}
+
+bool Renderer::PayloadKey::same_picture(const PayloadKey& o) const {
+    return halvings && o.halvings && std::tie(payload.hi, payload.lo, view, usage) == std::tie(o.payload.hi, o.payload.lo, o.view, o.usage);
 }
 
 bool Renderer::PersistentKey::operator<(const PersistentKey& o) const {
@@ -497,6 +503,37 @@ bool Renderer::payload_of(Id entity, const Resource& r, Hash128& h, std::string&
     return false;
 }
 
+// What an entity asks for: its payload, and of a picture in the scene as many pixels as it shows. A size that is there or on its way will do while it has as many, or the picture is out of view, and not far more.
+Renderer::PayloadKey Renderer::asked(Id entity, const Resource& r, Hash128 payload, uint32_t usage, bool in_scene) const {
+    PayloadKey key{payload, r.world.view, payload_usage(r, usage), {}};
+    if (!in_scene || key.view != kImageView) return key;
+    key.halvings = 0;
+    const WorldPlacement* at = scene_->drawn_at(entity);
+    if (!at || !view_) return key;
+    const double pixels = std::max(std::abs(at->scale.x), std::abs(at->scale.y)) * double(view_->zoom) * view_->scale;
+    const double halvings = std::clamp(-std::log2(pixels), 0.0, kMostHalvings);
+    const bool shown = in_view(*view_, *at, w_.has<Bounds>(entity));
+    const auto will_do = [&](const auto& sizes) {
+        auto size = sizes.lower_bound(key);
+        const auto fits = [&](uint32_t has) { return (has <= halvings || !shown) && halvings < has + kSpareHalvings; };
+        while (size != sizes.end() && size->first.same_picture(key) && !fits(*size->first.halvings)) ++size;
+        return size != sizes.end() && size->first.same_picture(key) ? size->first.halvings : std::nullopt;
+    };
+    std::optional<uint32_t> size = will_do(payload_data_);
+    if (!size) size = will_do(coming_);
+    key.halvings = size.value_or(uint32_t(halvings));
+    return key;
+}
+
+// The payload on the device; of a picture the sharpest size there is, if not the one that is asked for.
+Renderer::PayloadGpu* Renderer::there(PayloadKey key) {
+    auto it = payload_data_.find(key);
+    if (it != payload_data_.end()) return &it->second;
+    if (key.halvings) key.halvings = 0;
+    it = payload_data_.lower_bound(key);
+    return it != payload_data_.end() && it->first.same_picture(key) ? &it->second : nullptr;
+}
+
 // The payload among those on their way to the device; null while it isn't here itself.
 std::shared_ptr<Renderer::Coming> Renderer::ask_for(Id entity, const Resource& r, const PayloadKey& key) {
     if (const auto known = coming_.find(key); known != coming_.end()) return known->second;
@@ -505,7 +542,7 @@ std::shared_ptr<Renderer::Coming> Renderer::ask_for(Id entity, const Resource& r
     auto c = std::make_shared<Coming>();
     c->as = r;
     c->payload = w_.payloads().share(key.payload);
-    c->bytes = views_.size(key.view, *bytes);
+    c->bytes = views_.size(key.view, *bytes) >> 2 * key.halvings.value_or(0);
     if (const WorldPlacement* at = scene_->drawn_at(entity)) c->at = at->pos;
     return coming_[key] = c;
 }
@@ -544,7 +581,8 @@ bool Renderer::wanted(const PayloadKey& key, const Coming& c) const {
     return std::any_of(c.waiting.begin(), c.waiting.end(), [&](uint64_t v) {
         Hash128 h;
         std::string error;
-        return w_.alive(Id(v)) && payload_of(Id(v), c.as, h, error) && h == key.payload;
+        if (!w_.alive(Id(v)) || !payload_of(Id(v), c.as, h, error) || h != key.payload) return false;
+        return !key.halvings || asked(Id(v), c.as, h, key.usage, true).halvings == key.halvings;
     });
 }
 
@@ -604,8 +642,9 @@ bool Renderer::make_ahead(const PayloadKey& key, const std::shared_ptr<Coming>& 
     if (limited && ahead_ && ahead_ + c->bytes > kMadeAhead) return false;
     c->state = Coming::State::Working;
     ahead_ += c->ahead();
-    const auto work = [c, view = key.view, make = *views_.find(key.view), bytes = std::exchange(c->payload, nullptr)]() -> Loader::Done {
+    const auto work = [c, view = key.view, halvings = key.halvings.value_or(0), make = *views_.find(key.view), bytes = std::exchange(c->payload, nullptr)]() -> Loader::Done {
         auto data = std::make_shared<GpuData>();
+        data->halvings = halvings;
         std::string error;
         bool ok = Loader::worked([&] { return make(*bytes, *data, error); }, error);
         if (ok && data->kind != c->as.kind) {
@@ -673,18 +712,19 @@ void Renderer::let_go(const PayloadKey& key) {
         });
 }
 
-// Whether the payload that the entity names for it is on the device, or can't be; asked for if it isn't.
-bool Renderer::payload_here(Id entity, const Resource& r, uint32_t usage, bool first) {
+// Whether the payload that the entity names for it is on the device, of a picture any size, or can't be; asked for if it isn't.
+bool Renderer::payload_here(Id entity, const Resource& r, uint32_t usage, bool in_scene, bool first) {
     Hash128 h;
     std::string error;
     if (!is_world(r, Source::Payload) || !views_.find(r.world.view) || !payload_of(entity, r, h, error)) return true;
-    return on_device(entity, r, {h, r.world.view, payload_usage(r, usage)}, first, error) != OnDevice::Coming;
+    const PayloadKey key = asked(entity, r, h, usage, in_scene);
+    return on_device(entity, r, key, first, error) != OnDevice::Coming || there(key);
 }
 
 bool Renderer::image_here(Id entity, bool first) {
     std::string error;
     const std::shared_ptr<const Description> d = description(scene_description_, error);
-    return !d || std::all_of(d->resources.begin(), d->resources.end(), [&](const Resource& r) { return payload_here(entity, r, kUseSampled, first); });
+    return !d || std::all_of(d->resources.begin(), d->resources.end(), [&](const Resource& r) { return payload_here(entity, r, kUseSampled, true, first); });
 }
 
 // Whether all the payloads that one component names are on the device; each that isn't is asked for at once.
@@ -692,12 +732,12 @@ bool Renderer::component_here(const Prepared& p, const std::string& type) {
     const bool first = scene_->changed_here(p.id, type);
     bool all = true;
     for (size_t i = 0; i < p.d->resources.size(); ++i)
-        if (const Resource& r = p.d->resources[i]; r.world.type == type) all &= payload_here(p.id, r, p.usage[i], first);
+        if (const Resource& r = p.d->resources[i]; r.world.type == type) all &= payload_here(p.id, r, p.usage[i], false, first);
     return all;
 }
 
-// The payload a component field of the entity names, through a view, on the device once per payload, view and usage; until it and those that change with it can be, the one drawn before.
-bool Renderer::bind_payload(Id entity, const Resource& r, bool all_here, uint32_t usage, Bound& b, std::string& error) {
+// The payload a component field of the entity names, through a view, on the device once per payload, view and usage; until it and those that change with it can be, another size of the picture or the one drawn before.
+bool Renderer::bind_payload(Id entity, const Resource& r, bool all_here, uint32_t usage, bool in_scene, Bound& b, std::string& error) {
     if (!views_.find(r.world.view)) {
         error = "this device has no payload view " + r.world.view;
         return false;
@@ -709,22 +749,25 @@ bool Renderer::bind_payload(Id entity, const Resource& r, bool all_here, uint32_
         return false;
     }
     const Payloads::For look(w_.payloads(), entity);
-    PayloadKey key{h, r.world.view, payload_usage(r, usage)};
+    PayloadKey key = asked(entity, r, h, usage, in_scene);
     const OnDevice now = all_here ? on_device(entity, r, key, scene_->changed_here(entity, r.world.type), error) : OnDevice::Coming;
-    if (now == OnDevice::Never) return false;
-    if (now == OnDevice::Coming) key.payload = shown;
-    const auto it = payload_data_.find(key);
-    if (it == payload_data_.end()) {
+    PayloadGpu* gpu = all_here ? there(key) : nullptr;
+    if (!gpu && now == OnDevice::Never) return false;
+    if (!gpu) {
+        key.payload = shown;
+        gpu = there(key);
+    }
+    if (!gpu) {
         error = "the payload " + r.world.type + "." + r.world.field + " is not here yet";
         return false;
     }
     shown = key.payload;
-    it->second.kept.used = rendering_;
-    b.handle = it->second.kept.handle;
-    b.size = it->second.size;
-    b.width = it->second.width;
-    b.height = it->second.height;
-    b.format = it->second.format;
+    gpu->kept.used = rendering_;
+    b.handle = gpu->kept.handle;
+    b.size = gpu->size;
+    b.width = gpu->width;
+    b.height = gpu->height;
+    b.format = gpu->format;
     return true;
 }
 
@@ -841,7 +884,7 @@ bool Renderer::bind_world(Prepared& p, uint32_t index, const Resource& r, uint32
         return true;
     }
     case Source::Payload:
-        if (p.d->scope == Scope::Element) return bind_payload(p.id, r, component_here(p, r.world.type), usage, b, error);
+        if (p.d->scope == Scope::Element) return bind_payload(p.id, r, component_here(p, r.world.type), usage, false, b, error);
         if (r.kind != Kind::Texture) {
             error = "payload '" + r.name + "' is bound per segment, which only textures are";
             return false;
@@ -943,7 +986,7 @@ void Renderer::bind_segment_payloads(Prepared& p, std::vector<Refusal>& refused)
             loading_ = false;
             if (const NodePicture* picture = scene_->picture(segments_[s].image)) {
                 b.handle = picture->texture;
-            } else if (segments_[s].image && !bind_payload(segments_[s].image, d.resources[i], true, p.usage[i], b, error)) {
+            } else if (segments_[s].image && !bind_payload(segments_[s].image, d.resources[i], true, p.usage[i], true, b, error)) {
                 b = p.bound[i];
                 refused.push_back({segments_[s].image, error, loading_});
             }
@@ -1240,6 +1283,7 @@ RenderResult Renderer::render(const ViewParams& view, DeviceHandle target, uint3
     rendered_at_ = w_.step_number();
     const Clock::time_point began = Clock::now();
     making_ = {options.shown_at ? began + kPrepareTime : Clock::time_point::max(), {view.camera.x, view.camera.y}};
+    view_ = options.only ? std::nullopt : std::optional(view);
     if (options.shown_at) scene_->show_at(*options.shown_at);
     give_turn();
     bring_payloads(options.shown_at ? began + kPrepareTime / 2 : making_.until);

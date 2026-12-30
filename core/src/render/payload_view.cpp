@@ -43,25 +43,28 @@ bool image_view(std::span<const std::byte> payload, GpuData& out, std::string& e
         stbi_us* px = stbi_load_16_from_memory(data, len, &width, &height, &channels, kRgba);
         if (px) out.bytes = srgb16_to_working(std::span<const uint16_t>(px, values), uint32_t(width), out.halvings, primaries);
         stbi_image_free(px);
+        out.format = kWorkingFormat;
         if (!px) error = "the image does not decode";
     } else {
         stbi_uc* px = stbi_load_from_memory(data, len, &width, &height, &channels, kRgba);
         if (px) out.bytes = srgb8_to_working(std::span<const uint8_t>(px, values), uint32_t(width), out.halvings, primaries);
         stbi_image_free(px);
+        out.format = Format::RGBA8Srgb;
         if (!px) error = "the image does not decode";
     }
     if (out.bytes.empty()) return false;
     out.kind = Kind::Texture;
-    out.width = uint32_t(width);
-    out.height = uint32_t(height);
-    out.format = kWorkingFormat;
+    out.width = halved(uint32_t(width), out.halvings);
+    out.height = halved(uint32_t(height), out.halvings);
     return true;
 }
 
 uint64_t image_bytes(std::span<const std::byte> payload) {
+    const auto* data = reinterpret_cast<const stbi_uc*>(payload.data());
+    const int len = int(payload.size());
     int width = 0, height = 0, channels = 0;
-    if (!stbi_info_from_memory(reinterpret_cast<const stbi_uc*>(payload.data()), int(payload.size()), &width, &height, &channels)) return 0;
-    return uint64_t(width) * uint64_t(height) * bytes_per_pixel(kWorkingFormat);
+    if (!stbi_info_from_memory(data, len, &width, &height, &channels)) return 0;
+    return uint64_t(width) * uint64_t(height) * bytes_per_pixel(stbi_is_16_bit_from_memory(data, len) ? kWorkingFormat : Format::RGBA8Srgb);
 }
 
 } // namespace

@@ -28,7 +28,7 @@ using PayloadView = std::function<bool(std::span<const std::byte> payload, GpuDa
 // How many bytes that will be, found without making it.
 using PayloadSize = std::function<uint64_t(std::span<const std::byte> payload)>;
 
-// "bytes" binds a payload as it is; "dv.image.rgba" decodes an image into a working-space texture, P3 tags honoured; "dv.model.mesh" and "dv.model.pictures" are a model's.
+// "bytes" binds a payload as it is; "dv.image.rgba" decodes an image into a working-space texture, of 8 bits a channel where its file has no more, P3 tags honoured; "dv.model.mesh" and "dv.model.pictures" are a model's.
 class PayloadViews {
 public:
     PayloadViews();

@@ -1,4 +1,6 @@
 #pragma once
+#include <algorithm>
+#include <array>
 #include <cstdint>
 #include <span>
 #include <vector>
@@ -6,7 +8,7 @@
 #include "davinci/base.hpp"
 #include "davinci/reflect.hpp"
 
-// Colour into DaVinci's working space: linear light, Display P3 primaries, premultiplied alpha, half floats.
+// Colour into DaVinci's working space: linear light, Display P3 primaries, premultiplied alpha.
 namespace dv::render {
 
 struct Chromaticity {
@@ -36,9 +38,23 @@ float srgb_to_linear(float encoded);
 uint16_t to_half(float f);
 float from_half(uint16_t h);
 
-// Straight-alpha 8-bit RGBA, sRGB-encoded in `primaries`, to premultiplied linear Display P3 in half floats.
+// Linear light from 0 to 1 to and from 8-bit sRGB, in steps fine enough for the darkest colours.
+struct Srgb {
+    static constexpr int kSteps = 1 << 14;
+    std::array<float, 256> light;
+    std::array<uint8_t, kSteps + 1> codes;
+
+    Srgb();
+    uint8_t code(float of) const { return codes[size_t(of * kSteps + 0.5f)]; }
+};
+const Srgb& srgb();
+
+// What is left of so many pixels in a row after some halvings.
+inline uint32_t halved(uint32_t pixels, uint32_t halvings) { return std::max(pixels >> halvings, 1u); }
+
+// Straight-alpha 8-bit RGBA, sRGB-encoded in `primaries`, to premultiplied Display P3 with the sRGB curve in 8 bits, which a GPU reads from RGBA8Srgb as linear light; each pixel left has the mean light of those it stands for.
 std::vector<std::byte> srgb8_to_working(std::span<const uint8_t> rgba, uint32_t width, uint32_t halvings = 0, const Primaries& primaries = kSrgb);
-// The same from 16 bits a channel.
+// The same from 16 bits a channel to half floats.
 std::vector<std::byte> srgb16_to_working(std::span<const uint16_t> rgba, uint32_t width, uint32_t halvings = 0, const Primaries& primaries = kSrgb);
 // A component's colour in the working space, from straight-alpha sRGB as CSS gives it: 0 to 1, or extended past both for a colour outside sRGB.
 Vec4 working_colour(Vec4 srgb);
