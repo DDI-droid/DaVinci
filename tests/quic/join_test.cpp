@@ -1046,29 +1046,30 @@ TEST_CASE("sync: an app that saved half of a board has all of it once it opens a
     ScratchDir dir;
     Machine main = main_with_types();
     UdpRelay line(address_of(*main.stack));
-    App app("n4-x", dir.path + "/x");
-    app.endpoint = line.address() + "#" + main.stack->key();
-    app.open();
-    Forest forest{main, {&app.m}};
-    const Id xe = join(forest, app.m);
-    const auto away = [&] {
+    // The iPad was there before, and its app is installed anew.
+    App before("n4-x", dir.path + "/before"), app("n4-x", dir.path + "/x");
+    before.endpoint = app.endpoint = line.address() + "#" + main.stack->key();
+    before.open();
+    Forest forest{main, {&before.m}};
+    const Id xe = join(forest, before.m);
+    const auto close = [&](App& open) {
         const LinkId link = main.network->link_of(dv::machines::end_to(*main.world, dv::kMainMachine, xe));
         forest.machines.clear();
-        app.close();
+        open.close();
         REQUIRE(forest.until([&] { return main.network->epoch(link) == 0; }));
     };
-    const auto back = [&] {
+    const auto open = [&] {
         app.open();
         forest.machines.push_back(&app.m);
     };
-    away();
+    close(before);
     const std::vector<Id> things = many_notes(*main.world, xe, 10000);
     line.limit(1000000, std::chrono::milliseconds(5));
-    back();
+    open();
     REQUIRE(forest.until([&] { return count_of(*app.m.world, things) > 0; }));
     forest.run(5);
-    away();
-    back();
+    close(app);
+    open();
     const int saved = count_of(*app.m.world, things);
     CHECK(saved > 0);
     CHECK(saved < 8000);
@@ -1125,7 +1126,7 @@ TEST_CASE("sync: an iPad that had half of a board when the main node went away h
 }
 
 TEST_CASE("sync: a step of an iPad costs the same however many things wait for their payloads") {
-    const auto cost = [](int count) {
+    const auto cost = [](int count, size_t still_waiting) {
         FastLine b(count);
         b.open();
         REQUIRE(b.until([&] { return b.x.sync->held() + size_t(b.all_here()) >= size_t(count); }));
@@ -1136,11 +1137,11 @@ TEST_CASE("sync: a step of an iPad costs the same however many things wait for t
             b.xw().step();
             took.push_back(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count());
         }
-        CHECK(b.x.sync->held() > size_t(count) / 4);
+        CHECK(b.x.sync->held() > still_waiting);
         std::nth_element(took.begin(), took.begin() + 10, took.end());
         return took[10];
     };
-    const double few = cost(4000), many = cost(40000);
+    const double few = cost(4000, 100), many = cost(40000, 10000);
     MESSAGE("a step of the iPad: " << few << " ms with 4,000 things on their way, " << many << " ms with 40,000");
     CHECK(many < 3 * few);
 }

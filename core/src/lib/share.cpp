@@ -78,11 +78,11 @@ Share::Share(World& w, size_t piece) : w_(w), s_(w.store()), piece_(piece), turn
 }
 
 void Share::run() {
-    const bool again = w_.step_number() > turn_ + 1;
+    const bool again = w_.step_number() > turn_ + 1, first_round = w_.step_number() != turn_;
     // What changed while it was off is not known, so it starts again from the trees as they are.
     if (again) forget();
     turn_ = w_.step_number();
-    copy_changes(again, true);
+    copy_changes(again, first_round);
 }
 
 void Share::keep_up() {
@@ -268,7 +268,7 @@ void Share::fill() {
             trees_[tree].fill.pop_front();
             size_t from = 0;
             if (!s_.alive(id) || where_is(id, from) != Where::Shared || from == tree) continue;
-            if (!trees_[tree].kept.count(enter(from, id))) copy_into(tree, id);
+            if (!trees_[tree].kept.count(originals_[enter(from, id)].v)) copy_into(tree, id);
             for (Handle kid : w_.kids(id))
                 if (!own(kid.id)) trees_[tree].fill.push_back(kid.id);
         }
@@ -316,7 +316,7 @@ Id Share::bring(size_t tree, Id id) {
     const uint32_t* n = numbers_.find(id.v);
     if (!n) return {};
     const uint32_t number = *n;
-    if (filling && !trees_[tree].at[number] && !trees_[tree].kept.count(number)) copy_into(tree, id);
+    if (filling && !trees_[tree].at[number] && !trees_[tree].kept.count(originals_[number].v)) copy_into(tree, id);
     return trees_[tree].at[number];
 }
 
@@ -402,8 +402,11 @@ bool Share::move(Id id, const Author& by) {
     if (!at) return true;
     bool done = true;
     for (size_t k = 0; k < trees_.size(); ++k) {
+        if (k == at->tree) continue;
+        // Where it stands now may have had its turn already.
+        if (!trees_[k].fill.empty()) trees_[k].fill.push_back(id);
         const Id copy = trees_[k].at[at->number];
-        if (k == at->tree || !copy) continue;
+        if (!copy) continue;
         write_as(by);
         const Id parent = bring(k, w_.parent(id));
         if (!parent || w_.parent(copy) == parent) continue;
@@ -422,7 +425,7 @@ void Share::leave(Id id) {
         if (!s_.alive(standing) && t.at[at->number]) standing = t.at[at->number];
     for (Id e : under(standing, true))
         if (const uint32_t* n = numbers_.find(e.v)) {
-            if (!trees_[at->tree].fill.empty()) trees_[at->tree].kept.insert(*n);
+            if (!trees_[at->tree].fill.empty()) trees_[at->tree].kept.insert(originals_[*n].v);
             clear(at->tree, *n);
         }
 }

@@ -1212,6 +1212,8 @@ void TreeSync::apply_step(Peer& p, StepIn& s) {
             });
             for (const auto& [v, h] : hidden_) add(Id(v));
         }
+        // What a piece shows comes after it.
+        p.heard = clock_;
         each_batch_frame(s.frames, [&](size_t, size_t, Msg kind, Reader& fr) {
             if (kind == Msg::Create) had.erase(fr.id().v);
         });
