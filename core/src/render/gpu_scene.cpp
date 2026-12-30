@@ -36,8 +36,8 @@ public:
     void remove(Id id) { numbers_.erase(id); }
     // Whether any came since the last were taken.
     bool something_new() const { return new_from_ != next_; }
-    // Takes them out for `make`, first the one that has waited longest and then the nearest squares, until that says it is enough; it hears which were left over before.
-    template <class F> void take(const Vec2d& around, F&& make) {
+    // Takes them out for `make`, first the one that has waited longest and then the nearest squares, all of them or only what is new, until that says it is enough; it hears which were left over before.
+    template <class F> void take(const Vec2d& around, bool all, F&& make) {
         const uint64_t new_from = std::exchange(new_from_, next_);
         const auto make_one = [&](const Entry& e) { return make(e.id, e.number < new_from); };
         for (bool found = false; !found && !by_age_.empty();) {
@@ -46,7 +46,7 @@ public:
             found = take(oldest);
             if (found && !make_one(oldest)) return;
         }
-        take_nearest(around, make_one);
+        take_nearest(around, all ? 0 : new_from, make_one);
         if (numbers_.empty()) by_age_.clear();
     }
 
@@ -64,7 +64,7 @@ private:
     // A square's side on the board.
     static constexpr double kSquare = 512;
     static double distance(const Square& s, const Vec2d& from) { return std::hypot((s.first + 0.5) * kSquare - from.x, (s.second + 0.5) * kSquare - from.y); }
-    template <class F> void take_nearest(const Vec2d& around, F&& make) {
+    template <class F> void take_nearest(const Vec2d& around, uint64_t from, F&& make) {
         std::vector<std::pair<double, Square>> next;
         next.reserve(squares_.size());
         for (const auto& [square, entries] : squares_) next.push_back({distance(square, around), square});
@@ -73,12 +73,13 @@ private:
         for (; !next.empty(); next.pop_back()) {
             std::pop_heap(next.begin(), next.end(), farther);
             const auto square = squares_.find(next.back().second);
-            for (std::vector<Entry>& entries = square->second; !entries.empty();) {
+            std::vector<Entry>& entries = square->second;
+            while (!entries.empty() && entries.back().number >= from) {
                 const Entry last = entries.back();
                 entries.pop_back();
                 if (take(last) && !make(last)) return;
             }
-            squares_.erase(square);
+            if (entries.empty()) squares_.erase(square);
         }
     }
 
@@ -286,7 +287,7 @@ void GpuScene::update(uint32_t methods, const MakingTime& time) {
     };
     // What was told leaves half of the time to what just came, and takes what that doesn't need.
     make_told(pools_->later.something_new() ? halfway(time.until) : time.until);
-    pools_->later.take(time.around, in_time);
+    pools_->later.take(time.around, next_.empty(), in_time);
     if (std::chrono::steady_clock::now() < time.until) make_told(time.until);
     changed_here_.clear();
     const Store& s = w_.store();
