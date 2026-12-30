@@ -35,7 +35,7 @@ struct PictureState {
     // Milliseconds from a video picture's record to its pixels, on average since this was last written; 0 when none came.
     float video_ms = 0;
     float pictures_per_second = 0;
-    // The videos that iPad decodes now, of all its streams.
+    // The videos that iPad decodes now, of all its streams and of the board's own.
     uint32_t videos = 0;
     // Whether its hardware decodes HEVC, and HEVC with an alpha layer.
     uint8_t hevc = 0, hevc_alpha = 0;

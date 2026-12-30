@@ -7,6 +7,7 @@
 #include <map>
 
 #include "davinci/lib/machines.hpp"
+#include "davinci/lib/media.hpp"
 #include "davinci/net/streams.hpp"
 #include "davinci/payloads.hpp"
 
@@ -82,6 +83,7 @@ std::vector<Id> drawn_on_node(World& w) {
 }
 
 const char* unwired(World& w, Id id) {
+    if (w.has<video::Video>(id) && !w.has<RenderDescription>(id)) return "it is a video, and the main node decodes none yet, so the iPad goes on drawing it: take its RenderOn away";
     const StreamSink* sink = w.get<StreamSink>(id);
     if (!sink) return "it is drawn on the main node, but has no StreamSink, so its picture goes nowhere: create an entity with a StreamSource under the main node, and name it in a StreamSink here";
     if (!w.has<StreamSource>(sink->stream)) return kNoSource;

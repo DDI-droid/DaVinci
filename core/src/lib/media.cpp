@@ -239,14 +239,15 @@ bool bounds(World& w, Id id, Bounds& out) {
     return true;
 }
 
-double position(World& w, Id id, double) { return position(w, id); }
+double position(World& w, Id id) { return position(w, id, double(w.board_step())); }
 
-double position(World& w, Id id) {
+// Nothing goes on before the step it was changed in, which a frame may be behind.
+double position(World& w, Id id, double step) {
     const Video* v = w.get<Video>(id);
     if (!v) return 0;
     if (!v->playing) return v->anchor_position;
     double hz = v->anchor_hz > 0 ? v->anchor_hz : step_rate(w);
-    return within(*v, v->anchor_position + double(int64_t(w.board_step() - v->anchor_step)) * v->rate / hz);
+    return within(*v, v->anchor_position + std::max(step - double(v->anchor_step), 0.0) * v->rate / hz);
 }
 
 void play(World& w, Id id, bool on) {

@@ -51,6 +51,8 @@ public:
     const WorldPlacement* drawn(Id id) const;
     // The board step that is drawn.
     uint64_t step() const;
+    // The same with the part of the next step that has passed, also while nothing moves.
+    double time() const;
 
 private:
     Moving* find(Id id);
@@ -70,6 +72,8 @@ private:
     double seconds_ = 0;
     // On the frames' clock, in the board's steps: this frame, and how far it is ahead of the board's steps.
     double now_ = 0, ahead_ = 0;
+    // Whether the second is known yet.
+    bool timed_ = false;
     // The newest board step a frame knew, whole or of a live value.
     uint64_t step_;
     sync::ListCache lists_;

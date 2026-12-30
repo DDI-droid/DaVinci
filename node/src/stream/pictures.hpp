@@ -27,7 +27,7 @@ struct PicturesConfig {
 
 // The entities that RenderOn puts on this node.
 std::vector<Id> drawn_on_node(World& w);
-// Why the picture of an entity that RenderOn puts on this node has no way out, or null. Only code wires it: with a StreamSink that names a stream of this node.
+// Why an entity that RenderOn puts on this node has no picture whatever the GPU does, or null. Only code gives it a way out: a StreamSink that names a stream of this node.
 const char* unwired(World& w, Id id);
 // The same for an entity that shows a stream which isn't there, whoever makes its pictures.
 inline constexpr const char* kNoSource = "its StreamSink names no entity with a StreamSource, so no picture can come: wire it to a stream that is there";
