@@ -33,8 +33,6 @@ namespace quic = dv::net::quic;
 
 namespace {
 
-// An address of the documentation range: asking for the route to it sends nothing.
-constexpr const char* kElsewhere = "192.0.2.1:9";
 // The light margin a QR code needs on every side, in modules.
 constexpr int kQuietZone = 4;
 constexpr std::string_view kService = "_davinci._udp.local.";
@@ -182,13 +180,9 @@ bool Paired::change(const std::function<void(std::vector<Device>&)>& edit) {
 }
 
 std::string reachable(const std::string& listening) {
-    sockaddr_storage address{}, elsewhere{}, source{};
+    sockaddr_storage address{};
     if (!quic::parse_address(listening, address) || !quic::is_wildcard(address)) return listening;
     const std::string port = listening.substr(listening.rfind(':'));
-    if (quic::parse_address(kElsewhere, elsewhere) && quic::source_for(elsewhere, source)) {
-        const std::string from = quic::format_address(source);
-        return from.substr(0, from.rfind(':')) + port;
-    }
     for (const sockaddr_storage& own : quic::interface_addresses())
         if (own.ss_family == AF_INET) {
             const std::string from = quic::format_address(own);
