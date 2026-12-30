@@ -58,7 +58,10 @@ LOADED_DELAY = "event_loaded_p50_ms"
 PRINTED_ONLY = ("Printed only: at a full 1 Gbit/s it came within 0.03 ms of failing with one peer and 0.05 ms with 8, and main may not fail by chance; the idle and the "
                 "added delay, which make it up, are judged (NET-GAP, 2026-12-30).")
 EQUAL_STACKS = "Two equal stacks fail it at most 1 time in 3,432; a step back smaller than the spread of the rounds can pass."
-N2_PAUSES = "On a Neoverse-N2 ours pauses for up to 200 ms in most rounds at a full 1 Gbit/s and can fail without a change (#76)."
+# The judged checks that chance can fail, and the text beside them.
+BY_CHANCE = {"lan1g": ("event_p50_added_ms", "steady_p99_ms", "goodput_mbit"), "lan1g_8peers": ("event_p50_added_ms", "steady_p99_ms")}
+CAN_FAIL = ("At a full 1 Gbit/s this can fail without a change, most of all on a Neoverse-N2, where ours with one peer pauses for up to 200 ms in most rounds (#76). "
+            "If the recorded commit is as far behind, ours didn't get slower.")
 
 
 @dataclass(frozen=True)
@@ -342,8 +345,8 @@ for case, setup in GATE_CASES.items():
         printed = metric == LOADED_DELAY and case.startswith("lan1g")
         rule = PRINTED_ONLY if printed else (
             f"Fails only when ours is worse beyond that with the two {GATE_ROUNDS}-round [min, max] ranges apart. {EQUAL_STACKS}")
-        if case == "lan1g" and not printed and metric != "event_idle_p50_ms":
-            rule += " " + N2_PAUSES
+        if metric in BY_CHANCE.get(case, ()):
+            rule += " " + CAN_FAIL
         add(f"perf.gate.{case}.{metric}", "tracked" if printed else "performance", "gate", case, metric, op, "plain picoquic",
             f"New (brief step 6): {measure}, {where}. Ours may trail plain picoquic by {tolerance_text(tolerance)}: {GATE_TOLERANCE_REASON}. {rule}",
             aggregate="ranges", extra=tolerance)
