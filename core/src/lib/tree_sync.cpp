@@ -511,7 +511,8 @@ uint64_t TreeSync::any_step(Id id) const {
 
 // What arrived is applied before this step's systems run, as the other side's author.
 void TreeSync::step() {
-    if (config_.main || std::chrono::steady_clock::now() - main_->came < kSilent) ++clock_;
+    if (config_.main || looked_ - main_->came < kSilent) ++clock_;
+    looked_ = std::chrono::steady_clock::now();
     own_author_ = w_.author();
     w_.collect(own_author_);
     // Changes made since the last step were made with what the tree held then, before a delete among them ends a wait.
