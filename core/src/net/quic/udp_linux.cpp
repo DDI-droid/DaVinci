@@ -35,6 +35,9 @@ void set_option(int fd, int level, int name, int value) { ::setsockopt(fd, level
 
 std::string describe(const char* what) { return std::string(what) + ": " + std::strerror(errno); }
 
+// An earlier packet that was refused, found nobody, no way or a closed one, wherever it went, fails the next send once.
+bool of_an_earlier_packet(int error) { return error == ECONNREFUSED || error == EHOSTUNREACH || error == ENETUNREACH || error == EACCES; }
+
 } // namespace
 
 std::unique_ptr<UdpSocket> UdpSocket::open(const sockaddr_storage& bind_to, const UdpOptions& options, std::string* error) {
@@ -191,6 +194,7 @@ std::size_t UdpSocket::receive_errors(ErrorHandler handler, void* context) {
 UdpSend UdpSocket::send(const std::uint8_t* data, std::size_t size, std::size_t segment, const sockaddr_storage& peer, const sockaddr_storage& source,
                         std::uint8_t tos, std::size_t& offset) {
     const bool train = segment != 0 && size > segment;
+    bool tried_again = false;
     while (offset < size) {
         const std::size_t amount = train && !gso_ ? std::min(segment, size - offset) : size - offset;
         iovec vector{const_cast<std::uint8_t*>(data + offset), amount};
@@ -243,6 +247,10 @@ UdpSend UdpSocket::send(const std::uint8_t* data, std::size_t size, std::size_t 
             }
             if (train && gso_ && (errno == EINVAL || errno == EIO || errno == EOPNOTSUPP)) {
                 gso_ = false;
+                continue;
+            }
+            if (!tried_again && of_an_earlier_packet(errno)) {
+                tried_again = true;
                 continue;
             }
             ++counters_.send_errors;
