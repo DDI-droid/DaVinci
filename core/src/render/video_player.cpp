@@ -67,6 +67,7 @@ public:
     void rest() {
         const std::lock_guard lock(mutex_);
         watched_until_ = {};
+        ready_.clear();
     }
     // What it knows of the file so far.
     void learn(std::shared_ptr<const File>& file, std::string& problem) const {
