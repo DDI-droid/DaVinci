@@ -13,6 +13,7 @@
 #include "davinci/lib/surface_stream.hpp"
 #include "davinci/lib/tree_sync.hpp"
 #include "davinci/net/streams.hpp"
+#include "davinci/render/description.hpp"
 
 namespace dv::share {
 
@@ -120,7 +121,7 @@ void Share::copy_changes(bool again, bool in_turn) {
     const std::vector<LoggedOp> ops(all_ops.begin(), all_ops.end());
     const std::vector<Change> changes(all_changes.begin(), all_changes.end());
     never_ = {s_.find_type(Reflect<ink::Unfinished>::name), s_.find_type(Reflect<StreamSource>::name), s_.find_type(Reflect<StreamEnd>::name), s_.find_type(Reflect<StreamState>::name),
-              s_.find_type(Reflect<input::Selected>::name), s_.find_type(Reflect<PictureState>::name)};
+              s_.find_type(Reflect<input::Selected>::name), s_.find_type(Reflect<PictureState>::name), s_.find_type(Reflect<RenderFailure>::name)};
     sink_ = s_.find_type(Reflect<StreamSink>::name);
     drop_trees();
     follow(ops, changes);

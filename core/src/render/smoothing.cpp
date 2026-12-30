@@ -95,6 +95,8 @@ uint64_t Smoothing::step() const {
     return uint64_t(std::clamp(std::round(now_ - ahead_), 0.0, double(std::min(step_, w_.board_step()))));
 }
 
+double Smoothing::time() const { return timed_ ? std::clamp(now_ - ahead_, 0.0, double(step_)) : double(w_.board_step()); }
+
 void Smoothing::follow() {
     const TypeId placement = w_.type<Placement>();
     for (const Change& c : w_.step_changes())
@@ -139,6 +141,7 @@ void Smoothing::keep_time() {
     const double late = now_ + kDelaySteps - ahead_ - double(newest);
     ahead_ += std::abs(late) < kDelaySteps ? late * kPull : late;
     step_ = newest;
+    timed_ = true;
 }
 
 // When the step is due that an entity's newest place came with.

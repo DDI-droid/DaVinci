@@ -271,12 +271,17 @@ Part read_part(const std::optional<Reader>& edits, uint32_t movie_ticks) {
     return out;
 }
 
+// Leaves out those that are over when the video starts, and those that would come after its end.
 void put_in_time(File& f) {
     std::vector<uint32_t>& all = f.in_time;
     const auto from = [&](uint32_t p) { return f.pictures[p].from; };
     all.resize(f.pictures.size());
     std::iota(all.begin(), all.end(), 0u);
     std::ranges::stable_sort(all, {}, from);
+    const auto end = std::max(all.begin() + 1, std::ranges::lower_bound(all, f.duration - kSame, {}, from));
+    all.erase(end, all.end());
+    const auto after = std::ranges::upper_bound(all, kSame, {}, from);
+    if (after != all.begin()) all.erase(all.begin(), after - 1);
 }
 
 } // namespace
