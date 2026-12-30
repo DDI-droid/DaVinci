@@ -417,6 +417,53 @@ TEST_CASE("held: an entity a finger drags, resizes or turns carries the viewer o
     CHECK_FALSE(b.w->has<Held>(corner));
 }
 
+TEST_CASE("held: what fingers drag, resize and turn while they rest is marked again once the mark is off, and one that another iPad's finger took is let go") {
+    struct Touch {
+        Id target;
+        Vec2d at;
+    };
+    Board b;
+    const Id dragged = b.box(0, 0, 100, 100), resized = b.box(300, 0, 100, 100), turned = b.box(0, 300, 100, 100);
+    b.w->set(dragged, Draggable{});
+    b.w->set(resized, Draggable{});
+    b.w->set(b.box(100, 100, 10, 10, resized), Resizable{});
+    b.w->set(b.box(100, 0, 10, 10, turned), Rotatable{});
+    b.settle();
+    PointerId finger = 0;
+    const auto hold = [&](Vec2d at) {
+        b.feed(pointer(++finger, Phase::Down, at.x, at.y));
+        b.feed(pointer(finger, Phase::Move, at.x + 30, at.y));
+    };
+    const auto held_here = [&](Id e) { return b.w->has<Held>(e) && b.w->get<Held>(e)->viewer == b.viewer; };
+    const auto next_step = [&] {
+        b.router->tick(0);
+        b.w->dispatch();
+    };
+    hold({50, 50});
+    hold({405, 105});
+    hold({105, 305});
+    for (Id e : {dragged, resized, turned}) {
+        CAPTURE(e.v);
+        REQUIRE(held_here(e));
+        b.w->remove<Held>(e);
+        next_step();
+        CHECK(held_here(e));
+    }
+
+    // Of two fingers on one thing the first to lift takes the mark off.
+    hold({350, 50});
+    b.feed(pointer(finger, Phase::Up, 380, 50));
+    CHECK(b.stages(resized).back() == Stage::Ended);
+    next_step();
+    CHECK(held_here(resized));
+
+    const Id other = b.w->create();
+    b.w->set(dragged, Held{other});
+    next_step();
+    CHECK(b.stages(dragged).back() == Stage::Cancelled);
+    CHECK(b.w->get<Held>(dragged)->viewer == other);
+}
+
 TEST_CASE("held: the mark syncs, and is neither copied with its entity nor saved") {
     ScratchDir dir;
     Board b;
