@@ -965,6 +965,20 @@ TEST_CASE("sync: of a board that takes several steps to look through, the iPad i
     CHECK(b.until([&] { return b.all_there() == b.shapes; }));
 }
 
+TEST_CASE("sync: an iPad that opens a full board has at once what is in its view, such as its tool") {
+    Start start;
+    start.sync.piece = 20;
+    PlainBoard b({}, std::move(start));
+    World& w = *b.main.world;
+    const Id group = w.create(b.xe), view = w.create(b.xe);
+    w.set(view, dv::ViewState{});
+    for (Id id : b.ids) REQUIRE(w.set_parent(id, group));
+    const Id tool = make(w, view, 3);
+    b.forest.run(5);
+    b.joined();
+    CHECK(note_of(b.xw(), tool) == 3);
+}
+
 TEST_CASE("sync: what is drawn, erased, moved and picked on an iPad while a full board still comes stays as it was made there") {
     PlainBoard b;
     World& w = *b.main.world;
