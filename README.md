@@ -92,6 +92,7 @@ In another terminal, send agent code to the board:
 
 An entity's `WorldPlacement` says where it is on the board, as the last step left it. Code that has just moved something asks for the place it has now, on an iPad too.
 What the same turn makes, deletes or puts under another parent counts once the turn has ended.
+How big a text or a drawing has become is known in a later step: lay out by it in an observer on `Bounds`.
 
 ```cpp
 #include "davinci/lib/board.hpp"

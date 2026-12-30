@@ -3,9 +3,11 @@
 #include <algorithm>
 
 #include "agent_code.hpp"
+#include "assets.hpp"
 #include "davinci/copy.hpp"
 #include "davinci/lib/machines.hpp"
 #include "davinci/lib/order.hpp"
+#include "davinci/lib/text.hpp"
 
 using namespace dv;
 using namespace dv::code_process;
@@ -600,6 +602,25 @@ TEST_CASE("agent calls: world_placement_now gives where an entity is once this t
                                  .output;
     CHECK(seen == "15 then 105");
     CHECK(w.get<WorldPlacement>(lens)->pos.x == 105);
+}
+
+TEST_CASE("agent calls: an observer on Bounds hears how big a text has become") {
+    AgentBoard b;
+    World& w = *b.world;
+    REQUIRE(b.attach());
+    const std::vector<std::byte> font = read_asset("fonts/InterVariable.ttf");
+    const Id words = text::create(w, "hello", text::add_font(w, font.data(), font.size()), text::Style{}, Placement{}, b.root);
+    steps(b, 3);
+    const std::string headers = std::string(kHeaders) + "#include \"davinci/lib/text.hpp\"\n";
+    compile_as(b, 7, headers + now("w.on_set<dv::Bounds>(" + id_of(words) + ", \"lays out\", [](dv::World& w, dv::Id, const dv::Bounds& now) { w.write<dv::StepRate>(" +
+                                   id_of(b.counted) + ")->hz = now.max.x; });"));
+    steps(b, 3);
+    CHECK(b.count() == 0);
+    const float before = w.get<Bounds>(words)->max.x;
+    compile_as(b, 7, headers + now("dv::text::set_text(w, " + id_of(words) + ", \"hello from the board\");"));
+    REQUIRE(b.step_until([&] { return b.count() > 0; }));
+    CHECK(b.count() > before);
+    CHECK(b.count() == w.get<text::Text>(words)->extent.x);
 }
 
 TEST_CASE("agent calls: to_front, to_back and place_above order an entity among its siblings, also in the turn that makes it; children gives them in order") {
