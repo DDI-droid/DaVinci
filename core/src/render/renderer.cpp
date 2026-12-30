@@ -553,8 +553,13 @@ void Renderer::tell(const Coming& c) {
     for (uint64_t v : c.waiting) scene_->make_next(Id(v));
 }
 
-// Gives the turn to the entity that has found no time for longest.
+// Gives the turn to the entity that has found no time for longest, of those that still wait for something small.
 void Renderer::give_turn() {
+    std::unordered_map<uint64_t, uint64_t> still;
+    for (const auto& [key, c] : coming_)
+        for (const uint64_t v : c->waiting)
+            if (const auto late = late_.find(v); late != late_.end() && c->small() && w_.alive(Id(v))) still.insert(*late);
+    late_ = std::move(still);
     const auto longest = std::ranges::min_element(late_, {}, [](const auto& late) { return late.second; });
     turn_ = longest == late_.end() ? Id{} : Id(longest->first);
     if (turn_) late_.erase(longest);
