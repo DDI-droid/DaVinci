@@ -2411,13 +2411,14 @@ void TreeSync::on_payload(Peer& p, net::Arrival& a, std::span<const std::byte> b
         w_.report("sync: there is no memory for payload %016llx%016llx; dropped", (unsigned long long)h.hi, (unsigned long long)h.lo);
         return;
     }
-    const auto run = [check, held, from = size_t(from), tail]() -> Loader::Done {
+    auto run = [check, held, from = size_t(from), tail]() mutable -> Loader::Done {
         std::byte* const to = check->bytes->data();
         if (from) std::memcpy(to, held->data(), from);
         if (!tail.empty()) std::memcpy(to + from, tail.data(), tail.size());
         check->sound = content_hash(to, check->bytes->size()) == check->payload;
         check->done.store(true, std::memory_order_release);
-        return {[](World&) {}, 0};
+        // What wasn't put is freed in a step too.
+        return {[check = std::move(check)](World&) {}, 0};
     };
     // The step still reads a record of several.
     if (check->bytes->size() <= kCheckedInStep || !payloads.loader || holds_several(a.channel)) {
@@ -2425,7 +2426,7 @@ void TreeSync::on_payload(Peer& p, net::Arrival& a, std::span<const std::byte> b
         return put(*check);
     }
     checks_.push_back(check);
-    payloads.loader->check(h, [run, record = std::make_shared<const std::vector<std::byte>>(std::move(a.bytes))] { return run(); });
+    payloads.loader->check(h, [run = std::move(run), record = std::make_shared<const std::vector<std::byte>>(std::move(a.bytes))]() mutable { return run(); });
 }
 
 void TreeSync::put(Check& c) {
