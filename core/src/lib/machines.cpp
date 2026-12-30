@@ -134,6 +134,8 @@ void ask_anew(World& w, Id pencil, const LiveSync& live) {
 } // namespace
 
 void install(World& w) {
+    // As the library registers it: a machine may arrive before a board is open.
+    w.component<input::Held>(Storage::Sparse, kTypeNoSave | kTypeNoCopy);
     if (!w.has_observer("dv.pairing")) w.on<MachineArrived>("dv.pairing", machine_arrived);
     if (!w.in_library("dv.connection_ends")) w.system("dv.connection_ends", keep_ends);
     if (!w.has_observer("dv.step_rate")) w.on_set<StepRate>("dv.step_rate", say_new_rate);
