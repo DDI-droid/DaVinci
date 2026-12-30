@@ -154,7 +154,6 @@ void Compositor::stop_input() {
 bool Compositor::watch_display_channel() {
     if (!server_.channel.open_from_environment()) return false;
     if (!server_.channel.connected()) return true;
-    cursor_.send_arrow();
     release_timer_ = wl_event_loop_add_timer(server_.loop, [](void* s) {
         static_cast<Compositor*>(s)->release_stale_frames();
         return 0;
@@ -359,6 +358,7 @@ void Compositor::export_frame(const wlr_output_state& state) {
 void Compositor::InFlight::send() {
     if (drawing) wl_event_source_remove(std::exchange(drawing, nullptr));
     compositor->server_.channel.send(frame, fds);
+    if (frame.sequence == 1) compositor->cursor_.send_arrow();
 }
 
 Compositor::InFlight::~InFlight() {
