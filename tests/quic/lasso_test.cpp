@@ -226,21 +226,27 @@ TEST_CASE("lasso: a finger that rests on selected lines while its iPad's link go
     const std::vector<Id> there = t.all_there();
     REQUIRE(t.forest.until([&] { return t.held(t.w(), t.lines) == 0 && t.held(t.two.w(), there) == 0; }));
     const Id other = t.two.w().create(t.two.machine);
-    const auto holds_first = [&](World& w, Id line) { return w.has<Held>(line) && w.get<Held>(line)->viewer == other; };
+    const auto holder = [](World& w, Id line) { return w.has<Held>(line) ? w.get<Held>(line)->viewer : Id{}; };
     bool taken = false;
     SUBCASE("nobody else took one") {}
-    SUBCASE("a finger on the second iPad took the first line meanwhile") {
+    SUBCASE("a finger on the second iPad took the first line meanwhile: one of the two has it, for everybody") {
         taken = true;
         t.two.w().set(there[0], Held{other});
-        REQUIRE(t.forest.until([&] { return holds_first(t.w(), t.lines[0]); }));
+        REQUIRE(t.forest.until([&] { return holder(t.w(), t.lines[0]) == other; }));
     }
     t.one.m.stack->unpause();
     REQUIRE(t.forest.until([&] { return up(t.w(), dv::kMainMachine, t.one.machine) && up(t.one.w(), t.one.machine, dv::kMainMachine); }));
     t.forest.run(30);
-    CHECK(t.held(t.w(), t.lines) == (taken ? 2 : 3));
-    CHECK(t.held(t.one.w(), t.lines) == (taken ? 2 : 3));
-    CHECK(holds_first(t.w(), t.lines[0]) == taken);
-    CHECK(holds_first(t.two.w(), there[0]) == taken);
+    // The second one's, unless the first iPad marked it again before it had heard: of two at once the last has it.
+    const Id has_first = holder(t.w(), t.lines[0]);
+    CHECK((has_first == t.hands.view || (taken && has_first == other)));
+    for (size_t i = 0; i < t.lines.size(); ++i) {
+        CAPTURE(i);
+        const Id has_it = i ? t.hands.view : has_first;
+        CHECK(holder(t.w(), t.lines[i]) == has_it);
+        CHECK(holder(t.one.w(), t.lines[i]) == has_it);
+        CHECK(holder(t.two.w(), there[i]) == has_it);
+    }
     t.hands.touch(Phase::Up, {150, 115}, t.hands.finger);
     CHECK(t.forest.until([&] { return t.held(t.w(), t.lines) == 0; }));
 }

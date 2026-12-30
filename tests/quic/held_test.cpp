@@ -240,7 +240,7 @@ TEST_CASE("held: a finger that rests on a ball while its iPad's connection is re
     CHECK(t.forest.until([&] { return !t.w().has<Held>(t.ball); }));
 }
 
-TEST_CASE("held: a ball that another finger took while its iPad was away stays with that one, and the drag here is over") {
+TEST_CASE("held: a ball that the main node marked for another finger while its iPad was away stays with that one, and the drag here is over") {
     Table t;
     t.grab();
     const Id other = t.w().create();
