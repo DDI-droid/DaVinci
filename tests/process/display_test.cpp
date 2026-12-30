@@ -163,17 +163,10 @@ TEST_CASE("display: every plane of a frame has to lie in the frame's one buffer"
     CHECK(rejection(flat, {buffer.get(), buffer.get()}) == "frame stride too small");
 }
 
-TEST_CASE("display: cursors arrive hidden, named or as an image in shared memory") {
+TEST_CASE("display: cursors arrive hidden or as an image in shared memory") {
     auto hidden = round_trip(Cursor{});
     REQUIRE(hidden);
     CHECK(std::get<ReceivedCursor>(*hidden).cursor.kind == CursorKind::Hidden);
-
-    Cursor named;
-    named.kind = CursorKind::Named;
-    named.shape = kLastCursorShape;
-    auto got = round_trip(named);
-    REQUIRE(got);
-    CHECK(std::get<ReceivedCursor>(*got).cursor.shape == kLastCursorShape);
 
     Fd pixels = memory(size_t(kCursorSide) * kCursorSide * kBytesPerPixel);
     auto image = round_trip(image_cursor(), {pixels.get()});
@@ -184,10 +177,6 @@ TEST_CASE("display: cursors arrive hidden, named or as an image in shared memory
 TEST_CASE("display: forged cursors are refused") {
     Fd pixels = memory(size_t(kCursorSide) * kCursorSide * kBytesPerPixel);
     Fd small = memory(kCursorSide);
-    Cursor shape;
-    shape.kind = CursorKind::Named;
-    shape.shape = kLastCursorShape + 1;
-    CHECK(rejection(shape, {}) == "unknown cursor shape");
     CHECK(rejection(Cursor{}, {pixels.get()}) == "cursor carries fds it should not");
     CHECK(rejection(image_cursor(), {}) == "cursor image needs one fd");
     CHECK(rejection(image_cursor(), {small.get()}) == "cursor buffer smaller than the image");

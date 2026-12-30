@@ -11,7 +11,7 @@ namespace dv::compositor {
 class Cursor {
 public:
     bool start(Server& server);
-    // Behind the first frame, unless the app has set a cursor by then.
+    // Only until any cursor has gone out, be it this one or the app's own.
     void send_arrow();
     void stop();
 
