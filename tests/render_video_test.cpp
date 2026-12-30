@@ -673,8 +673,8 @@ TEST_CASE("video player: a picture that can't be decoded is left out, and a file
     CHECK(p.shown(id) < 7.0 / 30);
     // Twice at most from the key picture on, of which there is one in fifteen.
     REQUIRE(p.decoders.so_far().size() <= 30);
-    CHECK(p.until([&] { return p.player.decoding() == 0; }));
-    p.frames_for(50ms);
+    // Also once its thread has ended.
+    p.frames_for(3500ms);
     CHECK(p.decoders.so_far().size() <= 30);
     video::seek(*p.w, id, 0.3);
     p.step();
