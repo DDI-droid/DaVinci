@@ -10,6 +10,7 @@
 #include <memory>
 #include <mutex>
 #include <new>
+#include <set>
 #include <span>
 #include <string>
 #include <thread>
@@ -152,8 +153,9 @@ struct PictureDevice : render::Device {
     std::map<Handle, uint32_t> number;
     // So many textures it has no memory for.
     int no_memory_for = 0;
-    // What the draws since this was cleared have bound, by the name it has there.
+    // What the draws since this was cleared have bound, by the name it has there: the last one, and each.
     std::map<std::string, Handle> drawn_from;
+    std::map<std::string, std::set<Handle>> all_drawn_from;
     milliseconds compiling{0}, each_megabyte{0};
     std::atomic<int> compiled{0};
 
@@ -203,7 +205,10 @@ struct PictureDevice : render::Device {
     void begin_render_pass(const render::RenderPassInfo&) override {}
     void end_render_pass() override {}
     void execute(const render::Call& call) override {
-        for (const render::Binding& b : call.bindings) drawn_from[b.param->name] = b.resource;
+        for (const render::Binding& b : call.bindings) {
+            drawn_from[b.param->name] = b.resource;
+            all_drawn_from[b.param->name].insert(b.resource);
+        }
     }
     bool submit(std::string*) override { return true; }
     bool read_texture(Handle, std::vector<std::byte>&) override { return false; }
@@ -643,6 +648,32 @@ TEST_CASE("loading: what fits in one piece doesn't wait for a big picture that i
     CHECK(screen.device.bytes_written < size_t(kWidth) * kHeight * 8);
     MESSAGE("the newest in " << newest << " of " << kFrames << " frames");
     CHECK(newest >= (here ? kFrames : kFrames / 4));
+}
+
+TEST_CASE("loading: payloads that another machine changes in every step all have their turn, also when a frame has time for one of them") {
+    constexpr uint32_t kCharts = 4, kFrames = 15, kApart = 1000;
+    constexpr size_t kEach = size_t(1) << 20;
+    Reopened b([](World&, Id) {}, milliseconds(1));
+    Screened screen(b);
+    std::vector<Chart> charts;
+    by_the_main_node(*b.w, [&] {
+        for (uint32_t i = 0; i < kCharts; ++i) charts.emplace_back(*b.w, b.lib->root(), kEach).change(i * kApart);
+    });
+    REQUIRE(b.until([&] { return screen.frame().drawn == kCharts; }));
+    screen.device.each_megabyte = milliseconds(4);
+    std::set<uint32_t> newer;
+    for (uint32_t change = 1; change <= kFrames; ++change) {
+        by_the_main_node(*b.w, [&] {
+            for (uint32_t i = 0; i < kCharts; ++i) charts[i].change(i * kApart + change);
+        });
+        b.step();
+        screen.device.all_drawn_from.clear();
+        CHECK(screen.frame().drawn == kCharts);
+        for (render::DeviceHandle h : screen.device.all_drawn_from["bytes"])
+            if (const uint32_t number = screen.device.number.at(h); number % kApart) newer.insert(number / kApart);
+    }
+    MESSAGE(newer.size() << " of " << kCharts << " have shown something newer after " << kFrames << " frames");
+    CHECK(newer.size() == kCharts);
 }
 
 TEST_CASE("loading: a big picture gets a piece in every frame, however much comes that fits in one piece") {
