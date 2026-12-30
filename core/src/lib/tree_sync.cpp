@@ -16,6 +16,7 @@
 #include <mutex>
 #include <optional>
 #include <random>
+#include <ranges>
 #include <thread>
 
 #include "davinci/lib/board.hpp"
@@ -43,6 +44,12 @@ struct PayloadHeader {
 constexpr size_t kPayloadHeader = sizeof(PayloadHeader);
 // A machine that has had no record for so long, though the main node sends one with every step, has a silent line.
 constexpr std::chrono::milliseconds kSilent{50};
+// How many entities a step looks at for the nearest of a full board, and hashes for the first check after a join.
+constexpr size_t kLookedAt = 25000, kHashedInAStep = 4000;
+// How much of what is wanted a step looks through for what is late.
+constexpr size_t kWantedInAStep = 2000;
+// How many entities that wait for their payloads the cursor lists; of more it says that any may.
+constexpr size_t kListedHeld = 1000;
 // Payloads to send that are read from the files at the same time.
 constexpr size_t kReadAhead = 64;
 // How many small payloads a step takes in, or one record that holds more: the frame after an iPad's step has to prepare them.
@@ -90,14 +97,6 @@ size_t depth(const World& w, Id id) {
     size_t d = 0;
     for (Id up = w.parent(id); up; up = w.parent(up)) ++d;
     return d;
-}
-
-// How far an entity is from a point of its board; one without a place there is as near as can be.
-double distance(const Store& s, Id id, Vec3d from) {
-    const TypeId placed = s.find_type(Reflect<WorldPlacement>::name);
-    const auto* at = placed != kNoType ? static_cast<const WorldPlacement*>(s.get(id, placed)) : nullptr;
-    if (!at) return 0;
-    return std::hypot(from.x - std::clamp(from.x, at->bmin.x, at->bmax.x), from.y - std::clamp(from.y, at->bmin.y, at->bmax.y));
 }
 
 bool read_all(const std::string& path, std::vector<std::byte>& out) {
@@ -329,7 +328,7 @@ TreeSync::TreeSync(World& w, net::Links& links, SyncConfig config) : w_(w), s_(w
             begin();
             stamp_main();
         });
-        share_ = std::make_unique<share::Share>(w_);
+        share_ = std::make_unique<share::Share>(w_, config_.piece / 2);
         library_system(w_, "dv.share", [this](World&) { share_->run(); });
         tree_systems::open(w_);
     } else {
@@ -476,10 +475,16 @@ uint64_t TreeSync::own_value(Id id, TypeId wire) const {
 
 // The last main-node step whose changes are all in this machine's tree: one whose changes wait here for their payloads is not.
 uint64_t TreeSync::seen() const {
-    uint64_t s = main_ ? main_->applied : 0;
-    for (const auto& [id, wt] : waiting_)
-        if (!wt.frames.empty()) s = std::min(s, wt.frames.front().step ? wt.frames.front().step - 1 : 0);
-    return s;
+    const uint64_t applied = main_ ? main_->applied : 0;
+    while (!first_held_.empty()) {
+        const auto [step, v] = first_held_.top();
+        const auto held = waiting_.find(v);
+        const bool gone = held == waiting_.end() || held->second.frames.empty();
+        if (!gone && held->second.frames.front().step == step) return std::min(applied, step ? step - 1 : 0);
+        first_held_.pop();
+        if (!gone) first_held_.emplace(held->second.frames.front().step, v);
+    }
+    return applied;
 }
 
 // Ids are never reused: an absent one the main node had before, and did not hold back, is an entity it deleted.
@@ -558,43 +563,71 @@ void TreeSync::step() {
         for (Peer* p : peers) p->heard = clock_;
     release_waiting();
     if (systems_) systems_->follow(main_->machine);
-    for (Hash128 h : wants_) wanted_.try_emplace(h, Want{0, config_.timing.pull_wait}).first->second.read = true;
-    wants_.clear();
+    for (Hash128 h : std::exchange(wants_, {})) wanted(h, 0).read = true;
     ask_for_late();
 }
 
-// Payloads that nothing brings are asked for at once, and those that are late, ever more slowly.
+// A payload that isn't here: named in that step by what brings it, or with 0 to be asked for now.
+TreeSync::Want& TreeSync::wanted(Hash128 h, uint64_t at) {
+    const auto [want, fresh] = wanted_.try_emplace(h, Want{at, config_.timing.pull_wait});
+    if (fresh && !at) ask_now_.push_back(h);
+    return want->second;
+}
+
+// What waited for the payload no longer does.
+void TreeSync::came(Hash128 h) {
+    const auto want = wanted_.extract(h);
+    if (want.empty()) return;
+    for (uint64_t v : want.mapped().holds) {
+        const auto held = waiting_.find(v);
+        if (held == waiting_.end()) continue;
+        if (std::erase(held->second.missing, h)) count_missing(v, held->second);
+    }
+}
+
+// Whether a value or a held change names it.
+bool TreeSync::needed(Hash128 h, const Want& want) const {
+    return w_.payloads().refs(h) || std::ranges::any_of(want.holds, [&](uint64_t v) {
+        const auto held = waiting_.find(v);
+        return held != waiting_.end() && std::ranges::count(held->second.missing, h);
+    });
+}
+
+// Payloads that nothing brings are asked for at once, and those that are late, ever more slowly; of very many each step looks at some.
 void TreeSync::ask_for_late() {
     const uint64_t now = clock_;
     const std::vector<Peer*> peers = joined_peers();
-    // Bytes no code here reads are asked for only while a value or a held change names them; what the holds name is gathered once.
-    std::optional<std::unordered_set<Hash128, Hash128Hash>> held_for;
-    auto needed = [&](Hash128 h) {
-        if (w_.payloads().refs(h)) return true;
-        if (!held_for) {
-            held_for.emplace();
-            for (const auto& [id, wt] : waiting_) held_for->insert(wt.missing.begin(), wt.missing.end());
-        }
-        return held_for->count(h) != 0;
-    };
-    std::erase_if(wanted_, [&](auto& entry) {
-        const Hash128 h = entry.first;
-        Want& want = entry.second;
+    std::vector<Hash128> look = std::exchange(ask_now_, {});
+    for (size_t n = std::min(wanted_.bucket_count(), kWantedInAStep); n; --n) {
+        wanted_at_ = (wanted_at_ + 1) % wanted_.bucket_count();
+        for (auto want = wanted_.begin(wanted_at_); want != wanted_.end(wanted_at_); ++want) look.push_back(want->first);
+    }
+    for (Hash128 h : look) {
+        const auto found = wanted_.find(h);
+        if (found == wanted_.end()) continue;
+        Want& want = found->second;
         // It isn't late while others still come from there, unless they were named after it.
         const auto late = [&](const Peer* p) {
             const uint64_t since = want.at < (want.board ? p->passed_board : p->passed_new) ? want.at : std::max(want.at, p->heard);
             return !want.at || now - since >= want.wait;
         };
-        if (w_.payloads().get(h)) return true;
-        if (w_.payloads().being_read(h) || std::none_of(peers.begin(), peers.end(), late)) return false;
+        if (w_.payloads().get(h)) {
+            came(h);
+            continue;
+        }
+        if (w_.payloads().being_read(h) || std::none_of(peers.begin(), peers.end(), late)) continue;
         // The world counts what a value names only once this step is over.
-        if (want.at && !want.read && !needed(h)) return true;
+        if (want.at && !want.read && !needed(h, want)) {
+            wanted_.erase(found);
+            continue;
+        }
         for (Peer* p : peers)
             if (late(p)) ask(*p, h, want.at ? Hash128{} : w_.payloads().previous(h));
         want.at = now;
         want.wait *= 2;
-        return false;
-    });
+    }
+    if (wanted_.empty()) wanted_ = {};
+    release_waiting();
     // All in one record, so they never hold up a step.
     for (Peer* p : peers)
         if (p->asks.w.size()) {
@@ -684,7 +717,8 @@ void TreeSync::join_main() {
     FrameWriter f;
     f.begin(Msg::Join);
     f.w.u64(config_.board);
-    f.w.u64(run_);
+    // With part of a board it hasn't what it could catch up from.
+    f.w.u64(coming_ ? 0 : run_);
     f.w.u64(p.applied);
     f.w.u64(session_);
     f.w.u64(p.join);
@@ -727,6 +761,12 @@ void TreeSync::arrive(Peer& p, net::Arrival& a) {
     if (off != b.size()) refuse(p, "a damaged record");
     // Together, as a record each would fill the channel, and no step goes until all of them have.
     if (p.check.w.size()) queue(p, p.check);
+    // From the first piece of a board on the machine works with what it has.
+    if (coming_ && coming_->began && !p.joined) {
+        start(p);
+        replay_outbox(p.mark);
+        show_hidden();
+    }
 }
 
 // What the other side should never send is reported, and not taken.
@@ -819,7 +859,17 @@ void TreeSync::frame(Peer& p, Msg kind, Reader& r, std::span<const std::byte> wh
     if (r.failed()) refuse(p, "a frame that does not read whole");
 }
 
-// The main node answers a joining machine with its types, then what it missed since the step it names, or its whole tree, then live.
+namespace {
+
+void write_joined(FrameWriter& f, uint64_t step) {
+    f.begin(Msg::Joined);
+    f.w.u64(step);
+    f.end();
+}
+
+} // namespace
+
+// The main node answers a joining machine with its types, then what it missed since the step it names, or its whole tree piece by piece, then live.
 void TreeSync::on_join(Peer& p, Reader& r) {
     const uint64_t board = r.u64(), run = r.u64(), since = r.u64(), session = r.u64(), join = r.u64();
     if (r.failed()) return;
@@ -840,6 +890,7 @@ void TreeSync::on_join(Peer& p, Reader& r) {
     p.live.clear();
     p.structure.clear();
     p.settling.clear();
+    p.board.reset();
     if (board && board != config_.board) return turn_away(p, join, board);
     if (session != p.session) {
         // A new session numbers its steps afresh: what the main node read or holds of the old one no longer orders anything.
@@ -847,13 +898,12 @@ void TreeSync::on_join(Peer& p, Reader& r) {
         p.applied = p.read = p.saved = 0;
         p.applied_at.clear();
         drop_holds(p);
-        std::vector<Id> tree{p.machine};
+        p.value_steps.clear();
         // The app that opened has nothing selected.
-        const TypeId selected = s_.find_type(Reflect<input::Selected>::name);
-        for (size_t i = 0; i < tree.size(); ++i) {
-            value_steps_.forget(tree[i]);
-            s_.remove(tree[i], selected);
-            for (Handle kid : w_.kids(tree[i])) tree.push_back(kid.id);
+        if (const TypeId selected = s_.find_type(Reflect<input::Selected>::name); selected != kNoType) {
+            const Pool& pool = s_.pools[size_t(s_.meta[selected].pool)];
+            for (Id id : std::vector<Id>(pool.owner, pool.owner + pool.count))
+                if (in_tree(p, id)) s_.remove(id, selected);
         }
     }
     // A machine back without its world numbers on past every id the main node has had from it, so none is ever made twice.
@@ -891,17 +941,14 @@ void TreeSync::on_join(Peer& p, Reader& r) {
     const TreeSystems* systems = s_.alive(p.machine) ? w_.get<TreeSystems>(p.machine) : nullptr;
     if (systems && systems->list && p.has.try_emplace(systems->list).second) p.offered.emplace_back(systems->list, Turn::Board);
     if (catching_up) catch_up(p, f, since);
-    else snapshot(p, f);
-    f.begin(Msg::End);
-    f.end();
-    f.begin(Msg::Joined);
-    f.w.u64(at);
-    f.end();
+    else begin_board(p);
+    write_end(p, f, at);
+    if (catching_up) write_joined(f, at);
     queue(p, f);
-    p.board_sent = p.unsent.back();
     p.joined = true;
     p.last_send = p.summary_at = now;
     p.sums.mark_all();
+    p.hashed = 0;
     drain(p);
     send_payloads(p);
     // The main node asks again, on every join, for the payloads its holds wait for.
@@ -920,31 +967,50 @@ void TreeSync::turn_away(Peer& p, uint64_t join, uint64_t board) {
     drain(p);
 }
 
-void TreeSync::snapshot(Peer& p, FrameWriter& f) {
+// Its whole tree goes nearest first to where the machine looks, a new one at the middle of the board, and the machine with what is right in it before all.
+void TreeSync::begin_board(Peer& p) {
     p.held.clear();
-    std::vector<Id> order{p.machine};
-    for (size_t i = 0; i < order.size(); ++i)
-        for (Handle kid : w_.kids(order[i])) order.push_back(kid.id);
-    // Its payloads go nearest first to where the machine looks, a new one at the middle of the board.
-    Vec3d looks_at;
+    p.board = std::make_unique<Board>();
+    p.board->placed = s_.find_type(Reflect<WorldPlacement>::name);
     for (Handle kid : w_.kids(p.machine))
-        if (const ViewState* view = w_.get<ViewState>(kid)) looks_at = view->camera;
-    std::vector<std::pair<double, Hash128>> payloads;
-    for (Id id : order) {
-        const double away = distance(s_, id, looks_at);
-        each_component(w_, id, [&](TypeId t, const void* v, size_t) {
-            for_each_payload(s_.type(t), v, [&](Hash128 h, Delivery d) {
-                if (d == Delivery::Pushed) payloads.emplace_back(away, h);
-            });
+        if (const ViewState* view = w_.get<ViewState>(kid)) p.board->looks_at = view->camera;
+    line_up(*p.board, p.machine);
+    for (Handle kid : w_.kids(p.machine)) line_up(*p.board, kid.id);
+}
+
+// By how far it is from where the machine looks; what has no place on the board comes first.
+void TreeSync::line_up(Board& b, Id id) {
+    const auto* at = b.placed != kNoType ? static_cast<const WorldPlacement*>(s_.get(id, b.placed)) : nullptr;
+    const Vec3d& from = b.looks_at;
+    const double away = at ? std::hypot(from.x - std::clamp(from.x, at->bmin.x, at->bmax.x), from.y - std::clamp(from.y, at->bmin.y, at->bmax.y)) : -1;
+    b.nearest.emplace(away, id.v);
+}
+
+// The nearest of what the machine doesn't have yet, each after what it is in.
+void TreeSync::write_piece(Peer& p, FrameWriter& f) {
+    Board& b = *p.board;
+    for (size_t n = 0; b.looked < kBuckets && n < kLookedAt; ++b.looked)
+        index_.each(b.looked, w_, [&](Id id) {
+            ++n;
+            if (!p.held.has(id) && in_tree(p, id)) line_up(b, id);
         });
-        f.begin(Msg::Create);
-        encode_element(w_, id, f.w, config_.timing.zero_run);
-        f.end();
-        p.held.set(id, true);
+    write_state(p, f);
+    for (size_t sent = 0; sent < config_.piece && !b.nearest.empty(); b.nearest.pop()) {
+        const Id id(b.nearest.top().second);
+        if (p.held.has(id) || !in_tree(p, id)) continue;
+        sent += write_above(p, id, f, Turn::Board) + 1;
+        write_entity(p, id, f, Turn::Board);
     }
-    std::stable_sort(payloads.begin(), payloads.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
-    for (const auto& [away, h] : payloads)
-        if (p.has.try_emplace(h).second) p.offered.emplace_back(h, Turn::Board);
+    if (b.looked == kBuckets && b.nearest.empty() && !share_->filling(p.machine)) p.board.reset();
+}
+
+// The end of a main-node step, with the next piece of a board once the one before has left with what it shows.
+void TreeSync::write_end(Peer& p, FrameWriter& f, uint64_t step) {
+    const bool board = p.board != nullptr;
+    if (board && p.board->leaving.expired() && (p.payloads.empty() || p.payloads.back().turn != Turn::Board)) write_piece(p, f);
+    f.begin(Msg::End);
+    f.end();
+    if (board && !p.board) write_joined(f, step);
 }
 
 void TreeSync::catch_up(Peer& p, FrameWriter& f, uint64_t since) {
@@ -953,11 +1019,7 @@ void TreeSync::catch_up(Peer& p, FrameWriter& f, uint64_t since) {
     std::sort(changed.begin(), changed.end());
     for (const auto& [d, id] : changed) {
         if (in_tree(p, id)) {
-            each_component(w_, id, [&](TypeId t, const void* v, size_t) { offer(p, s_.type(t), v); });
-            f.begin(Msg::Create);
-            encode_element(w_, id, f.w, config_.timing.zero_run);
-            f.end();
-            p.held.set(id, true);
+            write_entity(p, id, f);
         } else if (p.held.has(id)) {
             write_destroy(f, id);
             p.held.set(id, false);
@@ -1030,7 +1092,7 @@ void TreeSync::on_welcome(Peer& p, Reader& r) {
     config_.board = board;
     const uint64_t before = began ? began - 1 : 0;
     if (run != run_) {
-        value_steps_.clear();
+        p.value_steps.clear();
         waiting_.clear();
         kept_.clear();
         p.applied = std::min(p.applied, before);
@@ -1052,11 +1114,18 @@ void TreeSync::on_welcome(Peer& p, Reader& r) {
     p.resend_after = done;
     rebuild_own(done);
     trim_outbox(saved);
-    if (fresh) snapshot_ = std::make_unique<IdSet>();
-    else snapshot_.reset();
+    coming_ = fresh ? std::make_unique<Coming>() : nullptr;
     caught_up_ = !fresh;
-    // What was asked for before this join is asked for again.
-    for (auto& [h, want] : wanted_) want = {0, config_.timing.pull_wait, want.read};
+    p.hashed = 0;
+    p.summary_at = 0;
+    // What was asked for before this join is asked for again, and what only a full board names comes with it.
+    ask_now_.clear();
+    for (auto& [h, want] : wanted_) {
+        want.at = fresh && !want.read ? clock_ : 0;
+        want.wait = config_.timing.pull_wait;
+        want.board = fresh;
+        if (!want.at) ask_now_.push_back(h);
+    }
 }
 
 // A registry entry from the main node: bound here by name and layout, its wire number mapped, older values converted.
@@ -1078,34 +1147,37 @@ void TreeSync::on_typedef(Reader& r) {
     types_changed_ = true;
 }
 
-// The tree is the main node's copy with the machine's own pending changes on top: a snapshot drops what it does not hold unless the machine made it or moved it in since, then the machine's pending steps go back on.
-void TreeSync::on_joined(Peer& p, Reader& r) {
-    const uint64_t step = r.u64();
-    if (r.failed() || !p.welcomed) return;
-    const bool fresh = snapshot_ != nullptr;
-    if (snapshot_) {
-        std::vector<Id> stale;
-        each_element(s_, [&](Id id) {
-            if (in_tree(p, id) && !snapshot_->has(id) && own_place(id) <= p.mark.of(id) && !waiting_.count(id.v)) stale.push_back(id);
-        });
-        for (Id id : stale) keep_place(id, {}, true);
-        delete_kept();
-        std::vector<Id> gone;
-        for (const auto& [v, h] : hidden_)
-            if (!snapshot_->has(Id(v)) && own_place(Id(v)) <= p.mark.of(Id(v))) gone.push_back(Id(v));
-        for (Id id : gone) drop_hidden(id);
-        snapshot_.reset();
-    }
+// The machine's tree is live: its changes go out.
+void TreeSync::start(Peer& p) {
     each_element(s_, [&](Id id) {
         if (in_tree(p, id) && !p.structure.count(id.v)) p.held.set(id, true);
     });
     if (const NextId* next = s_.alive(p.machine) ? w_.get<NextId>(p.machine) : nullptr) s_.set_next_counter(s_.device, next->counter);
     p.joined = true;
     p.last_send = 0;
-    if (fresh) replay_outbox(p.mark);
-    show_hidden();
     p.sent_through = std::max(p.resend_after, p.read);
     send_outbox(p);
+}
+
+// The tree is the main node's copy with the machine's own pending changes on top: what it had before and a whole board didn't bring goes unless the machine moved it since, then the machine's pending steps go back on.
+void TreeSync::on_joined(Peer& p, Reader& r) {
+    const uint64_t step = r.u64();
+    if (r.failed() || !p.welcomed) return;
+    const std::unique_ptr<Coming> board = std::move(coming_);
+    if (board) {
+        for (uint64_t v : board->had)
+            if (own_place(Id(v)) <= p.mark.of(Id(v)) && !waiting_.count(v)) {
+                if (s_.alive(Id(v)) && in_tree(p, Id(v))) keep_place(Id(v), {}, true);
+                else drop_hidden(Id(v));
+            }
+        delete_kept();
+    }
+    if (!p.joined) start(p);
+    if (board) {
+        replay_outbox(p.mark);
+        write_cursor(p);
+    }
+    show_hidden();
     if (s_.alive(p.machine)) w_.emit(p.machine, BoardJoined{step});
 }
 
@@ -1129,16 +1201,36 @@ void TreeSync::apply_step(Peer& p, StepIn& s) {
     show_hidden();
     trim_outbox(s.saved);
     w_.set_board_step(s.step);
-    if (snapshot_)
+    if (coming_) {
+        std::unordered_set<uint64_t>& had = coming_->had;
+        if (!std::exchange(coming_->began, true)) {
+            const auto add = [&](Id id) {
+                if (own_place(id) <= p.mark.of(id)) had.insert(id.v);
+            };
+            each_element(s_, [&](Id id) {
+                if (in_tree(p, id)) add(id);
+            });
+            for (const auto& [v, h] : hidden_) add(Id(v));
+        }
         each_batch_frame(s.frames, [&](size_t, size_t, Msg kind, Reader& fr) {
-            if (kind == Msg::Create) snapshot_->set(fr.id(), true);
+            if (kind == Msg::Create) had.erase(fr.id().v);
         });
+    }
+    write_cursor(p);
+}
+
+// How far this machine's world is: with part of a board from nowhere, so that it gets all of it if it opens again, and any entity it lacks may still come.
+void TreeSync::write_cursor(Peer& p) {
     if (!s_.alive(p.machine)) return;
-    std::vector<uint64_t> held;
-    for (const auto& [v, wt] : waiting_)
-        if (!s_.alive(Id(v))) held.push_back(Id(v).counter());
-    SyncCursor cursor{run_, s.step};
-    set_held(cursor, std::move(held));
+    SyncCursor cursor{coming_ ? 0 : run_, p.applied};
+    if (coming_ || waiting_.size() > kListedHeld) {
+        cursor.held_last[0] = ~uint64_t(0);
+    } else {
+        std::vector<uint64_t> held;
+        for (const auto& [v, wt] : waiting_)
+            if (!s_.alive(Id(v))) held.push_back(Id(v).counter());
+        set_held(cursor, std::move(held));
+    }
     w_.set(p.machine, cursor);
 }
 
@@ -1221,7 +1313,7 @@ void TreeSync::apply_main(Peer& p, uint64_t step, uint64_t through, bool state, 
             if (!state) keep_value(id, wire, kind == Msg::Set ? &value : nullptr);
             return;
         }
-        if (kind == Msg::Set && !value_steps_.state(id, t, step)) return;
+        if (kind == Msg::Set && !p.value_steps.state(id, t, step)) return;
         if (hidden) keep_hidden(id, wire, kind == Msg::Set ? &value : nullptr);
         else if (kind == Msg::Remove) s_.remove(id, t);
         else put_value(id, t, value);
@@ -1269,7 +1361,7 @@ void TreeSync::take_element(Peer& p, Reader r, uint64_t step, uint64_t through, 
             if (!state) keep_value(id, wire, &value);
             continue;
         }
-        if (!value_steps_.state(id, t, step)) continue;
+        if (!p.value_steps.state(id, t, step)) continue;
         if (shown) put_value(id, t, value);
         else keep_hidden(id, wire, &value);
     }
@@ -1310,7 +1402,7 @@ void TreeSync::destroy_tree(Id id) {
     for (Id kid : waits) hide(kid, s_.parent(kid));
     for (auto it = below.rbegin(); it != below.rend(); ++it) {
         main_->held.set(*it, false);
-        value_steps_.forget(*it);
+        main_->value_steps.forget(*it);
         s_.destroy(*it);
         drop_hidden_under(*it);
     }
@@ -1427,7 +1519,7 @@ void TreeSync::hide(Id id, Id parent) {
             h.values.emplace_back(s_.to_wire(t), std::vector<std::byte>(bytes, bytes + size));
         });
         main_->held.set(*it, false);
-        value_steps_.forget(*it);
+        main_->value_steps.forget(*it);
         s_.destroy(*it);
     }
 }
@@ -1510,7 +1602,7 @@ void TreeSync::drop_hidden(Id id) {
     unpin(hid->second);
     hidden_.erase(hid);
     main_->held.set(id, false);
-    value_steps_.forget(id);
+    main_->value_steps.forget(id);
     drop_hidden_under(id);
 }
 
@@ -1760,8 +1852,8 @@ void TreeSync::take_value(Peer& p, uint64_t step, uint64_t applied, Id id, TypeI
         if (value) value = &merged;
     }
     if (changed && value) {
-        if (value_steps_.state(id, t, step)) put_value(id, t, *value);
-    } else if (changed && (!live_policy(id) || value_steps_.live(id, t, step))) {
+        if (p.value_steps.state(id, t, step)) put_value(id, t, *value);
+    } else if (changed && (!live_policy(id) || p.value_steps.live(id, t, step))) {
         // A live value older than its removal that comes after it does not bring it back.
         s_.remove(id, t);
     }
@@ -1825,7 +1917,7 @@ void TreeSync::take_deletes(Peer& p, uint64_t step, std::vector<std::pair<Id, ui
         for (auto it = subtree.rbegin(); it != subtree.rend(); ++it) {
             waiting_.erase(it->v);
             p.held.set(*it, false);
-            value_steps_.forget(*it);
+            p.value_steps.forget(*it);
             s_.destroy(*it);
         }
     }
@@ -1850,11 +1942,7 @@ void TreeSync::write_answers(Peer& p, FrameWriter& f) {
     }
     std::sort(order.begin(), order.end());
     for (const auto& [d, e] : order) {
-        each_component(w_, e, [&](TypeId t, const void* v, size_t) { offer(p, s_.type(t), v); });
-        f.begin(Msg::Create);
-        encode_element(w_, e, f.w, config_.timing.zero_run);
-        f.end();
-        p.held.set(e, true);
+        write_entity(p, e, f);
         changes_.changed(e, now);
     }
     p.answers.clear();
@@ -1890,7 +1978,7 @@ void TreeSync::on_payload_gone(Peer& p, Hash128 h) {
             changes_.deleted(id, w_.step_number());
         }
         answer(p, id, false);
-        count_missing(wt);
+        count_missing(v, wt);
         if (wt.frames.empty()) done.push_back(v);
     }
     for (uint64_t v : done) waiting_.erase(v);
@@ -1992,7 +2080,7 @@ void TreeSync::put_value(Id id, TypeId t, const std::vector<std::byte>& value) {
     if (to != t) s_.remove(id, t);
     s_.add(id, to, s_.meta[to].size ? data : nullptr);
     for_each_payload(s_.type(to), data, [&](Hash128 h, Delivery d) {
-        if (lacks(h, d)) wanted_.try_emplace(h, Want{0, config_.timing.pull_wait});
+        if (lacks(h, d)) wanted(h, 0);
     });
 }
 
@@ -2023,7 +2111,7 @@ void TreeSync::apply_live(Peer& p, Reader& r) {
         if (missing) return;
     }
     for (const auto& [t, v] : values)
-        if (value_steps_.live(h.id, t, h.step)) put_value(h.id, t, v);
+        if (p.value_steps.live(h.id, t, h.step)) put_value(h.id, t, v);
     if (!config_.main) w_.raise_live_step(h.step);
 }
 
@@ -2108,7 +2196,9 @@ void TreeSync::hold(Waiting& wt, uint64_t step, uint64_t applied, bool state, st
         if (size_t(std::ranges::count_if(wt.frames, same)) >= kHeldValues) wt.frames.erase(std::prev(newest.base()));
     }
     wt.frames.push_back({step, hold_from_ ? hold_from_ : step, applied, state, std::vector<std::byte>(whole.begin(), whole.end())});
-    count_missing(wt);
+    const uint64_t v = body_of(whole).id().v;
+    if (!config_.main && wt.frames.size() == 1) first_held_.emplace(step, v);
+    count_missing(v, wt);
 }
 
 bool TreeSync::in_check(Hash128 h) const {
@@ -2128,13 +2218,24 @@ bool TreeSync::lacking(const Waiting& wt, size_t n) {
 }
 
 // What a hold lacks, the pushed payloads its changes name, and how many of its changes can go without it.
-void TreeSync::count_missing(Waiting& wt) {
-    wt.missing.clear();
-    for (const HeldFrame& f : wt.frames) missing_in(frame_kind(f.bytes.data()), body_of(f.bytes), wt.missing);
-    for (wt.go = wt.frames.size(); wt.go && lacking(wt, wt.go); --wt.go) {}
+void TreeSync::count_missing(uint64_t v, Waiting& wt) {
+    const std::vector<Hash128> had = std::exchange(wt.missing, {});
     // A payload comes with what names it, unless the other side sent it before and this one has freed it.
     const Peer* from = peer_by_machine(wt.peer);
-    for (Hash128 h : wt.missing) wanted_.try_emplace(h, Want{from && from->has.count(h) ? 0 : clock_, config_.timing.pull_wait, false, snapshot_ != nullptr});
+    for (const HeldFrame& f : wt.frames) {
+        const size_t counted = wt.missing.size();
+        missing_in(frame_kind(f.bytes.data()), body_of(f.bytes), wt.missing);
+        for (size_t i = counted; i < wt.missing.size(); ++i) {
+            const Hash128 h = wt.missing[i];
+            if (std::ranges::count(had, h)) continue;
+            const bool fresh = !wanted_.count(h);
+            Want& want = wanted(h, from && from->has.count(h) ? 0 : clock_);
+            if (fresh) want.board = f.state && coming_;
+            want.holds.push_back(v);
+        }
+    }
+    for (wt.go = wt.frames.size(); wt.go && lacking(wt, wt.go); --wt.go) {}
+    if (wt.go) ready_.insert(v);
 }
 
 // Whether an element is not here and a hold from that peer holds its create, so letting that hold go makes it.
@@ -2158,10 +2259,9 @@ bool TreeSync::waits_for_place(const HeldFrame& f, uint64_t peer) const {
 
 // On a machine, a hold on a loop of holds whose payloads are all here, each waiting for the next to make its place; none if there is no such loop.
 uint64_t TreeSync::looped_hold() const {
-    for (const auto& [v, wt] : waiting_) {
-        if (!wt.go) continue;
+    for (uint64_t v : ready_) {
         std::unordered_set<uint64_t> seen{v};
-        const Waiting* at = &wt;
+        const Waiting* at = &waiting_.at(v);
         for (;;) {
             Id place;
             for (const HeldFrame& f : at->frames)
@@ -2195,7 +2295,7 @@ bool TreeSync::let_go(uint64_t v, bool all, std::unordered_set<uint64_t>& touche
     const uint64_t peer = wt.peer;
     const bool ended = wt.frames.empty();
     if (ended) waiting_.erase(held);
-    else count_missing(wt);
+    else count_missing(v, wt);
     Peer* p = peer_by_machine(peer);
     if (!p) return true;
     touched.insert(peer);
@@ -2228,18 +2328,14 @@ bool TreeSync::let_go(uint64_t v, bool all, std::unordered_set<uint64_t>& touche
 
 // Held changes go once their payloads are here, never without them, each once the element it is placed under is made. On a machine, holds that wait on each other round a loop go anyway: an element whose place is not in its tree is hidden until it is.
 void TreeSync::release_waiting() {
-    if (waiting_.empty()) return;
-    if (w_.payloads().arrivals() != arrivals_seen_)
-        for (auto& [id, wt] : waiting_)
-            if (std::erase_if(wt.missing, [&](Hash128 h) { return w_.payloads().get(h) != nullptr; })) count_missing(wt);
-    arrivals_seen_ = w_.payloads().arrivals();
     std::unordered_set<uint64_t> touched;
-    for (;;) {
-        std::vector<uint64_t> ready;
-        for (const auto& [id, wt] : waiting_)
-            if (wt.go) ready.push_back(id);
+    while (!ready_.empty()) {
         bool moved = false;
-        for (uint64_t v : ready) moved = let_go(v, false, touched) || moved;
+        for (uint64_t v : std::vector<uint64_t>(ready_.begin(), ready_.end())) moved = let_go(v, false, touched) || moved;
+        std::erase_if(ready_, [&](uint64_t v) {
+            const auto held = waiting_.find(v);
+            return held == waiting_.end() || !held->second.go;
+        });
         if (moved) continue;
         const uint64_t looped = config_.main ? 0 : looped_hold();
         if (!looped || !let_go(looped, true, touched)) break;
@@ -2253,8 +2349,21 @@ void TreeSync::on_summary(Peer& p, Reader& r) {
     // What waits to be taken in would only be sent again.
     if (!p.new_to_take.empty() || !p.board_to_take.empty()) return;
     p.summary_at = w_.step_number();
+    if (!hash_some(p)) return;
     p.sums.refresh([&](uint32_t b) { return bucket_hash(index_, w_, b, scratch_, [&](Id id) { return in_tree(p, id); }); });
     answer_summary(r, p.sums, p.check);
+}
+
+// After a join the whole tree is hashed over several steps, for the first check; whether that is done.
+bool TreeSync::hash_some(Peer& p) {
+    for (size_t n = 0; p.hashed < kBuckets && n < kHashedInAStep; ++p.hashed) {
+        if (!std::exchange(p.sums.dirty[p.hashed], uint8_t(0))) continue;
+        p.sums.sums[p.hashed] = bucket_hash(index_, w_, p.hashed, scratch_, [&](Id id) {
+            ++n;
+            return in_tree(p, id);
+        });
+    }
+    return p.hashed == kBuckets;
 }
 
 void TreeSync::on_want_group(Peer& p, Reader& r) {
@@ -2437,8 +2546,9 @@ void TreeSync::on_payload(Peer& p, net::Arrival& a, std::span<const std::byte> b
 }
 
 void TreeSync::put(Check& c) {
-    if (c.sound) w_.payloads().put(c.payload, std::move(c.bytes), w_.step_number());
-    else w_.report("sync: payload %016llx%016llx arrived damaged; dropped", (unsigned long long)c.payload.hi, (unsigned long long)c.payload.lo);
+    if (!c.sound) return w_.report("sync: payload %016llx%016llx arrived damaged; dropped", (unsigned long long)c.payload.hi, (unsigned long long)c.payload.lo);
+    w_.payloads().put(c.payload, std::move(c.bytes), w_.step_number());
+    came(c.payload);
 }
 
 // What was checked since the last step shows before what comes now.
@@ -2494,9 +2604,9 @@ void TreeSync::publish() {
             note(*p, changes, ops);
             send(*p);
             // What still waits to go differs there, and would only be sent twice.
-            if (!p->unsent.empty() || !p->payloads.empty() || !p->structure.empty() || !p->values.idle() || !p->answers.empty() || small_on_the_way(*p) > 1) continue;
+            if (p->board || !p->unsent.empty() || !p->payloads.empty() || !p->structure.empty() || !p->values.idle() || !p->answers.empty() || small_on_the_way(*p) > 1) continue;
             send_buckets(*p);
-            if (now - p->summary_at >= config_.timing.summary_every) send_summary(*p);
+            if (now - p->summary_at >= config_.timing.summary_every && hash_some(*p)) send_summary(*p);
         }
         if (sweep) changes_.forget_before(now > config_.timing.catch_up_steps ? now - config_.timing.catch_up_steps : 0);
     } else {
@@ -2517,6 +2627,7 @@ void TreeSync::publish() {
             encode_step(p, f, seq() + 1, seen());
         }
         send(p);
+        if (p.summary_at) hash_some(p);
         if (disk_ && seq() + kStepBlock / 2 > reserved_) {
             reserved_ = seq() + kStepBlock;
             persist_dirty_ = true;
@@ -2558,7 +2669,9 @@ void TreeSync::note(Peer& p, std::span<const Change> changes, std::span<const Lo
         const Op op = o.op.op;
         // An element made here is new to the other side, even one made before sync knew its machine and counted the tree as held.
         if (op == Op::Create) p.held.set(id, false);
-        if (op == Op::Create || op == Op::Destroy || op == Op::Parent) p.structure.insert(id.v);
+        // What another iPad's board fills this one with goes like the rest of a board, not as something new.
+        if (op == Op::Create && p.board && o.author == share::kFilling) line_up(*p.board, id);
+        else if (op == Op::Create || op == Op::Destroy || op == Op::Parent) p.structure.insert(id.v);
         else if (sends(id, o.op.type)) p.values.mark(id, o.op.type, now);
     }
     for (const Change& c : changes) {
@@ -2744,7 +2857,7 @@ void TreeSync::send(Peer& p) {
         it = p.settling.erase(it);
     }
     // A machine cuts its steps into its outbox as each step begins; the rate spaces what goes out.
-    if (config_.main && p.unsent.empty() && now - p.last_send >= gap(p)) {
+    if (config_.main && p.unsent.empty() && (p.board || now - p.last_send >= gap(p))) {
         FrameWriter f;
         send_types(p, f);
         if (encode_step(p, f, now, 0)) p.last_send = now;
@@ -2770,6 +2883,7 @@ bool TreeSync::encode_step(Peer& p, FrameWriter& f, uint64_t step, uint64_t appl
     std::unordered_set<uint64_t> sent;
     for (const auto& [d, id] : moved) {
         if (in_tree(p, id)) {
+            write_above(p, id, f);
             if (!p.held.has(id)) write_create(p, id, f, sent);
             else if (!sent.count(id.v)) {
                 f.begin(Msg::Parent);
@@ -2799,8 +2913,7 @@ bool TreeSync::encode_step(Peer& p, FrameWriter& f, uint64_t step, uint64_t appl
         if (p.answers.empty() && p.untold && p.read != p.applied) write_state(p, f);
         // The main node's steps go even when empty: they carry the board step a machine's library reads, and what it did and saved.
         write_answers(p, f);
-        f.begin(Msg::End);
-        f.end();
+        write_end(p, f, step);
         return true;
     }
     if (f.w.size() == body) {
@@ -2836,15 +2949,28 @@ bool TreeSync::encode_step(Peer& p, FrameWriter& f, uint64_t step, uint64_t appl
     return true;
 }
 
+void TreeSync::write_entity(Peer& p, Id id, FrameWriter& f, Turn turn) {
+    each_component(w_, id, [&](TypeId t, const void* v, size_t) { offer(p, s_.type(t), v, turn); });
+    f.begin(Msg::Create);
+    encode_element(w_, id, f.w, config_.timing.zero_run);
+    f.end();
+    p.held.set(id, true);
+}
+
+// What the entity is in and the other side doesn't have yet, from the top; how many those were.
+size_t TreeSync::write_above(Peer& p, Id id, FrameWriter& f, Turn turn) {
+    std::vector<Id> above;
+    for (Id up = w_.parent(id); up && !p.held.has(up); up = w_.parent(up)) above.push_back(up);
+    for (Id up : above | std::views::reverse) write_entity(p, up, f, turn);
+    return above.size();
+}
+
+// A new entity with what is in it.
 void TreeSync::write_create(Peer& p, Id id, FrameWriter& f, std::unordered_set<uint64_t>& sent) {
     std::vector<Id> order{id};
     for (size_t i = 0; i < order.size(); ++i) {
         const Id e = order[i];
-        each_component(w_, e, [&](TypeId t, const void* v, size_t) { offer(p, s_.type(t), v); });
-        f.begin(Msg::Create);
-        encode_element(w_, e, f.w, config_.timing.zero_run);
-        f.end();
-        p.held.set(e, true);
+        write_entity(p, e, f);
         sent.insert(e.v);
         for (Handle kid : w_.kids(e))
             if (!p.held.has(kid.id)) order.push_back(kid.id);
@@ -2867,9 +2993,9 @@ void TreeSync::write_values(Peer& p, Id id, const std::vector<TypeId>& types, Fr
 }
 
 // Payloads go with the step naming them: the main node pushes the pushed fields, a machine every payload it names.
-void TreeSync::offer(Peer& p, const TypeInfo& t, const void* value) {
+void TreeSync::offer(Peer& p, const TypeInfo& t, const void* value, Turn turn) {
     for_each_payload(t, value, [&](Hash128 h, Delivery d) {
-        if ((!config_.main || d == Delivery::Pushed) && p.has.try_emplace(h).second) p.offered.emplace_back(h, Turn::New);
+        if ((!config_.main || d == Delivery::Pushed) && p.has.try_emplace(h).second) p.offered.emplace_back(h, turn);
     });
 }
 
@@ -2946,8 +3072,10 @@ void TreeSync::queue(Peer& p, FrameWriter& f) {
 
 void TreeSync::drain(Peer& p) {
     while (!p.unsent.empty()) {
-        const Sent r = send_record(p, kStepChannel, net::DeliveryRule::Ordered, 0, kStepWeight, resident(p.unsent.front()));
+        const auto leaving = std::make_shared<const char>();
+        const Sent r = send_record(p, kStepChannel, net::DeliveryRule::Ordered, 0, kStepWeight, std::make_shared<LeavingSource>(resident(p.unsent.front()), leaving));
         if (r == Sent::Wait) break;
+        if (p.board) p.board->leaving = leaving;
         if (r == Sent::Refused) w_.report("sync: the network refused a step record of %zu bytes; dropped", p.unsent.front()->size());
         p.unsent.pop_front();
     }
@@ -2970,8 +3098,6 @@ void TreeSync::send_payloads(Peer& p) {
     // Those behind one that is still being read from the files go ahead of it, and are read meanwhile.
     for (size_t at = 0; at < std::min(p.payloads.size(), kReadAhead);) {
         const PayloadOut out = p.payloads[at];
-        // The nearest go beside the board itself, the rest once it is there.
-        if (out.turn == Turn::Board && small.empty() && !p.board_sent.expired() && !p.chains.empty()) break;
         const auto taken = [&] { p.payloads.erase(p.payloads.begin() + std::ptrdiff_t(at)); };
         Payloads& pl = w_.payloads();
         std::shared_ptr<const PayloadBytes> data = pl.share(out.hash);

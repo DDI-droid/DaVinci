@@ -15,10 +15,10 @@
 
 namespace dv::share {
 
+const Author kFilling{kNodeDevice, sync::kSyncAgent};
+
 namespace {
 
-// Giving an iPad what the others have is nobody's change, so what that iPad does meanwhile still counts.
-constexpr Author kFilling{kNodeDevice, sync::kSyncAgent};
 // How many components' past is kept for iPads that may not know it yet, and at most how many bytes of each: a second of a drag.
 constexpr size_t kMostPast = 8192;
 constexpr size_t kPastBytes = 8192;
@@ -72,7 +72,7 @@ Id raised_on(World& w, Id entity) {
     return w.alive(original) && !kept_own(w, entity) && !kept_own(w, original) ? original : entity;
 }
 
-Share::Share(World& w) : w_(w), s_(w.store()), turn_(w.step_number()) {
+Share::Share(World& w, size_t piece) : w_(w), s_(w.store()), piece_(piece), turn_(w.step_number()) {
     w_.type<Copy>();
     w_.type<NotShared>();
 }
@@ -82,14 +82,22 @@ void Share::run() {
     // What changed while it was off is not known, so it starts again from the trees as they are.
     if (again) forget();
     turn_ = w_.step_number();
-    copy_changes(again);
+    copy_changes(again, true);
 }
 
 void Share::keep_up() {
-    if (trees_.size() > 1 && w_.step_number() <= turn_ + 1) copy_changes(false);
+    if (trees_.size() > 1 && w_.step_number() <= turn_ + 1) copy_changes(false, false);
 }
 
-void Share::copy_changes(bool again) {
+bool Share::filling(Id machine) const {
+    const Pool& boards = boards_of(w_);
+    if (boards.count < 2 || w_.step_number() > turn_ + 1) return false;
+    for (const Tree& t : trees_)
+        if (t.machine == machine) return !t.fill.empty();
+    return std::any_of(boards.owner, boards.owner + boards.count, [&](Id board) { return w_.parent(board) == machine && shares(board); });
+}
+
+void Share::copy_changes(bool again, bool in_turn) {
     if (read_step_ != w_.step_number()) ops_read_ = changes_read_ = 0;
     read_step_ = w_.step_number();
     if (boards_of(w_).count < 2) return forget();
@@ -105,8 +113,9 @@ void Share::copy_changes(bool again) {
     drop_trees();
     follow(ops, changes);
     find_trees(again);
-    // Once everything has its place, so that what a value names is there to be named.
-    for (const Fresh& f : fresh_) level(f);
+    if (in_turn) fill();
+    // Once everything has its place, so that what a value names is there to be named; that may bring more.
+    for (size_t i = 0; i < fresh_.size(); ++i) level(Fresh(fresh_[i]));
     fresh_.clear();
     spread(ops, changes);
     write_as(own_author);
@@ -200,7 +209,7 @@ void Share::find_trees(bool again) {
     const auto fresh = std::find_if(found.begin(), found.end(), [](const auto& f) { return f.first; });
     for (auto f = found.begin(); f != fresh; ++f) add_tree(f->second, false);
     if (again) catch_up();
-    for (auto f = fresh; f != found.end(); ++f) add_tree(f->second, !trees_.empty());
+    for (auto f = fresh; f != found.end(); ++f) add_tree(f->second, true);
 }
 
 // What was made or deleted while it was off; what was taken out of something deleted goes where it stands on the other iPads.
@@ -230,22 +239,39 @@ void Share::catch_up() {
     }
 }
 
-void Share::add_tree(Id board, bool fill) {
+void Share::add_tree(Id board, bool fresh) {
     const size_t tree = trees_.size();
-    trees_.push_back({w_.parent(board), board, std::vector<Id>(originals_.size())});
+    trees_.push_back({w_.parent(board), board, std::vector<Id>(originals_.size()), {}, {}});
     write_as(kFilling);
-    if (fill) {
+    // What is on the first board is entered as the next one is filled with it.
+    if (fresh && !tree) return (void)enter(tree, board);
+    if (fresh) {
         const Id first = trees_.front().board;
         w_.set(board, Copy{originals_[*numbers_.find(first.v)]});
         fresh_.push_back({first, board, kFilling});
     }
     const std::vector<Id> mine = under(board, false);
     for (Id id : mine) enter(tree, id);
-    if (!fill) return;
+    if (!fresh) return;
     for (size_t k = 0; k < tree; ++k) {
+        trees_[tree].fill.push_back(trees_[k].board);
         for (Id id : mine) copy_into(k, id);
-        for (Id id : under(trees_[k].board, false)) copy_into(tree, id);
     }
+}
+
+// Each new iPad's tree gets some more of what the others have.
+void Share::fill() {
+    write_as(kFilling);
+    for (size_t tree = 0; tree < trees_.size(); ++tree)
+        for (size_t n = 0; n < piece_ && !trees_[tree].fill.empty(); ++n) {
+            const Id id = trees_[tree].fill.front();
+            trees_[tree].fill.pop_front();
+            size_t from = 0;
+            if (!s_.alive(id) || where_is(id, from) != Where::Shared || from == tree) continue;
+            if (!trees_[tree].kept.count(enter(from, id))) copy_into(tree, id);
+            for (Handle kid : w_.kids(id))
+                if (!own(kid.id)) trees_[tree].fill.push_back(kid.id);
+        }
 }
 
 // The entity's number, that of the one it is a copy of if there is one.
@@ -273,13 +299,25 @@ uint32_t Share::enter(size_t tree, Id id) {
 // Makes the entity in another tree, unless it is there or that tree lacks its place.
 void Share::copy_into(size_t tree, Id id) {
     const uint32_t* n = numbers_.find(id.v);
-    const uint32_t* up = numbers_.find(w_.parent(id).v);
-    if (!n || !up || trees_[tree].at[*n] || !trees_[tree].at[*up]) return;
+    if (!n || trees_[tree].at[*n]) return;
     const uint32_t number = *n;
-    const Id made = w_.create(trees_[tree].at[*up], Copy{originals_[number]});
+    const Id parent = bring(tree, w_.parent(id));
+    if (!parent) return;
+    const Id made = w_.create(parent, Copy{originals_[number]});
     trees_[tree].at[number] = made;
     numbers_[made.v] = number;
     fresh_.push_back({id, made, w_.author()});
+}
+
+// What stands for the entity in a tree, if anything does; one that is still being filled gets it at once.
+Id Share::bring(size_t tree, Id id) {
+    const bool filling = !trees_[tree].fill.empty();
+    if (filling && s_.alive(id) && !numbers_.contains(id.v)) place(id);
+    const uint32_t* n = numbers_.find(id.v);
+    if (!n) return {};
+    const uint32_t number = *n;
+    if (filling && !trees_[tree].at[number] && !trees_[tree].kept.count(number)) copy_into(tree, id);
+    return trees_[tree].at[number];
 }
 
 // A tree no longer has this one; a number no tree has is free again.
@@ -360,13 +398,15 @@ bool Share::place(Id id) {
 
 // Puts the others where this one stands; false if one can't go there yet.
 bool Share::move(Id id, const Author& by) {
-    const std::optional<Spot> at = spot_of(id), up = spot_of(w_.parent(id));
-    if (!at || !up) return true;
+    const std::optional<Spot> at = spot_of(id);
+    if (!at) return true;
     bool done = true;
     for (size_t k = 0; k < trees_.size(); ++k) {
-        const Id copy = trees_[k].at[at->number], parent = trees_[k].at[up->number];
-        if (k == at->tree || !copy || !parent || w_.parent(copy) == parent) continue;
+        const Id copy = trees_[k].at[at->number];
+        if (k == at->tree || !copy) continue;
         write_as(by);
+        const Id parent = bring(k, w_.parent(id));
+        if (!parent || w_.parent(copy) == parent) continue;
         if (w_.set_parent(copy, parent)) remember(copy, kNoType, nullptr);
         else done = false;
     }
@@ -381,7 +421,10 @@ void Share::leave(Id id) {
     for (const Tree& t : trees_)
         if (!s_.alive(standing) && t.at[at->number]) standing = t.at[at->number];
     for (Id e : under(standing, true))
-        if (const uint32_t* n = numbers_.find(e.v)) clear(at->tree, *n);
+        if (const uint32_t* n = numbers_.find(e.v)) {
+            if (!trees_[at->tree].fill.empty()) trees_[at->tree].kept.insert(*n);
+            clear(at->tree, *n);
+        }
 }
 
 // An entity gone from its board goes from the others.
@@ -421,16 +464,16 @@ void Share::level(const Fresh& f) {
 // Makes a component of one entity what it is on another; known is one its iPad may be changing at this moment. The iPad that draws a stroke finishes it, and the machine that makes a stream makes it for every iPad.
 void Share::give(Id from, Id to, TypeId t, const Author& by, bool known) {
     if (!sync::synced(s_, t) || std::ranges::find(never_, t) != never_.end() || t == w_.type<NotShared>() || own(from, t) || own(to, t)) return;
+    write_as(by);
     const TypeInfo& type = s_.type(t);
     const void* value = s_.get(from, t);
-    const void* had = s_.get(to, t);
     if (value) {
         const auto* bytes = static_cast<const std::byte*>(value);
         value_.assign(bytes, bytes + type.size);
         if (t != sink_) name_own(type, spot_of(to)->tree);
     }
+    const void* had = s_.get(to, t);
     if (value ? had && (!type.size || same_value(type, had, value_.data())) : !had) return;
-    write_as(by);
     if (known) remember(to, t, had);
     if (value) s_.add(to, t, type.size ? value_.data() : nullptr);
     else s_.remove(to, t);
@@ -444,8 +487,7 @@ void Share::name_own(const TypeInfo& type, size_t tree) {
             std::byte* at = value_.data() + f.offset + size_t(i) * sizeof(Id);
             Id named;
             std::memcpy(&named, at, sizeof(named));
-            const uint32_t* n = numbers_.find(named.v);
-            if (n && trees_[tree].at[*n]) std::memcpy(at, &trees_[tree].at[*n], sizeof(named));
+            if (const Id there = bring(tree, named)) std::memcpy(at, &there, sizeof(named));
         }
     }
 }
