@@ -477,7 +477,17 @@ TEST_CASE("model scene: one shows the area over its box until its mesh is on the
     CHECK(shows_area(before, 32, 32));
     CHECK(shows_area(before, 22, 18));
     CHECK(colour_at(before, 10, 32) == '.');
-    CHECK(colour_at(b.draw(), 32, 32) == 'r');
+    // Each frame has one of the two: an area that stayed would lie over the model.
+    const auto enough = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+    for (bool drawn = false; !drawn;) {
+        b.w->step();
+        const RenderResult now = b.frame();
+        drawn = now.drawn;
+        CHECK(now.drawn + now.scene_items == 1);
+        const Picture p = b.read();
+        CHECK((drawn ? colour_at(p, 32, 32) == 'r' : shows_area(p, 32, 32)));
+        REQUIRE(std::chrono::steady_clock::now() < enough);
+    }
 
     const char nonsense[] = "no mesh";
     model::Model m = *b.w->get<model::Model>(id);
