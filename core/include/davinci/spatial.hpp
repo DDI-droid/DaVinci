@@ -37,7 +37,9 @@ public:
     bool valid() const;
 
 private:
-    // A balanced tree of 2^32 boxes is under 48 deep; a query keeps at most one more entry than the depth.
+    // How many levels two halves of the tree may differ by: fewer make their boxes overlap, no limit makes a pile of boxes a list.
+    static constexpr int kUneven = 4;
+    // A tree of 2^32 boxes is then at most about 80 deep; a query keeps at most one more entry than the depth.
     static constexpr int kMaxStack = 96;
     static constexpr uint32_t kLeaf = 1u << 31;
     static constexpr uint32_t kHeightMask = kLeaf - 1;
@@ -72,6 +74,7 @@ private:
     void remove_leaf(int32_t leaf);
     void refit_up(int32_t from);
     int32_t balance(int32_t a);
+    void rotate(int32_t a);
     int32_t build(std::vector<int32_t>& leaves, size_t from, size_t to);
     int32_t check(int32_t n, int32_t parent, size_t& leaves) const;
 
