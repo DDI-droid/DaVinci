@@ -842,7 +842,7 @@ TEST_CASE("sync: sharing: a full board is copied for a second iPad in pieces, an
         most = std::max(most, now - std::min(now, had));
         return had = now;
     };
-    // Its copies come 100 a step.
+    // Its copies come 50 a step.
     s.pads.push_back(std::make_unique<Pad>(kNames[1], s.main, Start{}));
     Pad& b = s.pad(1);
     s.forest.machines.push_back(&b.m);
@@ -907,7 +907,7 @@ struct Filling {
     }
     static Start pieces() {
         Start start;
-        start.sync.piece = 10;
+        start.sync.piece = 20;
         return start;
     }
     bool has(Id id) {
@@ -1236,7 +1236,7 @@ public:
     // With small pieces a fourth iPad joins in the middle of it, and gets the board a few entities a step.
     explicit Play(uint64_t seed, bool small_pieces = false) : rng_(seed), small_pieces_(small_pieces) {
         Start start = unaided();
-        if (small_pieces) start.sync.piece = 6;
+        if (small_pieces) start.sync.piece = 8;
         shared_ = std::make_unique<Shared>(0, std::move(start));
         for (int i = 0; i < 3; ++i) add();
         shared_->w().system("test.play", [this](World& w) {
