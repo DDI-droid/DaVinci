@@ -71,6 +71,26 @@ Bytes with(Bytes file, std::string_view box, size_t at, std::string_view bytes) 
     return file;
 }
 
+uint32_t number_at(const Bytes& file, size_t at) {
+    uint32_t out = 0;
+    for (size_t i = 0; i < 4; ++i) out = out << 8 | uint8_t(file[at + i]);
+    return out;
+}
+
+// The file as cameras write it that give each place in 8 bytes; its index has to be last.
+Bytes with_wide_places(Bytes file) {
+    const size_t places = inside(file, "stco");
+    const uint32_t count = number_at(file, places + 4);
+    for (uint32_t i = 0; i < count; ++i) file.insert(file.begin() + std::ptrdiff_t(places + 8 + 8 * i), 4, std::byte{});
+    std::ranges::copy(bytes_of("co64"), file.begin() + std::ptrdiff_t(places - 4));
+    for (const char* box : {"co64", "stbl", "minf", "mdia", "trak", "moov"}) {
+        const size_t size = inside(file, box) - 8;
+        const uint32_t grown = number_at(file, size) + 4 * count;
+        for (size_t i = 0; i < 4; ++i) file[size + i] = std::byte(grown >> (24 - 8 * i));
+    }
+    return file;
+}
+
 // One picture as ffprobe says it: when it is shown in 15360ths of a second, its bytes, its place and whether it is a key picture.
 struct Probed {
     int64_t ticks = 0;
@@ -131,6 +151,16 @@ TEST_CASE("video: each picture of a file, its place, its time and whether it is 
         CHECK(file.width == 320);
         CHECK(file.height == 180);
     }
+}
+
+TEST_CASE("video: places in 8 bytes are read as those in 4") {
+    std::string problem;
+    const File narrow = read_whole("colours.mp4");
+    const std::optional<File> wide = video::read(with_wide_places(media("colours.mp4")), problem);
+    INFO(problem);
+    REQUIRE(wide);
+    REQUIRE(wide->pictures.size() == narrow.pictures.size());
+    for (size_t i = 0; i < narrow.pictures.size(); ++i) CHECK(wide->pictures[i].at == narrow.pictures[i].at);
 }
 
 TEST_CASE("video: a file says its codec, what a decoder starts with, and which way up a phone was held") {
