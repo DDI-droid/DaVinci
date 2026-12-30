@@ -11,19 +11,20 @@ namespace dv::node_process {
 
 namespace {
 
-net::QuicConfig config_for(const net::QuicIdentity& identity, const std::string& listen, const pairing::Paired& paired) {
+net::QuicConfig config_for(const net::QuicIdentity& identity, const std::string& listen, const pairing::Paired& paired, bool port_mapping) {
     net::QuicConfig config;
     config.limits = net::default_limits();
     config.identity = identity;
     config.listen = {listen};
+    config.port_mapping.enabled = port_mapping;
     config.accept_peer = [&paired](std::span<const std::byte> key) { return paired.has(net::key_fingerprint(key)) || paired.expects_one(); };
     return config;
 }
 
 } // namespace
 
-Cluster::Cluster(const net::QuicIdentity& identity, const std::string& listen, pairing::Paired& paired, Asked asked)
-    : paired_(paired), asked_(std::move(asked)), stack_(config_for(identity, listen, paired)) {}
+Cluster::Cluster(const net::QuicIdentity& identity, const std::string& listen, pairing::Paired& paired, Asked asked, bool port_mapping)
+    : paired_(paired), asked_(std::move(asked)), stack_(config_for(identity, listen, paired, port_mapping)) {}
 
 void Cluster::poll() {
     std::array<net::LinkStatus, 64> statuses;
@@ -42,7 +43,10 @@ void Cluster::poll() {
     }
 }
 
-void Cluster::tell(const net::Answer&) {}
+void Cluster::tell(const net::Answer& news) {
+    for (const auto& [link, device] : devices_)
+        if (device.paired) answer(link, news);
+}
 
 // False for a device that has no place here.
 bool Cluster::hear(net::LinkId link, Device& device) {

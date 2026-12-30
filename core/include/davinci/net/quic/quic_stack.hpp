@@ -46,9 +46,9 @@ struct PortMappingConfig {
     bool enabled = false;
     std::string gateway; // The router's address, or empty to read the default route.
     std::uint16_t gateway_port = 5351; // PCP and NAT-PMP's port.
-    std::uint32_t lifetime_seconds = 3600;
+    std::uint32_t lifetime_seconds = 600; // A router that restarted has the port again within half of it.
     bool upnp = true; // Ask an Internet Gateway Device found by discovery, when the router speaks neither PCP nor NAT-PMP.
-    std::string upnp_root_url; // The device description of a known router, which skips discovery.
+    std::string upnp_root_url; // The device description of a router known to speak UPnP, which is asked first and without discovery.
 };
 
 struct QuicConfig {
@@ -231,6 +231,8 @@ public:
     std::vector<std::string> local_addresses() const;
     // The address a router's port mapping made reachable from outside, once it has answered.
     std::optional<std::string> external_address() const;
+    // The device description of the router that made it so, if it speaks UPnP; another stack on this machine needn't look for the router then.
+    std::string upnp_root_url() const;
     std::optional<QuicLinkStats> link_stats(LinkId link) const;
     QuicTotals totals() const;
     // The stack's sockets, each with its address and counters as the loop last published them, for finding where a path's packets went.

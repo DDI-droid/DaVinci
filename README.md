@@ -84,6 +84,13 @@ On Tailscale, which the iPad then needs too:
 ./davinci-node-linux-x64/davinci-node --board ~/board --all-interfaces --address "$(tailscale ip -4)"
 ```
 
+A paired iPad reaches the main node from outside your home too, through your router. With `--all-interfaces` the main node asks the router, by PCP, NAT-PMP
+or UPnP, to send it its own UDP port and one for each open board. The log says at which address, and the iPad learns it while it is connected at home.
+`--no-port-mapping` asks the router for nothing.
+
+A router that gives no ports can have them forwarded to the main node by hand: 7700, and one after it for each open board, each under the same number outside.
+Then start the main node with `--address` and the router's own address outside. Everything goes over UDP, so a network that blocks it keeps the iPad out.
+
 In another terminal, send agent code to the board:
 
 ```

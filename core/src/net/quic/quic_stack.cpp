@@ -125,6 +125,12 @@ void QuicStack::refuse(LinkId link) {
 const QueueLimits& QuicStack::limits() const { return impl_->config.limits; }
 std::vector<std::string> QuicStack::addresses() const { return impl_->addresses(); }
 
+std::string QuicStack::upnp_root_url() const {
+    const Impl::Lock lock(impl_->mutex);
+    const auto mapped = impl_->port_mapper ? impl_->port_mapper->mapped() : std::nullopt;
+    return mapped ? mapped->upnp_root_url : std::string();
+}
+
 LinkId QuicStack::reach_link(const std::string& key, bool dial) {
     if (!valid_key(key)) return 0;
     std::uint64_t value = 0;

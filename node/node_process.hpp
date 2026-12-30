@@ -13,6 +13,7 @@ struct Settings {
     net::QuicIdentity identity;
     std::uint16_t port = 0; // Where iPads ask; the boards listen on the ports after it. 0 leaves them all to the system.
     bool all_interfaces = false;
+    bool port_mapping = false; // Asks the router to let paired devices in from outside.
     std::string address; // The one to put into the pairing link, without the port; empty for the one this machine's own traffic leaves from.
     std::string board; // A folder whose board is opened at the start; empty for none.
     std::vector<std::string> command; // What starts a board process; see BoardProcesses.

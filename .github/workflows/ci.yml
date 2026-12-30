@@ -93,6 +93,12 @@ jobs:
         run: cmake --build build --target dv_code_process_tests
       - name: Agent code
         run: timeout 1200 stdbuf -oL ./build/tests/agent/dv_code_process_tests --duration=true
+      # As root, for its networks.
+      - name: An iPad outside the home, through a real router
+        if: success() || failure()
+        run: |
+          sudo apt-get install -y -qq miniupnpd-nftables
+          sudo env DV_FAR_ROUTER=1 timeout 300 stdbuf -oL ./build/tests/agent/dv_code_process_tests --duration=true "-tc=far reach:*"
 
   # Agent code under ASan and UBSan; any finding fails, and their crash handlers are off for deliberate crashes.
   code-process-sanitizers:

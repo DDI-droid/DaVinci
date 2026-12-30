@@ -33,7 +33,7 @@ struct NetworkConfig {
     bool main = false; // The main node: it creates its own machine entity and takes the connections of the machines it lets in.
     MachineKind kind = MachineKind::Node; // What this machine says it is in its first message to the main node.
     std::string commit = build_commit();
-    std::string main_endpoint; // "host:port#key": where a machine dials the main node while it has no connection end to it.
+    std::string main_endpoint; // "host:port,host:port#key": where a machine dials the main node while it has no connection end to it.
     PairedDevices* paired = nullptr; // Whom the main node lets in; without a list every machine, as tests and benches do.
 };
 
@@ -60,9 +60,9 @@ public:
     void handle(TrafficKind traffic, Handler handler) override;
     void carry_streams(StreamCarrier* carrier) override { stack_.carry_streams(carrier); }
     void wake() override { stack_.wake(); }
-    // The main node is reached at another address from now on, "host:port#key"; false, and nothing changes, unless the key is the one it had.
+    // The main node is reached at other addresses from now on, "host:port,host:port#key"; false, and nothing changes, unless the key is the one it had.
     bool set_main_endpoint(const std::string& endpoint);
-    // The same for where the main node's board listens. On another port than before, a connection to the old one ends, and the addresses in the tree don't count until the board there has given its own.
+    // The same for where the main node's board listens. If none of its addresses is one it had before, a connection to the old one ends, and the addresses in the tree don't count until the board there has given its own.
     bool open_board_at(const std::string& endpoint);
     // Empty unless the network cannot run, such as a main node whose machine element is taken.
     const std::string& error() const { return error_; }
@@ -129,9 +129,9 @@ private:
     World& w_;
     QuicStack& stack_;
     NetworkConfig config_;
-    std::string main_endpoint_;
+    std::vector<std::string> main_endpoints_;
     std::string main_key_;
-    bool board_moved_ = false; // Since it first listened, so the tree may name its old port.
+    bool board_moved_ = false; // Since it first listened, so the tree may name its old addresses.
     Id machine_;
     std::string error_;
     std::unordered_map<LinkId, LinkView> links_;

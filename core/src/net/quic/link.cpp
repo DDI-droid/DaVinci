@@ -407,9 +407,12 @@ void QuicStack::Impl::on_punch(const quic::UdpDatagram& datagram) {
     if (request && !listening.empty()) send_punch(datagram.peer, true);
 }
 
-// A dialing side whose attempt has not reached the peer moves it to the first address the peer is heard from, and an idle one dials there now; other addresses wait until that attempt ends.
+// A dialing side whose attempt has not reached the peer moves it to the first address the peer is heard from, and an idle one dials there now; other addresses wait until that attempt ends, unless they are named before that one.
 void QuicStack::Impl::heard_from(Link& link, const sockaddr_storage& from) {
-    if (link.session_confirmed || link.answered) return;
+    const auto place = [&](const sockaddr_storage& address) {
+        return std::find_if(link.punch_to.begin(), link.punch_to.end(), [&](const sockaddr_storage& to) { return quic::same_address(to, address); });
+    };
+    if (link.session_confirmed || (link.answered && place(from) >= place(link.heard))) return;
     link.answered = !link.inbound;
     if (quic::same_address(link.heard, from)) return;
     link.heard = from;

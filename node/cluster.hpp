@@ -14,7 +14,8 @@ class Cluster {
 public:
     // `asked` gets what paired devices ask; a device that has just paired asks for the list.
     using Asked = std::function<void(net::LinkId from, const net::Ask& ask)>;
-    Cluster(const net::QuicIdentity& identity, const std::string& listen, pairing::Paired& paired, Asked asked);
+    // With `port_mapping` it asks the router to let the devices in from outside.
+    Cluster(const net::QuicIdentity& identity, const std::string& listen, pairing::Paired& paired, Asked asked, bool port_mapping = false);
 
     // Hears what has come, and turns away who isn't paired, or no longer is.
     void poll();
