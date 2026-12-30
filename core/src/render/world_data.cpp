@@ -1,5 +1,8 @@
 #include "davinci/render/world_data.hpp"
 
+#include <algorithm>
+#include <cmath>
+
 namespace dv::render {
 
 ViewParams view_of(const ViewState& view, const Screen& screen) { return {view.camera, view.zoom, screen.size, screen.scale}; }
@@ -15,6 +18,12 @@ bool in_view(const ViewParams& v, const WorldPlacement& at, bool has_bounds) {
     double half_w = v.screen.x / 2.0 / v.zoom, half_h = v.screen.y / 2.0 / v.zoom;
     return at.bmax.x >= v.camera.x - half_w && at.bmin.x <= v.camera.x + half_w && at.bmax.y >= v.camera.y - half_h &&
            at.bmin.y <= v.camera.y + half_h;
+}
+
+double halvings_shown(const ViewParams& v, const WorldPlacement& at) {
+    constexpr double kMost = 8;
+    const double pixels = std::max(std::abs(at.scale.x), std::abs(at.scale.y)) * double(v.zoom) * v.scale;
+    return std::clamp(-std::log2(pixels), 0.0, kMost);
 }
 
 Vec3d board_of(const ViewParams& v, Vec2 pixel) {

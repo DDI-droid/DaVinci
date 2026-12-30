@@ -20,6 +20,7 @@ struct SquareData {
 };
 struct UprightData {
     Vec4 x, y, red, green, blue;
+    uint32_t side = 1, pad[3] = {};
 };
 
 // A video's planes as textures that the GPU reads where the decoder wrote them; for one thread.

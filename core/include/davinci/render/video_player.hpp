@@ -68,6 +68,8 @@ private:
         size_t place = kNone;
         // The picture that is due, if it can't be decoded.
         size_t gave_up = kNone;
+        // How often the one that is shown is halved, and those that are asked for.
+        uint32_t halvings = 0, asked = 0;
         DeviceHandle texture = kNoHandle;
         std::shared_ptr<const DecodedPicture> picture, before;
         std::chrono::steady_clock::time_point seen;
@@ -79,9 +81,9 @@ private:
     bool shows(Id id, const Shown& s) const;
     void learn(Id id, Shown& s);
     void read_another(Shown& s, Hash128 source);
-    void follow(Id id, const video::Video& v, Shown& s);
+    void follow(Id id, const video::Video& v, double halvings, Shown& s);
     std::unique_ptr<Feed> open_feed(Id id, const Shown& s);
-    void show(Id id, Shown& s, size_t place, std::shared_ptr<const DecodedPicture> picture);
+    void show(Id id, Shown& s, size_t place, uint32_t halvings, std::shared_ptr<const DecodedPicture> picture);
     void take_away(Id id, Shown& s);
     void end(std::unique_ptr<Feed> feed);
     void drop_unseen(std::chrono::steady_clock::time_point now);
