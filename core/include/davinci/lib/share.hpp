@@ -130,6 +130,8 @@ private:
     std::vector<Id> originals_;
     std::vector<uint32_t> free_;
     std::vector<Fresh> fresh_;
+    // What was in a deleted entity in one tree and hadn't come to the one it was deleted in.
+    std::deque<Id> rest_;
     std::unordered_map<Part, std::vector<Past>, PartHash> past_;
     std::deque<Part> oldest_;
     // How much it has read of the changes of which step, and the step it last had its turn in.
