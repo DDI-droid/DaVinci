@@ -329,10 +329,10 @@ struct QuicStack::Impl {
         std::vector<std::string> endpoints; // Where a dialing reach tries the peer, in turn.
         std::vector<sockaddr_storage> punch_to; // The endpoints that are addresses, which get its probes.
         sockaddr_storage heard{}; // Where the peer's probes last came from, which a dial tries first.
-        bool answered = false; // A dialing side has heard the peer since its last connection or attempt ended, and dials where that was.
+        bool answered = false; // A dialing side has heard the peer since its last connection or attempt ended or it came to another network, and dials where that was.
         std::size_t next_endpoint = 0;
         std::uint64_t punch_at_us = 0;
-        std::uint32_t punches = 0; // Probe rounds since the link was last up or heard the peer: fast at first, then slow while the peer stays away.
+        std::uint32_t punches = 0; // Probe rounds since the link was last up, heard the peer or came to another network: fast at first, then slow while the peer stays away.
         std::array<std::uint8_t, kPunchTagBytes> peer_tag{}; // The start of the peer's key hash, which its probes carry.
         QuicLinkStats stats;
         QuicProbe probe; // Bench only, kept with config.probe.
