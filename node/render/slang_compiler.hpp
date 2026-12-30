@@ -39,5 +39,7 @@ private:
 std::vector<std::vector<std::byte>> payloads_of(Compiled& c);
 // Stores those as payloads; the record's hash.
 Hash128 store(World& w, Compiled& c);
+// Reads a shader that dv-shaderc compiled, from its files' path without their endings; nothing, and why, on failure.
+std::optional<Compiled> read_compiled(const std::string& path, std::string* why);
 
 } // namespace dv::render

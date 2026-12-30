@@ -1,6 +1,8 @@
 #include "slang_compiler.hpp"
 
 #include <algorithm>
+#include <fstream>
+#include <iterator>
 
 #include <slang-com-ptr.h>
 #include <slang.h>
@@ -331,6 +333,22 @@ Hash128 store(World& w, Compiled& c) {
     Hash128 record;
     for (const std::vector<std::byte>& bytes : payloads_of(c)) record = w.payloads().put(bytes.data(), bytes.size(), w.step_number());
     return record;
+}
+
+std::optional<Compiled> read_compiled(const std::string& path, std::string* why) {
+    why->clear();
+    const auto read = [&](const std::string& ending) {
+        std::ifstream file(path + ending, std::ios::binary);
+        if (!file) *why = "cannot read " + path + ending;
+        return std::string(std::istreambuf_iterator<char>(file), {});
+    };
+    const std::string record = read(".record"), spirv = read(".spv");
+    const std::optional<Shader> shader = decode_shader(std::as_bytes(std::span(record)), why->empty() ? why : nullptr);
+    if (!shader) return std::nullopt;
+    const auto code = std::as_bytes(std::span(spirv));
+    Compiled c{*shader, {code.begin(), code.end()}, {}};
+    for (const EntryPoint& entry : shader->entries) c.msl.push_back(read("." + entry.name + ".metal"));
+    return why->empty() ? std::optional(std::move(c)) : std::nullopt;
 }
 
 } // namespace dv::render

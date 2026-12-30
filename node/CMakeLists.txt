@@ -155,7 +155,7 @@ if(slang_FOUND)
   target_link_libraries(dv_shader_compiler PUBLIC dv_core slang::slang PRIVATE spirv-cross-msl dv_warnings)
   target_compile_definitions(dv_shader_compiler PRIVATE DV_SPIRV_CROSS_VERSION="${DV_SPIRV_CROSS_TAG} ${DV_SPIRV_CROSS_COMMIT}")
   add_executable(dv-shaderc tools/shaderc.cpp)
-  target_link_libraries(dv-shaderc PRIVATE dv_shader_compiler dv_warnings)
+  target_link_libraries(dv-shaderc PRIVATE dv_shader_compiler Threads::Threads dv_warnings)
 
   # The agent process compiles agents' shaders.
   if(TARGET dv_agent_process)
@@ -163,19 +163,29 @@ if(slang_FOUND)
     target_compile_definitions(dv_agent_process PRIVATE DV_SHADER_COMPILER=1)
   endif()
 
-  # The node compiles the scene for its iPads at start, from the shader sources beside it.
+  # The scene for the iPads is compiled here, once, and lies beside the node with the sources that agents' shaders import.
   if(TARGET davinci-node)
     target_link_libraries(davinci-node PRIVATE dv_shader_compiler dv_stream)
     target_compile_definitions(davinci-node PRIVATE DV_SHADER_COMPILER=1)
     # The programs CI hands out carry Slang's libraries beside them.
     set_target_properties(davinci-node PROPERTIES BUILD_RPATH "$ORIGIN")
     file(GLOB DV_HB_GPU_SHADERS ${PROJECT_SOURCE_DIR}/third_party/harfbuzz/src/hb-gpu*.hlsl)
+    file(GLOB DV_SHADERS CONFIGURE_DEPENDS ${PROJECT_SOURCE_DIR}/shaders/*.slang)
+    foreach(shader scene_cull scene video model)
+      set(record ${CMAKE_CURRENT_BINARY_DIR}/shaders/${shader}.record)
+      add_custom_command(OUTPUT ${record}
+        COMMAND dv-shaderc ${PROJECT_SOURCE_DIR}/shaders/${shader}.slang ${CMAKE_CURRENT_BINARY_DIR}/shaders -I ${PROJECT_SOURCE_DIR}/third_party/harfbuzz/src
+        DEPENDS dv-shaderc ${DV_SHADERS} ${DV_HB_GPU_SHADERS}
+        VERBATIM)
+      list(APPEND DV_SCENE_RECORDS ${record})
+    endforeach()
     add_custom_target(dv_node_shaders
       COMMAND ${CMAKE_COMMAND} -E make_directory $<TARGET_FILE_DIR:davinci-node>/shaders
       COMMAND ${CMAKE_COMMAND} -E copy_if_different ${PROJECT_SOURCE_DIR}/shaders/davinci.slang ${PROJECT_SOURCE_DIR}/shaders/scene.slang
               ${PROJECT_SOURCE_DIR}/shaders/scene_cull.slang ${PROJECT_SOURCE_DIR}/shaders/scene_data.slang ${PROJECT_SOURCE_DIR}/shaders/surface.slang
               ${PROJECT_SOURCE_DIR}/shaders/video.slang ${PROJECT_SOURCE_DIR}/shaders/model.slang ${DV_HB_GPU_SHADERS}
               $<TARGET_FILE_DIR:davinci-node>/shaders
+      DEPENDS ${DV_SCENE_RECORDS}
       VERBATIM)
     add_dependencies(davinci-node dv_node_shaders)
   endif()
