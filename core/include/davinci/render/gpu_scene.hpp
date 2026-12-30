@@ -260,9 +260,9 @@ void add_ready_made_makers(GpuScene& scene);
 Description scene_description(Hash128 cull, Hash128 draw, std::vector<std::string> kinds);
 
 // The entry points of scene_cull.slang, scene.slang, video.slang and model.slang together, each with Metal code of its own.
-constexpr uint32_t kSceneEntries = 11;
+constexpr uint32_t kSceneEntries = 12;
 
-// The library's shader records, on each iPad's board entity: that iPad draws its scene with the first two, and makes a node's video into its picture with the third.
+// The library's shader records, on each iPad's board entity: that iPad draws its scene with the first two, and makes videos into pictures with the third.
 struct SceneShaders {
     Hash128 cull, draw, video;
     // The description of every model that has none of its own.
