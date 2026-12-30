@@ -22,7 +22,6 @@
 #include "davinci/payloads.hpp"
 #include "davinci/render/colour.hpp"
 #include "davinci/render/world_data.hpp"
-#include "davinci/steady.hpp"
 #include "ranges.hpp"
 #include "smoothing.hpp"
 
@@ -250,7 +249,7 @@ void GpuScene::observe(std::span<const Change> changes, std::span<const LoggedOp
         bool structure = op == Op::Create || op == Op::Destroy;
         bool component = (op == Op::Add || op == Op::Remove) && makes_items(o.op.id, o.op.type);
         if (op == Op::Parent) moved_.insert(v);
-        else if (op == Op::Add && o.op.type == placed && members_.count(v)) to_refresh_.insert(v);
+        else if (op == Op::Add && o.op.type == placed && members_.contains(v)) to_refresh_.insert(v);
         else if (structure || component) changed(o.op.id, o.author);
         else if ((op == Op::Add || op == Op::Remove) && o.op.type == placed) make_in_time(o.op.id);
     }
@@ -307,10 +306,10 @@ void GpuScene::let_go(const MakingTime& time) {
         looked_at_ = (looked_at_ + 1) % elements_.size();
         const ElementData& record = elements_[looked_at_];
         const Id id(uint64_t(record.id[0]) | uint64_t(record.id[1]) << 32);
-        const auto m = members_.find(id.v);
-        if (m == members_.end()) continue;
+        const Member* m = member(id);
+        if (!m) continue;
         const bool far = is_far(id);
-        const WorldPlacement* at = far || m->second.held.empty() || m->second.area ? nullptr : w_.get<WorldPlacement>(id);
+        const WorldPlacement* at = far || m->held.empty() || m->area ? nullptr : w_.get<WorldPlacement>(id);
         if (!far && !(at && Later::distance(at->pos, time.around) > kClearlyFarther * waits)) continue;
         remove(id);
         if (!far) make_in_time(id);
@@ -319,6 +318,11 @@ void GpuScene::let_go(const MakingTime& time) {
 }
 
 bool GpuScene::changed_here(Id id, std::string_view component) const { return !changed_here_.empty() && changed_here_.contains({id.v, w_.store().find_type(component)}); }
+
+GpuScene::Member* GpuScene::member(Id id) const {
+    const std::unique_ptr<Member>* m = members_.find(id.v);
+    return m ? m->get() : nullptr;
+}
 
 const ItemMaker* GpuScene::maker_for(Id id) const {
     const Store& s = w_.store();
@@ -395,7 +399,7 @@ void GpuScene::update(uint32_t methods, const MakingTime& time) {
         methods_ = methods;
         started_ = true;
         w_.query<const WorldPlacement>().each([&](Id id, const WorldPlacement&) { make_in_time(id); });
-        for (const auto& [v, m] : members_) make_in_time(Id(v));
+        members_.for_each([&](uint64_t v, const auto&) { make_in_time(Id(v)); });
     }
     for (uint64_t v : std::exchange(to_make_, {})) {
         pools_->later.remove(Id(v));
@@ -440,16 +444,16 @@ void GpuScene::update(uint32_t methods, const MakingTime& time) {
         if (members_.contains(id.v)) to_refresh_.insert(id.v);
     };
     if (!order_index_.follow_ranks(ranks_seen_, reranked))
-        for (const auto& [v, m] : members_) reranked(Id(v));
+        members_.for_each([&](uint64_t v, const auto&) { reranked(Id(v)); });
     for (uint64_t v : std::exchange(to_refresh_, {}))
-        if (const auto m = members_.find(v); m == members_.end()) {
+        if (Member* m = member(Id(v)); !m) {
             if (near_) make_in_time(Id(v));
         } else if (!moves(v)) {
-            refresh(Id(v), m->second);
+            refresh(Id(v), *m);
         }
     if (smoothing_)
         for (const Smoothing::Moving& m : smoothing_->moving())
-            if (const auto member = members_.find(m.id.v); member != members_.end()) write(m.id, member->second, m.drawn);
+            if (Member* moved = member(m.id)) write(m.id, *moved, m.drawn);
     let_go(time);
     line_up(time.until);
     pools_->later.all_left_over();
@@ -484,8 +488,8 @@ bool GpuScene::make(Id id, bool first, ItemBuilder& out) {
 
 // With a loader, an entity's first outline is encoded beside the frame; later ones at once, as one that always changes would else come late.
 void GpuScene::remake(Id id, bool first, Loader* beside) {
-    const auto known = members_.find(id.v);
-    const bool shown = known != members_.end() && known->second.count;
+    const Member* known = member(id);
+    const bool shown = known && known->count;
     ItemBuilder out(atlas_, id, shown ? nullptr : beside, first || shown);
     if (!make(id, first, out)) {
         remove(id);
@@ -502,17 +506,18 @@ void GpuScene::remake(Id id, bool first, Loader* beside) {
     if (out.waiting()) waiting_.insert(id.v);
     else atlas_.forget_beside(id);
     if (out.waiting() && !picture(id)) {
-        if (const auto m = members_.find(id.v); m != members_.end() && m->second.count && !m->second.area) return refresh(id, m->second);
+        if (Member* m = member(id); m && m->count && !m->area) return refresh(id, *m);
         std::erase_if(out.items, [](const Item& i) { return i.kind == uint32_t(ItemKind::Image); });
         out.has_image = false;
     }
     for (const AtlasKey& k : out.held) atlas_.hold(k);
-    auto [it, fresh] = members_.try_emplace(id.v);
-    Member& m = it->second;
+    const auto [held, fresh] = members_.try_emplace(id.v);
     if (fresh) {
-        m.slot = pools_->slots.take(1);
+        *held = std::make_unique<Member>();
+        (*held)->slot = pools_->slots.take(1);
         if (pools_->slots.end() > elements_.size()) elements_.resize(pools_->slots.end());
     }
+    Member& m = **held;
     for (const AtlasKey& k : m.held) atlas_.release(k);
     m.held = std::move(out.held);
     uint32_t n = uint32_t(out.items.size());
@@ -553,14 +558,14 @@ void GpuScene::write(Id id, Member& m, const WorldPlacement& at) {
 
 void GpuScene::remove(Id id) {
     atlas_.forget_beside(id);
-    auto it = members_.find(id.v);
-    if (it == members_.end()) return;
-    Member& m = it->second;
+    const Member* known = member(id);
+    if (!known) return;
+    const Member& m = *known;
     for (const AtlasKey& k : m.held) atlas_.release(k);
     moves_.push_back({m.placed, {}});
     pools_->items.give(m.first, m.count);
     pools_->slots.give(m.slot, 1);
-    members_.erase(it);
+    members_.erase(id.v);
     waiting_.erase(id.v);
 }
 
@@ -777,9 +782,9 @@ std::vector<Segment> GpuScene::segments(std::span<const DrawKey> others) const {
 }
 
 std::vector<Segment> GpuScene::segments_of(Id only) const {
-    const auto member = members_.find(only.v);
-    if (member == members_.end() || !member->second.placed.count) return {};
-    const Placed& own = member->second.placed;
+    const Member* m = member(only);
+    if (!m || !m->placed.count) return {};
+    const Placed& own = m->placed;
     const Block& b = blocks_[block_of(own.key)];
     uint32_t begin = b.begin;
     for (auto p = b.placed.begin(); *p != own; ++p) begin += p->count;

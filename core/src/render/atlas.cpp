@@ -17,6 +17,7 @@
 #include "davinci/payloads.hpp"
 #include "davinci/render/cover.hpp"
 #include "davinci/render/renderer.hpp"
+#include "davinci/steady.hpp"
 #include "ranges.hpp"
 
 namespace dv::render {
@@ -130,7 +131,8 @@ struct Atlas::Impl {
         uint32_t holders = 0;
         uint64_t idle_since = 0;
     };
-    std::unordered_map<AtlasKey, Entry, AtlasKeyHash> entries;
+    // Each entry stays where it is, as what a lookup finds is kept.
+    SteadyMap<AtlasKey, std::unique_ptr<Entry>, AtlasKeyHash> entries;
     std::unordered_map<Hash128, std::unique_ptr<Font>, Hash128Hash> fonts;
     Ranges ranges;
     // How many texels have room, how many are in use, and whether an outline has found none since some were given back.
@@ -178,6 +180,11 @@ struct Atlas::Impl {
     uint64_t room_for(bool at_once) const { return at_once ? room : room - room / kKept; }
     bool full() const { return crowded || used > room_for(false); }
 
+    Entry* entry(const AtlasKey& k) {
+        const auto known = entries.find(k);
+        return known ? known->get() : nullptr;
+    }
+
     Lookup store(const AtlasKey& k, Encoded made, bool at_once) {
         if (!made.refused.empty()) return {Found::Refused, nullptr, k, made.refused};
         if (!made.texels.empty()) {
@@ -192,7 +199,7 @@ struct Atlas::Impl {
             made.blob.at = first + kCoverTexels;
             write(first, std::move(made.texels));
         }
-        Entry& e = entries[k];
+        Entry& e = *entries.try_emplace(k, std::make_unique<Entry>()).first->get();
         e.blob = made.blob;
         let_go(k, e);
         return found(k, e);
@@ -206,7 +213,7 @@ Atlas::~Atlas() = default;
 
 Lookup Atlas::glyph(World& w, Hash128 font, float weight, uint32_t glyph) {
     AtlasKey k{font, glyph_detail(weight, glyph)};
-    if (auto it = impl_->entries.find(k); it != impl_->entries.end()) return impl_->found(k, it->second);
+    if (const Impl::Entry* e = impl_->entry(k)) return impl_->found(k, *e);
     Font* f = impl_->font(w, font);
     if (!f) return {Found::Waiting, nullptr, k, "the font is not here yet"};
     if (!impl_->draw) return {Found::Refused, nullptr, k, kNoEncoder};
@@ -219,13 +226,13 @@ Lookup Atlas::glyph(World& w, Hash128 font, float weight, uint32_t glyph) {
 
 Lookup Atlas::outline(Hash128 version, std::span<const Vec2> points, bool at_once) {
     AtlasKey k{version, 0};
-    if (auto it = impl_->entries.find(k); it != impl_->entries.end()) return impl_->found(k, it->second);
+    if (const Impl::Entry* e = impl_->entry(k)) return impl_->found(k, *e);
     return impl_->store(k, encode_outline(impl_->draw, points), at_once);
 }
 
 Lookup Atlas::outline_beside(Loader& loader, Hash128 version, std::vector<Vec2> points, Id entity) {
     const AtlasKey k{version, 0};
-    if (auto it = impl_->entries.find(k); it != impl_->entries.end()) return impl_->found(k, it->second);
+    if (const Impl::Entry* e = impl_->entry(k)) return impl_->found(k, *e);
     const Lookup waits{Found::Waiting, nullptr, k, "its outline is being encoded"};
     if (const auto known = impl_->beside.find(entity.v); known != impl_->beside.end()) {
         if (known->second.key != k) return outline(version, points, false);
@@ -262,27 +269,27 @@ Lookup Atlas::outline_beside(Loader& loader, Hash128 version, std::vector<Vec2> 
 void Atlas::forget_beside(Id entity) { impl_->beside.erase(entity.v); }
 
 void Atlas::hold(const AtlasKey& k) {
-    if (auto it = impl_->entries.find(k); it != impl_->entries.end()) ++it->second.holders;
+    if (Impl::Entry* e = impl_->entry(k)) ++e->holders;
 }
 
 void Atlas::release(const AtlasKey& k) {
-    auto it = impl_->entries.find(k);
-    if (it == impl_->entries.end() || it->second.holders == 0) return;
-    if (--it->second.holders == 0) impl_->let_go(k, it->second);
+    Impl::Entry* e = impl_->entry(k);
+    if (!e || e->holders == 0) return;
+    if (--e->holders == 0) impl_->let_go(k, *e);
 }
 
 void Atlas::sweep(uint64_t rendering) {
     impl_->rendering = rendering;
     for (; !impl_->idle.empty() && (rendering - impl_->idle.front().second > kKeepRenderings || impl_->full()); impl_->idle.pop_front()) {
         const auto [key, since] = impl_->idle.front();
-        const auto it = impl_->entries.find(key);
-        if (it == impl_->entries.end() || it->second.holders || it->second.idle_since != since) continue;
-        if (const Blob& b = it->second.blob; b.texels) {
+        const Impl::Entry* e = impl_->entry(key);
+        if (!e || e->holders || e->idle_since != since) continue;
+        if (const Blob& b = e->blob; b.texels) {
             impl_->ranges.give(b.at - kCoverTexels, kCoverTexels + b.texels);
             impl_->used -= kCoverTexels + b.texels;
             impl_->crowded = false;
         }
-        impl_->entries.erase(it);
+        impl_->entries.erase(key);
     }
 }
 
