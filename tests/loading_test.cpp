@@ -23,9 +23,11 @@
 #include "davinci/lib/ink_interact.hpp"
 #include "davinci/lib/media.hpp"
 #include "davinci/lib/text.hpp"
+#include "davinci/lib/tree_sync.hpp"
 #include "davinci/render/renderer.hpp"
 #include "davinci/save.hpp"
 #include "davinci/step_reads.hpp"
+#include "draws_from.hpp"
 #include "scratch_dir.hpp"
 #include "slow_files.hpp"
 #include "stb_image_write.h"
@@ -136,6 +138,14 @@ struct PictureDevice : render::Device {
     std::map<Handle, uint32_t> widths;
     std::vector<uint32_t> written;
     size_t bytes_written = 0;
+    // How many bytes each texture and buffer has room for, and was given.
+    struct Filled {
+        uint64_t room = 0, given = 0;
+        bool whole() const { return given >= room; }
+    };
+    std::map<Handle, Filled> filled;
+    // What the draws since this was cleared have bound, by the name it has there.
+    std::map<std::string, Handle> drawn_from;
     milliseconds compiling{0}, each_megabyte{0};
     std::atomic<int> compiled{0};
 
@@ -152,9 +162,13 @@ struct PictureDevice : render::Device {
     render::Code code() const override { return runs; }
     bool clip_y_down() const override { return true; }
     uint64_t binding_alignment() const override { return 16; }
-    Handle create_buffer(const render::BufferInfo&) override { return next++; }
+    Handle create_buffer(const render::BufferInfo& info) override {
+        filled[next] = {info.bytes, 0};
+        return next++;
+    }
     Handle create_texture(const render::TextureInfo& info) override {
         widths[next] = info.width;
+        filled[next] = {uint64_t(info.width) * info.height * render::bytes_per_pixel(info.format), 0};
         return next++;
     }
     Handle create_sampler(const render::SamplerInfo&) override { return next++; }
@@ -163,18 +177,21 @@ struct PictureDevice : render::Device {
         compiled += info.stages.size() == 2;
         return [this] { return next++; };
     }
-    void destroy(Handle) override {}
-    void write_buffer(Handle, uint64_t, std::span<const std::byte>) override {}
+    void destroy(Handle h) override { filled.erase(h); }
+    void write_buffer(Handle h, uint64_t, std::span<const std::byte> bytes) override { filled.at(h).given += bytes.size(); }
     void zero_buffer(Handle) override {}
     void copy_buffer(Handle, Handle, uint64_t, uint64_t) override {}
     void write_rows(Handle texture, uint32_t first, std::span<const std::byte> pixels) override {
         if (first == 0) written.push_back(widths[texture]);
         bytes_written += pixels.size();
+        filled.at(texture).given += pixels.size();
         std::this_thread::sleep_for(each_megabyte * double(pixels.size()) / double(1 << 20));
     }
     void begin_render_pass(const render::RenderPassInfo&) override {}
     void end_render_pass() override {}
-    void execute(const render::Call&) override {}
+    void execute(const render::Call& call) override {
+        for (const render::Binding& b : call.bindings) drawn_from[b.param->name] = b.resource;
+    }
     bool submit(std::string*) override { return true; }
     bool read_texture(Handle, std::vector<std::byte>&) override { return false; }
     bool read_buffer(Handle, uint64_t, uint64_t, std::vector<std::byte>&) override { return false; }
@@ -186,6 +203,7 @@ struct Screened {
     render::Renderer renderer;
     render::DeviceHandle target = device.create_texture({64, 64, render::kWorkingFormat, render::kUseAttachment});
     Longest drawing;
+    int frames = 0;
 
     explicit Screened(Reopened& b) : renderer(*b.w, device, b.lib->order()) {
         render::Resource shows;
@@ -207,6 +225,12 @@ struct Screened {
         render::RenderResult out;
         drawing.of([&] { out = renderer.render({{0, 0, 0}, 1, {64, 64}, 1}, target, 64, 64, options); });
         return out;
+    }
+    // A frame of a display, which has only so much time.
+    render::RenderResult frame() {
+        render::RenderOptions options;
+        options.shown_at = double(++frames) / 120;
+        return draw(options);
     }
     size_t pictures(uint32_t width) const { return size_t(std::count(device.written.begin(), device.written.end(), width)); }
 };
@@ -247,6 +271,21 @@ Hash128 triangles(World& w, uint32_t shaders) {
     }
     REQUIRE(render::validate(d) == "");
     return render::put(w, d);
+}
+
+// What the main node does, as it comes here.
+template <class F> void by_the_main_node(World& w, F&& run) {
+    const Author own = w.author(), main_node{kNodeDevice, sync::kSyncAgent};
+    w.set_author(main_node);
+    run();
+    w.collect(main_node);
+    w.set_author(own);
+}
+
+Placement at_x(double x) {
+    Placement out;
+    out.pos = {x, 0, 0};
+    return out;
 }
 
 // A screen of 800 by 600 at a point of the board.
@@ -402,12 +441,7 @@ TEST_CASE("loading: a big picture goes to the device in what time a display's fr
     Hash128 big;
     b.w->query<const Album>().each([&](Id, const Album& a) { big = a.second; });
     Screened screen(b);
-    int frames = 0;
-    const auto frame = [&] {
-        render::RenderOptions options;
-        options.shown_at = double(++frames) / 120;
-        return screen.draw(options);
-    };
+    const auto frame = [&] { return screen.frame(); };
     REQUIRE(b.until([&] {
         frame();
         return screen.pictures(5) == 1;
@@ -434,6 +468,146 @@ TEST_CASE("loading: a big picture goes to the device in what time a display's fr
     CHECK(screen.device.bytes_written == kPixels);
     CHECK(screen.pictures(kWidth) == 1);
     b.check_no_step_waited();
+}
+
+TEST_CASE("loading: while a texture and a buffer of a description change, every frame is drawn from whole ones, the old until the new are") {
+    constexpr int kWidth = 2000, kHeight = 1500;
+    constexpr size_t kBytes = size_t(10) << 20;
+    Id shown;
+    Album next;
+    Reopened b([&](World& w, Id root) {
+        const auto keep = [&](const auto& bytes) { return w.payloads().put(bytes.data(), bytes.size(), w.step_number()); };
+        shown = w.create(root);
+        w.set(shown, Placement{});
+        w.set(shown, Album{keep(picture_of_width(5)), keep(std::vector<std::byte>(16, std::byte(1)))});
+        w.set(w.create(root), next = {keep(picture_of_width(kWidth, kHeight)), keep(std::vector<std::byte>(kBytes, std::byte(2)))});
+        const auto of_album = [](const char* field, const char* view) { return render::WorldBinding{render::Source::Payload, Reflect<Album>::name, field, view}; };
+        const render::Description d = draws_from(w, render::Scope::Element,
+            {from_world("picture", render::Kind::Texture, of_album("second", render::kImageView)), from_world("bytes", render::Kind::Buffer, of_album("third", render::kBytesView))});
+        REQUIRE(render::validate(d) == "");
+        w.set(shown, RenderDescription{render::put(w, d)});
+    }, milliseconds(1));
+    Screened screen(b);
+    PictureDevice& device = screen.device;
+    REQUIRE(b.until([&] { return screen.frame().drawn == 1; }));
+    const std::map<std::string, render::DeviceHandle> old = device.drawn_from;
+    REQUIRE(old.size() == 2);
+
+    device.each_megabyte = milliseconds(1);
+    b.w->set(shown, next);
+    int in_between = 0;
+    std::map<std::string, render::DeviceHandle> now;
+    CHECK(b.until([&] {
+        device.drawn_from.clear();
+        REQUIRE(screen.frame().drawn == 1);
+        now = device.drawn_from;
+        REQUIRE(now.size() == 2);
+        for (const auto& [name, handle] : now) REQUIRE(device.filled.at(handle).whole());
+        const bool both = now.at("picture") != old.at("picture") && now.at("bytes") != old.at("bytes");
+        in_between += !both;
+        return both;
+    }));
+    CHECK(in_between > 3);
+    CHECK(device.widths.at(now.at("picture")) == kWidth);
+    CHECK(device.filled.at(now.at("bytes")).room == kBytes);
+}
+
+TEST_CASE("loading: pictures that wait long for their turn all get it, each is sent once, and one at a time has room on the device") {
+    constexpr int kPictures = 8, kSide = 2000;
+    constexpr size_t kPixels = size_t(kSide) * kSide * 8;
+    Reopened b([](World&, Id) {}, milliseconds(1));
+    Screened screen(b);
+    std::vector<unsigned char> png = picture_of_width(kSide, kSide);
+    for (int i = 0; i < kPictures; ++i) {
+        png.push_back(uint8_t(i));
+        REQUIRE(image::create(*b.w, png.data(), png.size(), Placement{}, b.lib->root()));
+    }
+    b.step();
+    screen.frame();
+    REQUIRE(b.until([&] { return nothing_loads(*b.w); }));
+    screen.device.each_megabyte = milliseconds(2);
+    uint32_t shown = 0;
+    std::ptrdiff_t most_unfilled = 0;
+    // One that is dropped and sent again would go on for ever.
+    CHECK(b.until([&] {
+        shown = screen.frame().scene_items;
+        const auto unfilled = [&](const auto& texture) { return screen.device.widths.contains(texture.first) && texture.second.room == kPixels && !texture.second.whole(); };
+        most_unfilled = std::max(most_unfilled, std::count_if(screen.device.filled.begin(), screen.device.filled.end(), unfilled));
+        return shown == kPictures || screen.device.bytes_written > 2 * kPictures * kPixels;
+    }));
+    MESSAGE(shown << " pictures shown after " << screen.frames << " frames, " << screen.pictures(kSide) << " begun, " << screen.device.bytes_written << " bytes sent");
+    CHECK(shown == kPictures);
+    CHECK(screen.pictures(kSide) == kPictures);
+    CHECK(screen.device.bytes_written / kPixels == kPictures);
+    CHECK(most_unfilled == 1);
+}
+
+TEST_CASE("loading: only so many pictures are decoded as wait for their turn, however many there are") {
+    constexpr int kPictures = 5, kWidth = 4000, kHeight = 3000;
+    constexpr size_t kPixels = size_t(kWidth) * kHeight * 8;
+    Reopened b([&](World& w, Id root) {
+        std::vector<unsigned char> png = picture_of_width(kWidth, kHeight);
+        for (int i = 0; i < kPictures; ++i) {
+            png.push_back(uint8_t(i));
+            REQUIRE(image::create(w, png.data(), png.size(), Placement{}, root));
+        }
+    }, milliseconds(1));
+    Screened screen(b);
+    screen.device.each_megabyte = milliseconds(6);
+    uint32_t shown = 0;
+    size_t most = 0;
+    CHECK(b.until([&] {
+        shown = screen.frame().scene_items;
+        most = std::max(most, screen.renderer.stats().made_bytes);
+        return shown == kPictures || screen.device.bytes_written > 2 * kPictures * kPixels;
+    }));
+    MESSAGE("at most " << double(most) / double(kPixels) << " pictures decoded and not all sent, " << shown << " shown after " << screen.frames << " frames");
+    CHECK(shown == kPictures);
+    CHECK(most > 0);
+    CHECK(most <= 2 * kPixels);
+}
+
+TEST_CASE("loading: a picture that is added here is sent first, then the nearest to the view, and one that is deleted isn't") {
+    Reopened b([](World&, Id) {}, milliseconds(1));
+    Screened screen(b);
+    const auto add = [&](int width, int height, double x) {
+        const auto png = picture_of_width(width, height);
+        return image::create(*b.w, png.data(), png.size(), at_x(x), b.lib->root());
+    };
+    const auto decoded = [&] {
+        b.step();
+        screen.frame();
+        CHECK(b.until([&] { return nothing_loads(*b.w); }));
+        b.step();
+    };
+    // While the first is being sent, the others wait.
+    screen.device.each_megabyte = milliseconds(2);
+    by_the_main_node(*b.w, [&] { add(2000, 1500, 0); });
+    decoded();
+    screen.frame();
+    REQUIRE(screen.device.written == std::vector<uint32_t>{2000});
+    Id deleted;
+    by_the_main_node(*b.w, [&] {
+        add(301, 1, 3000);
+        deleted = add(302, 1, 4000);
+        add(303, 1, 5000);
+    });
+    decoded();
+    by_the_main_node(*b.w, [&] {
+        add(202, 1, 2000);
+        add(201, 1, 1000);
+    });
+    decoded();
+    add(100, 1, 9000);
+    decoded();
+    by_the_main_node(*b.w, [&] { b.w->destroy(deleted); });
+    REQUIRE(screen.device.written.size() == 1);
+    uint32_t shown = 0;
+    CHECK(b.until([&] { return (shown = screen.frame().scene_items) == 6; }));
+    std::string sent;
+    for (uint32_t width : screen.device.written)
+        if (width > 1) sent += std::to_string(width) + " ";
+    CHECK(sent == "2000 100 201 202 301 303 ");
 }
 
 TEST_CASE("loading: a text keeps its glyphs until the font of its new layout is there") {
