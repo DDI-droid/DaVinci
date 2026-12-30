@@ -197,13 +197,24 @@ One finger anywhere on the window moves the cursor, a tap clicks where the curso
 tap are the right button. The iPad moves the cursor itself, in the step of the touch. It is an entity there with a `dv::input::CursorPlace` and an `Image`, which
 `dv.cursor` draws; agents' code can stop that system, replace it and start it again like any other. The cursor's picture, where the program has put it and whether
 the program has locked it stand in the window's `dv::process::WindowCursor`.
+
+When several iPads show a program, it hears one of them at a time: the one whose finger or Pencil came down last while the one before held nothing down. A finger that
+comes down meanwhile does nothing until it comes down again. Agents' code can name the iPad, for good or until another one touches, or have all of them heard at once:
+
+```cpp
+w.set(program, dv::process::ControlledBy{.iPad = machine, .how = dv::process::Control::Exclusive}); // or TakeOver, or Merge
+```
+
+The same component on the entities that show the window says on every iPad who has it. What the one before still held down is lifted first. That makes no wire and
+takes none away, and the program keeps its size: code that wants another one for another iPad writes it.
+
 The Pencil is a tablet's pen, with its pressure, tilt and roll, or the mouse where a program knows no pen. The keys of a keyboard whose `InputBinding` names the
 program's entity reach the program too, and so does an `Input` of kind `Text` that agents' code raises there or on the window. One holds 16 bytes: longer text goes
 as several, cut between characters. Taps made while a program is paused arrive when it goes on; agents' code that doesn't want them takes the wire off as it
 pauses the program.
 
-A launch spec that only gives another `display` resizes the program while it runs; any other change starts it anew. It draws as often as the fastest iPad that has
-its window, and never more often than a `video_rate` that agents' code wrote.
+A launch spec that only gives another `display` resizes the program while it runs; any other change starts it anew. It draws as often as the display
+of the iPad that controls it, or before one does as the fastest that has its window, and never more often than a `video_rate` that agents' code wrote.
 
 On a machine with an NVIDIA GPU and no display, a Vulkan program can't present at all without a display server. So there it keeps `spec.display`, because it needs
 its compositor to present, and agents' code adds DaVinci's Vulkan hook beside it, which takes each picture from the program itself. Both go into the launch spec

@@ -155,13 +155,59 @@ void WindowInput::step() {
         display::Resize now;
         now.width = d.size.width;
         now.height = d.size.height;
-        if (windows_.rate) now.rate = windows_.rate(program);
+        if (windows_.rate) now.rate = rate(program);
         if (!now.width || (now.width == d.told.width && now.height == d.told.height && now.rate == d.told.rate)) continue;
         d.told = now;
         send_message(program, now);
     }
     lift_if([&](Id source, const Held& held) { return !stands(source, held); });
-    show_cursors();
+    tell_windows();
+}
+
+// As often as its pictures are shown, but no more often than the iPad in control shows one.
+float WindowInput::rate(Id program) const {
+    float most = windows_.rate(program);
+    if (const Id iPad = in_control(w_, program))
+        w_.query<const Screen>().each([&](Id part, const Screen& screen) {
+            if (machines::machine_of(w_, part) == iPad) most = std::min(most, screen.refresh_hz);
+        });
+    return most;
+}
+
+// Null for what no iPad's finger or Pencil does.
+Id WindowInput::iPad_of(Id source) const {
+    const Id machine = w_.alive(source) ? machines::machine_of(w_, source) : Id{};
+    return machine && w_.has<IPad>(machine) ? machine : Id{};
+}
+
+// Whether the program hears that source, as it always does but for the fingers and Pencils of iPads that aren't in control.
+bool WindowInput::controls(Id source, Id program) const {
+    const Id heard = in_control(w_, program), iPad = iPad_of(source);
+    return !heard || !iPad || iPad == heard;
+}
+
+// A finger or the Pencil comes down: whether the program hears it. Its iPad takes over unless the one in control holds something down there, and what the others hold is lifted first.
+bool WindowInput::takes_control(Id source, Id program) {
+    const Id iPad = iPad_of(source);
+    if (!iPad) return true;
+    const ControlledBy* had = w_.get<ControlledBy>(program);
+    ControlledBy by = had ? *had : ControlledBy{};
+    if (by.how == Control::TakeOver && by.iPad != iPad && !holds_down(by.iPad, program)) {
+        by.iPad = iPad;
+        w_.set(program, by);
+    }
+    if (!controls(source, program)) return false;
+    lift_if([&](Id from, const Held& held) { return held.program == program && !controls(from, program); });
+    return true;
+}
+
+// A Pencil that hovers holds nothing down, and neither does a trackpad between two taps.
+bool WindowInput::holds_down(Id iPad, Id program) const {
+    return iPad && std::any_of(held_.begin(), held_.end(), [&](const auto& all) {
+        const Held& held = all.second;
+        const bool down = std::holds_alternative<display::Touch>(held.last) || held.contact || !held.trackpad.fingers.empty();
+        return down && held.program == program && iPad_of(all.first.source) == iPad;
+    });
 }
 
 void WindowInput::finger(Id on, const Input& in) {
@@ -174,7 +220,7 @@ void WindowInput::finger(Id on, const Input& in) {
     const auto shown = shown_on(on);
     const auto at = shown ? pixel(on, *shown, in.at) : std::nullopt;
     if (down) {
-        if (!at) return;
+        if (!at || !takes_control(in.source, shown->program)) return;
         display::Touch touch;
         touch.id = ++touches_;
         touch.as = touch_as(w_, on);
@@ -198,7 +244,7 @@ void WindowInput::trackpad(Id on, const Input& in) {
     const Holder by{in.source, in.kind, on.v};
     auto found = held_.find(by);
     const bool down = in.phase == Phase::Down;
-    if (down && at) {
+    if (down && at && takes_control(in.source, shown->program)) {
         if (found == held_.end()) found = held_.emplace(by, Held{on, shown->program, false, display::PointerButton{}}).first;
         put_down(found->second, in);
     }
@@ -207,9 +253,10 @@ void WindowInput::trackpad(Id on, const Input& in) {
     Trackpad& t = held.trackpad;
     const auto finger = t.fingers.find(in.pointer);
     if (finger == t.fingers.end()) return;
+    std::get<display::PointerButton>(held.last).time_ms = time_ms(in);
     t.moved |= std::hypot(in.screen.x - finger->second.x, in.screen.y - finger->second.y) >= input::RouterSettings{}.slop;
     if (at) move_pointer(held, in, *shown, *at);
-    if (down && t.most == 1 && t.tapped_ns && in.time_ns - *t.tapped_ns < kTapNs) press(held, BTN_LEFT, in);
+    if (down && t.most == 1 && t.tapped_ns && in.time_ns - *t.tapped_ns < kTapNs) press(held, BTN_LEFT);
     if (in.phase != Phase::Up && in.phase != Phase::Cancel) return;
     t.fingers.erase(finger);
     if (t.fingers.empty()) all_lifted(held, in);
@@ -231,10 +278,8 @@ void WindowInput::all_lifted(Held& held, const Input& in) {
     Trackpad& t = held.trackpad;
     const bool tapped = in.phase == Phase::Up && !t.moved && in.time_ns - t.since_ns < kTapNs;
     // A scroll of no distance ends it.
-    if (t.most > 1) scroll(held, in, {});
-    auto& button = std::get<display::PointerButton>(held.last);
-    if (tapped && t.most <= 2 && !button.pressed) press(held, t.most == 1 ? BTN_LEFT : BTN_RIGHT, in);
-    button.time_ms = time_ms(in);
+    if (t.most > 1) scroll(held, {});
+    if (tapped && t.most <= 2 && !std::get<display::PointerButton>(held.last).pressed) press(held, t.most == 1 ? BTN_LEFT : BTN_RIGHT);
     lift(held);
     t.tapped_ns = tapped && t.most == 1 ? std::optional(in.time_ns) : std::nullopt;
 }
@@ -245,7 +290,7 @@ void WindowInput::move_pointer(Held& held, const Input& in, const Shown& shown, 
     const Vec2d way{at.x - before->x, at.y - before->y};
     const bool stays = way.x == 0 && way.y == 0;
     if (held.trackpad.most > 1) {
-        if (!stays) scroll(held, in, way);
+        if (!stays) scroll(held, way);
     } else if (windows_.pointer && windows_.pointer(held.program).state.constraint == display::Constraint::Locked) {
         display::PointerRelative moved;
         moved.time_us = in.time_ns / kNanosPerMicro;
@@ -262,35 +307,43 @@ void WindowInput::move_pointer(Held& held, const Input& in, const Shown& shown, 
 }
 
 // What is under the fingers goes along with their mean way.
-void WindowInput::scroll(Held& held, const Input& in, Vec2d way) {
+void WindowInput::scroll(Held& held, Vec2d way) {
     const double fingers = double(std::max<size_t>(held.trackpad.fingers.size(), 1));
     display::PointerAxis axis;
-    axis.time_ms = time_ms(in);
+    axis.time_ms = std::get<display::PointerButton>(held.last).time_ms;
     axis.source = display::AxisSource::Finger;
     axis.dx = -way.x / fingers;
     axis.dy = -way.y / fingers;
     send_message(held.program, axis);
 }
 
-void WindowInput::press(Held& trackpad, uint32_t button, const Input& in) {
+void WindowInput::press(Held& trackpad, uint32_t button) {
     auto& b = std::get<display::PointerButton>(trackpad.last);
-    b.time_ms = time_ms(in);
     b.button = button;
     b.pressed = 1;
     send_message(trackpad.program, b);
 }
 
-// What a program has said of its pointer goes onto the windows in trackpad mode that show it, whenever it differs.
-void WindowInput::show_cursors() {
+// Who controls a program goes onto every entity that shows it, and what it has said of its pointer onto those in trackpad mode, whenever it differs.
+void WindowInput::tell_windows() {
     std::set<Id> windows;
-    w_.query<const TouchMode>().each([&](Id on, const TouchMode&) { windows.insert(on); });
+    w_.query<const StreamSink>().each([&](Id on, const StreamSink&) { windows.insert(on); });
     w_.query<const WindowCursor>().each([&](Id on, const WindowCursor&) { windows.insert(on); });
+    w_.query<const ControlledBy>().each([&](Id on, const ControlledBy&) { windows.insert(on); });
     for (const Id on : windows) {
-        const auto now = cursor_on(on);
-        const WindowCursor* had = w_.get<WindowCursor>(on);
-        if (!now) w_.remove<WindowCursor>(on);
-        else if (!had || std::memcmp(had, &*now, sizeof(*had)) != 0) w_.set(on, *now);
+        if (w_.has<DaVinciProcess>(on)) continue;
+        const auto shown = shown_on(on);
+        const ControlledBy* by = shown ? w_.get<ControlledBy>(shown->program) : nullptr;
+        tell(on, by ? std::optional(*by) : std::nullopt);
+        tell(on, cursor_on(on));
     }
+}
+
+template <class T> void WindowInput::tell(Id on, const std::optional<T>& now) {
+    const T* had = w_.get<T>(on);
+    if (now ? had && std::memcmp(had, &*now, sizeof(T)) == 0 : !had) return;
+    if (now) w_.set(on, *now);
+    else w_.remove<T>(on);
 }
 
 std::optional<WindowCursor> WindowInput::cursor_on(Id on) {
@@ -342,6 +395,7 @@ void WindowInput::pencil(Id on, const Input& in) {
     const auto shown = leaves || (held == held_.end() && !comes) ? std::nullopt : shown_on(on);
     const auto at = shown ? pixel(on, *shown, in.at) : std::nullopt;
     if (!at) return;
+    if (in.phase == Phase::Down ? !takes_control(in.source, shown->program) : !controls(in.source, shown->program)) return;
     if (held == held_.end()) held = held_.emplace(by, Held{on, shown->program, wired(on), display::Pen{}}).first;
     move_pencil(held->second, in, *at);
     if (in.phase != Phase::Up) return;
@@ -430,12 +484,13 @@ bool WindowInput::wired(Id on) const {
     return wire && wire->machine == kMainMachine;
 }
 
-// Whether what is held down there still is: its entity shows the same program, to a finger or the Pencil its picture, and is a trackpad if its fingers were on one; its source is there, and over its wire the iPad can still say when it ends.
+// Whether what is held down there still is: its entity shows the same program, to a finger or the Pencil its picture, and is a trackpad if its fingers were on one; the program hears its iPad; its source is there, and over its wire the iPad can still say when it ends.
 bool WindowInput::stands(Id source, const Held& held) const {
     const auto shown = shown_on(held.on);
     if (!shown || shown->program != held.program || (source && !w_.alive(source))) return false;
     if (!std::holds_alternative<display::Key>(held.last) && !pixel(held.on, *shown, {})) return false;
     if (std::holds_alternative<display::PointerButton>(held.last) && !is_trackpad(w_, held.on)) return false;
+    if (!controls(source, held.program)) return false;
     if (!source || machines::in_own_tree(w_, source)) return true;
     const Id end = machines::end_to(w_, kMainMachine, machines::machine_of(w_, source));
     const auto* link = end ? w_.get<ConnectionState>(end) : nullptr;
@@ -443,6 +498,7 @@ bool WindowInput::stands(Id source, const Held& held) const {
 }
 
 void WindowInput::lift(Held& held) {
+    if (held.trackpad.most > 1 && !held.trackpad.fingers.empty()) scroll(held, {});
     std::visit([&](auto& last) {
         if (let_go(last)) send_message(held.program, last);
     }, held.last);
