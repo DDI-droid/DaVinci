@@ -158,12 +158,12 @@ struct OpenBoard {
     }
     dv::net::QuicLinkStats stats() const { return pad.stack->link_stats(pad.network->main_link()).value_or(dv::net::QuicLinkStats{}); }
     bool up() const { return quic_test::up(*pad.world, pad.network->machine(), dv::kMainMachine); }
-    // Whether the board's own tree says where it is reached from outside.
-    bool knows_outside() const {
+    // Whether the board's own tree says that it is reached there.
+    bool knows(const std::string& host) const {
         const dv::Id end = dv::machines::end_to(*pad.world, pad.network->machine(), dv::kMainMachine);
         const auto* to_board = end ? pad.world->get<dv::Connection>(end) : nullptr;
         const std::vector<std::string> all = to_board ? dv::machines::endpoints(*to_board) : std::vector<std::string>{};
-        return std::any_of(all.begin(), all.end(), [](const std::string& endpoint) { return endpoint.starts_with(kOutside); });
+        return std::any_of(all.begin(), all.end(), [&](const std::string& endpoint) { return endpoint.starts_with(host); });
     }
 };
 
@@ -237,7 +237,7 @@ TEST_CASE("far reach: where another machine of the home has the ports on the rou
     OpenBoard one{cluster, first};
     REQUIRE(one.joined());
     CHECK(one.stats().peer_path == kInside + "7701");
-    REQUIRE(one.until([&] { return one.knows_outside(); }));
+    REQUIRE(one.until([&] { return one.knows(kOutside); }));
 
     const std::uint64_t connections = one.stats().connections;
     carry("away", cluster, &one);
@@ -285,11 +285,13 @@ TEST_CASE("far reach: an iPad that was outside reaches its cluster and its board
     OpenBoard one{cluster, first};
     REQUIRE(one.joined());
     REQUIRE(one.stats().peer_path.starts_with(kOutside));
+    // The step after the one that brings the address at home gives it to the connection.
+    REQUIRE(one.until([&, steps = 0]() mutable { return one.knows(kInside) && ++steps > 1; }));
 
     const std::uint64_t connections = one.stats().connections;
     carry("home", cluster, &one);
     REQUIRE(comes_back(one, connections));
-    CHECK(one.stats().peer_path == kInside + "7701");
+    CHECK_MESSAGE(one.stats().peer_path == kInside + "7701", one.stats().path_history);
     CHECK(cluster.open(first).starts_with(kInside + "7701"));
 }
 
@@ -314,7 +316,7 @@ TEST_CASE("far reach: an iPad that leaves the house with the app open goes on fr
     OpenBoard one{cluster, cluster.make("First")};
     REQUIRE(one.joined());
     REQUIRE_MESSAGE(knows_outside(cluster), text_of(home.log));
-    REQUIRE(one.until([&] { return one.knows_outside(); }));
+    REQUIRE(one.until([&] { return one.knows(kOutside); }));
     const Run detour = router("detour");
     REQUIRE_MESSAGE(detour.code == 0, detour.output);
     for (const bool outside : {true, false}) {
@@ -337,7 +339,7 @@ TEST_CASE("far reach: an iPad that gets another address at home keeps its connec
     OpenBoard one{cluster, cluster.make("First")};
     REQUIRE(one.joined());
     REQUIRE_MESSAGE(knows_outside(cluster), text_of(home.log));
-    REQUIRE(one.until([&] { return one.knows_outside(); }));
+    REQUIRE(one.until([&] { return one.knows(kOutside); }));
     const Run detour = router("detour");
     REQUIRE_MESSAGE(detour.code == 0, detour.output);
 
@@ -427,7 +429,7 @@ TEST_CASE("far reach: an iPad that was put away at home is back at its board wit
     Asking cluster = home.pair();
     OpenBoard one{cluster, cluster.make("First")};
     REQUIRE(one.joined());
-    REQUIRE(one.until([&] { return one.knows_outside(); }));
+    REQUIRE(one.until([&] { return one.knows(kOutside); }));
     std::vector<double> took;
     for (int i = 0; i < 5; ++i) {
         const std::uint64_t connections = one.stats().connections;
@@ -485,7 +487,7 @@ TEST_CASE("far reach: a machine that isn't paired gets nothing from outside, nei
     OpenBoard one{cluster, cluster.make("First")};
     REQUIRE(one.joined());
     REQUIRE_MESSAGE(knows_outside(cluster), text_of(home.log));
-    REQUIRE(one.until([&] { return one.knows_outside(); }));
+    REQUIRE(one.until([&] { return one.knows(kOutside); }));
 
     go("away");
     const std::string key = found_in(home.log).key;
