@@ -390,7 +390,8 @@ TEST_CASE("sync: what the main node makes while a full board comes shows on an i
 TEST_CASE("sync: what code on an iPad fetches while a full board comes is asked for once, however long it takes") {
     FullBoard b({}, 5000, WholeBoard::shipped());
     World& w = *b.main.world;
-    const std::vector<std::byte> photo = bytes(300 * kKiB, 3);
+    // Longer on its way than an iPad waits before it asks again, also where steps are slow.
+    const std::vector<std::byte> photo = bytes(1000 * kKiB, 3);
     const dv::Hash128 h = w.payloads().put(photo.data(), photo.size(), w.step_number());
     b.joined();
     const uint64_t asks = b.x.sync->asks();
