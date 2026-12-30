@@ -1,5 +1,7 @@
 #pragma once
 
+#include <sys/socket.h>
+
 #include <condition_variable>
 #include <cstdint>
 #include <deque>
@@ -19,26 +21,27 @@ std::vector<std::string> resolve_with_system(const std::string& host);
 // Resolves host names in a thread of its own, so a slow name server never holds the network loop.
 class Resolver {
 public:
-    using Done = std::function<void(std::uint64_t link, std::uint64_t ticket, std::vector<std::string> addresses)>;
+    // Called on the resolver's thread.
+    using Done = std::function<void(std::vector<std::string> addresses)>;
 
-    Resolver(HostResolver resolve, Done done);
+    explicit Resolver(HostResolver resolve);
     ~Resolver();
     Resolver(const Resolver&) = delete;
     Resolver& operator=(const Resolver&) = delete;
 
-    void submit(std::uint64_t link, std::uint64_t ticket, std::string host);
+    void submit(std::string host, Done done);
+    // Names the IPv6 address that leads to an IPv4 one, on a network with IPv6 only that translates; nothing on any other.
+    void translate(const sockaddr_storage& address, std::function<void(const sockaddr_storage&)> found);
 
 private:
     struct Request {
-        std::uint64_t link = 0;
-        std::uint64_t ticket = 0;
         std::string host;
+        Done done;
     };
 
     void run();
 
     HostResolver resolve_;
-    Done done_;
     std::mutex mutex_;
     std::condition_variable wake_;
     std::deque<Request> queue_;

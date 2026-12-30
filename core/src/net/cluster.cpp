@@ -202,8 +202,11 @@ std::string ClusterLink::cluster() const { return endpoint_of(addresses_); }
 std::string ClusterLink::board_endpoint(const Answer& answer) const {
     const auto stats = stack_.link_stats(link_);
     const std::string reached = stats ? stats->peer_path : std::string(), host = reached.substr(0, reached.rfind(':') + 1);
+    // A network with IPv6 only has a name of its own for the address outside.
+    const bool translated = reached.starts_with('[') && std::find(answer.cluster.begin(), answer.cluster.end(), reached) == answer.cluster.end();
+    const bool from_outside = !answer.cluster_outside.empty() && (translated || answer.cluster_outside.starts_with(host));
     std::vector<std::string> addresses;
-    if (!answer.cluster_outside.starts_with(host)) addresses.push_back(host + std::to_string(answer.port));
+    if (!from_outside) addresses.push_back(host + std::to_string(answer.port));
     if (!answer.outside.empty()) addresses.push_back(answer.outside);
     return addresses.empty() ? std::string() : endpoint_of(addresses);
 }

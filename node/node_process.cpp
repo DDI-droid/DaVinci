@@ -55,8 +55,8 @@ int stops_of_this_process() {
 class NodeProcess {
 public:
     explicit NodeProcess(const Settings& s)
-        : paired_(s.folder + "/" + kPaired), list_(s.folder + "/" + kBoards), processes_(s.command, host(s), s.port ? std::uint16_t(s.port + 1) : 0),
-          cluster_(s.identity, host(s) + ":" + std::to_string(s.port), paired_, [this](net::LinkId from, const net::Ask& ask) { answer(from, ask); }, s.port_mapping),
+        : paired_(s.folder + "/" + kPaired), list_(s.folder + "/" + kBoards), processes_(s.command, s.all_interfaces, s.port ? std::uint16_t(s.port + 1) : 0),
+          cluster_(s.identity, listen_at(s.all_interfaces, s.port), paired_, [this](net::LinkId from, const net::Ask& ask) { answer(from, ask); }, s.port_mapping),
           router_asked_(s.port_mapping) {}
 
     // False, once it has said why, when it can't.
@@ -110,8 +110,6 @@ private:
         net::Answer answer; // The last one it got.
     };
 
-    static std::string host(const Settings& s) { return s.all_interfaces ? "0.0.0.0" : "127.0.0.1"; }
-
     bool cannot(const std::string& what) const {
         std::fprintf(stderr, "cannot %s: %s\n", what.c_str(), std::strerror(errno));
         return false;
@@ -140,7 +138,8 @@ private:
         for (const std::string& address : stack.addresses()) add(address);
         add(named_);
         processes_.ask_router_at(stack.upnp_root_url());
-        say_outside(outside);
+        const std::string opened = stack.opened_address().value_or("");
+        say_outside(outside + (outside.empty() || opened.empty() ? "" : " and ") + opened);
         if (home == home_ && outside == outside_) return;
         home_ = std::move(home);
         outside_ = outside;

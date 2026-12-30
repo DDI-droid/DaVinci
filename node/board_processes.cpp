@@ -15,7 +15,7 @@
 #include <cstring>
 #include <utility>
 
-#include "davinci/net/quic/udp.hpp"
+#include "cluster.hpp"
 
 extern char** environ;
 
@@ -48,16 +48,10 @@ void kill_programs(const std::optional<process::Cgroup>& group) {
     if (const auto apps = group ? group->child(process::kAppsGroup) : std::nullopt) apps->kill();
 }
 
-bool is_free(const std::string& host, std::uint16_t port) {
-    sockaddr_storage address{};
-    std::string error;
-    return net::quic::parse_address(host + ":" + std::to_string(port), address) && net::quic::UdpSocket::open(address, {.gro = false}, &error);
-}
-
 } // namespace
 
-BoardProcesses::BoardProcesses(std::vector<std::string> command, std::string host, std::uint16_t first_port)
-    : command_(std::move(command)), host_(std::move(host)), first_port_(first_port), cgroup_(process::Supervisor::open({})) {}
+BoardProcesses::BoardProcesses(std::vector<std::string> command, bool all_interfaces, std::uint16_t first_port)
+    : command_(std::move(command)), all_interfaces_(all_interfaces), first_port_(first_port), cgroup_(process::Supervisor::open({})) {}
 
 const BoardProcesses::Process* BoardProcesses::listening(std::uint64_t board) const {
     const auto at = std::find_if(processes_.begin(), processes_.end(), [&](const Process& p) { return p.board == board; });
@@ -76,7 +70,8 @@ std::string BoardProcesses::outside(std::uint64_t board) const {
 
 std::uint16_t BoardProcesses::free_port() const {
     const auto taken = [this](std::uint16_t port) {
-        return std::any_of(processes_.begin(), processes_.end(), [&](const Process& p) { return p.port == port; }) || !is_free(host_, port);
+        const std::vector<std::string> at = listen_at(all_interfaces_, port);
+        return std::any_of(processes_.begin(), processes_.end(), [&](const Process& p) { return p.port == port; }) || !std::all_of(at.begin(), at.end(), can_listen);
     };
     std::uint16_t port = first_port_;
     while (port && taken(port)) ++port;

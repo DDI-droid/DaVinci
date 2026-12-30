@@ -22,8 +22,8 @@ public:
         int code = 0;
     };
 
-    // `command` starts a board process once its own arguments follow. The boards listen at `host`, on the free ports from this one on, or where the system puts them if it is 0.
-    BoardProcesses(std::vector<std::string> command, std::string host, std::uint16_t first_port);
+    // `command` starts a board process once its own arguments follow. The boards listen on the free ports from this one on, or where the system puts them if it is 0; see listen_at.
+    BoardProcesses(std::vector<std::string> command, bool all_interfaces, std::uint16_t first_port);
 
     // Has the board's process started by the next poll unless it has one.
     void open(std::uint64_t board, const std::string& folder);
@@ -59,7 +59,7 @@ private:
     void crashed(Process& p, int status);
 
     std::vector<std::string> command_;
-    std::string host_;
+    bool all_interfaces_;
     std::uint16_t first_port_;
     std::string upnp_root_url_;
     // The cgroup this machine gave the node, shared out to the boards; null where it gave none, and then no board can start programs.

@@ -131,6 +131,12 @@ std::string QuicStack::upnp_root_url() const {
     return mapped ? mapped->upnp_root_url : std::string();
 }
 
+std::optional<std::string> QuicStack::opened_address() const {
+    const Impl::Lock lock(impl_->mutex);
+    const auto opened = impl_->port_mapper ? impl_->port_mapper->opened() : std::nullopt;
+    return opened ? std::optional(opened->address + ":" + std::to_string(opened->port)) : std::nullopt;
+}
+
 LinkId QuicStack::reach_link(const std::string& key, bool dial) {
     if (!valid_key(key)) return 0;
     std::uint64_t value = 0;

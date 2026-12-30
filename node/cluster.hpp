@@ -1,7 +1,9 @@
 #pragma once
+#include <cstdint>
 #include <functional>
 #include <string>
 #include <unordered_map>
+#include <vector>
 
 #include "davinci/net/cluster.hpp"
 #include "davinci/net/quic/quic_stack.hpp"
@@ -9,13 +11,18 @@
 
 namespace dv::node_process {
 
+// Where a stack listens on this port: at every address of this machine, those over IPv6 too if it has any, or only for this machine itself.
+std::vector<std::string> listen_at(bool all_interfaces, std::uint16_t port);
+// Whether nothing else listens there.
+bool can_listen(const std::string& at);
+
 // The node process on the network, without a world: it hears the paired devices, and lets in the one that shows the code that waits.
 class Cluster {
 public:
     // `asked` gets what paired devices ask; a device that has just paired asks for the list.
     using Asked = std::function<void(net::LinkId from, const net::Ask& ask)>;
     // With `port_mapping` it asks the router to let the devices in from outside.
-    Cluster(const net::QuicIdentity& identity, const std::string& listen, pairing::Paired& paired, Asked asked, bool port_mapping = false);
+    Cluster(const net::QuicIdentity& identity, const std::vector<std::string>& listen, pairing::Paired& paired, Asked asked, bool port_mapping = false);
 
     // Hears what has come, and turns away who isn't paired, or no longer is.
     void poll();

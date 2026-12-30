@@ -211,7 +211,7 @@ dv::net::QuicIdentity identity_of(const std::string& name) {
 // The node process on the network, which answers each ask with an empty list unless it is to stay silent, and the devices that dial it.
 struct Front {
     explicit Front(Paired& paired, bool answers = true, const std::string& listen = "127.0.0.1:0")
-        : cluster(identity_of("paired-main"), listen, paired, [this, answers](dv::net::LinkId from, const dv::net::Ask& ask) {
+        : cluster(identity_of("paired-main"), {listen}, paired, [this, answers](dv::net::LinkId from, const dv::net::Ask& ask) {
               asked.push_back(ask);
               if (answers) cluster.answer(from, {.number = ask.number});
           }) {}
