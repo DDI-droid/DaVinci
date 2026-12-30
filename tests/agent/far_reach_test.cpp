@@ -307,7 +307,7 @@ TEST_CASE("far reach: a router that speaks only UPnP lets the iPad in too, and a
     CHECK(took < 1500);
 }
 
-TEST_CASE("far reach: an iPad that leaves the house with the app open goes on from outside at once, and inside when it is back" * kNeedsRouter) {
+TEST_CASE("far reach: an iPad that leaves the house with the app open goes on from outside at once, and inside when it is back, though the router answers first" * kNeedsRouter) {
     Home home;
     home.start();
     Asking cluster = home.pair();
@@ -315,6 +315,8 @@ TEST_CASE("far reach: an iPad that leaves the house with the app open goes on fr
     REQUIRE(one.joined());
     REQUIRE_MESSAGE(knows_outside(cluster), text_of(home.log));
     REQUIRE(one.until([&] { return one.knows_outside(); }));
+    const Run detour = router("detour");
+    REQUIRE_MESSAGE(detour.code == 0, detour.output);
     for (const bool outside : {true, false}) {
         const std::string way = outside ? "leave" : "return";
         CAPTURE(way);
@@ -326,6 +328,30 @@ TEST_CASE("far reach: an iPad that leaves the house with the app open goes on fr
         CHECK(took < 3000);
         CHECK(cluster.boards().size() == 1);
     }
+}
+
+TEST_CASE("far reach: an iPad that gets another address at home keeps its connection and its way, though the router answers first" * kNeedsRouter) {
+    Home home;
+    home.start();
+    Asking cluster = home.pair();
+    OpenBoard one{cluster, cluster.make("First")};
+    REQUIRE(one.joined());
+    REQUIRE_MESSAGE(knows_outside(cluster), text_of(home.log));
+    REQUIRE(one.until([&] { return one.knows_outside(); }));
+    const Run detour = router("detour");
+    REQUIRE_MESSAGE(detour.code == 0, detour.output);
+
+    const std::uint64_t connections = one.stats().connections;
+    REQUIRE(router("renew").code == 0);
+    CHECK(one.until([&] { return one.up() && one.stats().local_path.starts_with("10.7.0.4:"); }));
+    // Long enough for every answer to a few more rounds of probes.
+    const Clock::time_point moved = Clock::now();
+    one.until([&] { return ms_since(moved) > 500; });
+    MESSAGE(one.stats().path_history);
+    CHECK(one.up());
+    CHECK(one.stats().connections == connections);
+    CHECK(one.stats().peer_path == kInside + "7701");
+    CHECK(cluster.boards().size() == 1);
 }
 
 TEST_CASE("far reach: over UPnP the router sends the port to a machine's new address at home once that asks again" * kNeedsRouter) {
