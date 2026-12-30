@@ -4,6 +4,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string>
 #include <vector>
@@ -31,8 +32,8 @@ public:
     virtual ~PictureDecoder() = default;
     // Begins this file, or begins it again; both stay as long as the decoder.
     virtual Opened open(const video::File& file, std::span<const std::byte> bytes) = 0;
-    // The file's next picture, or a key picture. Nothing when it can't be decoded, or when what it shows isn't wanted.
-    virtual std::shared_ptr<const DecodedPicture> decode(size_t picture, bool wanted) = 0;
+    // The file's next picture, or a key picture, its sides halved so often. Nothing when it can't be decoded, or when no size is wanted as it only leads on to another.
+    virtual std::shared_ptr<const DecodedPicture> decode(size_t picture, std::optional<uint32_t> halvings) = 0;
 };
 
 // Shows the videos that this device draws; each in view has a thread that decodes its pictures before they are due, so no frame waits. Called only on the thread that steps the board.

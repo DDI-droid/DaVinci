@@ -44,7 +44,7 @@ struct Coloured final : DecodedPicture {
 
 struct Colours final : PictureDecoder {
     Opened open(const video::File&, std::span<const std::byte>) override { return Opened::Yes; }
-    std::shared_ptr<const DecodedPicture> decode(size_t picture, bool) override { return std::make_shared<Coloured>(picture == 0); }
+    std::shared_ptr<const DecodedPicture> decode(size_t picture, std::optional<uint32_t>) override { return std::make_shared<Coloured>(picture == 0); }
 };
 
 struct Board {

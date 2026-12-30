@@ -5,6 +5,7 @@
 #include <pthread/qos.h>
 
 #include <algorithm>
+#include <optional>
 #include <utility>
 #include <vector>
 
@@ -54,10 +55,10 @@ public:
         return Opened::Hdr;
     }
 
-    std::shared_ptr<const DecodedPicture> decode(size_t picture, bool wanted) override {
+    std::shared_ptr<const DecodedPicture> decode(size_t picture, std::optional<uint32_t> halvings) override {
         const video::Picture& p = file_->pictures[picture];
         @autoreleasepool {
-            const Retained<CVPixelBufferRef> decoded = decoder_.decode(bytes_.subspan(size_t(p.at), p.bytes), wanted);
+            const Retained<CVPixelBufferRef> decoded = decoder_.decode(bytes_.subspan(size_t(p.at), p.bytes), halvings.has_value());
             return decoded ? drawn(decoded.get()) : nullptr;
         }
     }
