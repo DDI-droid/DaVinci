@@ -552,13 +552,13 @@ void Renderer::tell(const Coming& c) {
     for (uint64_t v : c.waiting) scene_->make_next(Id(v));
 }
 
-// Sends what is made until the time is up, and has more made while there is room and time, at least one of each, in their turn.
+// Sends what is made until the time is up, first what is small, and has more made while there is room and time; at least one of each, in their turn.
 void Renderer::bring_payloads(Clock::time_point until) {
-    std::vector<std::pair<Coming::Turn, const PayloadKey*>> made, asked;
+    std::vector<std::pair<Coming::Turn, const PayloadKey*>> small, large, asked;
     ahead_ = 0;
     for (const auto& [key, c] : coming_) {
         ahead_ += c->ahead();
-        if (c->state == Coming::State::Made) made.push_back({c->turn(making_.around), &key});
+        if (c->state == Coming::State::Made) (c->small() ? small : large).push_back({c->turn(making_.around), &key});
         if (c->state == Coming::State::Asked) asked.push_back({c->turn(making_.around), &key});
     }
     const auto in_turn = [&](auto& turns, auto&& bring) {
@@ -576,10 +576,12 @@ void Renderer::bring_payloads(Clock::time_point until) {
             }
         }
     };
-    in_turn(made, [&](const PayloadKey& key, const std::shared_ptr<Coming>& c) {
+    const auto send_in_time = [&](const PayloadKey& key, const std::shared_ptr<Coming>& c) {
         send(key, c, until);
         return Clock::now() < until;
-    });
+    };
+    in_turn(small, send_in_time);
+    in_turn(large, send_in_time);
     in_turn(asked, [&](const PayloadKey& key, const std::shared_ptr<Coming>& c) { return make_ahead(key, c) && Clock::now() < until; });
 }
 
@@ -1227,6 +1229,8 @@ RenderResult Renderer::render(const ViewParams& view, DeviceHandle target, uint3
     making_ = {options.shown_at ? began + kPrepareTime : Clock::time_point::max(), {view.camera.x, view.camera.y}};
     if (options.shown_at) scene_->show_at(*options.shown_at);
     bring_payloads(options.shown_at ? began + kPrepareTime / 2 : making_.until);
+    // All else has its half of the time too, however long a piece took.
+    if (options.shown_at) making_.until = std::max(making_.until, Clock::now() + kPrepareTime / 2);
     RenderResult result;
     target_ = {target, Load::Keep, {}};
     staged_.clear();
