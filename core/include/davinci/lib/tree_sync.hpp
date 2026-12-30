@@ -45,6 +45,8 @@ struct SyncConfig {
     std::string session_file;
     // On an iPad: runs agents' code. Only an app with ipad_code in it has that.
     decltype(&ipad_code::add) run_code = nullptr;
+    // On the main node: how many entities of a full board go to a machine in one step, and twice as many as dv.share gives to one that joins others.
+    size_t piece = 2000;
     Timing timing;
 };
 
