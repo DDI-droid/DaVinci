@@ -3,8 +3,10 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <set>
 #include <span>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -104,8 +106,10 @@ public:
     // The board step that is drawn, for the input made on what it shows.
     uint64_t shown_step() const;
 
-    // Has the next update make the entity's items again, however much else waits.
-    void make_next(Id id) { to_make_.insert(id.v); }
+    // Has the entity's items made again before all else that waits for time.
+    void make_next(Id id) { next_.insert(id.v); }
+    // Whether such a component of an entity with a description of its own was changed on this machine since the last update.
+    bool changed_here(Id id, std::string_view component) const;
     // Draws an entity as its kind is, although it has a description of its own; for one that can't be drawn by it.
     void set_plain(Id id, bool on);
 
@@ -190,6 +194,8 @@ private:
     std::unordered_map<uint64_t, Member> members_;
     std::unordered_map<uint64_t, FromNode> pictures_;
     std::unordered_set<uint64_t> to_make_, to_refresh_, moved_, waiting_;
+    std::set<uint64_t> next_;
+    std::set<std::pair<uint64_t, TypeId>> changed_here_;
     std::unordered_set<uint64_t> plain_;
     std::vector<Item> items_;
     std::vector<ElementData> elements_;

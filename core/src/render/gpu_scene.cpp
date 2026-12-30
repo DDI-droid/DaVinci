@@ -27,49 +27,59 @@ namespace {
 class Later {
 public:
     void add(Id id, const Vec3d& at) {
-        if (!ids_.insert(id)) return;
-        squares_[{std::floor(at.x / kSquare), std::floor(at.y / kSquare)}].push_back(id);
-        by_age_.push_back(id);
+        if (!numbers_.try_emplace(id, next_).second) return;
+        squares_[{std::floor(at.x / kSquare), std::floor(at.y / kSquare)}].push_back({id, next_});
+        by_age_.push_back({id, next_++});
     }
-    void remove(Id id) { ids_.erase(id); }
+    void remove(Id id) { numbers_.erase(id); }
     // Takes them out for `make`, first the one that has waited longest and then the nearest squares, until that says it is enough.
     template <class F> void take(const Vec2d& around, F&& make) {
         for (bool found = false; !found && !by_age_.empty();) {
-            const Id id = by_age_.front();
+            const Entry oldest = by_age_.front();
             by_age_.pop_front();
-            found = ids_.erase(id);
-            if (found && !make(id)) return;
+            found = take(oldest);
+            if (found && !make(oldest.id)) return;
         }
         take_nearest(around, make);
-        if (ids_.empty()) by_age_.clear();
+        if (numbers_.empty()) by_age_.clear();
     }
 
 private:
     using Square = std::pair<double, double>;
+    // Over once its entity has another number or none.
+    struct Entry {
+        Id id;
+        uint64_t number;
+    };
+    bool take(const Entry& e) {
+        const uint64_t* now = numbers_.find(e.id);
+        return now && *now == e.number && numbers_.erase(e.id);
+    }
     // A square's side on the board.
     static constexpr double kSquare = 512;
     static double distance(const Square& s, const Vec2d& from) { return std::hypot((s.first + 0.5) * kSquare - from.x, (s.second + 0.5) * kSquare - from.y); }
     template <class F> void take_nearest(const Vec2d& around, F&& make) {
         std::vector<std::pair<double, Square>> next;
         next.reserve(squares_.size());
-        for (const auto& [square, ids] : squares_) next.push_back({distance(square, around), square});
+        for (const auto& [square, entries] : squares_) next.push_back({distance(square, around), square});
         const auto farther = [](const auto& a, const auto& b) { return a.first > b.first; };
         std::make_heap(next.begin(), next.end(), farther);
         for (; !next.empty(); next.pop_back()) {
             std::pop_heap(next.begin(), next.end(), farther);
             const auto square = squares_.find(next.back().second);
-            for (std::vector<Id>& ids = square->second; !ids.empty();) {
-                const Id id = ids.back();
-                ids.pop_back();
-                if (ids_.erase(id) && !make(id)) return;
+            for (std::vector<Entry>& entries = square->second; !entries.empty();) {
+                const Entry last = entries.back();
+                entries.pop_back();
+                if (take(last) && !make(last.id)) return;
             }
             squares_.erase(square);
         }
     }
 
-    SteadySet<Id, IdHash> ids_;
-    std::map<Square, std::vector<Id>> squares_;
-    std::deque<Id> by_age_;
+    uint64_t next_ = 0;
+    SteadyMap<Id, uint64_t, IdHash> numbers_;
+    std::map<Square, std::vector<Entry>> squares_;
+    std::deque<Entry> by_age_;
 };
 
 } // namespace
@@ -139,6 +149,7 @@ void GpuScene::observe(std::span<const Change> changes, std::span<const LoggedOp
         if (watched_.count(c.type)) changed(c.id, c.author);
         else if (c.type == place) moved_.insert(c.id.v);
         else if (c.type == placed || c.type == bounds) to_refresh_.insert(c.id.v);
+        if (c.author.agent != sync::kSyncAgent && w_.has<RenderDescription>(c.id)) changed_here_.insert({c.id.v, c.type});
     }
     for (const LoggedOp& o : ops) {
         Op op = o.op.op;
@@ -159,6 +170,8 @@ void GpuScene::make_in_time(Id id) {
     if (at) pools_->later.add(id, at->pos);
     else to_make_.insert(id.v);
 }
+
+bool GpuScene::changed_here(Id id, std::string_view component) const { return !changed_here_.empty() && changed_here_.contains({id.v, w_.store().find_type(component)}); }
 
 const ItemMaker* GpuScene::maker_for(Id id) const {
     const Store& s = w_.store();
@@ -232,10 +245,17 @@ void GpuScene::update(uint32_t methods, const MakingTime& time) {
         pools_->later.remove(Id(v));
         remake(Id(v), true);
     }
-    pools_->later.take(time.around, [&](Id id) {
+    const auto in_time = [&](Id id) {
         remake(id, false);
         return std::chrono::steady_clock::now() < time.until;
-    });
+    };
+    for (bool time_left = true; time_left && !next_.empty();) {
+        const Id id(next_.extract(next_.begin()).value());
+        pools_->later.remove(id);
+        time_left = in_time(id);
+    }
+    pools_->later.take(time.around, in_time);
+    changed_here_.clear();
     const Store& s = w_.store();
     const auto moves = [&](uint64_t v) { return smoothing_ && smoothing_->moves(Id(v)); };
     for (uint64_t v : std::exchange(moved_, {})) {

@@ -179,9 +179,16 @@ struct Renderer::Coming {
     PayloadGpu gpu;
     uint64_t sent = 0;
     uint64_t used = 0;
+    // The device had none for it, so it is brought again after a while.
+    bool no_memory = false;
 
+    // Whether it goes to the device in one piece, and so waits for nothing larger.
+    bool small() const { return bytes <= kPieceBytes; }
     // What it takes of the room for what is made ahead.
-    uint64_t ahead() const { return state == State::Working || state == State::Made ? bytes : 0; }
+    uint64_t ahead() const { return !small() && (state == State::Working || state == State::Made) ? bytes : 0; }
+    // What is small goes first, then the one that is there in part, then what was changed here, then the nearest to a place.
+    using Turn = std::tuple<bool, bool, bool, double>;
+    Turn turn(const Vec2d& around) const { return {!small(), !sent, !first, std::hypot(at.x - around.x, at.y - around.y)}; }
     // Its address names it among what the loader has under way, as another renderer may have the same payload made.
     Hash128 name() const { return {uint64_t(reinterpret_cast<uintptr_t>(this)), 0}; }
 };
@@ -516,10 +523,12 @@ Renderer::OnDevice Renderer::on_device(Id entity, const Resource& r, const Paylo
         loading_ |= w_.payloads().being_read(key.payload);
         return OnDevice::Coming;
     }
-    c->used = rendering_;
+    if (!c->no_memory) c->used = rendering_;
     c->first |= first;
     if (c->state == State::Asked) make_ahead(key, c);
-    if (c->state == State::Made && !sending_ && Clock::now() < making_.until && send(key, c, making_.until)) return OnDevice::All;
+    // What is small waits for nothing larger, and for no time either when it was changed here.
+    const bool in_time = Clock::now() < making_.until && (c->small() || !sending_);
+    if (c->state == State::Made && (in_time || (c->small() && c->first)) && send(key, c, making_.until)) return OnDevice::All;
     if (c->state == State::Failed) {
         error = c->error;
         return OnDevice::Never;
@@ -538,25 +547,30 @@ bool Renderer::wanted(const PayloadKey& key, const Coming& c) const {
     });
 }
 
-// Sends what is made until the time is up, and has more made while there is room: first the one that is there in part, then what was changed here, then the nearest to the view.
+// Has all that wait for it made again.
+void Renderer::tell(const Coming& c) {
+    for (uint64_t v : c.waiting) scene_->make_next(Id(v));
+}
+
+// Sends what is made until the time is up, and has more made while there is room, each in its turn.
 void Renderer::bring_payloads(Clock::time_point until) {
-    std::vector<std::pair<double, const PayloadKey*>> made, asked;
+    std::vector<std::pair<Coming::Turn, const PayloadKey*>> made, asked;
     ahead_ = 0;
     for (const auto& [key, c] : coming_) {
         ahead_ += c->ahead();
-        const double away = std::hypot(c->at.x - making_.around.x, c->at.y - making_.around.y);
-        const std::pair turn{c == sending_ ? -2 : c->first ? -1 : away, &key};
-        if (c->state == Coming::State::Made) made.push_back(turn);
-        if (c->state == Coming::State::Asked) asked.push_back(turn);
+        if (c->state == Coming::State::Made) made.push_back({c->turn(making_.around), &key});
+        if (c->state == Coming::State::Asked) asked.push_back({c->turn(making_.around), &key});
     }
     const auto in_turn = [&](auto& turns, auto&& bring) {
-        std::sort(turns.begin(), turns.end());
-        for (const auto& turn : turns) {
-            const PayloadKey key = *turn.second;
+        std::make_heap(turns.begin(), turns.end(), std::greater<>());
+        for (; !turns.empty(); turns.pop_back()) {
+            std::pop_heap(turns.begin(), turns.end(), std::greater<>());
+            const PayloadKey key = *turns.back().second;
             const std::shared_ptr<Coming> c = coming_.at(key);
             if (wanted(key, *c)) {
                 if (!bring(key, c)) return;
             } else {
+                tell(*c);
                 d_.destroy(c->gpu.kept.handle);
                 let_go(key);
             }
@@ -569,11 +583,12 @@ void Renderer::bring_payloads(Clock::time_point until) {
     in_turn(asked, [&](const PayloadKey& key, const std::shared_ptr<Coming>& c) { return make_ahead(key, c); });
 }
 
-// Has a view make it, beside the steps where the world loads there; false while what is made ahead leaves no room for it.
+// Has a view make it, beside the steps where the world loads there; false while a display's pictures made ahead leave no room for it.
 bool Renderer::make_ahead(const PayloadKey& key, const std::shared_ptr<Coming>& c) {
-    if (ahead_ && ahead_ + c->bytes > kMadeAhead) return false;
-    ahead_ += c->bytes;
+    const bool limited = making_.until != Clock::time_point::max() && !c->small();
+    if (limited && ahead_ && ahead_ + c->bytes > kMadeAhead) return false;
     c->state = Coming::State::Working;
+    ahead_ += c->ahead();
     const auto work = [c, view = key.view, make = *views_.find(key.view), bytes = std::exchange(c->payload, nullptr)]() -> Loader::Done {
         auto data = std::make_shared<GpuData>();
         std::string error;
@@ -585,6 +600,7 @@ bool Renderer::make_ahead(const PayloadKey& key, const std::shared_ptr<Coming>& 
         const auto finish = [c, data, ok, error](World& w) {
             c->state = ok ? Coming::State::Made : Coming::State::Failed;
             c->data = std::move(*data);
+            c->bytes = c->data.bytes.size();
             c->error = error;
             for (uint64_t v : c->waiting) w.payloads().reach(Id(v));
         };
@@ -603,24 +619,28 @@ bool Renderer::send(const PayloadKey& key, const std::shared_ptr<Coming>& c, Clo
     if (gpu.kept.handle) {
         const std::span<const std::byte> all = c->data.bytes;
         const uint64_t row = gpu.width ? uint64_t(gpu.width) * bytes_per_pixel(gpu.format) : 1;
+        const uint64_t most = c->small() ? all.size() : std::max(row, kPieceBytes / row * row);
         do {
-            const std::span<const std::byte> piece = all.subspan(c->sent, std::min(all.size() - c->sent, std::max(row, kPieceBytes / row * row)));
+            const std::span<const std::byte> piece = all.subspan(c->sent, std::min<uint64_t>(all.size() - c->sent, most));
             if (gpu.width) d_.write_rows(gpu.kept.handle, uint32_t(c->sent / row), piece);
             else d_.write_buffer(gpu.kept.handle, c->sent, piece);
             c->sent += piece.size();
         } while (c->sent < all.size() && Clock::now() < until);
-        sending_ = c->sent < all.size() ? c : nullptr;
-        if (sending_) return false;
+        if (c->sent < all.size()) {
+            sending_ = c;
+            return false;
+        }
         gpu.kept.used = rendering_;
         payload_data_.emplace(key, gpu);
         let_go(key);
     } else {
         ahead_ -= c->ahead();
         c->state = Coming::State::Failed;
+        c->no_memory = true;
         c->data = {};
         c->error = "the device could not hold the payload " + c->as.world.type + "." + c->as.world.field;
     }
-    for (uint64_t v : c->waiting) scene_->make_next(Id(v));
+    tell(*c);
     return gpu.kept.handle != kNoHandle;
 }
 
@@ -654,9 +674,10 @@ bool Renderer::image_here(Id entity, bool first) {
 
 // Whether all the payloads that one component names are on the device; each that isn't is asked for at once.
 bool Renderer::component_here(const Prepared& p, const std::string& type) {
+    const bool first = scene_->changed_here(p.id, type);
     bool all = true;
     for (size_t i = 0; i < p.d->resources.size(); ++i)
-        if (const Resource& r = p.d->resources[i]; r.world.type == type) all &= payload_here(p.id, r, p.usage[i], false);
+        if (const Resource& r = p.d->resources[i]; r.world.type == type) all &= payload_here(p.id, r, p.usage[i], first);
     return all;
 }
 
@@ -674,7 +695,7 @@ bool Renderer::bind_payload(Id entity, const Resource& r, bool all_here, uint32_
     }
     const Payloads::For look(w_.payloads(), entity);
     PayloadKey key{h, r.world.view, payload_usage(r, usage)};
-    const OnDevice now = all_here ? on_device(entity, r, key, false, error) : OnDevice::Coming;
+    const OnDevice now = all_here ? on_device(entity, r, key, scene_->changed_here(entity, r.world.type), error) : OnDevice::Coming;
     if (now == OnDevice::Never) return false;
     if (now == OnDevice::Coming) key.payload = shown;
     const auto it = payload_data_.find(key);
