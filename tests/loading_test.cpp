@@ -266,6 +266,9 @@ render::Resource picture_from(const char* name, const char* type, const char* fi
     return from_world(name, render::Kind::Texture, {render::Source::Payload, type, field, render::kImageView});
 }
 
+// A screen that shows all of these tests' boards at once.
+constexpr Vec2 kWholeBoard{20000, 20000};
+
 // The board on a screen, whose scene binds each image's picture.
 struct Screened {
     PictureDevice device;
@@ -312,6 +315,40 @@ struct Screened {
         return out;
     }
     size_t pictures(uint32_t width) const { return size_t(std::count(device.written.begin(), device.written.end(), width)); }
+};
+
+// Every picture's decode waits here while it is shut, and how often each is to halve its sides is kept in the order in which they begin.
+class Gate {
+public:
+    explicit Gate(render::PayloadViews& views) {
+        const auto plain = std::make_shared<render::PayloadViews>();
+        const auto held = [state = state_, plain](std::span<const std::byte> payload, render::GpuData& out, std::string& error) {
+            {
+                const std::lock_guard<std::mutex> g(state->m);
+                state->began.push_back(out.halvings);
+            }
+            const auto end = std::chrono::steady_clock::now() + kPatience;
+            while (state->shut && std::chrono::steady_clock::now() < end) std::this_thread::sleep_for(milliseconds(1));
+            return (*plain->find(render::kImageView))(payload, out, error);
+        };
+        views.add(render::kImageView, held, [plain](std::span<const std::byte> payload) { return plain->size(render::kImageView, payload); });
+    }
+    ~Gate() { shut(false); }
+    Gate(const Gate&) = delete;
+    Gate& operator=(const Gate&) = delete;
+    void shut(bool on) { state_->shut = on; }
+    std::vector<uint32_t> began() const {
+        const std::lock_guard<std::mutex> g(state_->m);
+        return state_->began;
+    }
+
+private:
+    struct State {
+        std::mutex m;
+        std::vector<uint32_t> began;
+        std::atomic<bool> shut{false};
+    };
+    std::shared_ptr<State> state_ = std::make_shared<State>();
 };
 
 // An entity whose own description draws from a payload, a kilobyte unless said, which begins with a number.
@@ -908,6 +945,7 @@ TEST_CASE("loading: a model, photos and strokes of one board each have their tur
     }, milliseconds(1));
     draw_models(*b.w);
     Screened screen(b);
+    screen.view.screen = kWholeBoard;
     screen.device.each_megabyte = milliseconds(2);
     size_t most = 0;
     int model_at = 0, strokes_at = 0;
@@ -1066,6 +1104,7 @@ TEST_CASE("loading: a picture that an entity shows through another component com
 TEST_CASE("loading: a picture that is added here is sent first, then the nearest to the view, and one that is deleted isn't") {
     Reopened b([](World&, Id) {}, milliseconds(1));
     Screened screen(b);
+    screen.view.screen = kWholeBoard;
     const auto add = [&](int width, int height, double x) {
         const auto png = picture_of_width(width, height);
         return image::create(*b.w, png.data(), png.size(), at_x(x), b.lib->root());
@@ -1173,33 +1212,145 @@ TEST_CASE("loading: at the border between two sizes a photo doesn't change back 
     CHECK(screen.width() == 64);
 }
 
-TEST_CASE("loading: only the photos in view get sharper when the view comes closer, the others once it comes to them") {
+TEST_CASE("loading: only the photos in view have all their pixels once the view is close, the others once it comes to them") {
     constexpr double kFar = 100000;
+    // The last one goes to the device in one piece, so it is there with all its pixels wherever it is.
+    constexpr uint32_t kNear = 2048, kElsewhere = 2400, kSmall = 500;
+    bool opened_close = false;
+    SUBCASE("a board that opens far away, and is zoomed in on") {}
+    SUBCASE("a board that opens close up") { opened_close = true; }
     Reopened b([&](World& w, Id root) {
-        for (const int width : {2048, 2400}) {
-            const auto photo = picture_of_width(width, 512);
-            image::create(w, photo.data(), photo.size(), at_x(width == 2048 ? 0 : kFar), root);
+        for (const uint32_t width : {kNear, kElsewhere, kSmall}) {
+            const auto photo = picture_of_width(int(width), 512);
+            image::create(w, photo.data(), photo.size(), at_x(width == kNear ? 0 : kFar), root);
         }
     }, milliseconds(1));
     Screened screen(b);
-    screen.view.zoom = 0.125f;
-    REQUIRE(b.until([&] { return screen.frame().scene_items == 2; }));
-    REQUIRE(screen.pictures(2048 / 8) == 1);
-    REQUIRE(screen.pictures(2400 / 8) == 1);
+    screen.view.zoom = opened_close ? 1 : 0.125f;
+    REQUIRE(b.until([&] { return screen.frame().scene_items == 3; }));
+    CHECK(screen.pictures(opened_close ? kNear : kNear / 8) == 1);
+    CHECK(screen.pictures(opened_close ? kElsewhere / 4 : kElsewhere / 8) == 1);
     const auto look = [&] {
         for (int i = 0; i < 20; ++i) {
             b.step();
-            CHECK(screen.frame().scene_items == 2);
+            CHECK(screen.frame().scene_items == 3);
             b.until([&] { return nothing_loads(*b.w); });
         }
     };
     screen.view.zoom = 1;
     look();
-    CHECK(screen.pictures(2048) == 1);
-    CHECK(screen.pictures(2400) == 0);
+    CHECK(screen.pictures(kNear) == 1);
+    CHECK(screen.pictures(kElsewhere) == 0);
+    CHECK(screen.pictures(kSmall) == (opened_close ? 1 : 0));
     screen.view.camera.x = kFar;
     look();
-    CHECK(screen.pictures(2400) == 1);
+    CHECK(screen.pictures(kElsewhere) == 1);
+    CHECK(screen.pictures(kSmall) == 1);
+}
+
+TEST_CASE("loading: after a quick zoom the photo one looks at is decoded next, and nothing any more that was asked for on the way") {
+    constexpr uint32_t kPhotos = 12, kWidth = 1024;
+    Reopened b([&](World& w, Id root) {
+        for (uint32_t i = 0; i < kPhotos; ++i) {
+            const auto photo = picture_of_width(int(kWidth + i), 512);
+            // At the end only the first is in view.
+            Placement at;
+            at.pos = {0, i ? 40.0 : 0.0, 0};
+            image::create(w, photo.data(), photo.size(), at, root);
+        }
+    }, milliseconds(1));
+    Screened screen(b);
+    Gate gate(screen.renderer.views());
+    screen.view.zoom = 0.125f;
+    REQUIRE(b.until([&] { return screen.frame().scene_items == kPhotos; }));
+    REQUIRE(gate.began() == std::vector<uint32_t>(kPhotos, 3));
+    gate.shut(true);
+    for (const float zoom : {0.25f, 0.5f, 1.0f}) {
+        screen.view.zoom = zoom;
+        screen.frame();
+        b.step();
+    }
+    // By now each thread that decodes holds the first it was given.
+    for (int i = 0; i < 20; ++i) b.step();
+    const size_t held = gate.began().size();
+    REQUIRE(held > kPhotos);
+    gate.shut(false);
+    REQUIRE(b.until([&] {
+        screen.frame();
+        return screen.pictures(kWidth) == 1 && nothing_loads(*b.w);
+    }));
+    const std::vector<uint32_t> began = gate.began();
+    REQUIRE(began.size() > held);
+    CHECK(began[held] == 0);
+    CHECK(began.size() == held + 1);
+}
+
+TEST_CASE("loading: a photo that shows nothing yet is there as soon as its first version is, however the view zooms meanwhile, and gets sharp after that") {
+    constexpr uint32_t kWidth = 1024;
+    Reopened b([&](World& w, Id root) {
+        const auto photo = picture_of_width(int(kWidth), 512);
+        image::create(w, photo.data(), photo.size(), Placement{}, root);
+    }, milliseconds(1));
+    Screened screen(b);
+    screen.draw_images(*b.w);
+    Gate gate(screen.renderer.views());
+    gate.shut(true);
+    const auto frame_at = [&](float zoom) {
+        screen.view.zoom = zoom;
+        const uint32_t shown = screen.frame().scene_items;
+        b.step();
+        return shown;
+    };
+    REQUIRE(b.until([&] {
+        frame_at(0.125f);
+        return gate.began().size() == 1;
+    }));
+    SUBCASE("zoomed while it is decoded") {
+        for (const float zoom : {0.25f, 0.5f, 1.0f}) frame_at(zoom);
+    }
+    SUBCASE("zoomed once it is decoded") {}
+    gate.shut(false);
+    REQUIRE(b.until([&] { return nothing_loads(*b.w); }));
+    gate.shut(true);
+    uint32_t shown = 0;
+    for (int i = 0; i < 5; ++i) shown = frame_at(1);
+    REQUIRE(shown == 1);
+    CHECK(screen.width() == kWidth / 8);
+    gate.shut(false);
+    CHECK(b.until([&] {
+        CHECK(frame_at(1) == 1);
+        return screen.width() == kWidth;
+    }));
+    CHECK(gate.began() == std::vector<uint32_t>{3, 0});
+}
+
+TEST_CASE("loading: a photo that shows nothing yet goes before the sharper version of one that is there, although that one is nearer") {
+    constexpr uint32_t kThere = 2048, kNew = 2400;
+    Reopened b([&](World& w, Id root) {
+        const auto photo = picture_of_width(int(kThere), 1024);
+        image::create(w, photo.data(), photo.size(), Placement{}, root);
+    }, milliseconds(1));
+    Screened screen(b);
+    Gate gate(screen.renderer.views());
+    screen.view.zoom = 0.125f;
+    REQUIRE(b.until([&] { return screen.frame().scene_items == 1; }));
+    // Nothing is sent before both are decoded.
+    gate.shut(true);
+    const auto photo = picture_of_width(int(kNew), 1024);
+    by_the_main_node(*b.w, [&] { image::create(*b.w, photo.data(), photo.size(), at_x(20), b.lib->root()); });
+    b.step();
+    screen.view.zoom = 1;
+    for (int i = 0; i < 5; ++i) {
+        screen.frame();
+        b.step();
+    }
+    gate.shut(false);
+    REQUIRE(b.until([&] { return nothing_loads(*b.w); }));
+    REQUIRE(b.until([&] {
+        screen.frame();
+        return screen.sent().size() == 3;
+    }));
+    CHECK(screen.sent() == std::vector<uint32_t>{kThere / 8, kNew, kThere});
 }
 
 TEST_CASE("loading: a photo stays as it is while the device has no memory for the sharper one") {
@@ -1252,6 +1403,18 @@ TEST_CASE("loading: a description of an entity's own gets all pixels of a photo,
     }, milliseconds(1));
     Screened screen(b);
     REQUIRE(b.until([&] { return screen.frame().drawn == 1; }));
+    CHECK(screen.width() == 1024);
+}
+
+TEST_CASE("loading: a picture of one entity alone, as a node draws it for a stream, has all pixels of its photo, however small the board is shown") {
+    render::RenderOptions alone;
+    Reopened b([&](World& w, Id root) {
+        const auto photo = picture_of_width(1024, 512);
+        alone.only = image::create(w, photo.data(), photo.size(), scaled(0.125f), root);
+    }, milliseconds(1));
+    Screened screen(b);
+    screen.draw_images(*b.w);
+    REQUIRE(b.until([&] { return screen.draw(alone).refused.empty() && screen.device.drawn_from.contains("picture") && screen.width() > 1; }));
     CHECK(screen.width() == 1024);
 }
 
