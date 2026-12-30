@@ -1,5 +1,6 @@
 // davinci-node: the node process, and the board processes it starts, each of which saves its board continuously, keeps each machine's tree in sync over QUIC and runs its agent code.
 #include <fcntl.h>
+#include <malloc.h>
 #include <openssl/evp.h>
 #include <openssl/pem.h>
 #include <openssl/x509.h>
@@ -290,6 +291,9 @@ void become_board_process(const Args& args) {
     // A closed terminal; nohup has it ignored before the start, and it stays so.
     if (std::signal(SIGHUP, on_signal) == SIG_IGN) std::signal(SIGHUP, SIG_IGN);
     prctl(PR_SET_PDEATHSIG, SIGTERM);
+    // What one step frees serves the next, up to the allocator's own largest limits, instead of going back to the kernel.
+    mallopt(M_MMAP_THRESHOLD, 32 << 20);
+    mallopt(M_TRIM_THRESHOLD, 64 << 20);
     // The node process starts it with its stops held back, so none was lost until now.
     sigset_t none;
     sigemptyset(&none);
