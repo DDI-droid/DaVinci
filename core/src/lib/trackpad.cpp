@@ -9,6 +9,7 @@
 #include <utility>
 #include <vector>
 
+#include "davinci/lib/machines.hpp"
 #include "davinci/lib/media.hpp"
 #include "davinci/lib/process.hpp"
 #include "davinci/lib/wires.hpp"
@@ -141,7 +142,7 @@ void draw(World& w, Id cursor, const CursorPlace& c, const WorldPlacement& windo
     put(w, cursor, image::Image{program.picture, program.width, program.height, kChannels, 0});
 }
 
-// "dv.cursor": each cursor goes where its program puts it, and goes once its window is no trackpad any more; the one of the window touched last is drawn.
+// "dv.cursor": each cursor goes where its program puts it, and goes once its window is no trackpad any more; the one of the window touched last is drawn, unless the program hears only another iPad.
 void follow_cursors(World& w) {
     for (auto& [cursor, c] : cursors(w)) {
         const auto window = trackpad(w, c.window);
@@ -157,7 +158,9 @@ void follow_cursors(World& w) {
             c.moves = program.moves;
             w.set(cursor, c);
         }
-        if (c.shown && program.picture && !program.locked) draw(w, cursor, c, window->placed, program);
+        const Id heard = process::in_control(w, c.window);
+        const bool mine = !heard || heard == machines::machine_of(w, c.window);
+        if (mine && c.shown && program.picture && !program.locked) draw(w, cursor, c, window->placed, program);
         else w.remove<image::Image>(cursor);
     }
 }
