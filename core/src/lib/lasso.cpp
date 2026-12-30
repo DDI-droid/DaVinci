@@ -264,6 +264,9 @@ private:
             for (const Carried& thing : things) tell(w, view, drag, thing, Stage::Began);
         }
         std::erase_if(things, [&](const Carried& thing) { return lost(w, view, drag, thing); });
+        // As a drag of one thing marks it again.
+        for (const Carried& thing : things)
+            if (thing.limits.runs == RunsOn::Holder && !w.has<Held>(thing.id)) w.set(thing.id, Held{view});
         if (drag.moved) {
             for (const Carried& thing : things) carry(w, view, drag, thing);
             w.write<SelectionDrag>(view)->moved = 0;
