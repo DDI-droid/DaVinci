@@ -18,12 +18,13 @@ struct VideoData {
     uint32_t pad;
 };
 
-// The matrix that the decoder names, also for a file that names none: BT.709's, or else BT.601's, which NVENC writes.
+// The matrix that the decoder names, also for a file that names none: BT.709's, BT.2020's, or else BT.601's, which NVENC writes.
 void set_matrix(VideoData& data, CVPixelBufferRef picture) {
     const Retained<CFStringRef> matrix(static_cast<CFStringRef>(CVBufferCopyAttachment(picture, kCVImageBufferYCbCrMatrixKey, nullptr)));
-    const bool bt709 = matrix && CFEqual(matrix.get(), kCVImageBufferYCbCrMatrix_ITU_R_709_2);
-    data.kr = bt709 ? 0.2126f : 0.299f;
-    data.kb = bt709 ? 0.0722f : 0.114f;
+    const auto is = [&](CFStringRef name) { return matrix && CFEqual(matrix.get(), name); };
+    const bool bt709 = is(kCVImageBufferYCbCrMatrix_ITU_R_709_2), bt2020 = is(kCVImageBufferYCbCrMatrix_ITU_R_2020);
+    data.kr = bt709 ? 0.2126f : bt2020 ? 0.2627f : 0.299f;
+    data.kb = bt709 ? 0.0722f : bt2020 ? 0.0593f : 0.114f;
 }
 
 } // namespace
@@ -86,7 +87,9 @@ bool SurfaceGpu::draw_upright(id<MTLCommandBuffer> commands, id<MTLTexture> into
 bool SurfaceGpu::draw_with(Pass& pipeline, id<MTLCommandBuffer> commands, id<MTLTexture> into, CVPixelBufferRef picture, bool alpha, std::span<const SquareData> squares,
                            const UprightData* upright, Planes& planes) {
     id<MTLRenderPipelineState> drawing = state(pipeline);
-    id<MTLTexture> luma = planes.plane(picture, 0, MTLPixelFormatR8Unorm), chroma = planes.plane(picture, 1, MTLPixelFormatRG8Unorm);
+    const bool ten_bits = CVPixelBufferGetPixelFormatType(picture) == kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange;
+    id<MTLTexture> luma = planes.plane(picture, 0, ten_bits ? MTLPixelFormatR16Unorm : MTLPixelFormatR8Unorm);
+    id<MTLTexture> chroma = planes.plane(picture, 1, ten_bits ? MTLPixelFormatRG16Unorm : MTLPixelFormatRG8Unorm);
     id<MTLTexture> alphas = alpha ? planes.plane(picture, 2, MTLPixelFormatR8Unorm) : luma;
     if (!drawing || !luma || !chroma || !alphas) return false;
     VideoData data{{float(into.width), float(into.height)}, {float(chroma.width), float(chroma.height)}, 0, 0, alpha, 0};

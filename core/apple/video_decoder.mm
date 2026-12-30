@@ -17,14 +17,21 @@ Retained<CMSampleBufferRef> sample_of(VideoDecoder::Bytes picture, CMVideoFormat
     return Retained<CMSampleBufferRef>(sample);
 }
 
+bool says(CMVideoFormatDescriptionRef format, CFStringRef key, CFStringRef value) {
+    const CFPropertyListRef said = format ? CMFormatDescriptionGetExtension(format, key) : nullptr;
+    return said && CFEqual(said, value);
+}
+
 } // namespace
 
 bool hardware_decodes_hevc(bool alpha) { return VTIsHardwareDecodeSupported(alpha ? kCMVideoCodecType_HEVCWithAlpha : kCMVideoCodecType_HEVC); }
 
-bool VideoDecoder::is_hdr() const {
-    const CFPropertyListRef light = format_ ? CMFormatDescriptionGetExtension(format_.get(), kCMFormatDescriptionExtension_TransferFunction) : nullptr;
-    return light && (CFEqual(light, kCMFormatDescriptionTransferFunction_ITU_R_2100_HLG) || CFEqual(light, kCMFormatDescriptionTransferFunction_SMPTE_ST_2084_PQ));
+LightCurve VideoDecoder::curve() const {
+    const auto is = [&](CFStringRef name) { return says(format_.get(), kCMFormatDescriptionExtension_TransferFunction, name); };
+    return is(kCMFormatDescriptionTransferFunction_ITU_R_2100_HLG) ? LightCurve::Hlg : is(kCMFormatDescriptionTransferFunction_SMPTE_ST_2084_PQ) ? LightCurve::Pq : LightCurve::Srgb;
 }
+
+bool VideoDecoder::in_bt2020() const { return says(format_.get(), kCMFormatDescriptionExtension_ColorPrimaries, kCMFormatDescriptionColorPrimaries_ITU_R_2020); }
 
 void VideoDecoder::close() {
     if (session_) VTDecompressionSessionInvalidate(session_.get());
@@ -54,7 +61,8 @@ OSStatus VideoDecoder::open(video::Codec codec, std::span<const Bytes> sets, uin
     if (known != noErr) return known;
     format_.reset(format);
     const bool alpha = CMFormatDescriptionGetExtension(format, kCMFormatDescriptionExtension_ContainsAlphaChannel) == kCFBooleanTrue;
-    const OSType pixels = alpha ? kCVPixelFormatType_420YpCbCr8VideoRange_8A_TriPlanar : kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange;
+    const OSType opaque = curve() == LightCurve::Srgb ? kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange : kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange;
+    const OSType pixels = alpha ? kCVPixelFormatType_420YpCbCr8VideoRange_8A_TriPlanar : opaque;
     NSDictionary* wanted = @{
         (__bridge NSString*)kCVPixelBufferPixelFormatTypeKey: @(pixels),
         (__bridge NSString*)kCVPixelBufferMetalCompatibilityKey: @YES,

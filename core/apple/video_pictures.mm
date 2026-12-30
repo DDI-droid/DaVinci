@@ -27,12 +27,12 @@ struct Sheet final : DecodedPicture {
 };
 
 // From the upright picture's pixels to the file's, and from its linear colours to the board's.
-UprightData upright(const video::File& file) {
+UprightData upright(const video::File& file, const VideoDecoder& open) {
     const float w = float(file.width), h = float(file.height);
     const Vec4 x[] = {{1, 0, 0, 0}, {0, 1, 0, 0}, {-1, 0, w, 0}, {0, -1, w, 0}}, y[] = {{0, 1, 0, 0}, {-1, 0, h, 0}, {0, -1, h, 0}, {1, 0, 0, 0}};
-    static const Mat3 to_board = conversion(kSrgb, kDisplayP3);
-    const auto row = [](int i) { return Vec4{float(to_board.m[i][0]), float(to_board.m[i][1]), float(to_board.m[i][2]), 0}; };
-    return {.x = x[file.turns], .y = y[file.turns], .red = row(0), .green = row(1), .blue = row(2)};
+    const Mat3 to_board = conversion(open.in_bt2020() ? kBt2020 : kSrgb, kDisplayP3);
+    const auto row = [&](int i) { return Vec4{float(to_board.m[i][0]), float(to_board.m[i][1]), float(to_board.m[i][2]), 0}; };
+    return {.x = x[file.turns], .y = y[file.turns], .red = row(0), .green = row(1), .blue = row(2), .curve = open.curve()};
 }
 
 class VideoPictures final : public PictureDecoder {
@@ -43,16 +43,14 @@ public:
         pthread_set_qos_class_self_np(QOS_CLASS_USER_INITIATED, 0);
         file_ = &file;
         bytes_ = bytes;
-        upright_ = upright(file);
         decoder_.close();
         const std::vector<VideoDecoder::Bytes> sets(file.sets.begin(), file.sets.end());
         const OSStatus opened = decoder_.open(file.codec, sets, file.length_bytes);
         // What the system gives when its decoders are all in use.
         if (opened == kVTVideoDecoderNotAvailableNowErr || opened == kVTVideoDecoderMalfunctionErr) return Opened::TooMany;
         if (opened != noErr) return Opened::No;
-        if (!decoder_.is_hdr()) return Opened::Yes;
-        decoder_.close();
-        return Opened::Hdr;
+        upright_ = upright(file, decoder_);
+        return Opened::Yes;
     }
 
     std::shared_ptr<const DecodedPicture> decode(size_t picture, std::optional<uint32_t> halvings) override {
