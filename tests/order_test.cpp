@@ -1,6 +1,7 @@
 #include <doctest/doctest.h>
 
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 #include <random>
 #include <set>
@@ -59,7 +60,51 @@ struct Writes {
     ~Writes() { w.remove_system("test.writes"); }
 };
 
+bool same(const WorldPlacement& a, const WorldPlacement& b) { return std::memcmp(&a, &b, sizeof(a)) == 0; }
+
 } // namespace
+
+TEST_CASE("board: world_placement_now gives in a step the WorldPlacement an entity has after it, through all its parents, and leaves the last one as it was") {
+    Board b;
+    World& w = *b.w;
+    const Id shelf = b.place(), card = b.place(3, shelf), group = w.create(shelf), in_group = b.place(0, group), moved = b.place();
+    w.set(card, Bounds{{0, 0, 0}, {2, 1, 0}});
+    w.step();
+    const std::vector<Id> all{b.lib.root(), shelf, card, in_group, moved};
+    std::vector<WorldPlacement> before, now, last;
+    for (Id id : all) before.push_back(b.at(id));
+    w.system("test.move", [&](World&) {
+        const Mut<Placement> at = w.write<Placement>(shelf);
+        at->pos = {10, 20, 0};
+        at->rot = {0, 0, std::sqrt(0.5f), std::sqrt(0.5f)};
+        at->scale = {2, 2, 2};
+        w.write<Placement>(card)->pos = {5, 0, 0};
+        w.set_parent(moved, card);
+        for (Id id : all) {
+            now.push_back(board::world_placement_now(w, id).value());
+            last.push_back(b.at(id));
+        }
+    });
+    w.step();
+    for (size_t i = 0; i < all.size(); ++i) {
+        CAPTURE(i);
+        CHECK(same(now[i], b.at(all[i])));
+        CHECK(same(last[i], before[i]));
+    }
+    CHECK(now[2].pos.y == doctest::Approx(30));
+    CHECK(now[2].bmax.y == doctest::Approx(34));
+}
+
+TEST_CASE("board: world_placement_now gives nothing for an entity without a Placement and for one that was deleted in this step") {
+    Board b;
+    World& w = *b.w;
+    const Id card = b.place(), deleted = b.place();
+    w.step();
+    w.remove<Placement>(card);
+    w.destroy(deleted);
+    CHECK_FALSE(board::world_placement_now(w, card));
+    CHECK_FALSE(board::world_placement_now(w, deleted));
+}
 
 TEST_CASE("order: a key's bytes compare as its number, most significant first") {
     Placement a, b;

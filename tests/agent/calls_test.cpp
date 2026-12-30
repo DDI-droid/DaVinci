@@ -586,6 +586,22 @@ TEST_CASE("agent calls: with two iPads' boards there is no single one") {
     CHECK(single() == 0);
 }
 
+TEST_CASE("agent calls: world_placement_now gives where an entity is once this turn has moved its parent") {
+    AgentBoard b;
+    World& w = *b.world;
+    REQUIRE(b.attach());
+    const Id arm = w.create(b.root, Placement{{10, 0, 0}}), lens = w.create(arm, Placement{{5, 0, 0}});
+    b.step();
+    const std::string seen = compile_as(b, 7, std::string(kHeaders) + "#include \"davinci/lib/board.hpp\"\n" +
+                                                  now("const dv::Id lens = " + id_of(lens) + ";\n"
+                                                      "w.write<dv::Placement>(w.parent(lens))->pos.x = 100;\n"
+                                                      "dv::code_process::print(std::to_string(int(w.get<dv::WorldPlacement>(lens)->pos.x)) + \" then \" +\n"
+                                                      "    std::to_string(int(dv::board::world_placement_now(w, lens)->pos.x)));"))
+                                 .output;
+    CHECK(seen == "15 then 105");
+    CHECK(w.get<WorldPlacement>(lens)->pos.x == 105);
+}
+
 TEST_CASE("agent calls: to_front, to_back and place_above order an entity among its siblings, also in the turn that makes it; children gives them in order") {
     AgentBoard b;
     World& w = *b.world;
