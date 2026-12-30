@@ -37,7 +37,9 @@ void Cursor::stop() {
     theme_ = nullptr;
 }
 
-void Cursor::send_arrow() { send_shape(kArrow); }
+void Cursor::send_arrow() {
+    if (!sent_) send_shape(kArrow);
+}
 
 // Only the app under the pointer sets the cursor.
 void Cursor::on_set_cursor(wlr_seat_pointer_request_set_cursor_event* event) {
@@ -132,6 +134,7 @@ void Cursor::send_picture(const display::Cursor& c, const std::function<bool(voi
 }
 
 void Cursor::send(const display::Cursor& c, int fd) {
+    sent_ = true;
     server_->channel.send(c, fd >= 0 ? std::vector<int>{fd} : std::vector<int>{});
 }
 

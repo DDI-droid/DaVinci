@@ -550,7 +550,9 @@ TEST_CASE("compositor: the cursor the app sets reaches the node to draw on the i
         Rig r({"cursor-image", kColour});
         REQUIRE(r.until_printed("mapped 320x200"));
         send_message(r.display, m);
-        REQUIRE(r.until([&] { return r.cursors.size() == 2; }));
+        REQUIRE(r.until([&] { return r.came > 0 && !r.cursors.empty() && r.cursors.back().cursor.width == kCursorSide; }));
+        // No arrow comes after it, also when the app was faster than the first frame.
+        r.run_for(100ms);
         const auto& c = r.cursors.back();
         REQUIRE(c.cursor.kind == display::CursorKind::Image);
         CHECK(c.cursor.width == kCursorSide);
