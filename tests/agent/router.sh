@@ -42,12 +42,14 @@ table inet filter {
         ct state established,related accept
         iifname "lan" accept
         iifname "wan" ip6 daddr $TRANSLATED accept
+        $([ "${FORWARDS:-no}" = no ] || echo 'iifname "wan" ip daddr 10.7.0.2 udp dport 7700-7701 accept')
         jump miniupnpd
     }
     chain prerouting {
         type nat hook prerouting priority -100;
         jump prerouting_miniupnpd
         iifname "lan" ip daddr $OUTSIDE meta l4proto udp dnat ip to 10.7.0.2
+        $([ "${FORWARDS:-no}" = no ] || echo "iifname \"wan\" ip daddr $OUTSIDE udp dport 7700-7701 dnat ip to 10.7.0.2")
     }
     chain postrouting {
         type nat hook postrouting priority 100;
@@ -59,7 +61,7 @@ table inet filter {
 RULES
 }
 
-# PCP=no leaves the router with UPnP only, MAPS=no with neither, LEASE is the most seconds it gives a port away for, and WAN is its IPv4 address outside.
+# PCP=no leaves the router with UPnP only, which SECURE=no lets a machine ask for another too, MAPS=no with neither, and FORWARDS=yes with two ports forwarded by hand; LEASE is the most seconds it gives a port away for, and WAN its IPv4 address outside.
 settings() {
     cat <<CONF
 ext_ifname=wan
@@ -67,7 +69,7 @@ listening_ip=lan
 enable_pcp_pmp=${PCP:-yes}
 enable_upnp=yes
 system_uptime=no
-secure_mode=yes
+secure_mode=${SECURE:-yes}
 uuid=5b7b0e3e-6d4c-4c43-9d51-0f1d2f3a4b5c
 min_lifetime=1
 max_lifetime=${LEASE:-86400}
@@ -96,6 +98,7 @@ stop() {
     local pid
     pid=$(cat "$FILES/pid")
     kill "$pid" 2>/dev/null || true
+    kill -CONT "$pid" 2>/dev/null || true
     while kill -0 "$pid" 2>/dev/null; do sleep 0.05; done
     rm -f "$FILES/pid"
 }
@@ -137,5 +140,7 @@ case "${1:-}" in
     down) down ;;
     # As after a power cut: it has forgotten every port.
     restart) stop; rules; start ;;
-    *) echo "usage: $0 up|down|restart" >&2; exit 2 ;;
+    # It goes on sending every port where it did, and answers no one who asks.
+    silence) kill -STOP "$(cat "$FILES/pid")" ;;
+    *) echo "usage: $0 up|down|restart|silence" >&2; exit 2 ;;
 esac
