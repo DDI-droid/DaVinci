@@ -1,6 +1,8 @@
 #pragma once
 #include <functional>
+#include <map>
 #include <memory>
+#include <optional>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -54,10 +56,22 @@ struct Record {
     std::vector<SetEntry> sets;
 };
 
+// What a journal had when it was read.
+struct JournalRead {
+    // The file's bytes, and those up to the end of its last whole record.
+    size_t size = 0, whole = 0;
+    // Its first record's step, and the last one reached from there without a gap; 0 with no record.
+    uint64_t first = 0, through = 0;
+    // How far the payloads' pack was durable, by its last record that says so.
+    std::optional<Durable> mark;
+};
+// By the step each starts at. A Saver given those that loading read reads one again only if it has changed since.
+using Journals = std::map<uint64_t, JournalRead>;
+
 class Saver {
 public:
     // Saves w into dir from now on; the step builds records, two threads do the disk work. One Saver per board folder.
-    Saver(World& w, std::string dir, uint64_t board_id, Config config = {});
+    Saver(World& w, std::string dir, uint64_t board_id, Config config = {}, Journals read = {});
     ~Saver();
     Saver(const Saver&) = delete;
     Saver& operator=(const Saver&) = delete;
@@ -126,6 +140,8 @@ struct Loaded {
     std::string error;
     // Why the world stops short of what was saved, such as a gap in the history.
     std::string warning;
+    // Those it read, for the Saver that goes on from here.
+    Journals journals;
 };
 
 // Rebuilds the board saved in dir; no world if there is none or it cannot be read (see error).

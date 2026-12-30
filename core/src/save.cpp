@@ -1148,7 +1148,7 @@ struct Saver::Disk {
     }
 };
 
-Saver::Saver(World& w, std::string dir, uint64_t board_id, Config config)
+Saver::Saver(World& w, std::string dir, uint64_t board_id, Config config, Journals)
     : w_(w), dir_(std::move(dir)), board_(board_id), cfg_(config), disk_(std::make_unique<Disk>()) {
     make_dir(dir_);
     make_dir(dir_ + "/payloads");

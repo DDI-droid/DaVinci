@@ -19,6 +19,7 @@
 #include "davinci/lib/freehand.hpp"
 #include "davinci/payloads.hpp"
 #include "davinci/save.hpp"
+#include "davinci/step_reads.hpp"
 #include "slow_files.hpp"
 #include "test_components.hpp"
 #include "test_world.hpp"
@@ -51,6 +52,29 @@ size_t count_files(const std::string& dir, const char* prefix) {
     size_t n = 0;
     for (auto& e : std::filesystem::directory_iterator(dir)) n += e.path().filename().string().rfind(prefix, 0) == 0;
     return n;
+}
+
+// Counts how often this thread reads a file, as the check that no step does would see it.
+struct Reads {
+    explicit Reads(std::string file) {
+        path = std::move(file);
+        count = 0;
+    }
+    ~Reads() { on_step_read = outer; }
+
+    static inline std::string path;
+    static inline int count = 0;
+    InStep in;
+    void (*outer)(const char*) = std::exchange(on_step_read, [](const char* what) { count += path == what; });
+};
+
+// What a crash in the middle of a write leaves at a journal's end.
+void tear(const std::string& journal) {
+    std::FILE* f = std::fopen(journal.c_str(), "ab");
+    const uint32_t len = 4000;
+    std::fwrite(&len, 4, 1, f);
+    std::fwrite("partial", 7, 1, f);
+    std::fclose(f);
 }
 
 // Every saved component of every element, as bytes, keyed by id and type.
@@ -572,14 +596,7 @@ TEST_CASE("save: a journal torn by a crash right after a rotation is cut back on
         }
         saver.flush();
     }
-    std::string torn = newest_journal(dir.path);
-    {
-        std::FILE* f = std::fopen(torn.c_str(), "ab");
-        uint32_t len = 4000;
-        std::fwrite(&len, 4, 1, f);
-        std::fwrite("partial", 7, 1, f);
-        std::fclose(f);
-    }
+    tear(newest_journal(dir.path));
     save::Loaded l = save::load(dir.path);
     REQUIRE(l.world);
     uint64_t resumed = l.step;
@@ -600,6 +617,50 @@ TEST_CASE("save: a journal torn by a crash right after a rotation is cut back on
     size_t records = 0;
     save::history(dir.path, resumed + 1, resumed + 12, [&](const save::Record&) { ++records; });
     CHECK(records == 12);
+}
+
+TEST_CASE("save: a board that opens reads and checks its journal once, and still notices an end that is torn before or after that") {
+    TempDir dir;
+    auto w = test_world(0, size_t(1) << 30);
+    const Id e = w->create();
+    const auto save_steps = [&](World& in, int steps, save::Journals read) {
+        save::Saver saver(in, dir.path, 1, {}, std::move(read));
+        for (int i = 0; i < steps; ++i) {
+            in.set(e, t::Pos{float(in.step_number()), 0});
+            in.step();
+        }
+    };
+    save_steps(*w, 10, {});
+    const std::string journal = newest_journal(dir.path);
+    const auto whole = std::filesystem::file_size(journal);
+    bool before = false, after = false;
+    SUBCASE("a whole one") {}
+    SUBCASE("torn before it is loaded") { before = true; }
+    SUBCASE("torn once it is loaded") { after = true; }
+    if (before) tear(journal);
+
+    save::Loaded l = [&] {
+        const Reads reads(journal);
+        save::Loaded loaded = save::load(dir.path);
+        CHECK(Reads::count == 1);
+        return loaded;
+    }();
+    REQUIRE(l.world);
+    CHECK(l.step == w->step_number());
+    if (after) tear(journal);
+    {
+        const Reads reads(journal);
+        save_steps(*l.world, 0, std::move(l.journals));
+        CHECK(Reads::count == (after ? 1 : 0));
+    }
+    CHECK(std::filesystem::file_size(journal) == whole);
+
+    save_steps(*l.world, 5, {});
+    save::Loaded again = save::load(dir.path);
+    REQUIRE(again.world);
+    CHECK(again.step == l.step + 5);
+    CHECK(again.warning.empty());
+    CHECK(again.world->get<t::Pos>(e)->x == l.world->get<t::Pos>(e)->x);
 }
 
 TEST_CASE("save: collection reads what each snapshot and closed journal names from its list; without one, a kept journal that cannot be read in full stops it") {
