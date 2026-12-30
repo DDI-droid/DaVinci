@@ -127,14 +127,33 @@ std::pair<Id, std::string> first_difference(const Texts& a, const Texts& b) {
 
 // The main node with its board open, and the iPads on it.
 struct Shared {
-    explicit Shared(size_t count, Start options = {}) : main(main_node("share-main", std::move(options))), library(*main.world), forest{main, {}} {
-        library.open();
+    explicit Shared(size_t count, Start options = {}) : main(main_node("share-main", std::move(options))), library(std::in_place, *main.world), forest{main, {}} {
+        library->open();
         w().type<Paint>();
         w().type<Link>();
         for (size_t i = 0; i < count; ++i) add(kNames[i]);
     }
     World& w() { return *main.world; }
     Pad& pad(size_t i) { return *pads[i]; }
+
+    // The main node stops and starts from its save, with what its agents' code does before the first step.
+    void start_again(const std::function<void(World&)>& code = {}) {
+        ScratchDir dir;
+        {
+            dv::save::Saver saver(w(), dir.path, 5);
+            w().step();
+            saver.flush();
+        }
+        Start again{.listen = address_of(*main.stack)};
+        library.reset();
+        main.stop();
+        dv::save::Loaded loaded = dv::save::load(dir.path);
+        REQUIRE(loaded.world);
+        again.world = std::move(loaded.world);
+        main = main_node("share-main", std::move(again));
+        library.emplace(w()).open();
+        if (code) code(w());
+    }
 
     Pad& add(const std::string& name, Start options = {}) {
         pads.push_back(std::make_unique<Pad>(name, main, std::move(options)));
@@ -225,7 +244,7 @@ struct Shared {
     }
 
     Machine main;
-    dv::board::Library library;
+    std::optional<dv::board::Library> library;
     std::vector<std::unique_ptr<Pad>> pads;
     Forest forest;
 };
@@ -892,7 +911,7 @@ TEST_CASE("sync: sharing: what is drawn on an iPad while a full board still come
     bool at_once = false;
     SUBCASE("the iPad opens its own board again") { opens = 0; }
     SUBCASE("the iPad is new, and gets a copy of another one's board") {}
-    SUBCASE("it is new and joins in the step that makes its board") { at_once = true; }
+    SUBCASE("it is new and asks to join before its board is made") { at_once = true; }
     if (!opens) {
         s.forest.machines.clear();
         s.pads.clear();
@@ -964,6 +983,17 @@ struct Filling {
         REQUIRE(s.at(*b, last));
     }
 };
+
+TEST_CASE("sync: sharing: an iPad whose copy of the board was half made when the main node went away gets the rest once that is back") {
+    int others = 1;
+    SUBCASE("with one other iPad") {}
+    SUBCASE("with two") { others = 2; }
+    Filling f(others);
+    f.s.start_again();
+    REQUIRE_FALSE(f.s.at(*f.b, f.last));
+    CHECK(f.s.forest.until([&] { return f.has(f.deep); }, 4 * kJoinMs));
+    f.s.settle(4 * kJoinMs);
+}
 
 TEST_CASE("sync: sharing: an iPad that still gets the board can erase something although the main node just named what the iPad lacks of it") {
     Filling f;
@@ -1231,6 +1261,25 @@ TEST_CASE("sync: sharing: what was made and deleted while dv.share was off is th
     CHECK(s.w().kids(a.board).size() == s.w().kids(b.board).size());
     s.w().remove<share::NotShared>(s.at(b, kept));
     s.settle();
+}
+
+TEST_CASE("sync: sharing: where code has put something else in the place of dv.share each iPad's board stays its own, also when the main node starts again") {
+    const auto apart = [](World& w) { w.replace_system("dv.share", [](World&) {}); };
+    Shared s(1);
+    apart(s.w());
+    s.add(kNames[1]);
+    std::vector<Id> drawn;
+    for (const auto& p : s.pads) drawn.push_back(p->w().create(p->board));
+    REQUIRE(s.forest.until([&] { return s.w().alive(drawn[0]) && s.w().alive(drawn[1]); }));
+    s.start_again(apart);
+    for (int i = 0; i < 5; ++i) s.w().step();
+    size_t copies = 0;
+    s.w().query<const share::Copy>().each([&](Id, const share::Copy&) { ++copies; });
+    CHECK(copies == 0);
+    for (size_t i = 0; i < s.pads.size(); ++i) {
+        CHECK(s.w().kids(s.pad(i).board).size() == 1);
+        CHECK(s.w().parent(drawn[i]) == s.pad(i).board);
+    }
 }
 
 TEST_CASE("sync: sharing: after the main node starts again from its save the iPads' trees are still copies of each other, and what was kept from one iPad stays away") {
