@@ -121,7 +121,8 @@ TEST_CASE("sync: a main node that starts again sends an iPad what is only in its
 
 TEST_CASE("sync: outlines that are read go to an iPad in the step that names them, however many the board asked for before them") {
     constexpr int kFiles = 3000, kMostSteps = 20;
-    const int answer_ms = int(200 * kSlowdown);
+    // Long, since only a step that sends nothing waits for all of it.
+    const int answer_ms = int(2000 * kSlowdown);
     Two two;
     World& w = two.w();
     std::unordered_map<dv::Hash128, Bytes, dv::Hash128Hash> kept;

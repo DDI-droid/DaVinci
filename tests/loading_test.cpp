@@ -6,6 +6,8 @@
 #include <chrono>
 #include <cmath>
 #include <cstring>
+#include <functional>
+#include <iterator>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -113,6 +115,51 @@ struct Reopened {
         CHECK(opening.ms < kLongStep);
         CHECK(steps.ms < kLongStep);
         CHECK(files->by_the_steps == 0);
+    }
+};
+
+// What dv.payloads takes in at once.
+constexpr int kTakenAtOnce = 500;
+
+bool all_read(SlowFiles& files, size_t count) {
+    const auto end = std::chrono::steady_clock::now() + kPatience;
+    while (files.read().size() < count && std::chrono::steady_clock::now() < end) std::this_thread::sleep_for(milliseconds(1));
+    return files.read().size() >= count;
+}
+
+// A world that asked for 2,000 payloads, all of them read from its files and none taken in yet.
+struct AllRead {
+    static constexpr int kFiles = 4 * kTakenAtOnce;
+    std::unordered_map<Hash128, std::vector<std::byte>, Hash128Hash> kept;
+    std::vector<Hash128> asked;
+    SlowFiles files{[this](Hash128 h, std::vector<std::byte>& out) {
+                        const auto found = kept.find(h);
+                        if (found != kept.end()) out = found->second;
+                        return found != kept.end();
+                    },
+                    milliseconds(0)};
+    std::unique_ptr<World> w = test_world(0, size_t(1) << 30);
+    Payloads& p = w->payloads();
+    board::Library library{*w};
+
+    AllRead() {
+        for (int i = 0; i < kFiles; ++i) {
+            std::vector<std::byte> file(100, std::byte{7});
+            std::memcpy(file.data(), &i, sizeof(i));
+            asked.push_back(content_hash(file.data(), file.size()));
+            kept.emplace(asked.back(), std::move(file));
+        }
+        library.open();
+        p.backing = files.reader();
+        // dv.load runs from the first step on.
+        w->step();
+        for (const Hash128 h : asked) p.held(h, w->step_number());
+        p.loader->hand_over();
+        REQUIRE(all_read(files, asked.size()));
+        REQUIRE(there() == 0);
+    }
+    int there() const {
+        return int(std::count_if(asked.begin(), asked.end(), [&](Hash128 h) { return p.has(h); }));
     }
 };
 
@@ -429,45 +476,63 @@ TEST_CASE("loading: what is nearest to a view comes first") {
     CHECK(farthest >= kPictures - 2 * kFirst);
 }
 
-TEST_CASE("loading: what code asks for and is read already is there at once, ahead of its turn, and a step still takes in no more than 500") {
-    constexpr int kFiles = 2000, kAStep = 500;
-    const auto w = test_world(0, size_t(1) << 30);
-    board::Library library(*w);
-    library.open();
-    std::unordered_map<Hash128, std::vector<std::byte>, Hash128Hash> kept;
-    std::vector<Hash128> asked;
-    for (int i = 0; i < kFiles; ++i) {
-        std::vector<std::byte> file(100, std::byte{7});
-        std::memcpy(file.data(), &i, sizeof(i));
-        asked.push_back(content_hash(file.data(), file.size()));
-        kept.emplace(asked.back(), std::move(file));
-    }
-    SlowFiles files(
-        [&kept](Hash128 h, std::vector<std::byte>& out) {
-            const auto found = kept.find(h);
-            if (found != kept.end()) out = found->second;
-            return found != kept.end();
+TEST_CASE("loading: what code asks for and is read already is there at once, ahead of its turn, and counts to the 500 that the next dv.payloads takes") {
+    AllRead b;
+    for (auto h = b.asked.rbegin(); h != b.asked.rend(); ++h) b.p.held(*h, b.w->step_number());
+    CHECK(b.there() == kTakenAtOnce);
+    CHECK(b.p.has(b.asked[size_t(AllRead::kFiles - 100)]));
+    CHECK_FALSE(b.p.has(b.asked[size_t(AllRead::kFiles - 2 * kTakenAtOnce)]));
+    b.w->step();
+    CHECK(b.there() == kTakenAtOnce);
+    b.w->step();
+    CHECK(b.there() == 2 * kTakenAtOnce);
+    CHECK(b.files.by_the_steps == 0);
+}
+
+TEST_CASE("loading: between two runs of dv.payloads no more than 500 payloads come in, however many a later system of the step asks for") {
+    AllRead b;
+    library_system(*b.w, "dv.sync.send", [&b](World& w) {
+        for (const Hash128 h : b.asked) b.p.held(h, w.step_number());
+    });
+    b.w->step();
+    CHECK(b.there() == 2 * kTakenAtOnce);
+    b.w->step();
+    CHECK(b.there() == 3 * kTakenAtOnce);
+    CHECK(b.files.by_the_steps == 0);
+}
+
+TEST_CASE("loading: a stroke whose outline comes in ahead of its turn has its bounds in the next step, and others as soon as another outline takes its place") {
+    constexpr int kStrokes = 4 * kTakenAtOnce;
+    std::vector<Id> strokes;
+    Reopened b(
+        [&](World& w, Id root) {
+            for (int i = 0; i < kStrokes; ++i) {
+                std::vector<ink::Sample> bent = line(5, 0);
+                bent[2].y = 1 + float(i) / 4;
+                strokes.push_back(ink::create(w, bent, ink::Brush{}, {}, Placement{}, root));
+            }
         },
         milliseconds(0));
-    Payloads& p = w->payloads();
-    p.backing = files.reader();
-    for (const Hash128 h : asked) p.held(h, w->step_number());
-    w->step();
-    const auto end = std::chrono::steady_clock::now() + kPatience;
-    while (files.read().size() < asked.size() && std::chrono::steady_clock::now() < end) std::this_thread::sleep_for(milliseconds(1));
-    REQUIRE(files.read().size() == asked.size());
+    b.step();
+    REQUIRE(all_read(*b.files, strokes.size()));
+    b.step();
+    std::vector<Id> waiting;
+    std::copy_if(strokes.begin(), strokes.end(), std::back_inserter(waiting), [&](Id id) { return !b.shown(id); });
+    REQUIRE(waiting.size() > size_t(kTakenAtOnce));
+    const Id late = waiting[waiting.size() / 2];
+    CHECK(b.w->payloads().held(b.w->get<ink::Stroke>(late)->outline, b.w->step_number()));
+    CHECK_FALSE(b.shown(late));
+    b.step();
+    REQUIRE(b.shown(late));
 
-    const auto there = [&] { return std::count_if(asked.begin(), asked.end(), [&](Hash128 h) { return p.has(h); }); };
-    const auto in_turn = there();
-    for (auto h = asked.rbegin(); h != asked.rend(); ++h) p.held(*h, w->step_number());
-    CHECK(there() == in_turn + kAStep);
-    CHECK(p.has(asked[size_t(kFiles - 100)]));
-    CHECK_FALSE(p.has(asked[size_t(kFiles - 2 * kAStep)]));
-    w->step();
-    CHECK(there() == in_turn + kAStep);
-    w->step();
-    CHECK(there() == in_turn + 2 * kAStep);
-    CHECK(files.by_the_steps == 0);
+    const Id other = *std::find_if(strokes.begin(), strokes.end(), [&](Id id) { return id != late && b.shown(id); });
+    const auto height = [&](Id id) { return b.w->get<Bounds>(id)->max.y; };
+    REQUIRE(height(late) != height(other));
+    const ink::Stroke others = *b.w->get<ink::Stroke>(other);
+    b.w->set(late, others);
+    b.step();
+    CHECK(height(late) == height(other));
+    CHECK(b.files->by_the_steps == 0);
 }
 
 TEST_CASE("loading: what comes for an entity that is gone by then is dropped") {
