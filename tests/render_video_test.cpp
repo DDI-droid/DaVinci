@@ -2,6 +2,7 @@
 #include <doctest/doctest.h>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <climits>
 #include <condition_variable>
@@ -53,6 +54,13 @@ Bytes media(const std::string& name) {
     return out;
 }
 
+File file_of(const char* name) {
+    std::string problem;
+    std::optional<File> file = video::read(media(name), problem);
+    REQUIRE(file);
+    return *std::move(file);
+}
+
 // Textures that only know from which second of a video they are shown, and how often its picture was halved.
 class Textures final : public Device {
 public:
@@ -90,10 +98,12 @@ private:
 };
 
 struct TimedPicture final : DecodedPicture {
-    TimedPicture(double f, uint32_t h) : from(f), halvings(h) {}
+    TimedPicture(double f, uint32_t h, std::atomic<int>& all) : from(f), halvings(h), in_memory(all) { ++in_memory; }
+    ~TimedPicture() override { --in_memory; }
     DeviceHandle texture(Device& device) const override { return static_cast<Textures&>(device).of(from, halvings); }
     const double from;
     const uint32_t halvings;
+    std::atomic<int>& in_memory;
 };
 
 // All the decoders of one iPad: what they were asked for, and what goes wrong with them.
@@ -102,6 +112,7 @@ struct Decoders {
     std::condition_variable let_go;
     std::vector<size_t> decoded;
     int open = 0, opened = 0, most = INT_MAX;
+    std::atomic<int> in_memory = 0;
     // Pictures that can't be decoded, and how many fail whatever they are.
     std::set<size_t> broken;
     int fail = 0;
@@ -123,8 +134,10 @@ struct Decoders {
         const std::lock_guard lock(m);
         return decoded;
     }
+    bool begun(size_t picture) { return std::ranges::count(so_far(), picture) > 0; }
 };
 
+// Like VideoToolbox it refuses all that comes after a damaged picture, until the next key picture.
 class TimedDecoder final : public PictureDecoder {
 public:
     explicit TimedDecoder(Decoders& all) : all_(all) {}
@@ -134,6 +147,7 @@ public:
         close();
         file_ = &file;
         next_ = file.pictures.size();
+        refuses_ = false;
         const std::lock_guard lock(all_.m);
         if (all_.hdr) return Opened::Hdr;
         if (all_.open == all_.most) return Opened::TooMany;
@@ -146,13 +160,16 @@ public:
         std::unique_lock lock(all_.m);
         all_.let_go.wait(lock, [&] { return all_.decoded.size() < all_.may; });
         all_.decoded.push_back(picture);
-        all_.out_of_order |= picture != next_ && !file_->pictures[picture].key;
+        const bool key = file_->pictures[picture].key, damaged = all_.broken.contains(picture);
+        while (next_ < picture && all_.broken.contains(next_)) ++next_;
+        all_.out_of_order |= picture != next_ && !key;
         next_ = picture + 1;
-        const bool fails = all_.broken.contains(picture) || (all_.fail && all_.fail--);
+        refuses_ = damaged || (refuses_ && !key);
+        const bool fails = refuses_ || (all_.fail && all_.fail--);
         const auto takes = all_.takes;
         lock.unlock();
         std::this_thread::sleep_for(takes);
-        return halvings && !fails ? std::make_shared<TimedPicture>(file_->pictures[picture].from, *halvings) : nullptr;
+        return halvings && !fails ? std::make_shared<TimedPicture>(file_->pictures[picture].from, *halvings, all_.in_memory) : nullptr;
     }
 
 private:
@@ -164,7 +181,7 @@ private:
     Decoders& all_;
     const File* file_ = nullptr;
     size_t next_ = 0;
-    bool open_ = false;
+    bool open_ = false, refuses_ = false;
 };
 
 // An iPad's board, its scene and its player.
@@ -672,10 +689,7 @@ TEST_CASE("video player: a board that opens again says of a video why it can't p
 
 TEST_CASE("video player: a picture that can't be decoded is left out, and a file with none that can says so") {
     Pad p;
-    const File file = *[&] {
-        std::string problem;
-        return video::read(media(kH264), problem);
-    }();
+    const File file = file_of(kH264);
     p.decoders.broken = {file.in_time[7]};
     const Id id = p.video(kH264);
     video::seek(*p.w, id, 7.0 / 30);
@@ -756,6 +770,38 @@ TEST_CASE("video player: while it plays a video changes its size with the next p
     stays.view.zoom = 0.24f;
     CHECK(stays.until([&] { return stays.halvings(slide) == 2; }));
     CHECK(stays.shown(slide) == stays.due(slide));
+}
+
+TEST_CASE("video player: a damaged picture takes none of those around it with it while the video plays") {
+    Pad p;
+    const File file = file_of(kH264);
+    const size_t damaged = file.in_time[7];
+    p.decoders.broken = {damaged};
+    const Id id = p.video(kH264);
+    video::play(*p.w, id, true);
+    for (int i = 0; i < 59; ++i) {
+        // The one after it is begun once it is given up, for which a slow machine may need longer than the board's step.
+        const bool is_damaged = p.due(id) == file.pictures[damaged].from;
+        if (is_damaged) REQUIRE(p.until([&] { return p.decoders.begun(file.in_time[8]); }));
+        if (!is_damaged && !p.shows_what_is_due(id)) return;
+        p.step();
+    }
+    CHECK(p.why(id).empty());
+}
+
+TEST_CASE("video player: while the app is away, only the picture on show and the one before it stay in memory") {
+    Pad p;
+    const Id id = p.video(kH264);
+    video::play(*p.w, id, true);
+    p.step(10);
+    p.shows_what_is_due(id);
+    REQUIRE(p.until([&] { return p.decoders.in_memory >= 4; }));
+    p.player.rest();
+    const auto end = std::chrono::steady_clock::now() + 10s;
+    while (p.decoders.in_memory > 2 && std::chrono::steady_clock::now() < end) std::this_thread::sleep_for(1ms);
+    CHECK(p.decoders.in_memory <= 2);
+    p.step(10);
+    p.shows_what_is_due(id);
 }
 
 TEST_CASE("video player: a video in HDR stays plain, and says how to make one that plays") {

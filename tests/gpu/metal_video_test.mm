@@ -235,6 +235,28 @@ TEST_CASE("metal video: shown small, each pixel is the mean light of those it st
     }
 }
 
+// No other builds on the damaged one, whose first unit says that it is far longer than the picture.
+TEST_CASE("metal video: a file with a damaged picture plays on right after it") {
+    MetalDevice* d = metal_device();
+    if (!d) return;
+    Bytes bytes = media("colours.mp4");
+    std::string problem;
+    const auto file = video::read({bytes.data(), bytes.size()}, problem);
+    REQUIRE(file);
+    std::fill_n(bytes.begin() + std::ptrdiff_t(file->pictures[file->in_time[7]].at), file->length_bytes, std::byte(0xff));
+    Ipad s(*d, 320, 180);
+    const Id id = s.video(bytes);
+    video::play(*s.w, id, true);
+    for (int i = 0; i < 59; ++i) {
+        const Vec4 want = working_colour(kColours[size_t(video::position(*s.w, id) * 10 + 1e-6)]);
+        if (!s.until(90, 90, want)) FAIL("step " << i << " shows " << rgba(s.pixels.at(90, 90)) << " and not " << rgba(want));
+        // Two steps show one picture. A slow machine too gets the time to give the damaged one up.
+        for (const auto end = Clock::now() + 1s; i == 14 && Clock::now() < end;) s.draw();
+        s.w->step();
+    }
+    CHECK(s.why(id).empty());
+}
+
 TEST_CASE("metal video: one in HDR, as phones film it, isn't shown in wrong colours but says so") {
     MetalDevice* d = metal_device();
     if (!d) return;
