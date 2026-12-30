@@ -52,7 +52,7 @@ public:
     // The board step that is drawn.
     uint64_t step() const;
     // The same with the part of the next step that has passed, also while nothing moves.
-    double time() const;
+    double time() const { return time_; }
 
 private:
     Moving* find(Id id);
@@ -76,6 +76,8 @@ private:
     bool timed_ = false;
     // The newest board step a frame knew, whole or of a live value.
     uint64_t step_;
+    // What time() gives.
+    double time_;
     sync::ListCache lists_;
     // How many were on their way when they were last listed.
     size_t listed_ = 0;

@@ -67,7 +67,7 @@ void pass_places(Smoothing::Moving& m, double now) {
 } // namespace
 
 // Before dv.derive the world placements are still those of the last frame.
-Smoothing::Smoothing(World& w, std::string system) : w_(w), system_(std::move(system)), step_(w.board_step()) {
+Smoothing::Smoothing(World& w, std::string system) : w_(w), system_(std::move(system)), step_(w.board_step()), time_(double(step_)) {
     w_.system_before("dv.derive", system_, [this](World&) { follow(); });
 }
 
@@ -94,8 +94,6 @@ uint64_t Smoothing::step() const {
     if (moving_.empty()) return w_.board_step();
     return uint64_t(std::clamp(std::round(now_ - ahead_), 0.0, double(std::min(step_, w_.board_step()))));
 }
-
-double Smoothing::time() const { return timed_ ? std::clamp(now_ - ahead_, 0.0, double(step_)) : double(w_.board_step()); }
 
 void Smoothing::follow() {
     const TypeId placement = w_.type<Placement>();
@@ -156,6 +154,9 @@ void Smoothing::show_at(double seconds) {
     now_ += (seconds - std::exchange(seconds_, seconds)) * double(steps_per_second(w_));
     const double start = std::max(before, now_ - 1);
     keep_time();
+    // It stands rather than go back while the clock settles after a step that came late.
+    const double time = timed_ ? std::clamp(now_ - ahead_, 0.0, double(step_)) : double(step_);
+    if (time > time_ || time <= time_ - kDelaySteps) time_ = time;
     const bool listed = std::exchange(list_again_, false);
     if (listed) list_again();
     size_t going = 0;

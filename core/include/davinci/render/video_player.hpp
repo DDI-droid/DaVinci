@@ -64,6 +64,8 @@ private:
         std::unique_ptr<Feed> feed;
         // What the scene shows: which picture of the file, and its texture. The one before may still be drawn by the GPU.
         size_t place = kNone;
+        // The picture that is due, if it can't be decoded.
+        size_t gave_up = kNone;
         DeviceHandle texture = kNoHandle;
         std::shared_ptr<const DecodedPicture> picture, before;
         std::chrono::steady_clock::time_point seen;
