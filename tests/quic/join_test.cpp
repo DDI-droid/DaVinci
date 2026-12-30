@@ -398,7 +398,7 @@ TEST_CASE("sync: what code on an iPad fetches while a full board comes is asked 
     b.x.sync->want(h);
     int steps = 0;
     CHECK(b.until([&] { return ++steps, b.xw().payloads().get(h) != nullptr; }));
-    REQUIRE(steps > 40);
+    REQUIRE(steps > 60);
     REQUIRE(b.all_here() < b.shapes);
     CHECK(b.x.sync->asks() - asks == 1);
 }
@@ -483,6 +483,34 @@ TEST_CASE("sync: small payloads don't wait for a big one in front of them") {
     CHECK(b.until([&] { return b.xw().payloads().get(h) != nullptr; }));
 }
 
+TEST_CASE("sync: a value never shows without its payload, also when a move into something that still waits comes between it and the next") {
+    Two t;
+    World& w = t.w();
+    const std::vector<std::byte> first = bytes(400, 2), around = bytes(400, 3), newest = bytes(400, 4);
+    const auto named = [](const std::vector<std::byte>& outline) { return Shape{dv::content_hash(outline.data(), outline.size())}; };
+    const Id shape = w.create(t.xe);
+    REQUIRE(t.forest.until([&] { return t.xw().alive(shape); }));
+    // The main node has the bytes of the first and of the group only later.
+    w.set(shape, named(first));
+    t.forest.run(3);
+    const Id group = w.create(t.xe, named(around));
+    REQUIRE(w.set_parent(shape, group));
+    t.forest.run(3);
+    w.set(shape, Shape{w.payloads().put(newest.data(), newest.size(), w.step_number())});
+    int without = 0;
+    const auto shown = [&] {
+        const Shape* s = t.xw().get<Shape>(shape);
+        without += s && !t.xw().payloads().get(s->outline);
+        return s ? s->outline : dv::Hash128{};
+    };
+    REQUIRE(t.forest.until([&] { return shown(), t.xw().payloads().get(named(newest).outline) != nullptr; }));
+    CHECK(!shown());
+    w.payloads().put(around.data(), around.size(), w.step_number());
+    CHECK(t.forest.until([&] { return shown() == named(newest).outline; }));
+    CHECK(without == 0);
+    CHECK(t.xw().parent(shape) == group);
+}
+
 TEST_CASE("sync: a big payload that changes in every step shows all the while, and holds up no other") {
     constexpr int kSteps = 120, kOtherAt = 60;
     Two t(WholeBoard::shipped(), WholeBoard::shipped());
@@ -517,8 +545,8 @@ TEST_CASE("sync: a big payload that changes in every step shows all the while, a
         next = std::max(next, std::chrono::steady_clock::now()) + std::chrono::milliseconds(8);
         std::this_thread::sleep_until(next);
     };
-    // A line that a machine is too busy to keep up with is waited for: one of the last four versions has come before the next is made.
-    const auto keeps_up = [&] { return made.size() < 4 || std::any_of(made.end() - 4, made.end(), [&](dv::Hash128 h) { return to->payloads().has(h); }); };
+    // Whole versions can be too much for the line of a busy machine: there one of the last four has come before the next is made.
+    const auto keeps_up = [&] { return grows || made.size() < 4 || std::any_of(made.end() - 4, made.end(), [&](dv::Hash128 h) { return to->payloads().has(h); }); };
     for (int i = 0; i < kSteps; ++i) {
         for (int waits = 0; !keeps_up() && waits < 1000; ++waits) step();
         if (grows) outline.insert(outline.end(), 20, std::byte(i));
