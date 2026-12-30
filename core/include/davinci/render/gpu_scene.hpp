@@ -160,9 +160,13 @@ private:
     // An entity's place in draw order, and its items.
     struct Placed {
         DrawKey key;
-        uint32_t first = 0, count = 0;
+        uint32_t slot = 0, first = 0, count = 0;
         bool image = false;
         bool operator==(const Placed&) const = default;
+    };
+    // Where an entity was and where it goes; empty before it comes and once it is gone.
+    struct Move {
+        Placed from, to;
     };
     // An entity the scene draws: its record slot, its items, the blobs they hold, and how the order has it.
     struct Member {
@@ -194,9 +198,10 @@ private:
     bool drawn_here(Id id) const;
     bool make(Id id, bool first, ItemBuilder& out);
     void remake(Id id, bool first, Loader* beside);
-    void refresh(Id id);
+    void refresh(Id id, Member& m);
     void write(Id id, Member& m, const WorldPlacement& at);
     void remove(Id id);
+    void place();
     size_t block_of(const DrawKey& key) const;
     void put_in_order(const Placed& p);
     void take_from_order(const Placed& p);
@@ -222,6 +227,8 @@ private:
     std::vector<ElementData> elements_;
     std::vector<uint32_t> order_;
     std::vector<Block> blocks_;
+    // What the order doesn't have yet.
+    std::vector<Move> moves_;
     std::optional<uint32_t> unseen_;
     // What is drawn over the board, its items after the board's in the order, and the slots of its records.
     Member over_;
