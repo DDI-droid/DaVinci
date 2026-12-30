@@ -49,6 +49,8 @@ public:
     void compute(Hash128 key, Id entity, Work work);
     // The same for a shader, which waits for no picture.
     void compile(Hash128 key, Id entity, Work work);
+    // The same for an outline, which waits for neither.
+    void encode(Hash128 key, Id entity, Work work);
 
     // Gives the threads what was asked for, with where its entities are now.
     void hand_over();
@@ -61,11 +63,11 @@ private:
     class Pool;
     class Run;
     void stop();
-    std::array<Pool*, 3> pools() const { return {reading_.get(), computing_.get(), compiling_.get()}; }
+    std::array<Pool*, 4> pools() const { return {reading_.get(), computing_.get(), compiling_.get(), encoding_.get()}; }
 
     World& w_;
-    // For what mostly waits, for what computes, and for shaders, so none holds up another.
-    std::unique_ptr<Pool> reading_, computing_, compiling_;
+    // For what mostly waits, for what computes, for shaders, and for outlines, so none holds up another.
+    std::unique_ptr<Pool> reading_, computing_, compiling_, encoding_;
     // dv.load's, while it runs.
     CopyBlock* block_ = nullptr;
 };
