@@ -6,10 +6,18 @@
 #include <netinet/in.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <cstdlib>
 #include <cstring>
 
 namespace dv::net::quic {
+
+namespace {
+
+// Addresses of the documentation ranges: asking for the route to them sends nothing.
+constexpr const char* kElsewhere[] = {"192.0.2.1:9", "[2001:db8::1]:9"};
+
+} // namespace
 
 std::size_t address_size(const sockaddr_storage& address) { return address.ss_family == AF_INET ? sizeof(sockaddr_in) : sizeof(sockaddr_in6); }
 
@@ -115,6 +123,12 @@ std::vector<sockaddr_storage> interface_addresses() {
         if (!seen) out.push_back(address);
     }
     ::freeifaddrs(list);
+    for (const char* elsewhere : kElsewhere) {
+        sockaddr_storage peer{}, source{};
+        if (!parse_address(elsewhere, peer) || !source_for(peer, source)) continue;
+        const auto first = std::find_if(out.begin(), out.end(), [&](const sockaddr_storage& own) { return same_ip(own, source); });
+        if (first != out.end()) std::rotate(out.begin(), first, first + 1);
+    }
     return out;
 }
 
