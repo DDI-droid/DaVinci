@@ -584,6 +584,60 @@ TEST_CASE("render scene: with time for one thing in each frame, what waited long
     CHECK(drawn.contains(far.v));
 }
 
+TEST_CASE("render scene: one that comes far away has its turn after those that waited before it, however often they change") {
+    constexpr int kBusy = 200;
+    Fixture b;
+    std::vector<Id> busy;
+    for (int i = 0; i < kBusy; ++i) busy.push_back(b.stroke(float(i)));
+    GpuScene& s = b.start();
+    Id far;
+    const auto frame = [&](int number) {
+        by_the_main_node(*b.w, [&] {
+            for (Id id : busy) b.w->write<ink::Stroke>(id)->brush.color = {0, float(number % 100) / 100, 0, 1};
+        });
+        b.w->step();
+        // Time for a few of them.
+        s.update(~0u, {std::chrono::steady_clock::now() + std::chrono::microseconds(300), {}});
+    };
+    for (int i = 0; i < 600; ++i) frame(i);
+    by_the_main_node(*b.w, [&] {
+        Placement at;
+        at.pos = {50000, 0, 0};
+        far = ink::create(*b.w, line({0, 0}, {40, 0}), red_brush(), {}, at);
+    });
+    int waited = 0;
+    for (bool shown = false; !shown && waited < 600; ++waited) {
+        frame(waited);
+        const std::vector<uint32_t>& order = s.order();
+        shown = std::any_of(order.begin(), order.end(), [&](uint32_t item) { return element_of(s, item) == far; });
+    }
+    MESSAGE("shown after " << waited << " frames");
+    CHECK(waited <= kBusy + 1);
+}
+
+TEST_CASE("render scene: those whose picture is there now are made before what else waits, and in the frame's time too") {
+    Fixture b;
+    std::vector<Id> ready;
+    for (int i = 0; i < 5; ++i) ready.push_back(b.stroke(float(10 * i)));
+    const Id waits = b.stroke(100);
+    GpuScene& s = b.start();
+    items_written(s);
+    by_the_main_node(*b.w, [&] { b.w->write<ink::Stroke>(waits)->brush.color = {0, 1, 0, 1}; });
+    b.w->step();
+    for (Id id : ready) s.make_next(id);
+    std::vector<size_t> made;
+    std::set<uint64_t> all;
+    for (size_t frame = 0; frame < ready.size(); ++frame) {
+        s.update(~0u, {std::chrono::steady_clock::time_point::min(), {}});
+        const std::vector<Id> written = items_written(s);
+        made.push_back(written.size());
+        for (Id id : written) all.insert(id.v);
+    }
+    // Time for one thing in each, and beside it the one that has waited longest.
+    CHECK(made == std::vector<size_t>{2, 1, 1, 1, 1});
+    CHECK(all.size() == ready.size() + 1);
+}
+
 TEST_CASE("renderer: a scene buffer that grows takes over what it held on the device, some of it in each frame, and none is written again") {
     constexpr int kRound = 10, kSamples = 600;
     constexpr size_t kAtlasBytes = size_t(12) << 20;
