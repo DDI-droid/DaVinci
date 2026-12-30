@@ -482,12 +482,14 @@ TEST_CASE("sync: small payloads don't wait for a big one in front of them") {
     CHECK(b.until([&] { return b.xw().payloads().get(h) != nullptr; }));
 }
 
-TEST_CASE("sync: a payload over 256 KB that changes in every step shows all the while, and holds up no other") {
+TEST_CASE("sync: a big payload that changes in every step shows all the while, and holds up no other") {
     constexpr int kSteps = 120, kOtherAt = 60;
     Two t(WholeBoard::shipped(), WholeBoard::shipped());
     World *from = &t.w(), *to = &t.xw();
+    size_t size = 300 * kKiB;
     bool grows = false;
     SUBCASE("made anew on the main node") {}
+    SUBCASE("made anew on the main node, small enough to be checked in the step") { size = 100 * kKiB; }
     SUBCASE("made anew on an iPad") { std::swap(from, to); }
     SUBCASE("growing on the main node") { grows = true; }
     SUBCASE("growing on an iPad") {
@@ -499,7 +501,7 @@ TEST_CASE("sync: a payload over 256 KB that changes in every step shows all the 
         const Shape* s = to->alive(shape) ? to->get<Shape>(shape) : nullptr;
         return s ? s->outline : dv::Hash128{};
     };
-    std::vector<std::byte> outline = bytes(300 * kKiB, 3);
+    std::vector<std::byte> outline = bytes(size, 3);
     const Id big = from->create(t.xe);
     Id other;
     dv::Hash128 last;
