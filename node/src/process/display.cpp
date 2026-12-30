@@ -87,10 +87,9 @@ Error check_image(const Cursor& c, int fd) {
 Error check(const ReceivedCursor& r, size_t fds) {
     const Cursor& c = r.cursor;
     bool image = c.kind == CursorKind::Image;
-    if (c.kind != CursorKind::Hidden && c.kind != CursorKind::Named && !image) return "unknown cursor kind";
+    if (c.kind != CursorKind::Hidden && !image) return "unknown cursor kind";
     if (fds != (image ? 1u : 0u)) return image ? "cursor image needs one fd" : "cursor carries fds it should not";
     if (image) return check_image(c, r.image.get());
-    if (c.kind == CursorKind::Named && (c.shape < 1 || c.shape > kLastCursorShape)) return "unknown cursor shape";
     return std::nullopt;
 }
 

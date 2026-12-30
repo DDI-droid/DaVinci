@@ -26,8 +26,6 @@ constexpr int kDisplayClosedExit = 3;
 constexpr const char* kClosed = "the sender closed the channel";
 // The largest cursor image side sent, in buffer pixels.
 constexpr uint32_t kMaxCursorSide = 256;
-// Named cursors are wp_cursor_shape_device_v1 shapes, 1 (default) to 36 (all_resize) at version 2.
-constexpr uint32_t kLastCursorShape = 36;
 // The most UTF-8 bytes of commit or composition text in one Text message.
 constexpr uint32_t kMaxTextBytes = 4096;
 // Room for one XKB name list, with its terminating zero.
@@ -90,13 +88,12 @@ struct Resize {
     double rate = 60; // frames a second
 };
 
-enum class CursorKind : uint32_t { Hidden = 0, Named = 1, Image = 2 };
+enum class CursorKind : uint32_t { Hidden = 0, Image = 1 };
 
 // The pointer's cursor as the app set it. Image: one shared-memory fd of kCursorFormat pixels.
 struct Cursor {
     Header header{Kind::Cursor, sizeof(Cursor)};
     CursorKind kind = CursorKind::Hidden;
-    uint32_t shape = 0; // Named: a wp_cursor_shape_device_v1 shape
     uint32_t width = 0, height = 0, stride = 0; // Image, in buffer pixels
     uint32_t scale = 1;                         // buffer pixels per output pixel
     int32_t hotspot_x = 0, hotspot_y = 0;       // Image, in buffer pixels

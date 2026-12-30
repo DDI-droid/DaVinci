@@ -358,7 +358,7 @@ void Compositor::export_frame(const wlr_output_state& state) {
 void Compositor::InFlight::send() {
     if (drawing) wl_event_source_remove(std::exchange(drawing, nullptr));
     compositor->server_.channel.send(frame, fds);
-    if (frame.sequence == 1) compositor->cursor_.send_arrow();
+    compositor->cursor_.send_arrow();
 }
 
 Compositor::InFlight::~InFlight() {
