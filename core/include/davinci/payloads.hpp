@@ -113,7 +113,7 @@ public:
     const PayloadBytes* get(Hash128 h) const;
     // The bytes get finds, for other threads too, and in agents' code a copy of them; let go of before the world goes.
     std::shared_ptr<const PayloadBytes> share(Hash128 h) const;
-    // Like get, but what isn't here is loaded, from this machine's files or else from its peers, and is here some steps later.
+    // Like get, but what isn't here is loaded, from this machine's files or else from its peers: here at once if it is read already, or else some steps later.
     const PayloadBytes* fetch(Hash128 h, uint64_t step = 0);
     // Like fetch, but never asks a peer.
     const PayloadBytes* held(Hash128 h, uint64_t step = 0);

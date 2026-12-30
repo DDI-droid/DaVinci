@@ -27,7 +27,7 @@ namespace {
 using Clock = std::chrono::steady_clock;
 
 constexpr const char* kLoad = "dv.load";
-// What one step takes of the threads' results: a stroke that comes costs it about 3 us, and a picture its way to the GPU.
+// What comes in from the threads between two runs of dv.payloads: a stroke costs the step about 3 us, and a picture its way to the GPU.
 constexpr size_t kDonePerStep = 500, kBytesPerStep = size_t(32) << 20;
 // The threads stop ahead of the steps at this many bytes.
 constexpr size_t kBytesAhead = 2 * kBytesPerStep;
@@ -111,7 +111,7 @@ private:
     bool room() const { return taken_ < kDonePerStep && taken_bytes_ < kBytesPerStep; }
     Done take_out(std::list<Result>::iterator at);
 
-    // What was taken since a step last took what is done.
+    // What was taken since dv.payloads last took what is done.
     size_t taken_ = 0, taken_bytes_ = 0;
     SteadySet<Hash128, Hash128Hash> under_way_;
     std::vector<Asked> asked_;

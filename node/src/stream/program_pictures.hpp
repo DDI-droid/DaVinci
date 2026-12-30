@@ -47,7 +47,7 @@ public:
     using OpenStream = std::function<std::unique_ptr<Records>(Id stream)>;
     using OpenGpu = std::function<Gpu(const std::string& shaders)>;
 
-    // `shaders` is the folder with surface.slang. No GPU is opened before a stream first shows a program; tests open one of their own.
+    // `shaders` is the build's folder of compiled shaders. No GPU is opened before a stream first shows a program; tests open one of their own.
     explicit ProgramPictures(std::string shaders, OpenGpu open = open_gpu);
     ~ProgramPictures();
     ProgramPictures(const ProgramPictures&) = delete;
