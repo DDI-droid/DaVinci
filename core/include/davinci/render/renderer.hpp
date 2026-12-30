@@ -112,8 +112,6 @@ private:
         uint32_t width = 0, height = 0;
         Format format = kWorkingFormat;
     };
-    // Whether a payload is on the device: not yet, or never, for which there is an error.
-    enum class OnDevice : uint8_t { All, Coming, Never };
     struct Pooled {
         BufferInfo buffer;
         TextureInfo texture;
@@ -182,8 +180,8 @@ private:
     bool make_ahead(const PayloadKey& key, const std::shared_ptr<Coming>& c);
     bool send(const PayloadKey& key, const std::shared_ptr<Coming>& c, std::chrono::steady_clock::time_point until);
     void let_go(const PayloadKey& key);
-    bool payload_here(Id entity, const Resource& r, uint32_t usage, bool in_scene, bool first);
-    bool image_here(Id entity, bool first);
+    OnDevice payload_here(Id entity, const Resource& r, uint32_t usage, bool in_scene, bool first);
+    OnDevice image_here(Id entity, bool first);
     bool component_here(const Prepared& p, const std::string& type);
     bool bind_payload(Id entity, const Resource& r, bool all_here, uint32_t usage, bool in_scene, Bound& b, std::string& error);
     void bind_segment_payloads(Prepared& p, std::vector<Refusal>& refused);

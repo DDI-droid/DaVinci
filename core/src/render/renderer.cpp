@@ -633,7 +633,7 @@ std::shared_ptr<Renderer::Coming> Renderer::ask_for(Id entity, const Resource& r
 }
 
 // Whether the payload is on the device; one that isn't is brought there in its turn, and whoever asked is made again then.
-Renderer::OnDevice Renderer::on_device(Id entity, const Resource& r, const PayloadKey& key, bool first, std::string& error) {
+OnDevice Renderer::on_device(Id entity, const Resource& r, const PayloadKey& key, bool first, std::string& error) {
     using State = Coming::State;
     if (const auto there = payload_data_.find(key); there != payload_data_.end()) {
         there->second.kept.used = rendering_;
@@ -810,19 +810,24 @@ void Renderer::let_go(const PayloadKey& key) {
         });
 }
 
-// Whether the payload that the entity names for it is on the device, of a picture any size, or can't be; asked for if it isn't.
-bool Renderer::payload_here(Id entity, const Resource& r, uint32_t usage, bool in_scene, bool first) {
+// Whether the payload that the entity names for it is on the device, of a picture any size; asked for if it isn't.
+OnDevice Renderer::payload_here(Id entity, const Resource& r, uint32_t usage, bool in_scene, bool first) {
     Hash128 h;
     std::string error;
-    if (!is_world(r, Source::Payload) || !views_.find(r.world.view) || !payload_of(entity, r, h, error)) return true;
+    if (!is_world(r, Source::Payload)) return OnDevice::All;
+    if (!views_.find(r.world.view) || !payload_of(entity, r, h, error)) return OnDevice::Never;
     const PayloadKey key = asked(entity, r, h, usage, in_scene);
-    return on_device(entity, r, key, first, error) != OnDevice::Coming || there(key);
+    const OnDevice now = on_device(entity, r, key, first, error);
+    return there(key) ? OnDevice::All : now;
 }
 
-bool Renderer::image_here(Id entity, bool first) {
+OnDevice Renderer::image_here(Id entity, bool first) {
     std::string error;
     const std::shared_ptr<const Description> d = description(scene_description_, error);
-    return !d || std::all_of(d->resources.begin(), d->resources.end(), [&](const Resource& r) { return payload_here(entity, r, kUseSampled, true, first); });
+    OnDevice out = OnDevice::All;
+    if (d)
+        for (const Resource& r : d->resources) out = std::max(out, payload_here(entity, r, kUseSampled, true, first));
+    return out;
 }
 
 // Whether all the payloads that one component names are on the device; each that isn't is asked for at once.
@@ -830,7 +835,7 @@ bool Renderer::component_here(const Prepared& p, const std::string& type) {
     const bool first = scene_->changed_here(p.id, type);
     bool all = true;
     for (size_t i = 0; i < p.d->resources.size(); ++i)
-        if (const Resource& r = p.d->resources[i]; r.world.type == type) all &= payload_here(p.id, r, p.usage[i], false, first);
+        if (const Resource& r = p.d->resources[i]; r.world.type == type) all &= payload_here(p.id, r, p.usage[i], false, first) != OnDevice::Coming;
     return all;
 }
 

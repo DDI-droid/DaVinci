@@ -26,6 +26,9 @@ class Smoothing;
 
 enum class ItemKind : uint32_t { Outline = 0, Image = 1 };
 
+// Whether what an entity is drawn from is on the device: not yet, or never, for which there is an error.
+enum class OnDevice : uint8_t { All, Coming, Never };
+
 // Quad data: local rect, shape coordinates, premultiplied working-space colour, kind, atlas offset and element slot.
 struct Item {
     Vec4 rect;
@@ -77,12 +80,14 @@ public:
     void outline(Vec4 rect, Vec4 shape, const Lookup& blob, Vec4 color);
     // An item showing the element's image across `rect`, drawn in a segment of its own.
     void image(Vec4 rect, Vec4 color);
+    // The plain look over an entity's whole box; those of any size share one outline.
+    void area(const Bounds& box);
     // Something the items need isn't here yet: they are made again once it is, and until then the entity keeps those it has.
     void wait() { waiting_ = true; }
 
     std::vector<Item> items;
     std::vector<AtlasKey> held;
-    bool has_image = false;
+    bool has_image = false, has_area = false;
     bool waiting() const { return waiting_; }
 
 private:
@@ -104,8 +109,8 @@ public:
 
     // Register or replace a type's maker and the components that retrigger it.
     void add_maker(std::string type, ItemMaker maker, std::vector<std::string> also = {});
-    // Whether an entity's image can be drawn, for whoever draws the images, and whether it is wanted before the others; without it each can.
-    std::function<bool(Id, bool first)> image_here;
+    // Whether an entity's image is on the device, for whoever draws the images, and whether it is wanted before the others; without it each is.
+    std::function<OnDevice(Id, bool first)> image_here;
     // The component types that have makers, sorted.
     std::vector<std::string> kinds() const;
 
@@ -175,7 +180,7 @@ private:
     struct Member {
         uint32_t slot = 0, first = 0, count = 0;
         std::vector<AtlasKey> held;
-        bool image = false;
+        bool image = false, area = false;
         Placed placed;
     };
     // Some entities that follow each other in draw order, and the places of the order they have: those of their items, then free ones.
