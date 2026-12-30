@@ -1,0 +1,48 @@
+name: probe
+on:
+  push: {}
+jobs:
+  metal:
+    runs-on: macos-latest
+    timeout-minutes: 90
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          path: after
+      - uses: actions/download-artifact@v4
+        with:
+          name: lavapipe-scenes
+          path: lavapipe
+          run-id: 52778667597
+          github-token: ${{ github.token }}
+      - uses: actions/cache@v4
+        with:
+          path: ~/Library/Caches/ccache
+          key: probe-model-pass-mac3-${{ github.run_id }}
+          restore-keys: probe-model-pass-mac3-
+      - name: Configure
+        run: |
+          brew install -q ccache && ccache -M 2000M
+          for t in after; do
+            cmake -S $t -B $t/build -DCMAKE_BUILD_TYPE=RelWithDebInfo -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache -DCMAKE_OBJCXX_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_FLAGS=-Wno-error=unused-function -DDV_WERROR=ON -DDV_BUILD_TESTS=ON -DDV_BUILD_BENCH=OFF
+          done
+      - name: Build
+        run: export CCACHE_BASEDIR="$PWD" CCACHE_NOHASHDIR=1; for t in after; do cmake --build $t/build -j 4 --target dv_metal_tests; done
+      - name: One pass and models, with Metal's checks
+        env:
+          DV_REQUIRE_GPU: "1"
+          DV_GPU_IMPORT: ${{ github.workspace }}/lavapipe
+          MTL_DEBUG_LAYER: "1"
+        run: |
+          for i in 1 2 3; do bash after/probe/failed.sh ./after/build/tests/dv_metal_tests --test-case="one pass*,model scene*"; done
+      - name: All others
+        if: always()
+        env:
+          DV_REQUIRE_GPU: "1"
+          DV_GPU_IMPORT: ${{ github.workspace }}/lavapipe
+          MTL_DEBUG_LAYER: "1"
+        run: bash after/probe/failed.sh ./after/build/tests/dv_metal_tests
