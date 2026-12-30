@@ -1,6 +1,7 @@
 #include <doctest/doctest.h>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -8,6 +9,7 @@
 #include <iterator>
 #include <limits>
 #include <memory>
+#include <optional>
 #include <random>
 #include <set>
 #include <string>
@@ -995,6 +997,78 @@ TEST_CASE("render scene: elements another method draws are left out") {
     s.update(1u << uint32_t(RenderMethod::IPadNative));
     REQUIRE(s.size() == 1);
     CHECK(element_at(s, 0) == streamed);
+}
+
+TEST_CASE("render scene: what has a description, a model or a video to show has the area over its box until it can be drawn, and nothing else has one") {
+    Fixture b;
+    World& w = *b.w;
+    const Bounds box{{-1, -2, 0}, {3, 4, 0}};
+    const Id described = b.described(), boxless = b.described(), group = w.create(Id{}), model = w.create(Id{}), video = video::create(w, "no video", 8);
+    w.set(described, box);
+    w.set(group, Placement{});
+    w.set(group, box);
+    model::Model made;
+    made.mesh = {7, 8};
+    made.bmin = {-5, -6, -7};
+    made.bmax = {5, 6, 7};
+    w.set(model, Placement{});
+    w.set(model, made);
+    GpuScene& s = b.start();
+    // The box that an entity's area covers; none without one.
+    using Box = std::array<float, 4>;
+    const auto area = [&](Id id) -> std::optional<Box> {
+        std::optional<Box> out;
+        for (const Segment& run : s.segments_of(id))
+            for (uint32_t at = run.begin; at < run.end; ++at)
+                if (const Item& i = s.items()[s.order()[at]]; element_of(s, s.order()[at]) == id) {
+                    CHECK(i.kind == uint32_t(ItemKind::Outline));
+                    const Vec4 colour = working_colour(kPlainLook);
+                    CHECK((i.color.x == colour.x && i.color.y == colour.y && i.color.z == colour.z && i.color.w == colour.w));
+                    out = Box{i.rect.x, i.rect.y, i.rect.z, i.rect.w};
+                }
+        return out;
+    };
+    const auto update = [&] {
+        w.step();
+        s.update(~0u);
+    };
+    // Drawn by a description, until the renderer finds that it can't be.
+    CHECK_FALSE(area(described));
+    CHECK_FALSE(area(model));
+    for (const Id id : {described, boxless, model}) s.set_plain(id, true);
+    update();
+    CHECK(area(described) == Box{-1, -2, 3, 4});
+    CHECK(area(model) == Box{-5, -6, 5, 6});
+    CHECK(area(video) == Box{0, 0, video::kUnknownSize.x, video::kUnknownSize.y});
+    CHECK_FALSE(area(boxless));
+    CHECK_FALSE(area(group));
+
+    w.set(described, Bounds{{0, 0, 0}, {9, 8, 0}});
+    w.set(boxless, box);
+    update();
+    CHECK(area(described) == Box{0, 0, 9, 8});
+    CHECK(area(boxless) == Box{-1, -2, 3, 4});
+    w.remove<Bounds>(boxless);
+    s.set_plain(described, false);
+    update();
+    CHECK_FALSE(area(boxless));
+    CHECK_FALSE(area(described));
+    s.set_plain(described, true);
+    update();
+    CHECK(area(described));
+
+    // What a node draws for its streams has none.
+    w.set(described, RenderOn{RenderMethod::NodeEncode});
+    w.step();
+    s.update(1u << uint32_t(RenderMethod::NodeEncode));
+    CHECK_FALSE(area(described));
+    update();
+    CHECK(area(described));
+    w.remove<RenderDescription>(described);
+    w.remove<model::Model>(model);
+    w.remove<video::Video>(video);
+    update();
+    for (const Id id : {described, model, video}) CHECK_FALSE(area(id));
 }
 
 TEST_CASE("render scene: its description validates and queries the kinds with makers") {

@@ -461,6 +461,34 @@ TEST_CASE("model scene: one whose mesh can't be read says that its file can't be
     CHECK(colour_at(b.draw(), 32, 32) == 'b');
 }
 
+TEST_CASE("model scene: one shows the area over its box until its mesh is on the device, and when that can't be read") {
+    Device* d = scene_device();
+    if (!d) return;
+    Board b(*d);
+    b.renderer->set_scene(put(*b.w, scene_description(gpu::library_shader(*b.w, "scene_cull"), gpu::library_shader(*b.w, "scene"), b.renderer->scene().kinds())));
+    b.render();
+    const auto shows_area = [&](const Picture& p, uint32_t x, uint32_t y) {
+        const Vec4 got = p.at(x, y), area = working_colour(kPlainLook);
+        return std::abs(got.x - area.x) < 2e-3f && std::abs(got.y - area.y) < 2e-3f && std::abs(got.z - area.z) < 2e-3f && got.w > 0.99f;
+    };
+    const Id id = b.show(card(-12, kRedTexel, 8));
+    b.frame();
+    const Picture before = b.read();
+    CHECK(shows_area(before, 32, 32));
+    CHECK(shows_area(before, 22, 18));
+    CHECK(colour_at(before, 10, 32) == '.');
+    CHECK(colour_at(b.draw(), 32, 32) == 'r');
+
+    const char nonsense[] = "no mesh";
+    model::Model m = *b.w->get<model::Model>(id);
+    m.mesh = b.w->payloads().put(nonsense, sizeof(nonsense), b.w->step_number());
+    b.w->set(id, m);
+    b.w->step();
+    b.render();
+    CHECK(b.w->has<RenderFailure>(id));
+    CHECK(shows_area(b.read(), 32, 32));
+}
+
 TEST_CASE("model scene: one draws over and under the others by its place in the order, and all share one depth texture") {
     Device* d = scene_device();
     if (!d) return;

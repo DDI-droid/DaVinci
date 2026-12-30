@@ -28,6 +28,7 @@
 #include "davinci/lib/media.hpp"
 #include "davinci/lib/text.hpp"
 #include "davinci/lib/tree_sync.hpp"
+#include "davinci/render/colour.hpp"
 #include "davinci/render/gpu_scene.hpp"
 #include "davinci/render/model_look.hpp"
 #include "davinci/render/renderer.hpp"
@@ -294,10 +295,17 @@ struct Screened {
         REQUIRE(render::validate(scene) == "");
         renderer.set_scene(render::put(w, scene));
     }
+    // Counts the items of what has come: the area of what hasn't is none of them.
     render::RenderResult draw(const render::RenderOptions& options = {}) {
         render::RenderResult out;
         drawing.of([&] { out = renderer.render(view, target, 64, 64, options); });
+        out.scene_items -= std::min(out.scene_items, areas());
         return out;
+    }
+    uint32_t areas() {
+        const render::GpuScene& scene = renderer.scene();
+        const float red = render::working_colour(render::kPlainLook).x;
+        return uint32_t(std::count_if(scene.order().begin(), scene.order().end(), [&](uint32_t item) { return scene.items()[item].color.x == red; }));
     }
     // A frame of a display, which has only so much time.
     render::RenderResult frame() {
@@ -510,6 +518,83 @@ TEST_CASE("loading: a board of 5,000 pictures opens at once and fills up while i
     CHECK(all);
     CHECK(made_by_the_drawings.load() == 0);
     b.check_no_step_waited();
+}
+
+TEST_CASE("loading: every frame shows a photo or the area over its box, never both, and the area stays when its file can't be decoded") {
+    constexpr int kAfter = 20;
+    // The end of a PNG, and some of its pixels.
+    constexpr size_t kCut = 20;
+    Id photo, torn;
+    Reopened b(
+        [&](World& w, Id root) {
+            std::vector<unsigned char> png = picture_of_width(5);
+            photo = image::create(w, png.data(), png.size(), Placement{}, root);
+            // Its size can be read, its pixels can't.
+            png = picture_of_width(6);
+            torn = image::create(w, png.data(), png.size() - kCut, Placement{}, root);
+        },
+        milliseconds(20));
+    REQUIRE((photo && torn));
+    Screened screen(b);
+    const render::GpuScene& scene = screen.renderer.scene();
+    const auto shows = [&](Id id, render::ItemKind kind) {
+        const std::vector<render::Segment> run = scene.segments_of(id);
+        const auto of_kind = [&](uint32_t item) { return scene.items()[item].kind == uint32_t(kind); };
+        return !run.empty() && std::any_of(scene.order().begin() + run[0].begin, scene.order().begin() + run[0].end, of_kind);
+    };
+    int with_area = 0, after = 0;
+    std::string why;
+    b.step();
+    screen.draw();
+    CHECK(b.until([&] {
+        const render::RenderResult drawn = screen.frame();
+        const bool area = shows(photo, render::ItemKind::Outline), picture = shows(photo, render::ItemKind::Image);
+        CHECK(area != picture);
+        CHECK(shows(torn, render::ItemKind::Outline));
+        CHECK(screen.areas() == uint32_t(area) + 1);
+        with_area += area;
+        for (const render::Refusal& r : drawn.refused)
+            if (r.element == torn && !r.loading) why = r.reason;
+        after += picture && !why.empty();
+        return after == kAfter || screen.frames > 2000;
+    }));
+    CHECK(with_area > 0);
+    CHECK(after == kAfter);
+}
+
+TEST_CASE("loading: the areas of a thousand photos on their way are one draw") {
+    constexpr int kPhotos = 1000;
+    Reopened b([&](World& w, Id root) {
+        for (int i = 0; i < kPhotos; ++i) {
+            const std::vector<unsigned char> png = picture(i);
+            image::create(w, png.data(), png.size(), at_x(i * 5), root);
+        }
+    });
+    Screened screen(b);
+    b.step();
+    screen.draw();
+    CHECK(screen.areas() == kPhotos);
+    CHECK(screen.renderer.scene().segments({}).size() == 1);
+}
+
+TEST_CASE("loading: a stroke and a text show no area while they are on their way") {
+    Id words, stroke;
+    Reopened b([&](World& w, Id root) {
+        const std::vector<std::byte> font = read_asset("fonts/InterVariable.ttf");
+        words = text::create(w, "Hello", text::add_font(w, font.data(), font.size()), text::Style{}, Placement{}, root);
+        stroke = ink::create(w, line(200, 50), ink::Brush{}, {}, Placement{}, root);
+    });
+    Screened screen(b);
+    const render::GpuScene& scene = screen.renderer.scene();
+    int waited = 0;
+    CHECK(b.until([&] {
+        screen.frame();
+        const bool here = !scene.segments_of(words).empty() && !scene.segments_of(stroke).empty();
+        waited += !here;
+        CHECK(screen.areas() == 0);
+        return here;
+    }));
+    CHECK(waited > 0);
 }
 
 TEST_CASE("loading: what is nearest to a view comes first") {
@@ -1140,7 +1225,7 @@ TEST_CASE("loading: a picture that is added here is sent first, then the nearest
     by_the_main_node(*b.w, [&] { add(2000, 3000, 0); });
     decoded();
     screen.frame();
-    REQUIRE(screen.device.written == std::vector<uint32_t>{2000});
+    REQUIRE(screen.sent() == std::vector<uint32_t>{2000});
     Id deleted;
     by_the_main_node(*b.w, [&] {
         add(301, 1000, 3000);
@@ -1156,7 +1241,7 @@ TEST_CASE("loading: a picture that is added here is sent first, then the nearest
     add(100, 2800, 9000);
     decoded();
     by_the_main_node(*b.w, [&] { b.w->destroy(deleted); });
-    REQUIRE(screen.device.written.size() == 1);
+    REQUIRE(screen.sent().size() == 1);
     uint32_t shown = 0;
     CHECK(b.until([&] { return (shown = screen.frame().scene_items) == 6; }));
     std::string sent;
