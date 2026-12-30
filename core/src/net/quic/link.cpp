@@ -398,9 +398,8 @@ void QuicStack::Impl::send_punch(const sockaddr_storage& to, bool answer) {
     std::memcpy(packet + 8, own_tag.data(), own_tag.size());
     quic::UdpSocket* socket = dial_socket(to.ss_family);
     if (socket == nullptr) return;
-    // A refusal of an earlier packet, to another address, fails the next send once.
     std::size_t offset = 0;
-    for (int tries = 0; tries < 2 && socket->send(packet, sizeof(packet), 0, to, sockaddr_storage{}, 0, offset) == quic::UdpSend::Failed; ++tries) {}
+    socket->send(packet, sizeof(packet), 0, to, sockaddr_storage{}, 0, offset);
 }
 
 // A probe: a request is answered at once, and where a peer this stack reaches sent it from is where that peer can be dialed. A stack that listens answers any machine, whose dial it would answer too, and keeps nothing of one it does not reach.
