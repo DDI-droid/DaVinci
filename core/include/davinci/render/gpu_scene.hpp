@@ -20,6 +20,7 @@
 #include "davinci/render/device.hpp"
 #include "davinci/render/draw_order.hpp"
 #include "davinci/spatial.hpp"
+#include "davinci/steady.hpp"
 
 namespace dv::input {
 class Picking;
@@ -226,6 +227,7 @@ private:
     void line_up(std::chrono::steady_clock::time_point until);
     bool is_far(Id id) const;
     void let_go(const MakingTime& time);
+    Member* member(Id id) const;
     const ItemMaker* maker_for(Id id) const;
     RenderMethod method_of(Id id) const;
     bool drawn_here(Id id) const;
@@ -255,7 +257,7 @@ private:
     std::string system_ = "dv.scene";
     std::map<std::string, Maker> makers_;
     std::unordered_set<TypeId> watched_;
-    std::unordered_map<uint64_t, Member> members_;
+    SteadyMap<uint64_t, std::unique_ptr<Member>> members_;
     std::unordered_map<uint64_t, FromNode> pictures_;
     std::unordered_set<uint64_t> to_make_, to_refresh_, moved_, waiting_;
     std::deque<Id> next_;
