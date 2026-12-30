@@ -182,10 +182,11 @@ bool comes_back(OpenBoard& open, std::uint64_t connections) {
 }
 
 // Another machine of the home, to which the router sends this port already.
-std::unique_ptr<dv::net::QuicStack> neighbour(const std::string& port) {
+std::unique_ptr<dv::net::QuicStack> neighbour(const std::string& port, std::uint32_t lease_seconds = 600) {
     go("home");
     dv::net::QuicConfig config = quic_test::make_config(quic_test::make_identity("far-neighbour"), {"0.0.0.0:" + port});
     config.port_mapping.enabled = true;
+    config.port_mapping.lifetime_seconds = lease_seconds;
     auto stack = std::make_unique<dv::net::QuicStack>(std::move(config));
     REQUIRE(quic_test::wait_until([&] { return stack->external_address().has_value(); }, quic_test::kJoinMs));
     CHECK(*stack->external_address() == kOutside + port);
@@ -257,6 +258,14 @@ TEST_CASE("far reach: where another machine of the home has the ports on the rou
     REQUIRE_MESSAGE(two.joined(), two.endpoint << ": " << text_of(home.log));
     MESSAGE("joined at " << two.stats().peer_path << " " << ms_since(two.asked) << " ms after it was asked for");
     CHECK(two.stats().peer_path.starts_with(kOutside));
+
+    // Started again while the iPad is away, the main node answers before its router does.
+    const std::string known = cluster.link.cluster();
+    REQUIRE(router("silence").code == 0);
+    home.node->stop();
+    home.start();
+    REQUIRE(cluster.boards().size() == 2);
+    CHECK(cluster.link.cluster() == known);
 }
 
 TEST_CASE("far reach: an iPad that was outside reaches its cluster and its board inside again once it is home, though the router turns its traffic round" * kNeedsRouter) {
@@ -296,6 +305,32 @@ TEST_CASE("far reach: a router that speaks only UPnP lets the iPad in too, and a
     const double took = ms_since(one.asked);
     MESSAGE("joined " << took << " ms after it was asked for");
     CHECK(took < 1500);
+}
+
+TEST_CASE("far reach: over UPnP the router sends the port to a machine's new address at home once that asks again" * kNeedsRouter) {
+    const Home home("PCP=no SECURE=no");
+    const auto machine = neighbour("7700", 2);
+    REQUIRE(run("ip -n far-home addr del 10.7.0.3/24 dev net && ip -n far-home addr add 10.7.0.9/24 dev net && ip -n far-home route add default via 10.7.0.1").code == 0);
+    std::string sent;
+    const bool moved = within(20s, [&] {
+        sent = run("ip netns exec far-router nft list chain inet filter prerouting_miniupnpd 2>&1").output;
+        return sent.find("10.7.0.9:7700") != std::string::npos;
+    });
+    CHECK_MESSAGE(moved, sent);
+}
+
+TEST_CASE("far reach: with ports forwarded by hand and their address outside named, the iPad comes in there, to the cluster and to a board" * kNeedsRouter) {
+    Home home("MAPS=no FORWARDS=yes");
+    home.start({"--address", "11.7.0.1"});
+    Asking cluster = home.pair();
+    const std::uint64_t first = cluster.make("First");
+    CHECK(cluster.link.cluster().starts_with(kInside));
+
+    carry("away", cluster);
+    REQUIRE(cluster.boards().size() == 1);
+    OpenBoard one{cluster, first};
+    REQUIRE_MESSAGE(one.joined(), one.endpoint << ": " << text_of(home.log));
+    CHECK(one.stats().peer_path == kOutside + "7701");
 }
 
 TEST_CASE("far reach: a router that has restarted knows no port any more, and has them again from the main node by itself" * kNeedsRouter) {

@@ -145,6 +145,9 @@ public:
     }
     int adds() const { return adds_.load(); }
     int deletes() const { return deletes_.load(); }
+    // Refuses a mapping for a time with this error, and counts those asked for without an end.
+    void refuse_leases(int error) { refusal_ = error; }
+    int without_end() const { return without_end_.load(); }
 
 private:
     static std::string between(const std::string& text, const std::string& open, const std::string& close) {
@@ -202,13 +205,15 @@ private:
             if (action == "GetExternalIPAddress") {
                 body = soap(action, "<NewExternalIPAddress>" + external_ip() + "</NewExternalIPAddress>");
             } else if (action == "AddPortMapping") {
+                const bool endless = between(payload, "<NewLeaseDuration>", "</NewLeaseDuration>") == "0";
+                if (endless) ++without_end_;
                 {
                     std::lock_guard<std::mutex> lock(mutex_);
                     added_port_ = between(payload, "<NewExternalPort>", "</NewExternalPort>");
                     added_protocol_ = between(payload, "<NewProtocol>", "</NewProtocol>");
                 }
                 ++adds_;
-                body = soap(action, "");
+                body = soap(action, refusal_ && !endless ? "<errorCode>" + std::to_string(refusal_) + "</errorCode>" : "");
             } else if (action == "DeletePortMapping") {
                 ++deletes_;
                 body = soap(action, "");
@@ -235,6 +240,8 @@ private:
     std::string added_protocol_;
     std::atomic<int> adds_{0};
     std::atomic<int> deletes_{0};
+    std::atomic<int> refusal_{0};
+    std::atomic<int> without_end_{0};
     std::atomic<bool> stopping_{false};
     std::thread thread_;
 };
@@ -351,6 +358,24 @@ TEST_CASE("quic reach: a router that speaks only UPnP IGD gets the port mapping 
         CHECK(igd.adds() >= 1);
     }
     CHECK(igd.deletes() == 1);
+}
+
+TEST_CASE("quic reach: a router is asked over UPnP for a port without an end only when it says that it gives none for a time") {
+    for (const int refusal : {725, 718}) {
+        FakeIgd igd;
+        igd.refuse_leases(refusal);
+        Pair pair([&](QuicConfig& config) {
+            config.port_mapping.enabled = true;
+            config.port_mapping.gateway = "127.0.0.1";
+            config.port_mapping.gateway_port = 9;
+            config.port_mapping.upnp_root_url = igd.root_url();
+        });
+        const bool given = wait_until([&] { return pair.server->external_address().has_value(); }, 3000);
+        INFO("refused with " << refusal);
+        CHECK(igd.adds() > 0);
+        CHECK(given == (refusal == 725));
+        CHECK(igd.without_end() == (refusal == 725 ? 1 : 0));
+    }
 }
 
 TEST_CASE("quic reach: a network that answers nothing fails clearly and keeps trying quietly") {
@@ -1043,30 +1068,39 @@ TEST_CASE("quic reach: on a network with IPv6 only an IPv4 address is dialed whe
         return;
     }
     QuicStack listener(make_config(make_identity("reach-listener"), {"[::1]:0"}));
-    std::atomic<bool> only_ipv6 = false;
-    QuicConfig dialing = make_config(make_identity("reach-dialer"));
-    dialing.resolve = [&](const std::string& host) { return std::vector<std::string>{only_ipv6 ? "::1" : host}; };
-    QuicStack dialer(std::move(dialing));
     const std::string at = address_of(listener);
     const std::vector<std::string> named{"127.0.0.1" + at.substr(at.rfind(':'))};
     const LinkId link = QuicStack::reach_link(listener.key(), true);
-    REQUIRE(dialer.reach(listener.key(), named, true) == IntentResult::Accepted);
-    std::this_thread::sleep_for(std::chrono::milliseconds(300)); // More than one round of probes.
-    dialer.pause();
-    only_ipv6 = true;
-    dialer.unpause();
-    Side dialer_side(dialer, link);
-    Side listener_side(listener, QuicStack::reach_link(dialer.key(), false));
-    CHECK(wait_until(
-        [&] {
-            dialer_side.pump();
-            listener_side.pump();
-            return dialer_side.ups >= 1;
-        },
-        10000));
-    const auto stats = dialer.link_stats(link);
-    REQUIRE(stats);
-    CHECK(stats->peer_path == at);
+    std::vector<double> took;
+    for (const char* name : {"reach-dialer", "reach-dialer-2", "reach-dialer-3"}) {
+        std::atomic<bool> only_ipv6 = false;
+        QuicConfig dialing = make_config(make_identity(name));
+        dialing.resolve = [&](const std::string& host) { return std::vector<std::string>{only_ipv6 ? "::1" : host}; };
+        QuicStack dialer(std::move(dialing));
+        REQUIRE(dialer.reach(listener.key(), named, true) == IntentResult::Accepted);
+        std::this_thread::sleep_for(std::chrono::milliseconds(300)); // More than one round of probes.
+        dialer.pause();
+        only_ipv6 = true;
+        const auto back = std::chrono::steady_clock::now();
+        dialer.unpause();
+        Side dialer_side(dialer, link);
+        Side listener_side(listener, QuicStack::reach_link(dialer.key(), false));
+        CHECK(wait_until(
+            [&] {
+                dialer_side.pump();
+                listener_side.pump();
+                return dialer_side.ups >= 1;
+            },
+            10000));
+        took.push_back(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - back).count());
+        const auto stats = dialer.link_stats(link);
+        REQUIRE(stats);
+        CHECK(stats->peer_path == at);
+    }
+    const double fastest = *std::min_element(took.begin(), took.end());
+    MESSAGE("up " << fastest << " ms after the pause");
+    // It waits for no second round of probes, which come every 100 ms.
+    if (kSlowdown == 1) CHECK(fastest < 100);
 }
 
 // Both stacks are stepped here, so what a link says is read before its stack's next pass.
