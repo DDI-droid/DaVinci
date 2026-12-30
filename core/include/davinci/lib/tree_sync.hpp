@@ -1,6 +1,7 @@
 #pragma once
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <deque>
 #include <functional>
 #include <memory>
@@ -187,9 +188,11 @@ private:
         std::unordered_map<Hash128, std::weak_ptr<const void>, Hash128Hash> has;
         // This side's asks of this step.
         FrameWriter asks;
-        // The step in which the last payload came that no code here had fetched.
+        // When its last record of any kind came.
+        std::chrono::steady_clock::time_point came;
+        // When, by clock_, the last payload came that no code here had fetched.
         uint64_t heard = 0;
-        // The last step that named one that came with others, of what was new and of a full board; what was named before it and isn't here was passed over.
+        // When, by clock_, the last one that came with others was named, of what was new and of a full board; what was named before it and isn't here was passed over.
         uint64_t passed_new = 0, passed_board = 0;
         // Records of small payloads that came and wait to be taken in, in order, with the versions of what is in them: first what is new, then a full board's.
         std::deque<net::Arrival> new_to_take, board_to_take;
@@ -216,7 +219,7 @@ private:
     };
     // A payload that isn't here.
     struct Want {
-        // The step it was last asked for, or named by what brings it; 0 to ask now.
+        // When, by clock_, it was last asked for, or named by what brings it; 0 to ask now.
         uint64_t at = 0;
         // Steps from then until it is late.
         uint64_t wait = 0;
@@ -441,6 +444,8 @@ private:
     std::unordered_map<uint64_t, Waiting> waiting_;
     std::vector<std::shared_ptr<Check>> checks_;
     std::unordered_map<Hash128, Want, Hash128Hash> wanted_;
+    // The steps by which one is late; on a machine it stands still while the line is silent.
+    uint64_t clock_ = 1;
     std::vector<Hash128> wants_;
     uint64_t arrivals_seen_ = 0;
     // How much of this step's changes sync has read: the main node stamps them, a machine cuts them into its step.

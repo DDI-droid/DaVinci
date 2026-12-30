@@ -41,6 +41,8 @@ struct PayloadHeader {
     uint64_t from = 0;
 };
 constexpr size_t kPayloadHeader = sizeof(PayloadHeader);
+// A machine that has had no record for so long, though the main node sends one with every step, has a silent line.
+constexpr std::chrono::milliseconds kSilent{50};
 // Payloads to send that are read from the files at the same time.
 constexpr size_t kReadAhead = 64;
 // How many small payloads a step takes in, or one record that holds more: the frame after an iPad's step has to prepare them.
@@ -498,6 +500,7 @@ uint64_t TreeSync::any_step(Id id) const {
 
 // What arrived is applied before this step's systems run, as the other side's author.
 void TreeSync::step() {
+    if (config_.main || std::chrono::steady_clock::now() - main_->came < kSilent) ++clock_;
     own_author_ = w_.author();
     w_.collect(own_author_);
     // Changes made since the last step were made with what the tree held then, before a delete among them ends a wait.
@@ -540,7 +543,7 @@ void TreeSync::step() {
     for (Peer* p : peers) take_in(*p, config_.main ? kTakenByMain / waiting : kTakenByIpad);
     // Nobody is asked for what may be among the rest.
     if (config_.main && std::ranges::any_of(peers, waits))
-        for (Peer* p : peers) p->heard = w_.step_number();
+        for (Peer* p : peers) p->heard = clock_;
     release_waiting();
     if (systems_) systems_->follow(main_->machine);
     for (Hash128 h : wants_) wanted_.try_emplace(h, Want{0, config_.timing.pull_wait}).first->second.read = true;
@@ -550,7 +553,7 @@ void TreeSync::step() {
 
 // Payloads that nothing brings are asked for at once, and those that are late, ever more slowly.
 void TreeSync::ask_for_late() {
-    const uint64_t now = w_.step_number();
+    const uint64_t now = clock_;
     const std::vector<Peer*> peers = joined_peers();
     // Bytes no code here reads are asked for only while a value or a held change names them; what the holds name is gathered once.
     std::optional<std::unordered_set<Hash128, Hash128Hash>> held_for;
@@ -693,6 +696,7 @@ TreeSync::Peer* TreeSync::peer_by_machine(uint64_t machine) {
 }
 
 void TreeSync::arrive(Peer& p, net::Arrival& a) {
+    p.came = std::chrono::steady_clock::now();
     if (a.channel & kPayloadChannels) {
         ++payload_records_;
         if (!holds_several(a.channel) && !lacking_base(a)) on_payload(p, a, a.bytes);
@@ -2130,7 +2134,7 @@ void TreeSync::count_missing(Waiting& wt) {
     }
     // A payload comes with what names it, unless the other side sent it before and this one has freed it.
     const Peer* from = peer_by_machine(wt.peer);
-    for (Hash128 h : wt.missing) wanted_.try_emplace(h, Want{from && from->has.count(h) ? 0 : w_.step_number(), config_.timing.pull_wait, false, snapshot_ != nullptr});
+    for (Hash128 h : wt.missing) wanted_.try_emplace(h, Want{from && from->has.count(h) ? 0 : clock_, config_.timing.pull_wait, false, snapshot_ != nullptr});
 }
 
 // Whether an element is not here and a hold from that peer holds its create, so letting that hold go makes it.
@@ -2346,7 +2350,7 @@ void TreeSync::take_in(Peer& p, size_t at_most) {
         if (w_.payloads().being_read(lacking_base(a))) p.growing.push_back(std::move(a));
         else on_payload(p, a, a.bytes);
     // Nothing that still waits here is late.
-    if (!p.growing.empty()) p.heard = w_.step_number();
+    if (!p.growing.empty()) p.heard = clock_;
 }
 
 // Whether the version waits for its base to be checked; those that come meanwhile become one with it, so it keeps up however often it changes.
@@ -2395,7 +2399,7 @@ void TreeSync::on_payload(Peer& p, net::Arrival& a, std::span<const std::byte> b
     // What code here fetches says nothing of what comes unasked.
     if (const auto found = wanted_.find(h); found != wanted_.end() && !found->second.read) {
         const Want& want = found->second;
-        p.heard = w_.step_number();
+        p.heard = clock_;
         // Only these come in the order they were named: one on a channel of its own overtakes them.
         uint64_t& passed = want.board ? p.passed_board : p.passed_new;
         if (holds_several(a.channel) && want.wait == config_.timing.pull_wait) passed = std::max(passed, want.at);
