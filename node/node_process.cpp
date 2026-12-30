@@ -172,6 +172,7 @@ private:
     }
 
     void answer(net::LinkId from, const net::Ask& ask) {
+        look_where();
         net::Answer answer{.number = ask.number, .board = ask.board};
         const Board* known = list_.find(ask.board);
         Board board = known ? *known : Board{};
