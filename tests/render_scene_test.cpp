@@ -720,35 +720,37 @@ TEST_CASE("render scene: those whose picture is there now are made in the order 
     }
 }
 
-TEST_CASE("render scene: one from elsewhere that takes another's place near the view is made in its frame, although thousands were told") {
-    constexpr int kShown = 2000, kTimesTold = 200;
+TEST_CASE("render scene: one from elsewhere that takes another's place near the view is made in its frame, although thousands were told and hundreds are left over") {
+    constexpr int kShown = 2000, kTimesTold = 200, kLeftOver = 500;
     Fixture b;
     std::vector<Id> shown;
     for (int i = 0; i < kShown; ++i) shown.push_back(b.stroke(float(i % 100)));
-    const auto stroke_at = [&b](double x) {
+    const auto stroke_at = [&b](double x, float length) {
         Placement at;
         at.pos.x = x;
-        return ink::create(*b.w, line({0, 0}, {40, 0}), red_brush(), {}, at);
+        return ink::create(*b.w, line({0, 0}, {length, 0}), red_brush(), {}, at);
     };
-    Id close = stroke_at(0), first, distant;
+    Id close = stroke_at(0, 30);
     GpuScene& s = b.start();
     const auto drawn = [&s](Id id) { return std::ranges::count(entities_in(s, 0, s.order().size()), id) == 1; };
-    by_the_main_node(*b.w, [&] { first = stroke_at(1e6); });
-    b.w->step();
-    by_the_main_node(*b.w, [&] { distant = stroke_at(2e6); });
+    std::vector<Id> left_over;
+    by_the_main_node(*b.w, [&] {
+        for (int i = 0; i < kLeftOver; ++i) left_over.push_back(stroke_at(100, float(50 + i)));
+    });
     b.w->step();
     s.update(~0u, {std::chrono::steady_clock::time_point::min(), {}});
-    REQUIRE(drawn(first));
-    REQUIRE_FALSE(drawn(distant));
+    REQUIRE(std::ranges::count_if(left_over, drawn) == 1);
     for (int i = 0; i < kTimesTold; ++i)
         for (Id id : shown) s.make_next(id);
     by_the_main_node(*b.w, [&] {
         b.w->destroy(close);
-        close = stroke_at(0);
+        close = stroke_at(0, 31);
     });
     b.w->step();
     s.update(~0u, {std::chrono::steady_clock::now() + std::chrono::milliseconds(100), {}});
     CHECK(drawn(close));
+    // Beside the oldest none is encoded for later, while so many wait for their place already.
+    CHECK(std::ranges::count_if(left_over, [&](Id id) { return s.waits(id); }) <= 1);
 }
 
 TEST_CASE("renderer: strokes from elsewhere that take the place of others are there in the very frame in which those go") {
