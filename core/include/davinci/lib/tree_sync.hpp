@@ -445,6 +445,8 @@ private:
     std::unordered_map<Hash128, Want, Hash128Hash> wanted_;
     // The steps by which one is late; on a machine it stands still while the line is silent.
     uint64_t clock_ = 1;
+    // When the last step looked for what came: a long step of its own is no silence.
+    std::chrono::steady_clock::time_point looked_;
     std::vector<Hash128> wants_;
     uint64_t arrivals_seen_ = 0;
     // How much of this step's changes sync has read: the main node stamps them, a machine cuts them into its step.
