@@ -1,5 +1,6 @@
 #pragma once
 #include <span>
+#include <string>
 #include <vector>
 
 #include "davinci/framework.hpp"
@@ -41,6 +42,8 @@ struct Model {
 
 // How each reason begins that goes once the model has a file that can be drawn.
 inline constexpr const char* kItsFile = "its file ";
+// Says on an entity, once, why its file can't be drawn, in words that begin so; empty ones take that away. A reason of another kind stays.
+void tell_of_file(World& w, Id id, const std::string& why);
 
 void register_types(World& w);
 // From a glTF file that has all in one (.glb, or embedded), upright and with its front to the viewer, a unit of it one point; no entity when its bytes are no glTF.

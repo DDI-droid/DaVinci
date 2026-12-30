@@ -135,6 +135,8 @@ public:
     void drop_picture(Id id);
     // Draws the entity's own look again, and the picture until that is made or there is none; one shown after this stays.
     void let_picture_go(Id id);
+    // Whether the entity has a look that isn't made here, and whose reason goes before its image's.
+    bool has_own_look(Id id) const;
     // Whether RenderOn says that this device draws the entity.
     bool belongs_here(Id id, uint32_t methods) const;
     // Whether it does: also one that a node draws, as long as there is no picture of it, or that one is to go.
