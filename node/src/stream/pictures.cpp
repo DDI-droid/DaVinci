@@ -344,10 +344,10 @@ void Pictures::draw(Id id, Drawn& d, const WorldPlacement& at, const Sending& ho
     const bool to_come = r.awaits_code || std::any_of(r.refused.begin(), r.refused.end(), [](const Refusal& refused) { return refused.loading; });
     // One that can't be drawn by its description goes out with its plain look, once that is whole.
     const bool plain = w_.has<RenderDescription>(id) && r.refused.size() == 1 && r.scene_items && !waits && !to_come;
-    if (r.awaits_code || (!r.refused.empty() && !plain)) {
-        // Nothing half drawn goes out; what arrives, is decoded or is compiled brings it back here, and so does a change.
+    if (r.awaits_code || (waits && !r.scene_items) || (!r.refused.empty() && !plain)) {
+        // Nothing empty or half drawn goes out; what arrives, is decoded or is compiled brings it back here, and so does a change.
         device_.send({}, nullptr);
-        if (!to_come && !std::exchange(d.refused, true)) tell(id, r.refused.front().reason);
+        if (!to_come && !r.refused.empty() && !std::exchange(d.refused, true)) tell(id, r.refused.front().reason);
         return;
     }
     d.refused = false;

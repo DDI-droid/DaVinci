@@ -1,6 +1,7 @@
 #include "davinci/render/gpu_scene.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstring>
@@ -17,6 +18,7 @@
 #include "davinci/lib/tree_sync.hpp"
 #include "davinci/lib/tree_systems.hpp"
 #include "davinci/payloads.hpp"
+#include "davinci/render/colour.hpp"
 #include "davinci/render/world_data.hpp"
 #include "davinci/steady.hpp"
 #include "ranges.hpp"
@@ -91,6 +93,9 @@ private:
     std::deque<Entry> by_age_;
 };
 
+// Whether an iPad draws with these methods, and not a node for its streams.
+bool on_ipad(uint32_t methods) { return (methods & (1u << uint32_t(RenderMethod::IPadNative))) != 0; }
+
 std::chrono::steady_clock::time_point halfway(std::chrono::steady_clock::time_point until) {
     using Time = std::chrono::steady_clock::time_point;
     return Time(Time::duration(std::midpoint(std::chrono::steady_clock::now().time_since_epoch().count(), until.time_since_epoch().count())));
@@ -134,6 +139,16 @@ void ItemBuilder::image(Vec4 rect, Vec4 color) {
     has_image = true;
 }
 
+void ItemBuilder::area(const Bounds& box) {
+    static constexpr std::array<Vec2, 4> kSquare{Vec2{0, 0}, Vec2{1, 0}, Vec2{1, 1}, Vec2{0, 1}};
+    static const Hash128 version = content_hash(kSquare.data(), sizeof(kSquare));
+    static const Vec4 color = working_colour(kPlainLook);
+    const Lookup square = atlas_.outline(version, kSquare);
+    if (square.found != Found::Ready) return;
+    outline({box.min.x, box.min.y, box.max.x, box.max.y}, square.blob->box, square, color);
+    has_area = true;
+}
+
 GpuScene::GpuScene(World& w, const order::Index& order) : w_(w), order_index_(order), pools_(std::make_unique<Pools>()) {
     atlas_.encoded = [this](Id id) { make_next(id); };
     auto follow = [this, missed = MissedSteps(w_)](World& w) mutable {
@@ -164,7 +179,7 @@ void GpuScene::observe(std::span<const Change> changes, std::span<const LoggedOp
     // The first update takes in the whole board.
     if (!started_) return;
     const Store& s = w_.store();
-    watched_ = {w_.type<RenderDescription>(), w_.type<RenderOn>()};
+    watched_ = {w_.type<RenderDescription>(), w_.type<RenderOn>(), w_.type<model::Model>(), w_.type<video::Video>()};
     for (const auto& [type, maker] : makers_) {
         watched_.insert(s.find_type(type));
         for (const std::string& also : maker.also) watched_.insert(s.find_type(also));
@@ -175,8 +190,10 @@ void GpuScene::observe(std::span<const Change> changes, std::span<const LoggedOp
         if (by.agent == sync::kSyncAgent) make_in_time(id);
         else to_make_.insert(id.v);
     };
+    // One without a look of its own may show the area, which is as large as its box.
+    const auto makes_items = [&](Id id, TypeId type) { return watched_.count(type) || (type == bounds && plain_.count(id.v)); };
     for (const Change& c : changes) {
-        if (watched_.count(c.type)) changed(c.id, c.author);
+        if (makes_items(c.id, c.type)) changed(c.id, c.author);
         else if (c.type == place) moved_.insert(c.id.v);
         else if (c.type == placed || c.type == bounds) to_refresh_.insert(c.id.v);
         if (c.author.agent != sync::kSyncAgent && w_.has<RenderDescription>(c.id)) changed_here_.insert({c.id.v, c.type});
@@ -185,7 +202,7 @@ void GpuScene::observe(std::span<const Change> changes, std::span<const LoggedOp
         Op op = o.op.op;
         uint64_t v = o.op.id.v;
         bool structure = op == Op::Create || op == Op::Destroy;
-        bool component = (op == Op::Add || op == Op::Remove) && watched_.count(o.op.type);
+        bool component = (op == Op::Add || op == Op::Remove) && makes_items(o.op.id, o.op.type);
         if (op == Op::Parent) moved_.insert(v);
         else if (op == Op::Add && o.op.type == placed && members_.count(v)) to_refresh_.insert(v);
         else if (structure || component) changed(o.op.id, o.author);
@@ -226,7 +243,7 @@ bool GpuScene::draws(Id id, uint32_t methods) const {
     if (belongs_here(id, methods)) return true;
     const auto from_node = pictures_.find(id.v);
     const bool stays = from_node != pictures_.end() && !from_node->second.leaving;
-    return (methods & (1u << uint32_t(RenderMethod::IPadNative))) != 0 && method_of(id) != RenderMethod::None && !stays;
+    return on_ipad(methods) && method_of(id) != RenderMethod::None && !stays;
 }
 
 RenderMethod GpuScene::method_of(Id id) const {
@@ -319,7 +336,7 @@ void GpuScene::update(uint32_t methods, const MakingTime& time) {
     place();
 }
 
-// An entity's own items, or a node's picture of it until they can be drawn; false when the scene draws nothing of it.
+// An entity's own items, or a node's picture of it until they can be drawn, or on an iPad the area while there is neither; false when the scene draws nothing of it.
 bool GpuScene::make(Id id, bool first, ItemBuilder& out) {
     if (!w_.alive(id) || method_of(id) == RenderMethod::None) pictures_.erase(id.v);
     if (!w_.alive(id) || !w_.get<WorldPlacement>(id)) return false;
@@ -327,11 +344,16 @@ bool GpuScene::make(Id id, bool first, ItemBuilder& out) {
     const bool here = drawn_here(id);
     const ItemMaker* maker = here ? maker_for(id) : nullptr;
     if (maker) (*maker)(w_, id, out);
-    if (out.has_image && image_here && !image_here(id, first)) out.wait();
+    const OnDevice image = out.has_image && image_here ? image_here(id, first) : OnDevice::All;
+    if (image == OnDevice::Coming) out.wait();
     const auto shown = pictures_.find(id.v);
     if (shown != pictures_.end() && here && (maker ? !out.waiting() : shown->second.leaving)) pictures_.erase(shown);
     const NodePicture* from_node = picture(id);
-    if (!from_node) return maker != nullptr;
+    if (!from_node) {
+        const bool lacks_look = maker ? image != OnDevice::All : here && (w_.has<RenderDescription>(id) || w_.has<model::Model>(id) || w_.has<video::Video>(id));
+        if (const Bounds* box = lacks_look && on_ipad(methods_) ? w_.get<Bounds>(id) : nullptr) out.area(*box);
+        return maker || out.has_area;
+    }
     out.items.clear();
     out.held.clear();
     const surface::Surface& s = from_node->surface;
@@ -352,8 +374,8 @@ void GpuScene::remake(Id id, bool first, Loader* beside) {
     if (out.waiting()) waiting_.insert(id.v);
     else atlas_.forget_beside(id);
     if (out.waiting() && !picture(id)) {
-        if (const auto m = members_.find(id.v); m != members_.end() && m->second.count) return refresh(id, m->second);
-        if (out.has_image) out.items.clear();
+        if (const auto m = members_.find(id.v); m != members_.end() && m->second.count && !m->second.area) return refresh(id, m->second);
+        std::erase_if(out.items, [](const Item& i) { return i.kind == uint32_t(ItemKind::Image); });
         out.has_image = false;
     }
     for (const AtlasKey& k : out.held) atlas_.hold(k);
@@ -378,6 +400,7 @@ void GpuScene::remake(Id id, bool first, Loader* beside) {
     }
     pools_->items_written.mark(m.first, n);
     m.image = out.has_image;
+    m.area = out.has_area;
     refresh(id, m);
 }
 
