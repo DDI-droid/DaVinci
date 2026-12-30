@@ -997,6 +997,20 @@ TEST_CASE("loading: small payloads that come all at once are copied as the frame
     CHECK(most < kCharts / 4);
 }
 
+TEST_CASE("loading: once a picture is on the device its copy in memory is given back beside the frames, however small it is") {
+    Reopened b([](World&, Id) {}, milliseconds(1));
+    Screened screen(b);
+    const auto png = picture_of_width(300, 200);
+    by_the_main_node(*b.w, [&] { image::create(*b.w, png.data(), png.size(), Placement{}, b.lib->root()); });
+    b.step();
+    screen.frame();
+    REQUIRE(b.until([&] { return nothing_loads(*b.w); }));
+    REQUIRE(screen.pictures(300) == 0);
+    screen.frame();
+    REQUIRE(screen.pictures(300) == 1);
+    CHECK_FALSE(nothing_loads(*b.w));
+}
+
 TEST_CASE("loading: a picture for no display has all its photos once they are decoded, however many bytes that is") {
     constexpr int kPictures = 5, kWidth = 4000, kHeight = 6000;
     Reopened b([](World&, Id) {}, milliseconds(1));
