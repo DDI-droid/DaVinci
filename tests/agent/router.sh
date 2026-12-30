@@ -61,7 +61,15 @@ table inet filter {
 RULES
 }
 
-# PCP=no leaves the router with UPnP only, which SECURE=no lets a machine ask for another too, MAPS=no with neither, and FORWARDS=yes with two ports forwarded by hand; LEASE is the most seconds it gives a port away for, and WAN its IPv4 address outside.
+# The main node's first network card, which leads to another node only.
+cable() {
+    ip -n far-node link add cable type bridge
+    ip -n far-node addr add 10.9.0.1/24 dev cable
+    ip -n far-node addr add 2001:db8:9::1/64 dev cable
+    ip -n far-node link set cable up
+}
+
+# PCP=no leaves the router with UPnP only, which SECURE=no lets a machine ask for another too, MAPS=no with neither, and FORWARDS=yes with two ports forwarded by hand; LEASE is the most seconds it gives a port away for, WAN its IPv4 address outside, and CABLE=yes gives the main node a card of its own for another node.
 settings() {
     cat <<CONF
 ext_ifname=wan
@@ -117,6 +125,7 @@ up() {
     ip -n far-router addr add 10.7.0.1/24 dev lan
     ip -n far-router addr add fe80::1/64 dev lan
     ip -n far-router addr add 2001:db8:7::1/64 dev lan
+    [ "${CABLE:-no}" = no ] || cable
     link far-router node far-node 10.7.0.2/24 2001:db8:7::2/64 10.7.0.1 fe80::1
     link far-router home far-home 10.7.0.3/24 2001:db8:7::3/64 10.7.0.1 fe80::1
     ip -n far-router link add wan type bridge
