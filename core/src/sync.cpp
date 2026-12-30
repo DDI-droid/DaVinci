@@ -21,6 +21,7 @@ void register_framework(World& w) {
     w.component<SyncCursor>(Storage::Sparse, kTypeNoSync);
     w.component<StepRate>(Storage::Sparse);
     w.component<SyncRate>(Storage::Sparse);
+    w.component<NearView>(Storage::Sparse);
     w.component<Root>(Storage::Sparse);
     w.component<Bounds>(Storage::Table, kTypeNoSync | kTypeNoSave);
     w.component<IPad>(Storage::Sparse, kTypeNoSync | kTypeNoCopy);

@@ -62,8 +62,8 @@ struct RenderResult {
 
 class Renderer {
 public:
-    // Draws in the order `order` keeps, the library's.
-    Renderer(World& w, Device& d, const order::Index& order);
+    // Draws in the order `order` keeps, the library's; for a screen, `places` are its hit tests, and what is far from the view is not held.
+    Renderer(World& w, Device& d, const order::Index& order, const input::Picking* places = nullptr);
     ~Renderer();
     Renderer(const Renderer&) = delete;
     Renderer& operator=(const Renderer&) = delete;
