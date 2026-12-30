@@ -462,6 +462,9 @@ TEST_CASE("stream: behind a slow link older records are dropped, those on their 
         }
         while (std::optional<StreamRecord> one = consumer.next()) got.push_back(std::move(*one));
     });
+    const auto stats = r.main.machine.stack->link_stats(r.main.machine.network->link_of(dv::machines::end_to(r.w(), kMainMachine, r.machines[0])));
+    REQUIRE(stats);
+    INFO("the main node sends at " << stats->pacing_rate << " bytes a second, and the slow link's thread came " << r.relay->latest().count() << " us late at most");
     const size_t got_meanwhile = got.size();
     while (got.empty() || got.back().number < made) {
         std::optional<StreamRecord> one = consumer.next(kPatience);
