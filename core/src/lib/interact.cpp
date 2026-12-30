@@ -110,8 +110,11 @@ public:
         if (active_ && held_elsewhere()) return stop(Stage::Cancelled);
         if (!active_ || !hold_) return;
         HoldState s = holds_.state(hold_);
-        if (s == HoldState::Refused) stop(Stage::Refused);
-        else if (s == HoldState::Ended) stop(Stage::Cancelled);
+        if (s == HoldState::Refused) return stop(Stage::Refused);
+        if (s == HoldState::Ended) return stop(Stage::Cancelled);
+        // The main node took the mark off while this iPad was away, and a finger that rests raises nothing.
+        World& w = router->world();
+        if (w.alive(target_) && !w.has<Held>(target_)) w.set(target_, Held{router->viewer()});
     }
 
 private:
