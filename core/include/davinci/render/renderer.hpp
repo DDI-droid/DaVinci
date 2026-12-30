@@ -89,6 +89,7 @@ public:
 private:
     struct Prepared;
     struct Bound;
+    struct Together;
     struct Kept {
         DeviceHandle handle = kNoHandle;
         uint64_t used = 0;
@@ -193,8 +194,8 @@ private:
     bool make_pipelines(Prepared& p, std::string& error);
     void compile(const std::shared_ptr<Compiled>& c, Id entity);
     Call call_of(const Prepared& p, const Command& c, uint32_t width, uint32_t height, uint32_t segment) const;
-    void record_pass(const Prepared& p, const Pass& pass, uint32_t width, uint32_t height, uint32_t first, uint32_t end);
-    void record(const Prepared& p, uint32_t width, uint32_t height);
+    void record_pass(Together& t, const Prepared& p, const Pass& pass, uint32_t width, uint32_t height, uint32_t first, uint32_t end);
+    void draw(Together& t);
     DeviceHandle pooled(const Pooled& want);
     DeviceHandle zeroed_buffer(const BufferInfo& info);
     DeviceHandle zeroed_texture(const TextureInfo& info);
