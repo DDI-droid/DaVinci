@@ -46,7 +46,7 @@ public:
             found = take(oldest);
             if (found && !make_one(oldest)) return;
         }
-        take_nearest(around, all ? 0 : new_from, make_one);
+        if (all || new_from != next_) take_nearest(around, all ? 0 : new_from, make_one);
         if (numbers_.empty()) by_age_.clear();
     }
 

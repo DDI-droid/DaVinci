@@ -256,6 +256,8 @@ void Index::update(World& w, Id id) {
     if (!at_.contains(now.first)) tops_.insert(now.first);
     tops_.erase(id.v);
     moved_.push_back(id.v);
+    // Where nobody asks for a rank, this would grow for good.
+    if (moved_.size() > 2 * at_.size()) rank_new();
 }
 
 void Index::erase(Id id) {
