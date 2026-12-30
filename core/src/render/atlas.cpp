@@ -11,6 +11,7 @@
 #include <unordered_map>
 #include <utility>
 
+#include "davinci/lib/loader.hpp"
 #include "davinci/payloads.hpp"
 #include "davinci/render/cover.hpp"
 #include "davinci/render/renderer.hpp"
@@ -25,6 +26,7 @@ constexpr float kShapeHalf = 8000;
 // An outline's em for hb-gpu's pixels-per-em, which picks its extra samples: the whole box.
 constexpr int kShapeEm = int(2 * kShapeHalf);
 constexpr hb_tag_t kWeightAxis = HB_TAG('w', 'g', 'h', 't');
+constexpr const char* kNoEncoder = "HarfBuzz's GPU encoder did not start";
 
 uint64_t glyph_detail(float weight, uint32_t glyph) { return (uint64_t(std::bit_cast<uint32_t>(weight)) << 32) | glyph; }
 
@@ -58,6 +60,62 @@ Vec4 box_of(const hb_glyph_extents_t& e) {
     return {float(e.x_bearing), float(e.y_bearing + e.height), float(e.x_bearing + e.width), float(e.y_bearing)};
 }
 
+// A shape as the atlas takes it: its cover and then hb-gpu's texels, none when it held no curves.
+struct Encoded {
+    Blob blob;
+    std::vector<Texel> texels;
+    const char* refused = nullptr;
+};
+
+// What the encoder was given to draw, of which `blob` says the origin and scale.
+Encoded encode(hb_gpu_draw_t* draw, Blob blob) {
+    hb_glyph_extents_t extents{};
+    hb_blob_t* encoded = hb_gpu_draw_encode(draw, &extents);
+    if (!encoded) return {blob, {}, "the shape is too large or too complex for hb-gpu"};
+    unsigned bytes = 0;
+    const char* data = hb_blob_get_data(encoded, &bytes);
+    blob.texels = bytes / sizeof(Texel);
+    blob.box = box_of(extents);
+    if (!blob.texels) {
+        hb_blob_destroy(encoded);
+        return {blob, {}, nullptr};
+    }
+    Encoded out{blob, std::vector<Texel>(kCoverTexels + blob.texels), nullptr};
+    const std::span<Texel> shape = std::span(out.texels).subspan(kCoverTexels);
+    std::memcpy(shape.data(), data, shape.size_bytes());
+    const std::array<Texel, kCoverTexels> cover = pack(cover_of(shape));
+    std::copy(cover.begin(), cover.end(), out.texels.begin());
+    hb_gpu_draw_recycle_blob(draw, encoded);
+    return out;
+}
+
+Encoded encode_outline(hb_gpu_draw_t* draw, std::span<const Vec2> points) {
+    Vec2 lo{INFINITY, INFINITY}, hi{-INFINITY, -INFINITY};
+    for (const Vec2& p : points) {
+        lo = {std::min(lo.x, p.x), std::min(lo.y, p.y)};
+        hi = {std::max(hi.x, p.x), std::max(hi.y, p.y)};
+    }
+    float half = std::max(hi.x - lo.x, hi.y - lo.y) / 2;
+    Blob blob;
+    blob.origin = {(lo.x + hi.x) / 2, (lo.y + hi.y) / 2};
+    blob.scale = half > 0 && std::isfinite(half) ? kShapeHalf / half : 0;
+    if (!draw) return {blob, {}, kNoEncoder};
+    hb_gpu_draw_set_scale(draw, kShapeEm, kShapeEm);
+    if (points.size() >= 3 && blob.scale > 0) {
+        hb_draw_funcs_t* funcs = hb_gpu_draw_get_funcs(draw);
+        hb_draw_state_t st = HB_DRAW_STATE_DEFAULT;
+        auto at = [&](Vec2 p) { return Vec2{(p.x - blob.origin.x) * blob.scale, (p.y - blob.origin.y) * blob.scale}; };
+        Vec2 first = at(points[0]);
+        hb_draw_move_to(funcs, draw, &st, first.x, first.y);
+        for (size_t i = 1; i < points.size(); ++i) {
+            Vec2 p = at(points[i]);
+            hb_draw_line_to(funcs, draw, &st, p.x, p.y);
+        }
+        hb_draw_close_path(funcs, draw, &st);
+    }
+    return encode(draw, blob);
+}
+
 } // namespace
 
 struct Atlas::Impl {
@@ -72,6 +130,12 @@ struct Atlas::Impl {
     std::vector<Written> written;
     uint64_t rendering = 0;
     hb_gpu_draw_t* draw = hb_gpu_draw_create_or_fail();
+    // The outline that is encoded beside the steps for an entity, once it is.
+    struct Beside {
+        AtlasKey key;
+        std::shared_ptr<Encoded> made;
+    };
+    std::unordered_map<uint64_t, Beside> beside;
 
     ~Impl() {
         if (draw) hb_gpu_draw_destroy(draw);
@@ -88,44 +152,29 @@ struct Atlas::Impl {
         return fonts.emplace(h, std::move(f)).first->second.get();
     }
 
-    // Room for texels on their way to the device, in one piece with the last that were written when they follow those.
-    std::span<Texel> write(uint32_t at, uint32_t n) {
-        if (written.empty() || written.back().at + written.back().texels.size() != at) written.push_back({at, {}});
-        std::vector<Texel>& texels = written.back().texels;
-        texels.resize(texels.size() + n);
-        return std::span(texels).last(n);
+    // Texels on their way to the device, in one piece with the last that were written when they follow those.
+    void write(uint32_t at, std::vector<Texel> texels) {
+        if (written.empty() || written.back().at + written.back().texels.size() != at) written.push_back({at, std::move(texels)});
+        else written.back().texels.insert(written.back().texels.end(), texels.begin(), texels.end());
     }
 
-    // Stores what the encoder holds under k; empty when it held no curves.
-    Lookup store(const AtlasKey& k, Blob blob) {
-        hb_glyph_extents_t extents{};
-        hb_blob_t* encoded = hb_gpu_draw_encode(draw, &extents);
-        if (!encoded) return {Found::Refused, nullptr, k, "the shape is too large or too complex for hb-gpu"};
-        unsigned bytes = 0;
-        const char* data = hb_blob_get_data(encoded, &bytes);
-        blob.texels = bytes / sizeof(Texel);
-        blob.box = box_of(extents);
-        if (blob.texels) {
-            uint32_t first = ranges.take(kCoverTexels + blob.texels);
-            blob.at = first + kCoverTexels;
-            const std::span<Texel> to = write(first, kCoverTexels + blob.texels), shape = to.subspan(kCoverTexels);
-            std::memcpy(shape.data(), data, shape.size_bytes());
-            std::array<Texel, kCoverTexels> cover = pack(cover_of(shape));
-            std::copy(cover.begin(), cover.end(), to.begin());
-            hb_gpu_draw_recycle_blob(draw, encoded);
-        } else {
-            hb_blob_destroy(encoded);
+    Lookup store(const AtlasKey& k, Encoded made) {
+        if (made.refused) return {Found::Refused, nullptr, k, made.refused};
+        if (!made.texels.empty()) {
+            const uint32_t first = ranges.take(uint32_t(made.texels.size()));
+            made.blob.at = first + kCoverTexels;
+            write(first, std::move(made.texels));
         }
         Entry& e = entries[k];
-        e.blob = blob;
+        e.blob = made.blob;
         e.idle_since = rendering;
-        return {blob.texels ? Found::Ready : Found::Empty, &e.blob, k, {}};
+        return found(k, e);
     }
 
     Lookup found(const AtlasKey& k, const Entry& e) const { return {e.blob.texels ? Found::Ready : Found::Empty, &e.blob, k, {}}; }
 };
 
-Atlas::Atlas() : impl_(std::make_unique<Impl>()) {}
+Atlas::Atlas() : impl_(std::make_shared<Impl>()) {}
 Atlas::~Atlas() = default;
 
 Lookup Atlas::glyph(World& w, Hash128 font, float weight, uint32_t glyph) {
@@ -133,42 +182,51 @@ Lookup Atlas::glyph(World& w, Hash128 font, float weight, uint32_t glyph) {
     if (auto it = impl_->entries.find(k); it != impl_->entries.end()) return impl_->found(k, it->second);
     Font* f = impl_->font(w, font);
     if (!f) return {Found::Waiting, nullptr, k, "the font is not here yet"};
-    if (!impl_->draw) return {Found::Refused, nullptr, k, "HarfBuzz's GPU encoder did not start"};
+    if (!impl_->draw) return {Found::Refused, nullptr, k, kNoEncoder};
     Blob blob;
     blob.scale = float(hb_face_get_upem(f->face));
     // A glyph without an outline draws nothing, as one with an empty outline does.
     if (!hb_gpu_draw_glyph_or_fail(impl_->draw, f->at(weight), glyph)) hb_gpu_draw_clear(impl_->draw);
-    return impl_->store(k, blob);
+    return impl_->store(k, encode(impl_->draw, blob));
 }
 
 Lookup Atlas::outline(Hash128 version, std::span<const Vec2> points) {
     AtlasKey k{version, 0};
     if (auto it = impl_->entries.find(k); it != impl_->entries.end()) return impl_->found(k, it->second);
-    Vec2 lo{INFINITY, INFINITY}, hi{-INFINITY, -INFINITY};
-    for (const Vec2& p : points) {
-        lo = {std::min(lo.x, p.x), std::min(lo.y, p.y)};
-        hi = {std::max(hi.x, p.x), std::max(hi.y, p.y)};
-    }
-    float half = std::max(hi.x - lo.x, hi.y - lo.y) / 2;
-    Blob blob;
-    blob.origin = {(lo.x + hi.x) / 2, (lo.y + hi.y) / 2};
-    blob.scale = half > 0 && std::isfinite(half) ? kShapeHalf / half : 0;
-    if (!impl_->draw) return {Found::Refused, nullptr, k, "HarfBuzz's GPU encoder did not start"};
-    hb_gpu_draw_set_scale(impl_->draw, kShapeEm, kShapeEm);
-    if (points.size() >= 3 && blob.scale > 0) {
-        hb_draw_funcs_t* funcs = hb_gpu_draw_get_funcs(impl_->draw);
-        hb_draw_state_t st = HB_DRAW_STATE_DEFAULT;
-        auto at = [&](Vec2 p) { return Vec2{(p.x - blob.origin.x) * blob.scale, (p.y - blob.origin.y) * blob.scale}; };
-        Vec2 first = at(points[0]);
-        hb_draw_move_to(funcs, impl_->draw, &st, first.x, first.y);
-        for (size_t i = 1; i < points.size(); ++i) {
-            Vec2 p = at(points[i]);
-            hb_draw_line_to(funcs, impl_->draw, &st, p.x, p.y);
-        }
-        hb_draw_close_path(funcs, impl_->draw, &st);
-    }
-    return impl_->store(k, blob);
+    return impl_->store(k, encode_outline(impl_->draw, points));
 }
+
+Lookup Atlas::outline_beside(Loader& loader, Hash128 version, std::vector<Vec2> points, Id entity) {
+    const AtlasKey k{version, 0};
+    if (auto it = impl_->entries.find(k); it != impl_->entries.end()) return impl_->found(k, it->second);
+    const Lookup waits{Found::Waiting, nullptr, k, "its outline is being encoded"};
+    if (const auto known = impl_->beside.find(entity.v); known != impl_->beside.end()) {
+        const auto& [key, made] = known->second;
+        if (key != k) return outline(version, points);
+        return made ? impl_->store(k, std::move(*made)) : waits;
+    }
+    impl_->beside.emplace(entity.v, Impl::Beside{k, nullptr});
+    auto work = [this, k, entity, points = std::move(points), atlas = std::weak_ptr(impl_)] {
+        thread_local const std::unique_ptr<hb_gpu_draw_t, decltype(&hb_gpu_draw_destroy)> draw(hb_gpu_draw_create_or_fail(), hb_gpu_draw_destroy);
+        const auto made = std::make_shared<Encoded>(encode_outline(draw.get(), points));
+        const auto finish = [this, k, entity, atlas, made](World&) {
+            const std::shared_ptr<Impl> here = atlas.lock();
+            if (!here) return;
+            const auto waits = here->beside.find(entity.v);
+            if (waits == here->beside.end() || waits->second.key != k) return;
+            waits->second.made = made;
+            encoded(entity);
+        };
+        return Loader::Done{finish, made->texels.size() * sizeof(Texel)};
+    };
+    // Another atlas may have the same encoded, and another entity.
+    const uint64_t whose = uint64_t(reinterpret_cast<uintptr_t>(impl_.get())) ^ (entity.v << 32 | entity.v >> 32);
+    // Beside the shaders, as those that decode pictures would hold it up.
+    loader.compile({version.hi ^ whose, version.lo}, entity, std::move(work));
+    return waits;
+}
+
+void Atlas::forget_beside(Id entity) { impl_->beside.erase(entity.v); }
 
 void Atlas::hold(const AtlasKey& k) {
     if (auto it = impl_->entries.find(k); it != impl_->entries.end()) ++it->second.holders;

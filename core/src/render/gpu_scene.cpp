@@ -10,6 +10,7 @@
 #include <utility>
 
 #include "davinci/lib/board.hpp"
+#include "davinci/lib/loader.hpp"
 #include "davinci/lib/media.hpp"
 #include "davinci/lib/tree_sync.hpp"
 #include "davinci/lib/tree_systems.hpp"
@@ -99,6 +100,13 @@ void ItemBuilder::outline(Vec4 rect, Vec4 shape, const Lookup& blob, Vec4 color)
     held.push_back(blob.key);
 }
 
+Lookup ItemBuilder::encoded(std::vector<Vec2> points) {
+    const Hash128 version = content_hash(points.data(), points.size() * sizeof(Vec2));
+    const Lookup out = beside_ ? atlas_.outline_beside(*beside_, version, std::move(points), entity_) : atlas_.outline(version, points);
+    if (out.found == Found::Waiting) wait();
+    return out;
+}
+
 void ItemBuilder::image(Vec4 rect, Vec4 color) {
     if (!(rect.z > rect.x) || !(rect.w > rect.y)) return;
     items.push_back({rect, {0, 0, 1, 1}, color, uint32_t(ItemKind::Image), 0, 0, 0});
@@ -106,6 +114,7 @@ void ItemBuilder::image(Vec4 rect, Vec4 color) {
 }
 
 GpuScene::GpuScene(World& w, const order::Index& order) : w_(w), order_index_(order), pools_(std::make_unique<Pools>()) {
+    atlas_.encoded = [this](Id id) { make_next(id); };
     auto follow = [this, missed = MissedSteps(w_)](World& w) mutable {
         if (missed(w)) started_ = false;
         observe(w.step_changes(), w.step_ops());
@@ -241,6 +250,7 @@ void GpuScene::update(uint32_t methods, const MakingTime& time) {
         w_.query<const WorldPlacement>().each([&](Id id, const WorldPlacement&) { make_in_time(id); });
         for (const auto& [v, m] : members_) make_in_time(Id(v));
     }
+    beside_ = time.until == std::chrono::steady_clock::time_point::max() ? nullptr : w_.payloads().loader.get();
     for (uint64_t v : std::exchange(to_make_, {})) {
         pools_->later.remove(Id(v));
         remake(Id(v), true);
@@ -250,7 +260,8 @@ void GpuScene::update(uint32_t methods, const MakingTime& time) {
         return std::chrono::steady_clock::now() < time.until;
     };
     for (bool time_left = true; time_left && !next_.empty();) {
-        const Id id(next_.extract(next_.begin()).value());
+        const Id id = next_.front();
+        next_.pop_front();
         pools_->later.remove(id);
         time_left = in_time(id);
     }
@@ -296,14 +307,18 @@ bool GpuScene::make(Id id, bool first, ItemBuilder& out) {
     return true;
 }
 
+// What came from elsewhere has its first outline encoded beside the frame, and later ones at once, as one that always changes would else come late.
 void GpuScene::remake(Id id, bool first) {
-    ItemBuilder out(atlas_);
+    const auto known = members_.find(id.v);
+    const bool shown = known != members_.end() && known->second.count;
+    ItemBuilder out(atlas_, id, first || shown ? nullptr : beside_);
     if (!make(id, first, out)) {
         remove(id);
         return;
     }
     waiting_.erase(id.v);
     if (out.waiting()) waiting_.insert(id.v);
+    else atlas_.forget_beside(id);
     if (out.waiting() && !picture(id)) {
         if (const auto m = members_.find(id.v); m != members_.end() && m->second.count) return refresh(id);
         if (out.has_image) out.items.clear();
@@ -357,6 +372,7 @@ void GpuScene::write(Id id, Member& m, const WorldPlacement& at) {
 }
 
 void GpuScene::remove(Id id) {
+    atlas_.forget_beside(id);
     auto it = members_.find(id.v);
     if (it == members_.end()) return;
     Member& m = it->second;

@@ -53,7 +53,7 @@ void make_ink(World& w, Id id, ItemBuilder& out) {
         if (s->noutline) out.wait();
         return;
     }
-    Lookup l = out.atlas().outline(content_hash(points.data(), points.size() * sizeof(Vec2)), points);
+    Lookup l = out.encoded(std::move(points));
     if (l.found != Found::Ready) return;
     const Blob& b = *l.blob;
     Vec4 rect{b.origin.x + b.box.x / b.scale, b.origin.y + b.box.y / b.scale, b.origin.x + b.box.z / b.scale, b.origin.y + b.box.w / b.scale};
