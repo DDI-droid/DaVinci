@@ -81,6 +81,7 @@ add_library(dv_core STATIC
   src/lib/tree_sync.cpp
   src/lib/tree_systems.cpp
   src/lib/vendor_impl.cpp
+  src/lib/video_file.cpp
   src/lib/wires.cpp
   src/render/description.cpp
   src/render/image_tags.cpp
