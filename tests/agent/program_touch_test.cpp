@@ -667,8 +667,14 @@ TEST_CASE("program touch: on a trackpad window a tap clicks where the cursor is,
         CHECK(t.says("motion " + pixel(203, 111)));
         SUBCASE("to its end") { finger(20ms, 2, Phase::Up, {90, 60}); }
         SUBCASE("whose wire is taken away") { r.w.remove<dv::SendTo<Input>>(t.window); }
+        SUBCASE("whose mode is taken away") {
+            r.w.remove<process::TouchMode>(t.window);
+            r.run_for(200ms);
+            finger(20ms, 2, Phase::Move, {100, 60});
+        }
         pressed.push_back(left + " 0");
         CHECK(buttons(4) == pressed);
+        CHECK(said(t.log, "motion").back() == pixel(203, 111));
     }
     SUBCASE("a double click") {
         finger(100ms, 2, Phase::Down, {50, 50});
