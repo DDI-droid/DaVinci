@@ -45,7 +45,7 @@ constexpr size_t kPayloadHeader = sizeof(PayloadHeader);
 // A machine that has had no record for so long, though the main node sends one with every step, has a silent line.
 constexpr std::chrono::milliseconds kSilent{50};
 // For each entity of a piece of a full board, how many a step looks at for the nearest.
-constexpr size_t kLookedAt = 16;
+constexpr size_t kLookedAt = 24;
 // How many entities a step hashes for the first check after a join.
 constexpr size_t kHashedInAStep = 4000;
 // How much of what is wanted a step looks through for what is late.
@@ -330,7 +330,7 @@ TreeSync::TreeSync(World& w, net::Links& links, SyncConfig config) : w_(w), s_(w
             begin();
             stamp_main();
         });
-        share_ = std::make_unique<share::Share>(w_, config_.piece / 4);
+        share_ = std::make_unique<share::Share>(w_, config_.piece / 2);
         library_system(w_, "dv.share", [this](World&) { share_->run(); });
         tree_systems::open(w_);
     } else {
