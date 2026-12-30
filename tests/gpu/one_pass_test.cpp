@@ -150,6 +150,12 @@ char colour_at(const std::vector<std::byte>& pixels, uint32_t x, uint32_t y) {
     return from_half(half[3]) == 0 ? '.' : r > g && r > b ? 'r' : g > b ? 'g' : 'b';
 }
 
+float red_at(const std::vector<std::byte>& pixels, uint32_t x, uint32_t y) {
+    uint16_t half;
+    std::memcpy(&half, pixels.data() + (size_t(y) * kSide + x) * 4 * sizeof(half), sizeof(half));
+    return from_half(half);
+}
+
 // The Metal run compares its picture with lavapipe's of this name.
 void exchange(const std::string& name, const std::vector<std::byte>& pixels) {
     std::vector<float> rgba(pixels.size() / sizeof(uint16_t));
@@ -403,6 +409,29 @@ TEST_CASE("one pass: looks without a depth share it with each other and with the
     CHECK(colour_at(all, 20, 26) == 'r');
     CHECK(colour_at(all, 20, 32) != 'r');
     CHECK(colour_at(all, 44, 32) == 'g');
+}
+
+TEST_CASE("one pass: the area of a look that isn't there shares it with looks without a depth, and splits those with one only until its own is there") {
+    Device* d = scene_device();
+    if (!d) return;
+    for (const bool deep : {false, true}) {
+        INFO("with a depth: " << deep);
+        Board b(*d);
+        const Hash128 look = put(*b.w, deep ? card_look(*b.w) : without_depth(card_look(*b.w)));
+        b.card(look, {12, 32, 0}, kRedCard);
+        const Id between = b.card(content_hash("to come", 7), {32, 32, 0});
+        b.card(look, {52, 32, 0});
+        render_whole(*b.w, *b.renderer, kWhole, b.target, kSide, kSide);
+        b.device.render_passes = 0;
+        const std::vector<std::byte> all = b.frame();
+        // With the one that clears the board.
+        CHECK(b.device.render_passes == (deep ? 4 : 2));
+        CHECK(colour_at(all, 12, 32) == 'r');
+        CHECK(red_at(all, 32, 32) == doctest::Approx(working_colour(kPlainLook).x).epsilon(0.002));
+        CHECK(colour_at(all, 52, 32) == 'g');
+        b.look_like(between, look);
+        CHECK(b.passes() == 1);
+    }
 }
 
 TEST_CASE("one pass: what one entity computes isn't what those before it draw, also where both use the same passing buffer") {

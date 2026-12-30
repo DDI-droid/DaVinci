@@ -300,6 +300,23 @@ TEST_CASE("node picture: one with a description that this device never drew show
     CHECK_FALSE(b.r.scene().picture(id));
 }
 
+TEST_CASE("node picture: one with only a description shows the area until the first picture, and nothing of it behind that") {
+    Device* d = drawing_device();
+    if (!d) return;
+    Board b(*d);
+    const Id id = b.pictured();
+    b.w->set(id, Bounds{{-16, -16, 0}, {16, 16, 0}});
+    b.w->set(id, gputest::Ground{kBlue});
+    b.w->set(id, RenderDescription{put(*b.w, ground(gpu::shader(*b.w, "fill")))});
+    b.draw();
+    b.check(32, 32, working_colour(kPlainLook));
+    b.check(8, 8, kNothing);
+    b.show(id, [](uint32_t x, uint32_t) { return x < kSide / 2 ? kWhite : Rgba8{0, 0, 0, 0}; });
+    b.draw();
+    b.check(24, 32, working(kWhite));
+    b.check(40, 32, kNothing);
+}
+
 TEST_CASE("node picture: one that is let go after many frames stays until the entity's image is decoded again") {
     Device* d = drawing_device();
     if (!d) return;
