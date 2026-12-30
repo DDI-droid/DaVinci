@@ -185,11 +185,16 @@ void check_pixel(const Image& img, uint32_t x, uint32_t y, Vec4 want) {
     CHECK(std::abs(got.w - want.w) < kHalfTolerance);
 }
 
-// A pixel of an 8-bit sRGB picture as a texture holds it, in light: Display P3 to the nearest step of the sRGB curve.
-Vec4 in_a_picture(const uint8_t* rgba) {
+// A pixel of an opaque 8-bit sRGB picture: the step of the sRGB curve that its texture holds, which a GPU may read a fraction of a step off.
+void check_picture_pixel(const Image& img, uint32_t x, uint32_t y, const uint8_t* rgba) {
     const std::vector<std::byte> px = srgb8_to_working(std::span(rgba, 4), 1);
-    const auto light = [&](size_t c) { return srgb_to_linear(float(uint8_t(px[c])) / 255); };
-    return {light(0), light(1), light(2), float(uint8_t(px[3])) / 255};
+    const Vec4 got = img.at(x, y);
+    INFO("pixel " << x << "," << y << " is " << got.x << " " << got.y << " " << got.z << " " << got.w);
+    const auto step = [](float light) { return int(srgb().code(std::clamp(light, 0.f, 1.f))); };
+    CHECK(step(got.x) == int(px[0]));
+    CHECK(step(got.y) == int(px[1]));
+    CHECK(step(got.z) == int(px[2]));
+    CHECK(std::abs(got.w - 1) < kHalfTolerance);
 }
 
 bool same_pixel(const Image& img, uint32_t x, uint32_t y, Vec4 want) {
@@ -467,9 +472,9 @@ TEST_CASE("scene: an image payload is drawn through the image view, in the worki
     s.w->step();
 
     Image img = draw(s, *d, unit_view(), "image-payload");
-    check_pixel(img, 10, 10, in_a_picture(texels));
-    check_pixel(img, 20, 10, in_a_picture(texels + 4));
-    check_pixel(img, 10, 20, in_a_picture(texels + 8));
+    check_picture_pixel(img, 10, 10, texels);
+    check_picture_pixel(img, 20, 10, texels + 4);
+    check_picture_pixel(img, 10, 20, texels + 8);
     check_pixel(img, 20, 20, kClear);
     check_pixel(img, 30, 30, kClear);
     check_clean();
@@ -1447,9 +1452,9 @@ TEST_CASE("scene: an image draws in a segment of its own, over the strokes befor
     RenderResult res;
     Image img = draw(s, *d, unit_view(), "scene-image-segment", &res);
     check_drew(res, 0, 3);
-    check_pixel(img, 17, 17, in_a_picture(quadrants[0]));
-    check_pixel(img, 29, 17, in_a_picture(quadrants[1]));
-    check_pixel(img, 29, 29, in_a_picture(quadrants[3]));
+    check_picture_pixel(img, 17, 17, quadrants[0]);
+    check_picture_pixel(img, 29, 17, quadrants[1]);
+    check_picture_pixel(img, 29, 29, quadrants[3]);
     check_pixel(img, 40, 18, working_colour({0, 0, 0, 1}));
     check_pixel(img, 24, 24, working_colour({1, 1, 0, 1}));
     check_clean();
@@ -1735,7 +1740,7 @@ TEST_CASE("scene: an image that changes shows its old picture until the new one 
     check_pixel(drawn("scene-image-changing"), 8, 8, working_colour({1, 0, 0, 1}));
     load_all(*s.w);
     const uint8_t pure_blue[4] = {0, 0, 255, 255};
-    check_pixel(drawn("scene-image-changed"), 8, 8, in_a_picture(pure_blue));
+    check_picture_pixel(drawn("scene-image-changed"), 8, 8, pure_blue);
     d->destroy(target);
     check_clean();
 }
