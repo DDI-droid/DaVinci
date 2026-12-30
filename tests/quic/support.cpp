@@ -467,6 +467,8 @@ void UdpRelay::forward(int socket, const std::uint8_t* data, std::size_t bytes, 
 void UdpRelay::deliver() {
     for (; !under_way_.empty() && under_way_.front().due <= std::chrono::steady_clock::now(); under_way_.pop_front()) {
         const UnderWay& one = under_way_.front();
+        const auto late = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - one.due);
+        latest_us_.store(std::max<std::int64_t>(latest_us_.load(), late.count()));
         ::sendto(one.socket, one.bytes.data(), one.bytes.size(), 0, reinterpret_cast<const sockaddr*>(&one.to), sizeof(one.to));
     }
 }

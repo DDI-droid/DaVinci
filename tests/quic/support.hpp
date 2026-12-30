@@ -175,6 +175,8 @@ public:
         delay_us_.store(delay.count());
     }
     int dropped() const { return dropped_.load(); }
+    // The latest a slow link has handed on a datagram after its time, because its thread was held up.
+    std::chrono::microseconds latest() const { return std::chrono::microseconds(latest_us_.load()); }
     // The connections the client's side has tried so far, told apart by the id each chose for itself.
     int dials() const { return dials_.load(); }
 
@@ -211,6 +213,7 @@ private:
     std::chrono::steady_clock::time_point free_{};
     std::array<Drop, 2> drops_;
     std::atomic<int> dropped_{0};
+    std::atomic<std::int64_t> latest_us_{0};
     std::atomic<int> dials_{0};
     std::mutex target_lock_;
     sockaddr_in target_{};
