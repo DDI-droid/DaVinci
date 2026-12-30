@@ -599,36 +599,32 @@ bool TreeSync::needed(Hash128 h, const Want& want) const {
 void TreeSync::ask_for_late() {
     const uint64_t now = clock_;
     const std::vector<Peer*> peers = joined_peers();
-    std::vector<Hash128> look = std::exchange(ask_now_, {});
-    for (size_t n = std::min(wanted_.bucket_count(), kWantedInAStep); n; --n) {
-        wanted_at_ = (wanted_at_ + 1) % wanted_.bucket_count();
-        for (auto want = wanted_.begin(wanted_at_); want != wanted_.end(wanted_at_); ++want) look.push_back(want->first);
-    }
-    for (Hash128 h : look) {
-        const auto found = wanted_.find(h);
-        if (found == wanted_.end()) continue;
+    const auto look_at = [&](auto found) {
+        const Hash128 h = found->first;
         Want& want = found->second;
         // It isn't late while others still come from there, unless they were named after it.
         const auto late = [&](const Peer* p) {
             const uint64_t since = want.at < (want.board ? p->passed_board : p->passed_new) ? want.at : std::max(want.at, p->heard);
             return !want.at || now - since >= want.wait;
         };
-        if (w_.payloads().get(h)) {
-            came(h);
-            continue;
-        }
-        if (w_.payloads().being_read(h) || std::none_of(peers.begin(), peers.end(), late)) continue;
+        if (w_.payloads().get(h)) return came(h);
+        if (w_.payloads().being_read(h) || std::none_of(peers.begin(), peers.end(), late)) return;
         // The world counts what a value names only once this step is over.
-        if (want.at && !want.read && !needed(h, want)) {
-            wanted_.erase(found);
-            continue;
-        }
+        if (want.at && !want.read && !needed(h, want)) return (void)wanted_.erase(found);
         for (Peer* p : peers)
             if (late(p)) ask(*p, h, want.at ? Hash128{} : w_.payloads().previous(h));
         want.at = now;
         want.wait *= 2;
+    };
+    for (Hash128 h : std::exchange(ask_now_, {}))
+        if (const auto found = wanted_.find(h); found != wanted_.end()) look_at(found);
+    auto next = wanted_.upper_bound(looked_at_);
+    for (size_t n = std::min(wanted_.size(), kWantedInAStep); n && !wanted_.empty(); --n) {
+        if (next == wanted_.end()) next = wanted_.begin();
+        const auto want = next++;
+        looked_at_ = want->first;
+        look_at(want);
     }
-    if (wanted_.empty()) wanted_ = {};
     release_waiting();
     // All in one record, so they never hold up a step.
     for (Peer* p : peers)
@@ -2240,7 +2236,7 @@ void TreeSync::count_missing(uint64_t v, Waiting& wt) {
             const Hash128 h = wt.missing[i];
             if (std::ranges::count(had, h)) continue;
             const bool fresh = !wanted_.count(h);
-            Want& want = wanted(h, from && from->has.count(h) ? 0 : clock_);
+            Want& want = wanted(h, from && from->has.contains(h) ? 0 : clock_);
             if (fresh) want.board = f.state && coming_;
             want.holds.push_back(v);
         }
@@ -3129,10 +3125,10 @@ void TreeSync::send_payloads(Peer& p) {
         }
         // A version goes on the channel of the version it extends, so it arrives after it; if that one leaves with others and hasn't yet, it goes whole.
         net::ChannelId channel = kPayloadChannels | (out.hash.lo >> 1);
-        const bool version = out.base && p.has.count(out.base);
-        const auto chain = version ? p.chains.find(out.base) : p.chains.end();
-        const bool behind = chain != p.chains.end() && !holds_several(chain->second);
-        if (behind) channel = chain->second;
+        const bool version = out.base && p.has.contains(out.base);
+        const net::ChannelId* chain = version ? p.chains.find(out.base) : nullptr;
+        const bool behind = chain && !holds_several(*chain);
+        if (behind) channel = *chain;
         size_t from = 0;
         Hash128 base;
         if (behind || (version && p.has[out.base].expired()))
@@ -3157,7 +3153,7 @@ void TreeSync::send_payloads(Peer& p) {
         const Sent r = send_record(p, channel, net::DeliveryRule::Ordered, 0, kPayloadWeight,
                                    std::make_shared<LeavingSource>(std::make_shared<PayloadSource>(header, std::move(data), from), out.leaving));
         if (r == Sent::Wait) break;
-        if (chain != p.chains.end()) p.chains.erase(chain);
+        if (chain) p.chains.erase(out.base);
         if (r == Sent::Refused) p.has.erase(out.hash);
         else p.chains[out.hash] = channel;
         taken();

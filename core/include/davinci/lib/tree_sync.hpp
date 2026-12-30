@@ -4,6 +4,7 @@
 #include <chrono>
 #include <deque>
 #include <functional>
+#include <map>
 #include <memory>
 #include <optional>
 #include <queue>
@@ -16,6 +17,7 @@
 #include "davinci/ipad_code/ipad_code.hpp"
 #include "davinci/net/links.hpp"
 #include "davinci/session.hpp"
+#include "davinci/steady.hpp"
 
 namespace dv::share {
 class Share;
@@ -201,7 +203,7 @@ private:
         std::deque<PayloadOut> payloads;
         std::vector<std::pair<Hash128, Turn>> offered;
         // Payloads the other side has or is getting; one with a live token is still on its way out.
-        std::unordered_map<Hash128, std::weak_ptr<const void>, Hash128Hash> has;
+        SteadyMap<Hash128, std::weak_ptr<const void>, Hash128Hash> has;
         // This side's asks of this step.
         FrameWriter asks;
         // When its last record of any kind came.
@@ -215,7 +217,7 @@ private:
         // Versions whose base is still being checked.
         std::vector<net::Arrival> growing;
         // The channel each payload went on: a growing payload's versions share one, so each finds its base.
-        std::unordered_map<Hash128, net::ChannelId, Hash128Hash> chains;
+        SteadyMap<Hash128, net::ChannelId, Hash128Hash> chains;
         // The records of small payloads that the other side hasn't taken yet.
         std::vector<std::weak_ptr<const std::vector<std::byte>>> small_sent;
         size_t types_sent = 0;
@@ -476,20 +478,24 @@ private:
     std::unordered_map<uint64_t, Kept> kept_;
     std::unordered_map<uint64_t, Hidden> hidden_;
     std::unordered_map<Hash128, uint32_t, Hash128Hash> pins_;
-    std::unordered_map<uint64_t, Waiting> waiting_;
+    // A whole board can wait here, so this and wanted_ are trees: no step has to build a table anew as they grow.
+    std::map<uint64_t, Waiting> waiting_;
     // Those of which some changes can go.
     std::unordered_set<uint64_t> ready_;
     // On a machine, the step of each one's first change; one that is gone by now stays until it is looked at.
     mutable Lowest<std::pair<uint64_t, uint64_t>> first_held_;
     std::vector<std::shared_ptr<Check>> checks_;
-    std::unordered_map<Hash128, Want, Hash128Hash> wanted_;
+    struct ByHash {
+        bool operator()(const Hash128& a, const Hash128& b) const { return a.lo != b.lo ? a.lo < b.lo : a.hi < b.hi; }
+    };
+    std::map<Hash128, Want, ByHash> wanted_;
     // The steps by which one is late; on a machine it stands still while the line is silent.
     uint64_t clock_ = 1;
     // When the last step looked for what came: a long step of its own is no silence.
     std::chrono::steady_clock::time_point looked_;
     std::vector<Hash128> wants_, ask_now_;
-    // Which part of what is wanted was looked through last.
-    size_t wanted_at_ = 0;
+    // The last of what is wanted that was looked at.
+    Hash128 looked_at_;
     // How much of this step's changes sync has read: the main node stamps them, a machine cuts them into its step.
     size_t stamped_changes_ = 0, stamped_ops_ = 0;
     // The main node: what dv.share does.
