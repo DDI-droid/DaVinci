@@ -770,6 +770,7 @@ void install(Router& router, Holds& holds, InteractSettings settings) {
     router.recognize("dv.rotate", type_getter<Rotatable>(), [&holds](Router&, Handle) { return std::make_unique<Manipulate>(GestureKind::Rotate, holds); });
     router.recognize("dv.erase", machines::own_board_type, [&holds](Router&, Handle) { return std::make_unique<WholeEraser>(holds); });
     install_lasso(router);
+    install_trackpad(router);
     router.recognize("dv.navigate", machines::own_board_type, [](Router&, Handle) { return std::make_unique<Navigate>(); });
     router.reserve_escape([edge = settings.escape_edge, travel = settings.escape_travel](Router&, Handle) {
         return std::make_unique<EscapeSwipe>(edge, travel);

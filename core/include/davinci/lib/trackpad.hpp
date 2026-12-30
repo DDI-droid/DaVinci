@@ -17,6 +17,10 @@ struct CursorPlace {
 };
 
 void register_trackpad(World& w);
+// The recognizer that moves the cursor, and "dv.cursor", which draws it.
+void install_trackpad(Router& router);
+// What a finger's sample says on its way to a trackpad window: in `at` where the cursor is, and in `delta` how far the finger went.
+Input on_trackpad(World& w, Id window, Input in);
 
 } // namespace dv::input
 
