@@ -19,6 +19,8 @@ struct GpuData {
     std::vector<std::byte> bytes;
     uint32_t width = 0, height = 0;
     Format format = kWorkingFormat;
+    // Asked of the view: how often it is to halve a picture's sides.
+    uint32_t halvings = 0;
 };
 
 // Runs on the loader's threads, so it uses only what it is given.

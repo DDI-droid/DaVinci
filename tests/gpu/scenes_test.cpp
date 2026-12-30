@@ -185,6 +185,13 @@ void check_pixel(const Image& img, uint32_t x, uint32_t y, Vec4 want) {
     CHECK(std::abs(got.w - want.w) < kHalfTolerance);
 }
 
+// A pixel of an 8-bit sRGB picture as a texture holds it, in light: Display P3 to the nearest step of the sRGB curve.
+Vec4 in_a_picture(const uint8_t* rgba) {
+    const std::vector<std::byte> px = srgb8_to_working(std::span(rgba, 4), 1);
+    const auto light = [&](size_t c) { return srgb_to_linear(float(uint8_t(px[c])) / 255); };
+    return {light(0), light(1), light(2), float(uint8_t(px[3])) / 255};
+}
+
 bool same_pixel(const Image& img, uint32_t x, uint32_t y, Vec4 want) {
     Vec4 got = img.at(x, y);
     return std::abs(got.x - want.x) < kHalfTolerance && std::abs(got.y - want.y) < kHalfTolerance && std::abs(got.z - want.z) < kHalfTolerance &&
@@ -459,16 +466,10 @@ TEST_CASE("scene: an image payload is drawn through the image view, in the worki
     s.w->set(id, RenderDescription{put(*s.w, shown)});
     s.w->step();
 
-    auto working = [&](int texel) {
-        std::vector<std::byte> px = srgb8_to_working(std::span(texels + texel * 4, 4));
-        uint16_t h[4];
-        std::memcpy(h, px.data(), sizeof(h));
-        return Vec4{from_half(h[0]), from_half(h[1]), from_half(h[2]), from_half(h[3])};
-    };
     Image img = draw(s, *d, unit_view(), "image-payload");
-    check_pixel(img, 10, 10, working(0));
-    check_pixel(img, 20, 10, working(1));
-    check_pixel(img, 10, 20, working(2));
+    check_pixel(img, 10, 10, in_a_picture(texels));
+    check_pixel(img, 20, 10, in_a_picture(texels + 4));
+    check_pixel(img, 10, 20, in_a_picture(texels + 8));
     check_pixel(img, 20, 20, kClear);
     check_pixel(img, 30, 30, kClear);
     check_clean();
@@ -1443,20 +1444,42 @@ TEST_CASE("scene: an image draws in a segment of its own, over the strokes befor
     STBIW_FREE(png);
     stroke(s, {{8, 24}, {56, 24}}, 4, {1, 1, 0, 1});
     s.w->step();
-    auto working = [&](int texel) {
-        std::vector<std::byte> px = srgb8_to_working(std::span(quadrants[texel], 4));
-        uint16_t h[4];
-        std::memcpy(h, px.data(), sizeof(h));
-        return Vec4{from_half(h[0]), from_half(h[1]), from_half(h[2]), from_half(h[3])};
-    };
     RenderResult res;
     Image img = draw(s, *d, unit_view(), "scene-image-segment", &res);
     check_drew(res, 0, 3);
-    check_pixel(img, 17, 17, working(0));
-    check_pixel(img, 29, 17, working(1));
-    check_pixel(img, 29, 29, working(3));
+    check_pixel(img, 17, 17, in_a_picture(quadrants[0]));
+    check_pixel(img, 29, 17, in_a_picture(quadrants[1]));
+    check_pixel(img, 29, 29, in_a_picture(quadrants[3]));
     check_pixel(img, 40, 18, working_colour({0, 0, 0, 1}));
     check_pixel(img, 24, 24, working_colour({1, 1, 0, 1}));
+    check_clean();
+}
+
+TEST_CASE("scene: a picture that is shown small has in each pixel the mean light of those it stands for") {
+    Device* d = scene_device();
+    if (!d) return;
+    Scene s;
+    s.use_gpu_scene();
+    // One white column in four, of which a single sample in the middle sees nothing.
+    constexpr int kSide = 64;
+    std::vector<uint8_t> texels;
+    for (int i = 0; i < kSide * kSide; ++i) {
+        const uint8_t light = i % 4 ? 0 : 255;
+        texels.insert(texels.end(), {light, light, light, 255});
+    }
+    int length = 0;
+    unsigned char* png = stbi_write_png_to_mem(texels.data(), kSide * 4, kSide, kSide, 4, &length);
+    REQUIRE(png);
+    Placement at;
+    at.pos = {16, 16, 0};
+    at.scale = {0.25f, 0.25f, 1};
+    image::create(*s.w, png, size_t(length), at, s.lib.root());
+    STBIW_FREE(png);
+    s.w->step();
+    RenderResult res;
+    const Image img = draw(s, *d, unit_view(), "scene-image-small", &res);
+    check_drew(res, 0, 1);
+    for (const uint32_t x : {17u, 22u, 30u}) check_pixel(img, x, 24, {0.25f, 0.25f, 0.25f, 1});
     check_clean();
 }
 
@@ -1711,7 +1734,8 @@ TEST_CASE("scene: an image that changes shows its old picture until the new one 
     s.w->step();
     check_pixel(drawn("scene-image-changing"), 8, 8, working_colour({1, 0, 0, 1}));
     load_all(*s.w);
-    check_pixel(drawn("scene-image-changed"), 8, 8, working_colour({0, 0, 1, 1}));
+    const uint8_t pure_blue[4] = {0, 0, 255, 255};
+    check_pixel(drawn("scene-image-changed"), 8, 8, in_a_picture(pure_blue));
     d->destroy(target);
     check_clean();
 }

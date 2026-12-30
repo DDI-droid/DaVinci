@@ -1,11 +1,14 @@
 #include <doctest/doctest.h>
 
+#include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <span>
 #include <string>
 #include <vector>
 
 #include "davinci/render/colour.hpp"
+#include "davinci/render/device.hpp"
 #include "davinci/render/payload_view.hpp"
 
 // Its own copy of the writer, private to this file.
@@ -49,18 +52,29 @@ TEST_CASE("render colour: half floats round to nearest even and keep infinities,
     CHECK(from_half(to_half(std::ldexp(1.f, -30))) == 0.f);
 }
 
-TEST_CASE("render colour: 8-bit sRGB pixels become premultiplied linear Display P3") {
+namespace {
+
+// The step of the sRGB curve nearest to so much light; a table finds it, within a tenth of a step.
+void check_step(std::byte got, float light) {
+    const float step = float(uint8_t(got));
+    INFO("step " << step << " for " << light);
+    CHECK(srgb_to_linear((step - 0.6f) / 255) <= light);
+    CHECK(srgb_to_linear((step + 0.6f) / 255) >= light);
+}
+
+} // namespace
+
+TEST_CASE("render colour: 8-bit sRGB pixels become premultiplied Display P3 with the sRGB curve") {
     const uint8_t px[8] = {255, 255, 255, 128, 255, 0, 0, 255};
-    std::vector<std::byte> out = srgb8_to_working(px);
-    REQUIRE(out.size() == 2 * 4 * sizeof(uint16_t));
-    uint16_t h[8];
-    std::memcpy(h, out.data(), sizeof(h));
-    float a = 128.f / 255.f;
-    for (int c = 0; c < 4; ++c) CHECK(from_half(h[c]) == doctest::Approx(a).epsilon(1e-3));
+    std::vector<std::byte> out = srgb8_to_working(px, 2);
+    REQUIRE(out.size() == 2 * 4);
+    for (int c = 0; c < 3; ++c) check_step(out[size_t(c)], 128.f / 255);
+    CHECK(out[3] == std::byte{128});
     Vec3 red = conversion(kSrgb, kDisplayP3).apply({1, 0, 0});
-    CHECK(from_half(h[4]) == doctest::Approx(red.x).epsilon(1e-3));
-    CHECK(from_half(h[5]) == doctest::Approx(red.y).epsilon(1e-2));
-    CHECK(from_half(h[7]) == 1.f);
+    check_step(out[4], red.x);
+    check_step(out[5], red.y);
+    check_step(out[6], red.z);
+    CHECK(out[7] == std::byte{255});
 }
 
 namespace {
@@ -81,23 +95,57 @@ std::vector<std::byte> chunk(const char* type, const std::vector<std::byte>& dat
     return out;
 }
 
-std::vector<std::byte> red_png(const std::vector<std::byte>& extra_chunk = {}) {
-    const uint8_t red[4] = {255, 0, 0, 255};
+std::vector<std::byte> png_of(std::span<const uint8_t> rgba, int width, const std::vector<std::byte>& extra_chunk = {}) {
     int len = 0;
-    unsigned char* png = stbi_write_png_to_mem(red, 4, 1, 1, 4, &len);
+    unsigned char* png = stbi_write_png_to_mem(rgba.data(), 4 * width, width, int(rgba.size()) / 4 / width, 4, &len);
     std::vector<std::byte> out(reinterpret_cast<std::byte*>(png), reinterpret_cast<std::byte*>(png) + len);
     STBIW_FREE(png);
     out.insert(out.begin() + kPngIhdrEnd, extra_chunk.begin(), extra_chunk.end());
     return out;
 }
 
-Vec4 first_pixel(const std::vector<std::byte>& encoded) {
+std::vector<std::byte> red_png(const std::vector<std::byte>& extra_chunk = {}) {
+    const uint8_t red[4] = {255, 0, 0, 255};
+    return png_of(red, 1, extra_chunk);
+}
+
+std::vector<std::byte> says_p3() { return chunk("cICP", {std::byte(12), std::byte(13), std::byte(0), std::byte(1)}); }
+
+GpuData decoded(const std::vector<std::byte>& encoded, uint32_t halvings = 0) {
     GpuData gpu;
+    gpu.halvings = halvings;
     std::string error;
     REQUIRE_MESSAGE((*PayloadViews().find(kImageView))(encoded, gpu, error), error);
-    uint16_t h[4];
-    std::memcpy(h, gpu.bytes.data(), sizeof(h));
-    return {from_half(h[0]), from_half(h[1]), from_half(h[2]), from_half(h[3])};
+    REQUIRE(gpu.bytes.size() == size_t(gpu.width) * gpu.height * bytes_per_pixel(gpu.format));
+    return gpu;
+}
+
+Vec4 first_pixel(const std::vector<std::byte>& encoded) {
+    const GpuData gpu = decoded(encoded);
+    const auto light = [&](size_t c) { return srgb_to_linear(float(uint8_t(gpu.bytes[c])) / 255); };
+    return {light(0), light(1), light(2), float(uint8_t(gpu.bytes[3])) / 255};
+}
+
+// A picture of 16 bits a channel, which the writer doesn't know: the size, the kind, then each row behind a filter of none.
+std::vector<std::byte> png_of_words(std::span<const uint16_t> rgba, uint32_t width) {
+    const uint32_t height = uint32_t(rgba.size()) / 4 / width;
+    std::vector<std::byte> out, head;
+    for (char c : std::string("\x89PNG\r\n\x1a\n", 8)) out.push_back(std::byte(c));
+    put_be32(head, width);
+    put_be32(head, height);
+    for (uint8_t v : {16, 6, 0, 0, 0}) head.push_back(std::byte(v));
+    std::vector<unsigned char> rows;
+    for (size_t i = 0; i < rgba.size(); ++i) {
+        if (i % (4 * width) == 0) rows.push_back(0);
+        rows.push_back(uint8_t(rgba[i] >> 8));
+        rows.push_back(uint8_t(rgba[i]));
+    }
+    int len = 0;
+    unsigned char* z = stbi_zlib_compress(rows.data(), int(rows.size()), &len, 8);
+    const std::vector<std::byte> data(reinterpret_cast<std::byte*>(z), reinterpret_cast<std::byte*>(z) + len);
+    STBIW_FREE(z);
+    for (const auto& part : {chunk("IHDR", head), chunk("IDAT", data), chunk("IEND", {})}) out.insert(out.end(), part.begin(), part.end());
+    return out;
 }
 
 // An ICC profile holding only the three colorant tags, D50, as s15Fixed16 numbers.
@@ -152,10 +200,84 @@ TEST_CASE("render colour: the sRGB curve matches the exact power to float precis
 TEST_CASE("render colour: an image is read as Display P3 when a cICP chunk or an ICC profile says so, else as sRGB") {
     Vec3 srgb_red = conversion(kSrgb, kDisplayP3).apply({1, 0, 0});
     check_colour(first_pixel(red_png()), srgb_red);
-    std::vector<std::byte> cicp_p3{std::byte(12), std::byte(13), std::byte(0), std::byte(1)};
-    check_colour(first_pixel(red_png(chunk("cICP", cicp_p3))), {1, 0, 0});
+    check_colour(first_pixel(red_png(says_p3())), {1, 0, 0});
     check_colour(first_pixel(red_png(iccp(icc_with(kP3Colorants)))), {1, 0, 0});
     check_colour(first_pixel(red_png(iccp(icc_with(kSrgbColorants)))), srgb_red);
+}
+
+TEST_CASE("render colour: a photo in Display P3 keeps its 8-bit numbers as they are, at 4 bytes a pixel") {
+    std::vector<uint8_t> px;
+    for (int i = 0; i < 256; ++i) px.insert(px.end(), {uint8_t(i), uint8_t(255 - i), uint8_t(i * 7), 255});
+    const std::vector<std::byte> png = png_of(px, 256, says_p3());
+    CHECK(PayloadViews().size(kImageView, png) == px.size());
+    const GpuData gpu = decoded(png);
+    CHECK(gpu.format == Format::RGBA8Srgb);
+    CHECK(std::equal(px.begin(), px.end(), gpu.bytes.begin(), gpu.bytes.end(), [](uint8_t a, std::byte b) { return std::byte(a) == b; }));
+}
+
+TEST_CASE("render colour: every colour and opacity of an sRGB picture is within half a step of what it was") {
+    std::vector<uint8_t> px;
+    for (int r = 0; r < 256; r += 15)
+        for (int g = 0; g < 256; g += 51)
+            for (int b = 0; b < 256; b += 51)
+                for (int a = 0; a < 256; a += 51) px.insert(px.end(), {uint8_t(r), uint8_t(g), uint8_t(b), uint8_t(a)});
+    const GpuData gpu = decoded(png_of(px, 6));
+    REQUIRE(gpu.format == Format::RGBA8Srgb);
+    for (size_t i = 0; i < px.size(); i += 4) {
+        const auto of = [&](size_t c) { return float(px[i + c]) / 255; };
+        const Vec4 light = working_colour({of(0), of(1), of(2), of(3)});
+        check_step(gpu.bytes[i], light.x);
+        check_step(gpu.bytes[i + 1], light.y);
+        check_step(gpu.bytes[i + 2], light.z);
+        CHECK(gpu.bytes[i + 3] == std::byte(px[i + 3]));
+    }
+}
+
+TEST_CASE("render colour: a picture with 16 bits a channel keeps them, in half floats") {
+    const uint16_t px[] = {65535, 65535, 65535, 65535, 30000, 30010, 30020, 65535};
+    const std::vector<std::byte> png = png_of_words(px, 2);
+    CHECK(PayloadViews().size(kImageView, png) == 2 * 8);
+    const GpuData gpu = decoded(png);
+    REQUIRE(gpu.format == kWorkingFormat);
+    uint16_t h[8];
+    std::memcpy(h, gpu.bytes.data(), sizeof(h));
+    CHECK(from_half(h[0]) == doctest::Approx(1).epsilon(1e-3));
+    const Vec4 light = working_colour({30000 / 65535.f, 30010 / 65535.f, 30020 / 65535.f, 1});
+    CHECK(from_half(h[4]) == doctest::Approx(light.x).epsilon(1e-3));
+    CHECK(h[4] < h[6]);
+    const GpuData half = decoded(png, 1);
+    REQUIRE(half.width == 1);
+    std::memcpy(h, half.bytes.data(), sizeof(h) / 2);
+    CHECK(from_half(h[0]) == doctest::Approx((1 + light.x) / 2).epsilon(1e-3));
+}
+
+TEST_CASE("render colour: a picture that is halved has in each pixel the mean light of all those it stands for") {
+    // Black and white next to each other are half the light, and what is transparent has no colour to give.
+    const uint8_t two[] = {0, 0, 0, 255, 255, 255, 255, 255, 255, 0, 0, 255, 0, 255, 0, 0};
+    const GpuData pair = decoded(png_of(two, 4, says_p3()), 1);
+    REQUIRE(pair.width == 2);
+    REQUIRE(pair.height == 1);
+    check_step(pair.bytes[0], 0.5f);
+    CHECK(pair.bytes[3] == std::byte{255});
+    check_step(pair.bytes[4], 0.5f);
+    CHECK(pair.bytes[5] == std::byte{0});
+    CHECK(pair.bytes[7] == std::byte{128});
+
+    // 5 by 3 become 2 by 1, and none of the 15 is left out; one column is white.
+    for (int white = 0; white < 5; ++white) {
+        CAPTURE(white);
+        std::vector<uint8_t> px;
+        for (int y = 0; y < 3; ++y)
+            for (int x = 0; x < 5; ++x) {
+                const uint8_t light = x == white ? 255 : 0;
+                px.insert(px.end(), {light, light, light, 255});
+            }
+        const GpuData odd = decoded(png_of(px, 5, says_p3()), 1);
+        REQUIRE(odd.width == 2);
+        REQUIRE(odd.height == 1);
+        CHECK(int(odd.bytes[0] != std::byte{0}) + int(odd.bytes[4] != std::byte{0}) == 1);
+    }
+    CHECK(decoded(png_of(two, 4), 14).width == 1);
 }
 
 TEST_CASE("render colour: an image larger than a texture is refused from its header, before it is decoded") {
