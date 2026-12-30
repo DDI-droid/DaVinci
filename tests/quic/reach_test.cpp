@@ -3,6 +3,8 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
+#include <algorithm>
+#include <array>
 #include <atomic>
 #include <cstdio>
 #include <cstdlib>
@@ -22,7 +24,8 @@ namespace {
 // A router that answers PCP, or only NAT-PMP, on a loopback port.
 class Gateway {
 public:
-    explicit Gateway(bool speaks_pcp) : speaks_pcp_(speaks_pcp) {
+    using Address = std::array<std::uint8_t, 4>;
+    explicit Gateway(bool speaks_pcp, const Address& outside = {203, 0, 113, 7}) : speaks_pcp_(speaks_pcp), outside_(outside) {
         fd_ = ::socket(AF_INET, SOCK_DGRAM, 0);
         sockaddr_in address{};
         address.sin_family = AF_INET;
@@ -42,7 +45,8 @@ public:
 
     std::uint16_t port() const { return port_; }
     std::uint16_t shift() const { return speaks_pcp_ ? 1000 : 2000; }
-    // Requests that asked for a mapping to end.
+    // Requests that asked for a mapping, and that asked for one to end.
+    int asked() const { return asked_.load(); }
     int released() const { return released_.load(); }
 
 private:
@@ -58,6 +62,7 @@ private:
             std::size_t reply_size = 0;
             if (size == 60 && request[0] == 2 && request[1] == 1) {
                 if (speaks_pcp_ && request[4] == 0 && request[5] == 0 && request[6] == 0 && request[7] == 0) ++released_;
+                else ++asked_;
                 if (speaks_pcp_) {
                     std::memcpy(reply, request, 60);
                     reply[1] = 0x81;
@@ -69,9 +74,7 @@ private:
                     std::memset(reply + 44, 0, 16);
                     reply[54] = 0xFF;
                     reply[55] = 0xFF;
-                    reply[56] = 203;
-                    reply[58] = 113;
-                    reply[59] = 7;
+                    std::copy(outside_.begin(), outside_.end(), reply + 56);
                     reply_size = 60;
                 } else {
                     reply[1] = 0x80;
@@ -80,9 +83,7 @@ private:
                 }
             } else if (size == 2 && request[0] == 0 && request[1] == 0) {
                 reply[1] = 128;
-                reply[8] = 203;
-                reply[10] = 113;
-                reply[11] = 7;
+                std::copy(outside_.begin(), outside_.end(), reply + 8);
                 reply_size = 12;
             } else if (size == 12 && request[0] == 0 && request[1] == 1) {
                 const std::uint16_t assigned = static_cast<std::uint16_t>(((request[4] << 8) | request[5]) + shift());
@@ -99,8 +100,10 @@ private:
     }
 
     bool speaks_pcp_;
+    Address outside_;
     int fd_ = -1;
     std::uint16_t port_ = 0;
+    std::atomic<int> asked_{0};
     std::atomic<int> released_{0};
     std::atomic<bool> stopping_{false};
     std::thread thread_;
@@ -309,6 +312,22 @@ TEST_CASE("quic reach: a port mapping the router grants is reported, with PCP an
             CHECK(own == std::vector<std::string>{address, *pair.server->external_address()});
         }
         CHECK(wait_until([&] { return gateway.released() >= 1; }, 3000));
+    }
+}
+
+TEST_CASE("quic reach: a router behind another gives an address that isn't public, which this stack doesn't name as one of its own") {
+    using Address = Gateway::Address;
+    for (const Address& outside : {Address{192, 168, 1, 7}, Address{10, 1, 2, 3}, Address{172, 16, 0, 9}, Address{100, 64, 0, 9}}) {
+        Gateway gateway(true, outside);
+        Pair pair([&](QuicConfig& config) {
+            config.port_mapping.enabled = true;
+            config.port_mapping.gateway = "127.0.0.1";
+            config.port_mapping.gateway_port = gateway.port();
+            config.port_mapping.upnp = false;
+        });
+        REQUIRE(wait_until([&] { return gateway.asked() > 0; }, 8000));
+        CHECK_FALSE(wait_until([&] { return pair.server->external_address().has_value(); }, 500));
+        CHECK(pair.server->addresses() == std::vector<std::string>{address_of(*pair.server)});
     }
 }
 
@@ -1016,6 +1035,38 @@ TEST_CASE("quic reach: where a peer answers at two addresses the one that is nam
     REQUIRE(stats);
     INFO(stats->path_history);
     CHECK(stats->peer_path == first.address());
+}
+
+TEST_CASE("quic reach: on a network with IPv6 only an IPv4 address is dialed where the system's resolver says it leads, also when the machine came there during a pause") {
+    if (!has_ipv6_loopback()) {
+        MESSAGE("this machine has no IPv6 loopback");
+        return;
+    }
+    QuicStack listener(make_config(make_identity("reach-listener"), {"[::1]:0"}));
+    std::atomic<bool> only_ipv6 = false;
+    QuicConfig dialing = make_config(make_identity("reach-dialer"));
+    dialing.resolve = [&](const std::string& host) { return std::vector<std::string>{only_ipv6 ? "::1" : host}; };
+    QuicStack dialer(std::move(dialing));
+    const std::string at = address_of(listener);
+    const std::vector<std::string> named{"127.0.0.1" + at.substr(at.rfind(':'))};
+    const LinkId link = QuicStack::reach_link(listener.key(), true);
+    REQUIRE(dialer.reach(listener.key(), named, true) == IntentResult::Accepted);
+    std::this_thread::sleep_for(std::chrono::milliseconds(300)); // More than one round of probes.
+    dialer.pause();
+    only_ipv6 = true;
+    dialer.unpause();
+    Side dialer_side(dialer, link);
+    Side listener_side(listener, QuicStack::reach_link(dialer.key(), false));
+    CHECK(wait_until(
+        [&] {
+            dialer_side.pump();
+            listener_side.pump();
+            return dialer_side.ups >= 1;
+        },
+        10000));
+    const auto stats = dialer.link_stats(link);
+    REQUIRE(stats);
+    CHECK(stats->peer_path == at);
 }
 
 // Both stacks are stepped here, so what a link says is read before its stack's next pass.

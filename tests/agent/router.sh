@@ -4,7 +4,8 @@ set -euo pipefail
 
 NAMESPACES=(far-router far-node far-home far-away)
 FILES=/run/far-router
-OUTSIDE=11.7.0.1 # Miniupnpd maps nothing on an address that is private or meant for documentation.
+OUTSIDE=${WAN:-11.7.0.1} # Miniupnpd maps nothing on an address that is private or meant for documentation.
+TRANSLATED=64:ff9b::b07:1 # 11.7.0.1 as an IPv6-only network names it.
 
 link() {
     ip link add "$2" netns "$1" type veth peer name net netns "$3"
@@ -24,20 +25,23 @@ table inet filter {
     chain miniupnpd { }
     chain prerouting_miniupnpd { }
     chain postrouting_miniupnpd { }
-    # Nothing outside carries a home's own addresses.
+    # Nothing outside carries a home's own addresses. At home it counts who asks for a port, and who looks for a router that speaks UPnP.
     chain arriving {
         type filter hook prerouting priority -300;
         iifname "wan" ip daddr 10.0.0.0/8 drop
+        iifname "lan" udp dport 5351 counter
+        iifname "lan" udp dport 1900 counter
+        $([ "${PCP:-yes}" = yes ] || echo 'meta nfproto ipv6 udp dport 5351 drop')
     }
     chain input {
         type filter hook input priority 0;
         iifname "wan" meta l4proto udp drop
-        iifname "lan" udp dport { 1900, 5351 } counter
     }
     chain forward {
         type filter hook forward priority 0; policy drop;
         ct state established,related accept
         iifname "lan" accept
+        iifname "wan" ip6 daddr $TRANSLATED accept
         jump miniupnpd
     }
     chain prerouting {
@@ -55,7 +59,7 @@ table inet filter {
 RULES
 }
 
-# PCP=no leaves the router with UPnP only, and LEASE is the most seconds it gives a port away for.
+# PCP=no leaves the router with UPnP only, MAPS=no with neither, LEASE is the most seconds it gives a port away for, and WAN is its IPv4 address outside.
 settings() {
     cat <<CONF
 ext_ifname=wan
@@ -70,7 +74,22 @@ max_lifetime=${LEASE:-86400}
 CONF
 }
 
-start() { ip netns exec far-router miniupnpd -f "$FILES/conf" -P "$FILES/pid"; }
+start() { [ "${MAPS:-yes}" = no ] || ip netns exec far-router miniupnpd -f "$FILES/conf" -P "$FILES/pid"; }
+
+# One kind of address outside, so what comes in shows which way it took: IPv4, or with AWAY=6 IPv6, or with AWAY=translated IPv6 that leads to a home with IPv4 only.
+place_outside() {
+    if [ "$1" = 4 ]; then
+        ip -n far-away addr del 2001:db8:11::2/64 dev net
+        return
+    fi
+    ip -n far-away addr del "${OUTSIDE%.*}.2/24" dev net
+    [ "$1" = translated ] || return 0
+    # What the network translates leads to the main node, which names neither this address nor any other of IPv6.
+    ip -n far-node addr del 2001:db8:7::2/64 dev net
+    ip -n far-node addr add fe80::2/64 dev net
+    ip -n far-node addr add "$TRANSLATED" dev lo
+    ip -n far-router -6 route add "$TRANSLATED" via fe80::2 dev lan
+}
 
 stop() {
     [ -f "$FILES/pid" ] || return 0
@@ -97,11 +116,12 @@ up() {
     ip -n far-router addr add 2001:db8:7::1/64 dev lan
     link far-router node far-node 10.7.0.2/24 2001:db8:7::2/64 10.7.0.1 fe80::1
     link far-router home far-home 10.7.0.3/24 2001:db8:7::3/64 10.7.0.1 fe80::1
-    link far-router wan far-away 11.7.0.2/24 2001:db8:11::2/64 "$OUTSIDE" 2001:db8:11::1
+    link far-router wan far-away "${OUTSIDE%.*}.2/24" 2001:db8:11::2/64 "$OUTSIDE" 2001:db8:11::1
     ip -n far-router link set node master lan
     ip -n far-router link set home master lan
     ip -n far-router addr add "$OUTSIDE/24" dev wan
     ip -n far-router addr add 2001:db8:11::1/64 dev wan
+    place_outside "${AWAY:-4}"
     rules
     start
 }
