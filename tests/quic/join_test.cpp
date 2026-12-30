@@ -1161,6 +1161,36 @@ TEST_CASE("sync: an iPad that had half of a board when the main node went away h
     CHECK(forest.until([&] { return count_of(*x.world, things) == 9999 && !x.world->alive(things[0]); }, 4 * kJoinMs));
 }
 
+TEST_CASE("sync: no step in which an iPad gets a piece of a full board is long because a table grows") {
+    constexpr size_t kThings = 110000, kPiece = 1000;
+    // How long each piece took, by how much of the board was there. A busy machine delays some steps, but not one piece in every round.
+    std::vector<std::vector<double>> steps(kThings / kPiece + 2);
+    for (int round = 0; round < 5; ++round) {
+        FastLine b(int{kThings});
+        b.open();
+        size_t came = 0;
+        REQUIRE(wait_until(
+            [&] {
+                b.main.world->step();
+                const auto start = std::chrono::steady_clock::now();
+                b.xw().step();
+                const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+                const size_t now = b.x.sync->held() + size_t(b.all_here()), pieces = (now - came + kPiece / 2) / kPiece;
+                came = now;
+                if (pieces == 1) steps[now / kPiece].push_back(ms);
+                return now >= kThings;
+            },
+            kJoinMs));
+    }
+    std::vector<double> took;
+    for (size_t i = 5; i < steps.size(); ++i)
+        if (steps[i].size() >= 3) took.push_back(*std::min_element(steps[i].begin(), steps[i].end()));
+    REQUIRE(took.size() > 30);
+    std::sort(took.begin(), took.end());
+    MESSAGE("a piece of the board costs the iPad " << took[took.size() / 2] << " ms, and at most " << took.back());
+    CHECK(took.back() < 3 * took[took.size() / 2]);
+}
+
 TEST_CASE("sync: a step of an iPad costs the same however many things wait for their payloads") {
     const auto cost = [](int count, size_t still_waiting) {
         FastLine b(count);
