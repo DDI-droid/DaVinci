@@ -116,6 +116,10 @@ private:
             while (const std::optional<size_t> place = wait_for_missing()) decode_towards(*place);
         decoder_.reset();
         open_ = false;
+        {
+            const std::lock_guard lock(mutex_);
+            ready_.clear();
+        }
         ended_ = true;
     }
 
@@ -176,12 +180,13 @@ private:
         return place + round >= due_ && place + round - due_ <= kAhead + kReordered;
     }
 
-    // One picture: the next if the way there leads on from it, or else the key picture that is nearest before the one that is needed.
+    // One picture: the next if the way there leads on from it, or else the key picture that is nearest before the one that is needed. A decoder refuses what follows a damaged one, so those given up are left out.
     void decode_towards(size_t place) {
         if (!open_ && !open()) return;
         const size_t needed = file_->in_time[place], start = file_->start_for(needed);
         const bool goes_on = next_ <= needed && start <= next_;
-        const size_t now = goes_on ? next_ : start;
+        size_t now = goes_on ? next_ : start;
+        while (now < needed && spoilt_.contains(place_of_[now])) ++now;
         next_ = now + 1;
         const std::optional<uint32_t> halvings = size_of(place_of_[now], !goes_on);
         std::shared_ptr<const DecodedPicture> decoded = decoder_->decode(now, halvings);

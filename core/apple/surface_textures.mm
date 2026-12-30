@@ -45,7 +45,7 @@ void add(std::vector<std::byte>& picture, Unit unit) {
     picture.insert(picture.end(), unit.begin(), unit.end());
 }
 
-// A stream's picture; the same parameter sets come before each that needs no other, and the open decoder goes on with it.
+// A stream's picture; the same parameter sets come before each that needs no other, and the open decoder goes on with it. After one that can't be decoded only such a one can follow.
 Retained<CVPixelBufferRef> decode(VideoDecoder& decoder, const Video& video) {
     std::vector<Unit> sets;
     std::vector<std::byte> picture;
@@ -54,7 +54,9 @@ Retained<CVPixelBufferRef> decode(VideoDecoder& decoder, const Video& video) {
         else add(picture, unit);
     }
     if (!sets.empty() && decoder.open(video::Codec::Hevc, sets, kLengthBytes) != noErr) return nullptr;
-    return decoder.decode(picture);
+    Retained<CVPixelBufferRef> decoded = decoder.decode(picture);
+    if (!decoded) decoder.close();
+    return decoded;
 }
 
 } // namespace
