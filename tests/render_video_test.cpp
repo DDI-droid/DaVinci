@@ -813,10 +813,12 @@ TEST_CASE("video player: while the app is away, only the picture on show and the
     p.step(10);
     p.shows_what_is_due(id);
     REQUIRE(p.until([&] { return p.decoders.in_memory >= 4; }));
+    p.decoders.hold(true);
+    p.frames_for(20ms);
+    // The system may suspend the app right after this.
     p.player.rest();
-    const auto end = std::chrono::steady_clock::now() + 10s;
-    while (p.decoders.in_memory > 2 && std::chrono::steady_clock::now() < end) std::this_thread::sleep_for(1ms);
     CHECK(p.decoders.in_memory <= 2);
+    p.decoders.hold(false);
     p.step(10);
     p.shows_what_is_due(id);
 }
