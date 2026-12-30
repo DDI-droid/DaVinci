@@ -298,6 +298,7 @@ private:
     void forget_waits(std::span<const LoggedOp> ops);
     void missing_in(Msg kind, Reader r, std::vector<Hash128>& missing, const std::vector<TypeId>* replaced = nullptr);
     void count_missing(Waiting& wt);
+    bool lacking(const Waiting& wt, size_t n);
     bool in_check(Hash128 h) const;
     bool names(Msg kind, Reader r, Hash128 h);
     void hold(Waiting& wt, uint64_t step, uint64_t applied, bool state, std::span<const std::byte> whole);
