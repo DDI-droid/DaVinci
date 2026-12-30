@@ -1452,24 +1452,54 @@ TEST_CASE("scene: an entity with only a description shows the area over its box 
     check_pixel(watched.look("area-failed"), 32, 32, area);
     CHECK(s.w->has<RenderFailure>(id));
 
-    // See-through, so the area would show behind it.
+    // Each frame has one of the two: an area that stayed would lie over the look.
     s.w->set(id, RenderDescription{s.tinted});
+    const auto enough = std::chrono::steady_clock::now() + kEnough;
+    do {
+        const Image img = watched.frame();
+        CHECK(watched.result.drawn + watched.result.scene_items == 1);
+        check_pixel(img, 32, 32, watched.result.drawn ? kHalfRed : area);
+        REQUIRE(std::chrono::steady_clock::now() < enough);
+    } while (!watched.result.drawn);
     check_pixel(watched.look("area-gone"), 32, 32, kHalfRed);
     check_clean();
 }
+
+namespace {
+
+std::vector<unsigned char> white_png() {
+    const std::vector<uint8_t> texels(size_t(kImageSide * kImageSide * 4), 255);
+    int length = 0;
+    unsigned char* png = stbi_write_png_to_mem(texels.data(), int(kImageSide) * 4, int(kImageSide), int(kImageSide), 4, &length);
+    REQUIRE(png);
+    const std::vector<unsigned char> out(png, png + length);
+    STBIW_FREE(png);
+    return out;
+}
+
+// One whose size can be read, and whose pixels can't.
+Id torn_photo(Scene& s, Vec3d pos) {
+    const std::vector<unsigned char> png = white_png();
+    Placement at;
+    at.pos = pos;
+    const Id id = image::create(*s.w, png.data(), png.size() - 20, at, s.lib.root());
+    REQUIRE(id);
+    return id;
+}
+
+void give_good_file(World& w, Id id) {
+    const std::vector<unsigned char> png = white_png();
+    w.set(id, image::Image{w.payloads().put(png.data(), png.size(), w.step_number()), kImageSide, kImageSide, 4, 0});
+}
+
+} // namespace
 
 TEST_CASE("scene: a photo whose pixels can't be read and a video that can't be played show the area over their boxes") {
     Device* d = scene_device();
     if (!d) return;
     Scene s;
     s.use_gpu_scene();
-    const std::vector<uint8_t> texels(size_t(kImageSide * kImageSide * 4), 255);
-    int length = 0;
-    unsigned char* png = stbi_write_png_to_mem(texels.data(), int(kImageSide) * 4, int(kImageSide), int(kImageSide), 4, &length);
-    REQUIRE(png);
-    const Id torn = image::create(*s.w, png, size_t(length) - 20, Placement{}, s.lib.root());
-    STBIW_FREE(png);
-    REQUIRE(torn);
+    const Id torn = torn_photo(s, {});
     Placement at;
     at.pos = {0, 32, 0};
     at.scale = {0.1f, 0.1f, 1};
@@ -1484,6 +1514,42 @@ TEST_CASE("scene: a photo whose pixels can't be read and a video that can't be p
     REQUIRE(watched.result.refused.size() == 1);
     CHECK(watched.result.refused[0].element == torn);
     CHECK_FALSE(watched.result.refused[0].loading);
+
+    const RenderFailure* told = s.w->get<RenderFailure>(torn);
+    REQUIRE(told);
+    CHECK(told->description == 0);
+    CHECK(std::string(told->why) == std::string(model::kItsFile) + "can't be drawn here: " + watched.result.refused[0].reason);
+    give_good_file(*s.w, torn);
+    check_pixel(watched.look("area-read"), 8, 8, working_colour({1, 1, 1, 1}));
+    CHECK_FALSE(s.w->has<RenderFailure>(torn));
+    check_clean();
+}
+
+TEST_CASE("scene: what is said of a photo's file, or no longer is, leaves a reason of another kind as it was") {
+    Device* d = scene_device();
+    if (!d) return;
+    Scene s;
+    s.use_gpu_scene();
+    const Id described = torn_photo(s, {}), unwired = torn_photo(s, {16, 0, 0}), video = video::create(*s.w, "no video", 8, {}, s.lib.root());
+    const Hash128 unknown = s.w->payloads().put("no description", 14, s.w->step_number());
+    s.w->set(described, RenderDescription{unknown});
+    s.w->set(unwired, RenderFailure{0, "no wire brings its picture"});
+    give_good_file(*s.w, video);
+    const auto why = [&](Id id) {
+        const RenderFailure* told = s.w->get<RenderFailure>(id);
+        return told ? std::string(told->why) : std::string();
+    };
+    const std::string of_video = why(video);
+    REQUIRE(of_video.starts_with(model::kItsFile));
+    Watched watched(s, *d);
+    watched.look("reasons-kept");
+    REQUIRE(s.w->has<RenderFailure>(described));
+    CHECK(s.w->get<RenderFailure>(described)->description == unknown.lo);
+    CHECK(why(unwired) == "no wire brings its picture");
+    CHECK(why(video) == of_video);
+    give_good_file(*s.w, unwired);
+    watched.look("reasons-kept-by-a-good-file");
+    CHECK(why(unwired) == "no wire brings its picture");
     check_clean();
 }
 

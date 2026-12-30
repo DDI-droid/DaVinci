@@ -1108,25 +1108,29 @@ TEST_CASE("node picture: a node never sends the area, neither of an image that i
     Placement large;
     large.scale = {16, 16, 1};
     const Id photo = image::create(*s.w, kRedPng, sizeof(kRedPng), large, s.lib.root()), broken = s.w->create(s.lib.root());
+    const Id torn = image::create(*s.w, kRedPng, sizeof(kRedPng) - 20, large, s.lib.root());
+    REQUIRE(torn);
     s.w->set(broken, Placement{});
     s.w->set(broken, Bounds{{-30, -30, 0}, {30, 30, 0}});
     // Its shader reads a Spot, which this one has none of.
     s.w->set(broken, RenderDescription{s.patterned});
-    s.draw_on_node(photo);
-    s.draw_on_node(broken);
+    for (const Id id : {photo, broken, torn}) s.draw_on_node(id);
     s.w->step();
     CHECK(s.pictures->drawings() == 0);
     load_all(*s.w);
     s.step(2 * kStill);
     REQUIRE(s.w->has<RenderFailure>(broken));
+    REQUIRE(s.w->has<RenderFailure>(torn));
+    CHECK(std::string(s.w->get<RenderFailure>(torn)->why).starts_with(std::string(model::kItsFile) + "can't be drawn here: "));
     CHECK(s.records(broken).empty());
+    CHECK(s.records(torn).empty());
     CHECK(s.pictures->drawings() == 1);
     CHECK(beginnings(s.records(photo)) == 1);
     Follower f{RawDecoder{}};
     f.follow(s.stream(photo));
     CHECK(f.exact());
     CHECK(f.shown().rgba == s.pixels(photo));
-    CHECK(std::exchange(s.reports, {}).size() == 1);
+    CHECK(std::exchange(s.reports, {}).size() == 2);
 }
 
 TEST_CASE("node picture: a description that is still being read from the files is no error, and what it draws comes once it is there") {

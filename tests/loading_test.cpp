@@ -542,12 +542,13 @@ TEST_CASE("loading: every frame shows a photo or the area over its box, never bo
         const auto of_kind = [&](uint32_t item) { return scene.items()[item].kind == uint32_t(kind); };
         return !run.empty() && std::any_of(scene.order().begin() + run[0].begin, scene.order().begin() + run[0].end, of_kind);
     };
-    int with_area = 0, after = 0;
+    int with_area = 0, after = 0, told = 0;
     std::string why;
     b.step();
     screen.draw();
     CHECK(b.until([&] {
         const render::RenderResult drawn = screen.frame();
+        for (const Change& c : b.w->step_changes()) told += c.type == b.w->type<RenderFailure>();
         const bool area = shows(photo, render::ItemKind::Outline), picture = shows(photo, render::ItemKind::Image);
         CHECK(area != picture);
         CHECK(shows(torn, render::ItemKind::Outline));
@@ -556,10 +557,15 @@ TEST_CASE("loading: every frame shows a photo or the area over its box, never bo
         for (const render::Refusal& r : drawn.refused)
             if (r.element == torn && !r.loading) why = r.reason;
         after += picture && !why.empty();
+        // Made again, it has the same reason, which isn't written again.
+        if (after == kAfter / 2) b.w->set(torn, image::Image(*b.w->get<image::Image>(torn)));
         return after == kAfter || screen.frames > 2000;
     }));
     CHECK(with_area > 0);
     CHECK(after == kAfter);
+    CHECK(told == 1);
+    REQUIRE(b.w->has<RenderFailure>(torn));
+    CHECK(std::string(b.w->get<RenderFailure>(torn)->why) == std::string(model::kItsFile) + "can't be drawn here: " + why);
 }
 
 TEST_CASE("loading: the areas of a thousand photos on their way are one draw") {
