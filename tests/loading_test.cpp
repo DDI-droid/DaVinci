@@ -1274,6 +1274,26 @@ TEST_CASE("loading: only the photos in view have all their pixels once the view 
     CHECK(screen.pictures(kSmall) == 1);
 }
 
+TEST_CASE("loading: a photo out of view comes small as well when its file is read already, but not taken in yet") {
+    constexpr uint32_t kWidth = 2400;
+    Id photo;
+    Reopened b([&](World& w, Id root) {
+        const auto png = picture_of_width(int(kWidth), 512);
+        photo = image::create(w, png.data(), png.size(), at_x(100000), root);
+    }, milliseconds(0));
+    Screened screen(b);
+    b.step();
+    Payloads& payloads = b.w->payloads();
+    const Hash128 file = b.w->get<image::Image>(photo)->encoded;
+    CHECK_FALSE(payloads.held(file, b.w->step_number()));
+    payloads.loader->hand_over();
+    REQUIRE(all_read(*b.files, 1));
+    std::this_thread::sleep_for(milliseconds(50));
+    REQUIRE_FALSE(payloads.has(file));
+    REQUIRE(b.until([&] { return screen.frame().scene_items == 1; }));
+    CHECK(screen.sent() == std::vector<uint32_t>{kWidth / 4});
+}
+
 TEST_CASE("loading: after a quick zoom the photo one looks at is decoded next, and nothing any more that was asked for on the way") {
     constexpr uint32_t kPhotos = 12, kWidth = 1024;
     Reopened b([&](World& w, Id root) {
