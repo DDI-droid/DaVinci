@@ -464,7 +464,6 @@ TEST_CASE("order: the ranks are those of a walk through the whole tree, after ea
             all.push_back(b.place(0, all.empty() || what % 2 ? Id{} : any()));
         } else if (what == 5) {
             w.destroy(any());
-            std::erase_if(all, [&](Id id) { return !w.alive(id); });
         } else if (what == 6) {
             const Id id = any(), parent = any();
             if (!inside(parent, id)) w.set_parent(id, parent);
@@ -484,6 +483,7 @@ TEST_CASE("order: the ranks are those of a walk through the whole tree, after ea
         // Several changes in some steps, one in others.
         if (random() % 3) continue;
         w.step();
+        std::erase_if(all, [&](Id id) { return !w.alive(id); });
         const std::vector<Id> expected = whole_tree(w);
         REQUIRE(by_rank(w, b.lib.order()) == expected);
         for (size_t n = 1; n < expected.size(); ++n) REQUIRE(b.lib.order().rank(expected[n - 1]) < b.lib.order().rank(expected[n]));

@@ -4,6 +4,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <optional>
 #include <set>
 #include <span>
 #include <string>
@@ -142,31 +143,39 @@ public:
 
     const std::vector<Item>& items() const { return items_; }
     const std::vector<ElementData>& elements() const { return elements_; }
-    // Item indices in draw order: each element's items together, elements in draw order.
+    // Item indices in draw order: each entity's items together, entities in draw order; free places between them name an item that no view shows.
     const std::vector<uint32_t>& order() const { return order_; }
     size_t size() const { return members_.size(); }
+    uint32_t items_drawn() const { return items_placed_ + over_.count; }
     // Whether something the entity's items need had not arrived at the last update.
     bool waits(Id id) const { return waiting_.contains(id.v); }
     Atlas& atlas() { return atlas_; }
 
-    // What changed since the last call, for the device copies: written slot ranges, and whether the order changed.
+    // What was written since the last call, for the device copies.
     std::vector<std::pair<uint32_t, uint32_t>> take_items_written();
     std::vector<std::pair<uint32_t, uint32_t>> take_elements_written();
-    bool take_order_changed();
+    std::vector<std::pair<uint32_t, uint32_t>> take_order_written();
 
 private:
-    // An element the scene draws: its record slot, its items, the blobs they hold, and its place in draw order.
+    // An entity's place in draw order, and its items.
+    struct Placed {
+        DrawKey key;
+        uint32_t first = 0, count = 0;
+        bool image = false;
+        bool operator==(const Placed&) const = default;
+    };
+    // An entity the scene draws: its record slot, its items, the blobs they hold, and how the order has it.
     struct Member {
         uint32_t slot = 0, first = 0, count = 0;
         std::vector<AtlasKey> held;
-        DrawKey key;
         bool image = false;
+        Placed placed;
     };
-    struct Placed {
-        DrawKey key;
-        uint64_t id = 0;
-        uint32_t begin = 0, count = 0;
-        bool image = false;
+    // Some entities that follow each other in draw order, and the places of the order they have: those of their items, then free ones.
+    struct Block {
+        uint32_t begin = 0, room = 0, items = 0;
+        std::vector<Placed> placed;
+        bool images = false;
     };
     struct Maker {
         ItemMaker make;
@@ -188,7 +197,13 @@ private:
     void refresh(Id id);
     void write(Id id, Member& m, const WorldPlacement& at);
     void remove(Id id);
-    void rebuild_order();
+    size_t block_of(const DrawKey& key) const;
+    void put_in_order(const Placed& p);
+    void take_from_order(const Placed& p);
+    void make_room(size_t block);
+    void lay_out(size_t first, size_t end);
+    void write_block(size_t block);
+    uint32_t unseen_item();
     void order_over();
 
     World& w_;
@@ -206,16 +221,17 @@ private:
     std::vector<Item> items_;
     std::vector<ElementData> elements_;
     std::vector<uint32_t> order_;
-    std::vector<Placed> placed_;
+    std::vector<Block> blocks_;
+    std::optional<uint32_t> unseen_;
     // What is drawn over the board, its items after the board's in the order, and the slots of its records.
     Member over_;
-    uint32_t board_items_ = 0;
+    uint32_t board_items_ = 0, items_placed_ = 0;
     std::unique_ptr<Pools> pools_;
     std::unique_ptr<Smoothing> smoothing_;
     Atlas atlas_;
     uint32_t methods_ = 0;
-    uint64_t indexed_ = 0;
-    bool started_ = false, order_dirty_ = true, order_changed_ = false;
+    uint64_t ranks_seen_ = 0;
+    bool started_ = false;
 };
 
 // The library's kinds: text glyphs and ink outlines from the atlas, images in segments of their own.

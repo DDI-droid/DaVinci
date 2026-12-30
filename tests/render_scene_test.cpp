@@ -315,7 +315,8 @@ struct Display {
     std::unordered_map<uint64_t, Vec4> drawn() {
         std::unordered_map<uint64_t, Vec4> out;
         const GpuScene& s = renderer.scene();
-        for (uint32_t item : s.order()) out[element_of(s, item).v] = s.items()[item].color;
+        for (uint32_t item : s.order())
+            if (const Id id = element_of(s, item)) out[id.v] = s.items()[item].color;
         return out;
     }
 };
@@ -443,11 +444,11 @@ TEST_CASE("render scene: the lasso's lines come after everything, are written on
     CHECK(runs[0].end == 2);
     CHECK(runs[1].begin == 2);
     CHECK(runs[1].end == 6);
-    s.take_order_changed();
+    s.take_order_written();
     s.take_items_written();
     s.take_elements_written();
     draw();
-    CHECK_FALSE(s.take_order_changed());
+    CHECK(s.take_order_written().empty());
     CHECK(s.take_items_written().empty());
     CHECK(s.take_elements_written().empty());
     const Id later = f.stroke(100);
@@ -924,13 +925,13 @@ TEST_CASE("renderer keeps changed order after an earlier scene buffer allocation
     CHECK(failed.refused.front().reason.find("could not hold the scene's items") != std::string::npos);
     REQUIRE(device.failed_buffer_sizes.size() == 1);
     CHECK(device.failed_buffer_sizes.front() > item_capacity);
-    REQUIRE(renderer.scene().order().size() == target_items);
+    REQUIRE(renderer.scene().items_drawn() == target_items);
     CHECK(element_at(renderer.scene(), 0) != first);
     CHECK(element_at(renderer.scene(), renderer.scene().order().size() - 1) == first);
 
     RenderResult recovered = renderer.render(view, target, 64, 64);
     CHECK(recovered.refused.empty());
-    CHECK(recovered.scene_items == renderer.scene().order().size());
+    CHECK(recovered.scene_items == target_items);
     CHECK_FALSE(device.invalid_buffer_write);
     auto expected = std::as_bytes(std::span(renderer.scene().order()));
     const auto& uploaded = device.buffers.at(order_buffer);
@@ -1015,16 +1016,13 @@ TEST_CASE("render scene: after each of thousands of random changes the order and
             all.push_back(random() % 2 ? b.image(2, 2) : b.described());
         } else if (what == 6 || what == 7) {
             w.destroy(id);
-            std::erase_if(all, [&](Id gone) { return !w.alive(gone); });
         } else if (what == 8) {
             order::place_above(w, b.lib.order(), id, any());
         } else if (what == 9) {
             if (random() % 2) order::to_back(w, b.lib.order(), id);
             else order::to_front(w, b.lib.order(), id);
         } else if (what == 10) {
-            Placement at = *w.get<Placement>(id);
-            at.layer = int32_t(random() % 3) - 1;
-            w.set(id, at);
+            if (w.get<Placement>(id)) w.write<Placement>(id)->layer = int32_t(random() % 3) - 1;
         } else {
             // Into a group and out of it again.
             const Id group = all[random() % 10];
@@ -1034,6 +1032,7 @@ TEST_CASE("render scene: after each of thousands of random changes the order and
         if (random() % 4) continue;
         w.step();
         s.update(~0u);
+        std::erase_if(all, [&](Id one) { return !w.alive(one); });
         std::vector<Id> drawn;
         std::vector<DrawKey> others;
         for (Id one : all)

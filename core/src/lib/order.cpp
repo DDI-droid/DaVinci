@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <utility>
 #include <vector>
 
 namespace dv::order {
@@ -13,6 +14,8 @@ static_assert(sizeof(Placement::order) == kKeyBytes);
 // Salts and room: a second jitter word from the id, and the least room between keys that holds one more.
 constexpr uint64_t kJitterSalt = 0x5bd1e995ull;
 constexpr Key kLeastRoom = 2;
+// The room a rank usually leaves before it, the least, and what those after it make once there is less.
+constexpr uint64_t kRankStep = uint64_t(1) << 32, kLeastRankStep = uint64_t(1) << 16, kNewRankStep = uint64_t(1) << 24;
 
 uint64_t mix(uint64_t x) {
     x += 0x9E3779B97F4A7C15ull;
@@ -235,31 +238,45 @@ void Index::update(World& w, Id id) {
         erase(id);
         return;
     }
-    std::pair<uint64_t, Key> now{w.parent(id).v, key_of(*p)};
-    auto it = at_.find(id.v);
-    if (it != at_.end()) {
-        if (it->second == now) return;
-        children_[it->second.first].erase({it->second.second, id});
-    }
-    children_[now.first].insert({now.second, id});
+    const Id parent = w.parent(id);
+    const std::pair<uint64_t, Key> now{parent.v, key_of(*p)};
+    const auto it = at_.find(id.v);
+    if (it != at_.end() && it->second == now) return;
+    // Its parent is where the world has it first, so the index is a tree at any time.
+    if (at_.contains(parent.v)) update(w, parent);
+    if (it != at_.end()) leave_siblings(id.v);
     at_[id.v] = now;
-    ++version_;
+    children_[now.first].insert({now.second, id});
+    if (!at_.contains(now.first)) tops_.insert(now.first);
+    tops_.erase(id.v);
+    moved_.push_back(id.v);
 }
 
 void Index::erase(Id id) {
-    auto it = at_.find(id.v);
-    if (it == at_.end()) return;
-    auto kids = children_.find(it->second.first);
-    kids->second.erase({it->second.second, id});
-    if (kids->second.empty()) children_.erase(kids);
-    at_.erase(it);
-    ++version_;
+    if (!at_.contains(id.v)) return;
+    leave_siblings(id.v);
+    at_.erase(id.v);
+    ranks_.erase(id.v);
+    const std::set<Entry>* kids = children(id);
+    if (!kids) return;
+    tops_.insert(id.v);
+    for (const Entry& e : *kids) moved_.push_back(e.id.v);
+}
+
+void Index::leave_siblings(uint64_t id) {
+    const auto [parent, key] = at_.at(id);
+    const auto siblings = children_.find(parent);
+    siblings->second.erase({key, Id(id)});
+    if (!siblings->second.empty()) return;
+    children_.erase(siblings);
+    tops_.erase(parent);
 }
 
 void Index::rebuild(World& w) {
     children_.clear();
     at_.clear();
-    ++version_;
+    tops_.clear();
+    ranks_.clear();
     w.query<const Placement>().each([&](Id id, const Placement&) { update(w, id); });
 }
 
@@ -274,37 +291,90 @@ std::optional<std::pair<Id, Entry>> Index::find(Id id) const {
     return std::make_pair(Id(it->second.first), Entry{it->second.second, id});
 }
 
-uint32_t Index::rank(Id id) const {
-    if (ranked_ != version_) rank_all();
-    auto it = ranks_.find(id.v);
-    return it == ranks_.end() ? UINT32_MAX : it->second;
+uint64_t Index::rank(Id id) const {
+    rank_new();
+    const auto it = ranks_.find(id.v);
+    return it == ranks_.end() ? UINT64_MAX : it->second;
 }
 
-// Depth first from each parent the index does not hold, in id order: a parent, then its children in key order.
-void Index::rank_all() const {
-    ranks_.clear();
-    ranks_.reserve(at_.size());
-    std::vector<uint64_t> tops;
-    for (const auto& [parent, kids] : children_)
-        if (!at_.count(parent)) tops.push_back(parent);
-    std::sort(tops.begin(), tops.end());
-    uint32_t next = 0;
-    std::vector<uint64_t> stack;
-    auto push_children = [&](uint64_t parent) {
-        auto it = children_.find(parent);
-        if (it == children_.end()) return;
-        for (auto e = it->second.rbegin(); e != it->second.rend(); ++e) stack.push_back(e->id.v);
-    };
-    for (uint64_t top : tops) {
-        push_children(top);
-        while (!stack.empty()) {
-            uint64_t id = stack.back();
-            stack.pop_back();
-            ranks_[id] = next++;
-            push_children(id);
+bool Index::follow_ranks(uint64_t& seen, const std::function<void(Id)>& f) const {
+    rank_new();
+    const bool known = seen >= ranked_before_;
+    if (known)
+        for (size_t i = size_t(seen - ranked_before_); i < ranked_.size(); ++i) f(Id(ranked_[i]));
+    seen = ranked_before_ + ranked_.size();
+    return known;
+}
+
+// Tree order: from each parent the index doesn't hold, in id order, a parent before its children and these by key.
+uint64_t Index::last_under(uint64_t id) const {
+    while (const std::set<Entry>* kids = children(Id(id))) id = kids->rbegin()->id.v;
+    return id;
+}
+
+uint64_t Index::before(uint64_t id) const {
+    const auto [parent, key] = at_.at(id);
+    const std::set<Entry>& siblings = children_.at(parent);
+    const auto here = siblings.find({key, Id(id)});
+    if (here != siblings.begin()) return last_under(std::prev(here)->id.v);
+    if (at_.contains(parent)) return parent;
+    const auto top = tops_.find(parent);
+    return top == tops_.begin() ? 0 : last_under(*std::prev(top));
+}
+
+uint64_t Index::after(uint64_t id) const {
+    for (;;) {
+        const auto [parent, key] = at_.at(id);
+        const std::set<Entry>& siblings = children_.at(parent);
+        const auto later = std::next(siblings.find({key, Id(id)}));
+        if (later != siblings.end()) return later->id.v;
+        if (!at_.contains(parent)) {
+            const auto top = tops_.upper_bound(parent);
+            return top == tops_.end() ? 0 : children_.at(*top).begin()->id.v;
         }
+        id = parent;
     }
-    ranked_ = version_;
+}
+
+uint64_t Index::next(uint64_t id) const {
+    const std::set<Entry>* kids = children(Id(id));
+    return kids ? kids->begin()->id.v : after(id);
+}
+
+void Index::unrank(uint64_t id) const {
+    ranks_.erase(id);
+    if (const std::set<Entry>* kids = children(Id(id)))
+        for (const Entry& e : *kids) unrank(e.id.v);
+}
+
+// Each run of entities without a rank gets numbers between those beside it, and where there is little room, so do some after it.
+void Index::rank_new() const {
+    const std::vector<uint64_t> moved = std::exchange(moved_, {});
+    for (uint64_t id : moved) unrank(id);
+    const auto rank_of = [&](uint64_t id, uint64_t none) {
+        const auto it = ranks_.find(id);
+        return it == ranks_.end() ? none : it->second;
+    };
+    for (uint64_t id : moved) {
+        if (!at_.contains(id) || ranks_.contains(id)) continue;
+        uint64_t under = before(id), over = id;
+        for (; under && !ranks_.contains(under); under = before(under)) over = under;
+        uint64_t rank = rank_of(under, 0), step = 0, least = kLeastRankStep;
+        std::vector<uint64_t> run;
+        for (;; over = next(over)) {
+            step = std::min(kRankStep, (rank_of(over, UINT64_MAX) - rank) / (run.size() + 1));
+            const bool ranked = ranks_.contains(over);
+            if (!over || (ranked && step >= least)) break;
+            if (ranked) least = kNewRankStep;
+            run.push_back(over);
+        }
+        for (uint64_t one : run) ranks_[one] = rank += step;
+        ranked_.insert(ranked_.end(), run.begin(), run.end());
+    }
+    if (ranked_.size() <= 2 * at_.size()) return;
+    const size_t old = ranked_.size() - at_.size();
+    ranked_.erase(ranked_.begin(), ranked_.begin() + std::ptrdiff_t(old));
+    ranked_before_ += old;
 }
 
 Key after_last(const Index& index, Id parent, Id id) {
