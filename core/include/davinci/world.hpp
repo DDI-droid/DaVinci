@@ -195,7 +195,40 @@ private:
 };
 using SystemFn = Function<World&>;
 using EntityFn = Function<World&, Id>;
-using ObserverFn = Function<World&, Id, const void*>;
+
+// What an observer hears in one call: one thing that happened, or events of its type that stand in a row.
+struct HeardRow {
+    Id id;
+    const void* value = nullptr;
+    // The packed events after this one, which it hears too as long as nobody's part in them changes.
+    const std::byte *next = nullptr, *end = nullptr;
+    TypeId type = kNoType;
+    uint64_t systems_version = 0;
+    Author author{};
+    // Goes to the next event, if this call hears it.
+    bool advance(World& w);
+};
+
+// The code of an observer: f(World&, Id, const void*), called for each thing in a row.
+class ObserverFn {
+public:
+    template <class F>
+        requires(!std::is_same_v<std::remove_cvref_t<F>, ObserverFn> && std::is_invocable_v<F&, World&, Id, const void*>)
+    ObserverFn(F&& fn) : ObserverFn(plain_function<World&, Id, const void*>(fn), std::forward<F>(fn)) {}
+    // For a plain function that `fn` calls.
+    template <class F> ObserverFn(PlainCode plain, F&& fn)
+        : plain_(plain), run_([fn = std::forward<F>(fn)](World& w, HeardRow& row) {
+              do fn(w, row.id, row.value);
+              while (row.advance(w));
+          }) {}
+    void operator()(World& w, HeardRow& row) const { run_(w, row); }
+    // The plain function handed in, if it was one.
+    PlainCode plain() const { return plain_; }
+
+private:
+    PlainCode plain_;
+    std::function<void(World&, HeardRow&)> run_;
+};
 
 namespace detail {
 // Whose code this is compiled for: agents' has templates of its own, by whose names a process that starts again finds them.
@@ -759,6 +792,7 @@ private:
     friend class QueryBase;
     friend class AsyncSystems;
     friend class Copy;
+    friend struct HeardRow;
 
     struct System {
         std::string name;
@@ -957,8 +991,8 @@ private:
     void hear_structure(size_t end);
     void hear_changes(size_t end);
     void hear_events();
-    void tell(Observer& o, Id id, const void* value);
-    void tell(ObserverList& list, Id id, const void* value, uint64_t op = ~uint64_t(0));
+    void tell(Observer& o, HeardRow& row);
+    void tell(ObserverList& list, HeardRow& row, uint64_t op = ~uint64_t(0));
     void tell(Hears what, TypeId t, Id id, const void* value, uint64_t op);
     void tell_added(TypeId t, Id id, uint64_t op);
     void tell_removed(TypeId t, Id id, uint64_t op);
@@ -1137,6 +1171,20 @@ template <class... Ts> template <class X> Query<Ts...>& Query<Ts...>::without() 
     matched_.clear();
     seen_ = 0;
     return *this;
+}
+
+// What the call for one event changed can end the row: the rest is then told event by event as it is now.
+DV_INLINE bool HeardRow::advance(World& w) {
+    w.flush();
+    if (next == end || w.systems_version_ != systems_version || !(w.author_ == author)) return false;
+    World::EventHdr h;
+    std::memcpy(&h, next, sizeof(h));
+    if (h.type != type) return false;
+    id = h.id;
+    value = next + sizeof(h);
+    next += sizeof(h) + align_up(h.size, 8);
+    w.event_step_ = h.step;
+    return true;
 }
 
 inline QueryBase::Iterating::Iterating(World* world) : w(world) {

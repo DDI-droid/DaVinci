@@ -1197,24 +1197,26 @@ void World::tidy() {
 }
 
 // One of an entity hears that entity only, and once it is gone, only what went with it.
-void World::tell(Observer& o, Id id, const void* value) {
+void World::tell(Observer& o, HeardRow& row) {
     if (o.ended || o.stopped || !author_enabled(o.settings.author.agent)) return;
-    if (const Id own = o.settings.entity; own && (own != id || (o.hears != Hears::Removed && !s_->alive(own)))) return;
-    if (o.hears == Hears::Changed && !s_->has(id, o.type)) return;
+    if (const Id own = o.settings.entity; own && (own != row.id || (o.hears != Hears::Removed && !s_->alive(own)))) return;
+    if (o.hears == Hears::Changed && !s_->has(row.id, o.type)) return;
     write_as(o.settings.author);
-    o.fn(*this, id, value);
-    flush();
+    row.systems_version = systems_version_;
+    row.author = author_;
+    o.fn(*this, row);
 }
 
 // An observer added meanwhile hears what comes after it.
-void World::tell(ObserverList& list, Id id, const void* value, uint64_t op) {
+void World::tell(ObserverList& list, HeardRow& row, uint64_t op) {
     for (size_t i = 0, n = list.size(); i < n; ++i)
-        if (list[i]->from <= op) tell(*list[i], id, value);
+        if (list[i]->from <= op) tell(*list[i], row);
 }
 
 void World::tell(Hears what, TypeId t, Id id, const void* value, uint64_t op) {
     const auto of_type = observers_[size_t(what)].find(t);
-    if (of_type != observers_[size_t(what)].end()) tell(of_type->second, id, value, op);
+    HeardRow row{id, value};
+    if (of_type != observers_[size_t(what)].end()) tell(of_type->second, row, op);
 }
 
 void World::tell_added(TypeId t, Id id, uint64_t op) {
@@ -1243,7 +1245,8 @@ void World::hear_existing() {
             const Store::Seat seat = s_->seat_of(id);
             const void* value = s_->get(seat, o->type);
             if (!value || (o->hears == Hears::Changed && !told_.at(o->type).same(s_->type(o->type), id, seat.slot, value))) continue;
-            tell(*o, id, value);
+            HeardRow row{id, value};
+            tell(*o, row);
         }
     }
 }
@@ -1292,7 +1295,10 @@ void World::hear_changes(size_t end) {
         const Store::Seat seat = s_->seat_of(c.id);
         const void* value = s_->get(seat, type);
         if (!value) continue;
-        if (const std::byte* news = told->news(s_->type(type), c.id, seat.slot, value)) tell(*list, c.id, news);
+        if (const std::byte* news = told->news(s_->type(type), c.id, seat.slot, value)) {
+            HeardRow row{c.id, news};
+            tell(*list, row);
+        }
     }
 }
 
@@ -1301,17 +1307,27 @@ void World::hear_events() {
     events_work_.swap(events_);
     TypeId type = kNoType;
     ObserverList* list = nullptr;
-    each_event(events_work_, [&](const RaisedEvent& e) {
-        if (e.type != type) {
-            type = e.type;
+    const std::byte *at = events_work_.data(), *end = at + events_work_.size();
+    while (at != end) {
+        EventHdr h;
+        std::memcpy(&h, at, sizeof(h));
+        if (h.type != type) {
+            type = h.type;
             const auto of_type = observers_[size_t(Hears::Event)].find(type);
             list = of_type == observers_[size_t(Hears::Event)].end() ? nullptr : &of_type->second;
         }
-        if (!list) return;
-        event_step_ = e.step;
-        tell(*list, e.id, e.bytes.data());
+        HeardRow row{h.id, at + sizeof(h)};
+        at += sizeof(h) + align_up(h.size, 8);
+        if (!list) continue;
+        const bool alone = list->size() == 1 && !list->front()->settings.entity;
+        row.next = at;
+        row.end = alone ? end : at;
+        row.type = type;
+        event_step_ = h.step;
+        tell(*list, row);
         event_step_ = kNoEventStep;
-    });
+        at = row.next;
+    }
     keep_for_publish(events_work_);
 }
 
