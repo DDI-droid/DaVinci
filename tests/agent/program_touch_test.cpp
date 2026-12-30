@@ -19,6 +19,7 @@
 #include "davinci/lib/ink_interact.hpp"
 #include "davinci/lib/interact.hpp"
 #include "davinci/lib/routing.hpp"
+#include "davinci/lib/share.hpp"
 #include "davinci/lib/trackpad.hpp"
 #include "davinci/payloads.hpp"
 #include "davinci/save.hpp"
@@ -782,10 +783,10 @@ TEST_CASE("program touch: only the iPad whose finger is on a trackpad window has
     Rig r(2);
     Touched t(r, "mouse 336699");
     IPad& other = r.pad(1);
-    const Id theirs = r.show(other, t.stream);
-    touchable(r, other, theirs);
     as_trackpad(r, t.pad, t.window);
-    as_trackpad(r, other, theirs);
+    // The same window on the other iPad, which dv.share made.
+    const Id theirs = dv::share::in_tree(r.w, t.window, other.here);
+    REQUIRE(r.until([&] { return other.w().has<process::WindowCursor>(theirs) && other.w().has<dv::SendTo<Input>>(theirs); }, kSoonMs));
     Hands hands(t.pad);
     hands.touch(1, Phase::Down, t.at({10, 10}));
     hands.touch(1, Phase::Move, t.at({20, 10}));
@@ -793,6 +794,7 @@ TEST_CASE("program touch: only the iPad whose finger is on a trackpad window has
     r.run_for(200ms);
     CHECK(cursors(t.pad).size() == 1);
     CHECK(cursors(other).empty());
+    CHECK(other.w().get<process::WindowCursor>(theirs)->picture == t.pad.w().get<process::WindowCursor>(t.window)->picture);
 
     r.w.remove<dv::SendTo<Input>>(t.window);
     CHECK(t.soon([&] { return cursors(t.pad).empty(); }));
