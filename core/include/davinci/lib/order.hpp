@@ -34,7 +34,7 @@ struct Entry {
 using MayChange = std::function<bool(World&, Id)>;
 bool any_may_change(World& w, Id id);
 
-// Each parent's children in order, and dense ranks in tree order, kept from Placement and parent changes on this device.
+// Each parent's children in order, and ranks in tree order, kept from Placement and parent changes on this device.
 class Index {
 public:
     // An element whose Placement or parent this step added, changed or removed.
@@ -46,19 +46,31 @@ public:
     const std::set<Entry>* children(Id parent) const;
     // The parent and key the index holds for an element.
     std::optional<std::pair<Id, Entry>> find(Id id) const;
-    // Dense ranks in tree order from 0; an element the index does not hold ranks last.
-    uint32_t rank(Id id) const;
-    // Bumped whenever any element's parent or key changes, so ranks are worked out again only then.
-    uint64_t version() const { return version_; }
+    // Numbers in tree order, with room between them, so that an entity keeps its own while others come and go; one the index does not hold ranks last.
+    uint64_t rank(Id id) const;
+    // f(Id) for each entity that got a rank since `seen`, which moves on; false when that is too long ago to know them.
+    bool follow_ranks(uint64_t& seen, const std::function<void(Id)>& f) const;
 
 private:
-    void rank_all() const;
+    // Neighbours in tree order, 0 for none: the last under an entity, the one before it, the one after all under it, and the next.
+    uint64_t last_under(uint64_t id) const;
+    uint64_t before(uint64_t id) const;
+    uint64_t after(uint64_t id) const;
+    uint64_t next(uint64_t id) const;
+    void leave_siblings(uint64_t id);
+    void unrank(uint64_t id) const;
+    void rank_new() const;
 
     std::unordered_map<uint64_t, std::set<Entry>> children_;
     std::unordered_map<uint64_t, std::pair<uint64_t, Key>> at_;
-    uint64_t version_ = 0;
-    mutable uint64_t ranked_ = ~uint64_t(0);
-    mutable std::unordered_map<uint64_t, uint32_t> ranks_;
+    // The parents of some that the index doesn't hold itself, in their order.
+    std::set<uint64_t> tops_;
+    mutable std::unordered_map<uint64_t, uint64_t> ranks_;
+    // Whose rank, and that of all under them, is no longer right.
+    mutable std::vector<uint64_t> moved_;
+    // Who got a rank last, and how many did before those.
+    mutable std::vector<uint64_t> ranked_;
+    mutable uint64_t ranked_before_ = 0;
 };
 
 // A key above the last of the parent's children, jittered by the element's id.

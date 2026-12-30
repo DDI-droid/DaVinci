@@ -7,6 +7,7 @@
 #include <bit>
 #include <cmath>
 #include <cstring>
+#include <deque>
 #include <map>
 #include <unordered_map>
 #include <utility>
@@ -128,6 +129,8 @@ struct Atlas::Impl {
     std::unordered_map<Hash128, std::unique_ptr<Font>, Hash128Hash> fonts;
     Ranges ranges;
     std::vector<Written> written;
+    // Which blobs nothing held at a rendering and since when, the longest first; some are held again by now.
+    std::deque<std::pair<AtlasKey, uint64_t>> idle;
     uint64_t rendering = 0;
     hb_gpu_draw_t* draw = hb_gpu_draw_create_or_fail();
     // The outline that is encoded beside the steps for an entity, once it is.
@@ -158,6 +161,11 @@ struct Atlas::Impl {
         else written.back().texels.insert(written.back().texels.end(), texels.begin(), texels.end());
     }
 
+    void let_go(const AtlasKey& k, Entry& e) {
+        e.idle_since = rendering;
+        idle.push_back({k, rendering});
+    }
+
     Lookup store(const AtlasKey& k, Encoded made) {
         if (!made.refused.empty()) return {Found::Refused, nullptr, k, made.refused};
         if (!made.texels.empty()) {
@@ -167,7 +175,7 @@ struct Atlas::Impl {
         }
         Entry& e = entries[k];
         e.blob = made.blob;
-        e.idle_since = rendering;
+        let_go(k, e);
         return found(k, e);
     }
 
@@ -239,19 +247,17 @@ void Atlas::hold(const AtlasKey& k) {
 void Atlas::release(const AtlasKey& k) {
     auto it = impl_->entries.find(k);
     if (it == impl_->entries.end() || it->second.holders == 0) return;
-    if (--it->second.holders == 0) it->second.idle_since = impl_->rendering;
+    if (--it->second.holders == 0) impl_->let_go(k, it->second);
 }
 
 void Atlas::sweep(uint64_t rendering) {
     impl_->rendering = rendering;
-    for (auto it = impl_->entries.begin(); it != impl_->entries.end();) {
-        const Impl::Entry& e = it->second;
-        if (e.holders == 0 && rendering - e.idle_since > kKeepRenderings) {
-            if (e.blob.texels) impl_->ranges.give(e.blob.at - kCoverTexels, kCoverTexels + e.blob.texels);
-            it = impl_->entries.erase(it);
-        } else {
-            ++it;
-        }
+    for (; !impl_->idle.empty() && rendering - impl_->idle.front().second > kKeepRenderings; impl_->idle.pop_front()) {
+        const auto [key, since] = impl_->idle.front();
+        const auto it = impl_->entries.find(key);
+        if (it == impl_->entries.end() || it->second.holders || it->second.idle_since != since) continue;
+        if (const Blob& b = it->second.blob; b.texels) impl_->ranges.give(b.at - kCoverTexels, kCoverTexels + b.texels);
+        impl_->entries.erase(it);
     }
 }
 

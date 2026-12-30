@@ -89,11 +89,17 @@ private:
 } // namespace
 
 // After the key of any entity.
-constexpr DrawKey kOverAll{std::numeric_limits<int32_t>::max(), std::numeric_limits<uint32_t>::max(), Id(~uint64_t(0))};
+constexpr DrawKey kOverAll{std::numeric_limits<int32_t>::max(), std::numeric_limits<uint64_t>::max(), Id(~uint64_t(0))};
+
+// At most so many entities, and items of several, share a block of the order; one that is laid out begins with half of them, and has an eighth more places than items unless the board only grows at the end.
+constexpr size_t kBlockEntities = 256;
+constexpr uint32_t kBlockItems = 1024, kSpare = 8;
+// Off any board.
+constexpr double kNowhere = 1e30;
 
 struct GpuScene::Pools {
     Ranges items, slots;
-    Dirty items_written, elements_written;
+    Dirty items_written, elements_written, order_written;
     Later later;
 };
 
@@ -282,12 +288,14 @@ void GpuScene::update(uint32_t methods, const MakingTime& time) {
             for (Handle kid : s.kids(h)) subtree.push_back(kid);
         }
     }
+    const auto reranked = [&](Id id) { to_refresh_.insert(id.v); };
+    if (!order_index_.follow_ranks(ranks_seen_, reranked))
+        for (const auto& [v, m] : members_) reranked(Id(v));
     for (uint64_t v : std::exchange(to_refresh_, {}))
         if (members_.count(v) && !moves(v)) refresh(Id(v));
     if (smoothing_)
         for (const Smoothing::Moving& m : smoothing_->moving())
             if (const auto member = members_.find(m.id.v); member != members_.end()) write(m.id, member->second, m.drawn);
-    if (order_dirty_ || order_index_.version() != indexed_) rebuild_order();
 }
 
 // An entity's own items, or a node's picture of it until they can be drawn; false when the scene draws nothing of it.
@@ -333,7 +341,6 @@ void GpuScene::remake(Id id, bool first, Loader* beside) {
     if (fresh) {
         m.slot = pools_->slots.take(1);
         if (pools_->slots.end() > elements_.size()) elements_.resize(pools_->slots.end());
-        order_dirty_ = true;
     }
     for (const AtlasKey& k : m.held) atlas_.release(k);
     m.held = std::move(out.held);
@@ -343,14 +350,12 @@ void GpuScene::remake(Id id, bool first, Loader* beside) {
         m.first = n ? pools_->items.take(n) : 0;
         m.count = n;
         if (pools_->items.end() > items_.size()) items_.resize(pools_->items.end());
-        order_dirty_ = true;
     }
     for (uint32_t i = 0; i < n; ++i) {
         items_[m.first + i] = out.items[i];
         items_[m.first + i].element = m.slot;
     }
     pools_->items_written.mark(m.first, n);
-    if (m.image != out.has_image) order_dirty_ = true;
     m.image = out.has_image;
     refresh(id);
 }
@@ -369,9 +374,11 @@ void GpuScene::write(Id id, Member& m, const WorldPlacement& at) {
     }
     elements_[m.slot] = element_data(id, shown, b ? *b : Bounds{});
     pools_->elements_written.mark(m.slot, 1);
-    DrawKey k = draw_key(at, id, order_index_);
-    if (k.layer != m.key.layer || k.rank != m.key.rank || k.id.v != m.key.id.v) order_dirty_ = true;
-    m.key = k;
+    const Placed now{draw_key(at, id, order_index_), m.first, m.count, m.image};
+    if (now == m.placed) return;
+    take_from_order(m.placed);
+    put_in_order(now);
+    m.placed = now;
 }
 
 void GpuScene::remove(Id id) {
@@ -380,38 +387,128 @@ void GpuScene::remove(Id id) {
     if (it == members_.end()) return;
     Member& m = it->second;
     for (const AtlasKey& k : m.held) atlas_.release(k);
+    take_from_order(m.placed);
     pools_->items.give(m.first, m.count);
     pools_->slots.give(m.slot, 1);
     members_.erase(it);
     waiting_.erase(id.v);
-    order_dirty_ = true;
 }
 
-// Members sorted by draw key, each element's items together, so a stable compaction keeps draw order.
-void GpuScene::rebuild_order() {
-    placed_.clear();
-    placed_.reserve(members_.size());
-    for (auto& [v, m] : members_) {
-        if (const WorldPlacement* at = w_.get<WorldPlacement>(Id(v))) m.key = draw_key(*at, Id(v), order_index_);
-        placed_.push_back({m.key, v, 0, m.count, m.image});
+// The last block that begins before the key, or the first.
+size_t GpuScene::block_of(const DrawKey& key) const {
+    const auto after = std::partition_point(blocks_.begin(), blocks_.end(), [&](const Block& b) { return !drawn_before(key, b.placed.front().key); });
+    return after == blocks_.begin() ? 0 : size_t(after - blocks_.begin()) - 1;
+}
+
+void GpuScene::put_in_order(const Placed& p) {
+    if (blocks_.empty()) blocks_.emplace_back();
+    const size_t i = blocks_.front().placed.empty() ? 0 : block_of(p.key);
+    Block& b = blocks_[i];
+    b.placed.insert(std::partition_point(b.placed.begin(), b.placed.end(), [&](const Placed& o) { return drawn_before(o.key, p.key); }), p);
+    b.items += p.count;
+    items_placed_ += p.count;
+    const bool full = b.placed.size() > kBlockEntities || (b.items > kBlockItems && b.placed.size() > 1);
+    if (full || (b.items > b.room && i + 1 < blocks_.size())) make_room(i);
+    else write_block(i);
+}
+
+void GpuScene::take_from_order(const Placed& p) {
+    if (blocks_.empty()) return;
+    const size_t i = block_of(p.key);
+    Block& b = blocks_[i];
+    const auto at = std::find(b.placed.begin(), b.placed.end(), p);
+    if (at == b.placed.end()) return;
+    b.placed.erase(at);
+    b.items -= p.count;
+    items_placed_ -= p.count;
+    if (b.placed.empty()) lay_out(i ? i - 1 : 0, std::min(i + (i ? 1 : 2), blocks_.size()));
+    else if (board_items_ > 2 * items_placed_ + kBlockItems) lay_out(0, blocks_.size());
+    else write_block(i);
+}
+
+// Lays a block out anew with as many beside it as have some places to spare between them; at the end of the order there always are.
+void GpuScene::make_room(size_t block) {
+    size_t first = block, end = block + 1;
+    uint32_t items = blocks_[block].items, room = blocks_[block].room;
+    const auto add = [&](const Block& b) {
+        items += b.items;
+        room += b.room;
+    };
+    while (end < blocks_.size() && room < items + items / (2 * kSpare)) {
+        add(blocks_[end++]);
+        if (first) add(blocks_[--first]);
     }
-    std::sort(placed_.begin(), placed_.end(), [](const Placed& a, const Placed& b) { return drawn_before(a.key, b.key); });
-    order_.clear();
-    for (Placed& p : placed_) {
-        p.begin = uint32_t(order_.size());
-        const Member& m = members_.at(p.id);
-        for (uint32_t k = 0; k < m.count; ++k) order_.push_back(m.first + k);
+    lay_out(first, end);
+}
+
+// Cuts what some blocks hold into new ones, which share their free places; those at the end of the order get as many as they need.
+void GpuScene::lay_out(size_t first, size_t end) {
+    const bool last = end == blocks_.size();
+    const uint32_t from = blocks_[first].begin, to = blocks_[end - 1].begin + blocks_[end - 1].room;
+    std::vector<Block> fresh;
+    uint32_t items = 0;
+    for (size_t i = first; i < end; ++i)
+        for (const Placed& p : blocks_[i].placed) {
+            if (fresh.empty() || fresh.back().placed.size() == kBlockEntities / 2 || fresh.back().items + p.count > kBlockItems / 2) fresh.emplace_back();
+            fresh.back().placed.push_back(p);
+            fresh.back().items += p.count;
+            items += p.count;
+        }
+    const uint32_t spare = !last ? to - from - items : end - first > 1 ? items / kSpare : 0;
+    uint32_t at = from;
+    for (Block& b : fresh) {
+        b.begin = at;
+        b.room = b.items + uint32_t(uint64_t(spare) * b.items / std::max(items, 1u));
+        at += b.room;
     }
-    board_items_ = uint32_t(order_.size());
-    order_over();
-    indexed_ = order_index_.version();
-    order_dirty_ = false;
+    if (last) order_.resize(std::max<size_t>(order_.size(), at));
+    else fresh.back().room += to - at;
+    const auto place = blocks_.erase(blocks_.begin() + std::ptrdiff_t(first), blocks_.begin() + std::ptrdiff_t(end));
+    blocks_.insert(place, std::make_move_iterator(fresh.begin()), std::make_move_iterator(fresh.end()));
+    for (size_t i = 0; i < fresh.size(); ++i) write_block(first + i);
+    if (blocks_.empty()) {
+        board_items_ = 0;
+        order_over();
+    }
+}
+
+// The items of a block's entities, then its free places; the last block has none.
+void GpuScene::write_block(size_t block) {
+    Block& b = blocks_[block];
+    if (block + 1 == blocks_.size()) {
+        b.room = b.items;
+        board_items_ = b.begin + b.items;
+        order_over();
+    }
+    b.images = std::any_of(b.placed.begin(), b.placed.end(), [](const Placed& p) { return p.image; });
+    uint32_t at = b.begin;
+    for (const Placed& p : b.placed)
+        for (uint32_t k = 0; k < p.count; ++k) order_[at++] = p.first + k;
+    for (; at < b.begin + b.room; ++at) order_[at] = unseen_item();
+    pools_->order_written.mark(b.begin, b.room);
+}
+
+// An item so far away that no view shows it.
+uint32_t GpuScene::unseen_item() {
+    if (unseen_) return *unseen_;
+    WorldPlacement off;
+    off.pos = {kNowhere, kNowhere, 0};
+    const uint32_t slot = pools_->slots.take(1);
+    unseen_ = pools_->items.take(1);
+    elements_.resize(std::max<size_t>(elements_.size(), pools_->slots.end()));
+    items_.resize(std::max<size_t>(items_.size(), pools_->items.end()));
+    elements_[slot] = element_data(Id{}, off, {});
+    items_[*unseen_] = {};
+    items_[*unseen_].element = slot;
+    pools_->elements_written.mark(slot, 1);
+    pools_->items_written.mark(*unseen_, 1);
+    return *unseen_;
 }
 
 void GpuScene::order_over() {
     order_.resize(board_items_);
     for (uint32_t i = 0; i < over_.count; ++i) order_.push_back(over_.first + i);
-    order_changed_ = true;
+    pools_->order_written.mark(board_items_, over_.count);
 }
 
 void GpuScene::draw_over(const ItemBuilder& made, std::span<const ElementData> records) {
@@ -454,21 +551,26 @@ std::vector<Segment> GpuScene::segments(std::span<const DrawKey> others) const {
         if (open && end > run.begin) out.push_back({run.begin, end, run.first, {}});
         open = false;
     };
-    for (const Placed& p : placed_) {
-        if (p.count == 0) continue;
-        bool cut = false;
-        while (next < others.size() && drawn_before(others[next], p.key)) {
-            cut = true;
-            ++next;
-        }
-        if (cut || p.image) close(p.begin);
-        if (p.image) {
-            out.push_back({p.begin, p.begin + p.count, p.key, Id(p.id)});
-            continue;
-        }
-        if (!open) {
-            run = {p.begin, 0, p.key, {}};
-            open = true;
+    for (const Block& b : blocks_) {
+        if (open && !b.images && (next == others.size() || !drawn_before(others[next], b.placed.back().key))) continue;
+        uint32_t end = b.begin;
+        for (const Placed& p : b.placed) {
+            if (p.count == 0) continue;
+            const uint32_t begin = std::exchange(end, end + p.count);
+            bool cut = false;
+            while (next < others.size() && drawn_before(others[next], p.key)) {
+                cut = true;
+                ++next;
+            }
+            if (cut || p.image) close(begin);
+            if (p.image) {
+                out.push_back({begin, end, p.key, p.key.id});
+                continue;
+            }
+            if (!open) {
+                run = {begin, 0, p.key, {}};
+                open = true;
+            }
         }
     }
     close(board_items_);
@@ -477,15 +579,25 @@ std::vector<Segment> GpuScene::segments(std::span<const DrawKey> others) const {
 }
 
 std::vector<Segment> GpuScene::segments_of(Id only) const {
-    for (const Placed& p : placed_)
-        if (p.id == only.v && p.count) return {{p.begin, p.begin + p.count, p.key, p.image ? only : Id{}}};
-    return {};
+    const auto member = members_.find(only.v);
+    if (member == members_.end() || !member->second.placed.count) return {};
+    const Placed& own = member->second.placed;
+    const Block& b = blocks_[block_of(own.key)];
+    uint32_t begin = b.begin;
+    for (auto p = b.placed.begin(); *p != own; ++p) begin += p->count;
+    return {{begin, begin + own.count, own.key, own.image ? only : Id{}}};
 }
 
 std::vector<std::pair<uint32_t, uint32_t>> GpuScene::take_items_written() { return pools_->items_written.take(); }
 
 std::vector<std::pair<uint32_t, uint32_t>> GpuScene::take_elements_written() { return pools_->elements_written.take(); }
 
-bool GpuScene::take_order_changed() { return std::exchange(order_changed_, false); }
+std::vector<std::pair<uint32_t, uint32_t>> GpuScene::take_order_written() {
+    std::vector<std::pair<uint32_t, uint32_t>> out = pools_->order_written.take();
+    // The order may have become shorter since.
+    for (auto& [first, end] : out) end = std::min(end, uint32_t(order_.size()));
+    std::erase_if(out, [](const auto& range) { return range.first >= range.second; });
+    return out;
+}
 
 } // namespace dv::render

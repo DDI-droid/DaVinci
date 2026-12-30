@@ -783,7 +783,7 @@ bool Renderer::sync_scene(std::string& error) {
     for (auto [first, end] : s.take_items_written()) write(scene_items_, first * sizeof(Item), std::as_bytes(std::span(s.items()).subspan(first, end - first)));
     for (auto [first, end] : s.take_elements_written())
         write(scene_elements_, first * sizeof(ElementData), std::as_bytes(std::span(s.elements()).subspan(first, end - first)));
-    if (s.take_order_changed()) write(scene_order_, 0, std::as_bytes(std::span(s.order())));
+    for (auto [first, end] : s.take_order_written()) write(scene_order_, first * sizeof(uint32_t), std::as_bytes(std::span(s.order()).subspan(first, end - first)));
     for (const Written& w : s.atlas().take_written()) write(scene_atlas_, w.at * sizeof(Texel), std::as_bytes(std::span(w.texels)));
     return true;
 }
@@ -1349,7 +1349,7 @@ RenderResult Renderer::render(const ViewParams& view, DeviceHandle target, uint3
     }
     bool submitted = d_.submit(&result.failed);
     result.drawn = submitted ? uint32_t(ready.size()) : 0;
-    result.scene_items = submitted && scene_ready ? scene.instances : 0;
+    result.scene_items = submitted && scene_ready ? scene_->items_drawn() : 0;
 
     sweep_pool();
     for (auto* m : {&samplers_, &constants_}) sweep(*m);
