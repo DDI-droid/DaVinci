@@ -23,16 +23,24 @@ struct GpuData {
 
 // Runs on the loader's threads, so it uses only what it is given.
 using PayloadView = std::function<bool(std::span<const std::byte> payload, GpuData& out, std::string& error)>;
+// How many bytes that will be, found without making it.
+using PayloadSize = std::function<uint64_t(std::span<const std::byte> payload)>;
 
 // "bytes" binds a payload as it is; "dv.image.rgba" decodes an image into a working-space texture, P3 tags honoured; "dv.model.mesh" and "dv.model.pictures" are a model's.
 class PayloadViews {
 public:
     PayloadViews();
-    void add(std::string name, PayloadView view);
+    // Without a size of its own, what it makes is taken to be as large as the payload.
+    void add(std::string name, PayloadView view, PayloadSize size = {});
     const PayloadView* find(std::string_view name) const;
+    uint64_t size(std::string_view name, std::span<const std::byte> payload) const;
 
 private:
-    std::map<std::string, PayloadView, std::less<>> views_;
+    struct View {
+        PayloadView make;
+        PayloadSize size;
+    };
+    std::map<std::string, View, std::less<>> views_;
 };
 
 } // namespace dv::render
