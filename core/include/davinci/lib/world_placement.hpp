@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <optional>
 
 #include "davinci/framework.hpp"
 
@@ -59,6 +60,14 @@ inline WorldPlacement compose(const WorldPlacement& parent, const Placement& loc
     return out;
 }
 
+namespace board {
+
+inline std::optional<WorldPlacement> world_placement_now(World& w, Id id) {
+    const WorldPlacement* last = w.get<WorldPlacement>(id);
+    return last ? std::optional<WorldPlacement>(*last) : std::nullopt;
+}
+
+} // namespace board
 } // namespace dv
 
 DV_FIELDS(dv::WorldPlacement, pos, rot, scale, layer, order, bmin, bmax)

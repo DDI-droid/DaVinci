@@ -219,6 +219,38 @@ dv::code_process::system(kIPad, "add", [](dv::World& w) {
     CHECK(added[1] == 0);
 }
 
+TEST_CASE("agents' code on an iPad: world_placement_now gives there too where an entity is once this turn has moved its parent") {
+    ScratchDir dir;
+    const std::string board = dir.path + "/board", log = dir.path + "/node.log";
+    Node node(board, log, kCompileMs, kForIPads);
+    REQUIRE_MESSAGE(attached(board), text_of(log));
+    App app(pairing_in(log));
+    REQUIRE_MESSAGE(app.joined(), text_of(log));
+    const Run put = clang(board, "", "#include \"davinci/lib/board.hpp\"\n" + with_ipad(app.ipad()) + R"cpp(
+struct Arm { double lens_at = 0; };
+dv::code_process::once([](dv::World& w) {
+    const dv::Id arm = w.create(kIPad.id);
+    w.set(arm, dv::Placement{{10, 0, 0}});
+    w.set(arm, Arm{});
+    w.set(w.create(arm), dv::Placement{{5, 0, 0}});
+});
+dv::code_process::system(kIPad, "swing", [](dv::World& w) {
+    w.query<Arm>().each([&](dv::Id id, Arm& arm) {
+        w.write<dv::Placement>(id)->pos.x += 1;
+        for (const dv::Id lens : w.kids(id))
+            if (const auto at = dv::board::world_placement_now(w, lens)) arm.lens_at = at->pos.x;
+    });
+});
+)cpp");
+    REQUIRE_MESSAGE(put.code == 0, put.output);
+    REQUIRE_MESSAGE(app.until([&] { return app.value<double>("Arm") > 16; }), (put.output + text_of(log)));
+    const Id lens = *app.w().kids(app.with("Arm")).begin();
+    for (int i = 0; i < 10; ++i) {
+        app.run(1);
+        CHECK(app.value<double>("Arm") == app.w().get<dv::WorldPlacement>(lens)->pos.x);
+    }
+}
+
 TEST_CASE("agents' code on an iPad: where one name stands for other code on the main node than on the iPad, each runs its own") {
     ScratchDir dir;
     const std::string board = dir.path + "/board", log = dir.path + "/node.log";

@@ -215,6 +215,24 @@ TEST_CASE("lasso: lines that main-node code moves stay under the finger that dra
     CHECK(t.forest.until([&] { return Table::at(t.one.w(), t.lines[0]).x > start[0].x + 101; }));
 }
 
+TEST_CASE("lasso: a finger that rests on selected lines while its iPad's link goes down has them again by itself once it is back") {
+    Table t;
+    t.hands.circle({120, 130}, 80);
+    REQUIRE(t.forest.until([&] { return t.w().query<const Selected>().count() == 3; }));
+    t.hands.touch(Phase::Down, {120, 115}, t.hands.finger);
+    t.hands.touch(Phase::Move, {150, 115}, t.hands.finger);
+    REQUIRE(t.forest.until([&] { return t.held(t.w(), t.lines) == 3; }));
+    t.one.m.stack->pause();
+    REQUIRE(t.forest.until([&] { return t.held(t.w(), t.lines) == 0; }));
+    t.one.m.stack->unpause();
+    REQUIRE(t.forest.until([&] { return up(t.w(), dv::kMainMachine, t.one.machine) && up(t.one.w(), t.one.machine, dv::kMainMachine); }));
+    t.forest.run(30);
+    CHECK(t.held(t.w(), t.lines) == 3);
+    CHECK(t.held(t.one.w(), t.lines) == 3);
+    t.hands.touch(Phase::Up, {150, 115}, t.hands.finger);
+    CHECK(t.forest.until([&] { return t.held(t.w(), t.lines) == 0; }));
+}
+
 TEST_CASE("lasso: what an iPad has selected outlives a short drop of its link, but not its app: closed and opened again, nothing is selected on either side") {
     Machine main = main_node("lasso-main");
     dv::board::Library library(*main.world);
