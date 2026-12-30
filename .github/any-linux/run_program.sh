@@ -6,7 +6,7 @@ tests=$(realpath "${2:?usage: run_program.sh UNPACKED_ARCHIVE BUILT_TESTS}")
 here=$(dirname "$(realpath "$0")")
 cd "$(mktemp -d)"
 
-PATH="$tests/compositor:$tests/process:$PATH" systemd-run --user --scope -p Delegate=yes "$programs/davinci-node" --board board --all-interfaces > node.log 2>&1 &
+PATH="$tests/compositor:$tests/process:$PATH" systemd-run --user --scope -p Delegate=yes "$programs/davinci-node" --board board --all-interfaces --no-port-mapping > node.log 2>&1 &
 node=$!
 trap 'kill "$node" || true; wait "$node" || true; cat node.log' EXIT
 for _ in $(seq 90); do

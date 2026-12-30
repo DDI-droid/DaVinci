@@ -107,7 +107,7 @@ bool runs(World& w, const std::string& name) {
 TEST_CASE("library: a running main node has everything of DaVinci's in it by name, and an agent stops and starts all but the eight it can't change") {
     ScratchDir dir;
     const std::string board = dir.path + "/board", log = dir.path + "/node.log";
-    node_run::Node node(board, log, node_run::kCompileMs, {"--all-interfaces"});
+    node_run::Node node(board, log, node_run::kCompileMs, {"--all-interfaces", "--no-port-mapping"});
     REQUIRE_MESSAGE(node_run::attached(board), node_run::text_of(log));
     const auto run = [&](const std::string& body) {
         const node_run::Run r = node_run::clang(board, "", kHeaders + now(body));

@@ -782,7 +782,7 @@ jobs:
         run: |
           docker run -d --name clean --network host -v "$PWD/$PROGRAMS.tar.gz:/root/$PROGRAMS.tar.gz:ro" -w /root ubuntu:24.04 sleep infinity
           docker exec clean tar xzf "$PROGRAMS.tar.gz"
-          docker exec -d clean script -qfec "./$PROGRAMS/davinci-node --board /root/board --all-interfaces" /root/node.log
+          docker exec -d clean script -qfec "./$PROGRAMS/davinci-node --board /root/board --all-interfaces --no-port-mapping" /root/node.log
           for i in $(seq 60); do
             if docker exec clean grep -qs davinci://join node.log && docker exec clean "./$PROGRAMS/davinci-clang" --board board --status | grep attached; then break; fi
             sleep 1
@@ -815,7 +815,7 @@ jobs:
         run: |
           docker commit clean installed > /dev/null
           docker network create first && docker network create second
-          docker run -d --name moving --network first -w /root installed "./$PROGRAMS/davinci-node" --board /root/moving --all-interfaces
+          docker run -d --name moving --network first -w /root installed "./$PROGRAMS/davinci-node" --board /root/moving --all-interfaces --no-port-mapping
           found_on() {
             address=$(docker inspect -f "{{(index .NetworkSettings.Networks \"$1\").IPAddress}}" moving)
             for i in $(seq 20); do

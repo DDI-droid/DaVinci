@@ -170,7 +170,7 @@ TEST_CASE("node: on a terminal it shows a code and its QR code while nothing is 
     const std::string board = dir.path + "/board", start = "davinci://join?address=";
     const Terminal terminal;
     {
-        Node node(board, terminal.name, kCompileMs, {"--all-interfaces"});
+        Node node(board, terminal.name, kCompileMs, kForIPads);
         REQUIRE_MESSAGE(terminal.shows("\x1b[0m"), terminal.shown());
         const std::string shown = terminal.shown(), link = shown.substr(std::min(shown.size(), shown.find(start)));
         const std::string code = part_of(link, "code");
@@ -183,14 +183,14 @@ TEST_CASE("node: on a terminal it shows a code and its QR code while nothing is 
     const std::string first = part_of(terminal.shown(), "code");
     {
         const Terminal next;
-        Node node(board, next.name, kCompileMs, {"--all-interfaces"});
+        Node node(board, next.name, kCompileMs, kForIPads);
         REQUIRE_MESSAGE(next.shows("\x1b[0m"), next.shown());
         CHECK(part_of(next.shown(), "code") != first);
         node.stop();
     }
     std::ofstream(dir.path + "/data/davinci/paired") << std::string(64, 'a') << " iPad 2026-12-27\n";
     const Terminal last;
-    Node node(board, last.name, kCompileMs, {"--all-interfaces"});
+    Node node(board, last.name, kCompileMs, kForIPads);
     REQUIRE_MESSAGE(last.shows("davinci-node pair"), last.shown());
     CHECK(last.shown().find(start) != std::string::npos);
     CHECK(last.shown().find("code=") == std::string::npos);
@@ -205,7 +205,7 @@ TEST_CASE("node: davinci-node pair gives the running main node's link with a new
     CHECK(none.code == 1);
     CHECK_MESSAGE(none.output.find("--all-interfaces") != std::string::npos, none.output);
 
-    Node node(dir.path + "/board", log, kCompileMs, {"--all-interfaces"});
+    Node node(dir.path + "/board", log, kCompileMs, kForIPads);
     const std::string known = said(log, "find it at ");
     CHECK(part_of(known, "code").empty());
     CHECK(only_its_owner_reads(dir.path + "/data/davinci/node.sock"));
@@ -261,7 +261,7 @@ TEST_CASE("node: with a list of paired devices it cannot read, davinci-node says
     CHECK(text_of(list) == torn);
 
     const std::string log = dir.path + "/node.log";
-    Node node(dir.path + "/board", log, kCompileMs, {"--all-interfaces"});
+    Node node(dir.path + "/board", log, kCompileMs, kForIPads);
     CHECK_MESSAGE(within(kPatience, [&] { return ended(node.pid); }), text_of(log));
     CHECK_MESSAGE(text_of(log).find(problem) != std::string::npos, text_of(log));
 }
@@ -270,7 +270,7 @@ TEST_CASE("node: --address says what goes into the pairing link, with the port t
     ScratchDir dir;
     const std::string board = dir.path + "/board", log = dir.path + "/node.log";
     {
-        Node node(board, log, kCompileMs, {"--all-interfaces", "--address", "100.64.0.7"});
+        Node node(board, log, kCompileMs, {"--all-interfaces", "--no-port-mapping", "--address", "100.64.0.7"});
         const Pairing given = found_in(log);
         CHECK(given.address.starts_with("100.64.0.7:"));
         // It is the port where a device that isn't paired is turned away.
