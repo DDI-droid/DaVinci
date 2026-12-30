@@ -53,8 +53,8 @@ GATE_METRICS = (("event_p50_added_ms", "<=", "the links' median event p50 over e
                 ("event_loaded_p50_ms", "<=", f"the links' median event p50 in the steady part of the bulk, {ARRIVAL}", {"tolerance_ms": 0.1}),
                 ("steady_p99_ms", "<=", "the worst link's absolute event p99 in the steady part of the bulk", {"tolerance_ms": 0.1}),
                 ("goodput_mbit", ">=", "every link's bulk bytes over the span from the first byte to the last", {"tolerance_fraction": 0.01}))
-# With several peers these are printed only.
-WHOLE_DELAYS = ("event_idle_p50_ms", "event_loaded_p50_ms")
+# With several peers this one is printed only.
+LOADED_DELAY = "event_loaded_p50_ms"
 PRINTED_ONLY = "Printed only: with 8 peers four runs came within 0.01 to 0.14 ms of failing, and main may not fail by chance (NET-GAP, 2026-12-28)."
 
 
@@ -336,7 +336,7 @@ def tolerance_text(extra: dict) -> str:
 for case, setup in GATE_CASES.items():
     where = f"{setup['peers']} peer{'s' if setup['peers'] > 1 else ''} into one receiving stack on {setup['path']}"
     for metric, op, measure, tolerance in GATE_METRICS:
-        printed = metric in WHOLE_DELAYS and setup["peers"] > 1
+        printed = metric == LOADED_DELAY and setup["peers"] > 1
         rule = PRINTED_ONLY if printed else (
             f"Fails only when ours is worse beyond that with the two {GATE_ROUNDS}-round [min, max] ranges apart, so runner noise cannot fail it and a real step "
             f"back always does.")
