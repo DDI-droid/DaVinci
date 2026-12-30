@@ -524,15 +524,16 @@ Renderer::OnDevice Renderer::on_device(Id entity, const Resource& r, const Paylo
         return OnDevice::Coming;
     }
     if (!c->no_memory) c->used = rendering_;
-    c->first |= first;
+    c->first |= first || (c->small() && entity == turn_);
     if (c->state == State::Asked && (c->first || Clock::now() < making_.until)) make_ahead(key, c);
-    // What is small waits for nothing larger, and for no time either when it was changed here.
+    // What is small waits for nothing larger, and for no time either when it was changed here or has waited longest.
     const bool in_time = Clock::now() < making_.until && (c->small() || !sending_);
     if (c->state == State::Made && (in_time || (c->small() && c->first)) && send(key, c, making_.until)) return OnDevice::All;
     if (c->state == State::Failed) {
         error = c->error;
         return OnDevice::Never;
     }
+    if (c->small() && !in_time) late_.try_emplace(entity.v, rendering_);
     c->waiting.insert(entity.v);
     to_come_ = loading_ = true;
     return OnDevice::Coming;
@@ -550,6 +551,13 @@ bool Renderer::wanted(const PayloadKey& key, const Coming& c) const {
 // Has all that wait for it made again.
 void Renderer::tell(const Coming& c) {
     for (uint64_t v : c.waiting) scene_->make_next(Id(v));
+}
+
+// Gives the turn to the entity that has found no time for longest.
+void Renderer::give_turn() {
+    const auto longest = std::ranges::min_element(late_, {}, [](const auto& late) { return late.second; });
+    turn_ = longest == late_.end() ? Id{} : Id(longest->first);
+    if (turn_) late_.erase(longest);
 }
 
 // Sends what is made until the time is up, first what is small, and has more made while there is room and time; at least one of each, in their turn.
@@ -1228,6 +1236,7 @@ RenderResult Renderer::render(const ViewParams& view, DeviceHandle target, uint3
     const Clock::time_point began = Clock::now();
     making_ = {options.shown_at ? began + kPrepareTime : Clock::time_point::max(), {view.camera.x, view.camera.y}};
     if (options.shown_at) scene_->show_at(*options.shown_at);
+    give_turn();
     bring_payloads(options.shown_at ? began + kPrepareTime / 2 : making_.until);
     // All else has its half of the time too, however long a piece took.
     if (options.shown_at) making_.until = std::max(making_.until, Clock::now() + kPrepareTime / 2);
