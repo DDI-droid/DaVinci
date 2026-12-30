@@ -10,8 +10,6 @@ namespace dv::render {
 namespace {
 
 constexpr const char *kVertex = "video_vertex", *kStreamed = "video_fragment", *kUpright = "upright_fragment";
-// From this height on a file that names no matrix has BT.709's, as players take it.
-constexpr size_t kHighDefinition = 720;
 
 struct VideoData {
     float size[2], chroma_size[2];
@@ -20,10 +18,10 @@ struct VideoData {
     uint32_t pad;
 };
 
-// What a video says of its own matrix: BT.709's, or else BT.601's, which NVENC writes.
-void set_matrix(VideoData& data, CVPixelBufferRef picture, bool from_file) {
+// The matrix that the decoder names, also for a file that names none: BT.709's, or else BT.601's, which NVENC writes.
+void set_matrix(VideoData& data, CVPixelBufferRef picture) {
     const Retained<CFStringRef> matrix(static_cast<CFStringRef>(CVBufferCopyAttachment(picture, kCVImageBufferYCbCrMatrixKey, nullptr)));
-    const bool bt709 = matrix ? CFEqual(matrix.get(), kCVImageBufferYCbCrMatrix_ITU_R_709_2) : from_file && CVPixelBufferGetHeight(picture) >= kHighDefinition;
+    const bool bt709 = matrix && CFEqual(matrix.get(), kCVImageBufferYCbCrMatrix_ITU_R_709_2);
     data.kr = bt709 ? 0.2126f : 0.299f;
     data.kb = bt709 ? 0.0722f : 0.114f;
 }
@@ -92,7 +90,7 @@ bool SurfaceGpu::draw_with(Pass& pipeline, id<MTLCommandBuffer> commands, id<MTL
     id<MTLTexture> alphas = alpha ? planes.plane(picture, 2, MTLPixelFormatR8Unorm) : luma;
     if (!drawing || !luma || !chroma || !alphas) return false;
     VideoData data{{float(into.width), float(into.height)}, {float(chroma.width), float(chroma.height)}, 0, 0, alpha, 0};
-    set_matrix(data, picture, upright != nullptr);
+    set_matrix(data, picture);
     id<MTLBuffer> places = [device newBufferWithBytes:squares.data() length:squares.size_bytes() options:MTLResourceStorageModeShared];
     MTLRenderPassDescriptor* target = [MTLRenderPassDescriptor renderPassDescriptor];
     target.colorAttachments[0].texture = into;
