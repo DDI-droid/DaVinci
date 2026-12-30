@@ -66,7 +66,8 @@ public:
         std::fflush(stdout);
         if (s.board.empty()) return true;
         const Board board = list_.in_folder(s.board);
-        if (!open(board)) return cannot("put the board in " + s.board + " on the list " + s.folder + "/" + kBoards);
+        if (!keep_opened(board)) return cannot("put the board in " + s.board + " on the list " + s.folder + "/" + kBoards);
+        processes_.open(board.id, board.folder);
         first_ = board.id;
         return true;
     }
@@ -119,12 +120,19 @@ private:
                             s.address.empty() ? std::string() : s.address + ":" + port_of(listening));
     }
 
-    // Has the board started unless it runs, and keeps when it was opened; false if that isn't saved.
-    bool open(Board board) {
+    // Puts the board on the list as opened now; false if that isn't saved.
+    bool keep_opened(Board board) {
         board.opened_ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
-        if (!list_.put(board)) return false;
-        processes_.open(board.id, board.folder);
-        return true;
+        return list_.put(board);
+    }
+
+    // Where the board listens, for a device that opens it now; 0 while it doesn't, and then it isn't opened yet.
+    std::uint16_t port_for_opener(std::uint64_t id) {
+        const std::uint16_t port = processes_.port(id);
+        if (!port) return 0;
+        const Board board = *list_.find(id);
+        if (!keep_opened(board)) cannot("save when the board in " + board.folder + " was opened");
+        return port;
     }
 
     void answer(net::LinkId from, const net::Ask& ask) {
@@ -148,9 +156,12 @@ private:
             else answer.why = kNoSuchBoard;
             break;
         case net::Ask::Kind::Open:
-            if (!known) answer.why = kNoSuchBoard;
-            else if (!open(board)) answer.why = not_saved();
-            else if (!(answer.port = processes_.port(ask.board))) openers_.push_back({from, answer});
+            if (!known) {
+                answer.why = kNoSuchBoard;
+                break;
+            }
+            processes_.open(board.id, board.folder);
+            if (!(answer.port = port_for_opener(ask.board))) openers_.push_back({from, answer});
         }
         send(from, std::move(answer));
     }
@@ -163,7 +174,7 @@ private:
     void answer_openers() {
         std::erase_if(openers_, [&](const Opener& o) {
             net::Answer answer = o.answer;
-            answer.port = processes_.port(answer.board);
+            answer.port = port_for_opener(answer.board);
             if (!answer.port && answer.why.empty()) return false;
             send(o.device, std::move(answer));
             return true;
