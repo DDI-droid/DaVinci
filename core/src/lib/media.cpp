@@ -169,6 +169,16 @@ void anchor(World& w, Video& v, double seconds) {
     v.anchor_hz = float(step_rate(w));
 }
 
+// Changes something about it that counts from here on.
+template <class Change> void from_here(World& w, Id id, const Change& change) {
+    const Video* cur = w.get<Video>(id);
+    if (!cur) return;
+    Video v = *cur;
+    anchor(w, v, position(w, id));
+    change(v);
+    w.set(id, v);
+}
+
 RenderFailure told(World& w, Hash128 file, const std::string& problem) {
     const std::string why = model::kItsFile + problem;
     w.report("video: file %016llx%016llx can't be played: %s", (unsigned long long)file.hi, (unsigned long long)file.lo, why.c_str());
@@ -250,19 +260,11 @@ void seek(World& w, Id id, double seconds) {
 }
 
 void loop(World& w, Id id, bool on) {
-    if (const Video* cur = w.get<Video>(id)) {
-        Video v = *cur;
-        v.loop = on;
-        w.set(id, v);
-    }
+    from_here(w, id, [&](Video& v) { v.loop = on; });
 }
 
 void rate(World& w, Id id, float to) {
-    if (const Video* cur = w.get<Video>(id)) {
-        Video v = *cur;
-        v.rate = to;
-        w.set(id, v);
-    }
+    from_here(w, id, [&](Video& v) { v.rate = to; });
 }
 
 } // namespace dv::video
