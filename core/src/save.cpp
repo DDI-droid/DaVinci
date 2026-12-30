@@ -436,24 +436,39 @@ struct Frames {
     }
 };
 
-// Calls f for each whole record in the first `limit` bytes; false if any bytes are not whole records.
-bool each_frame(const std::string& path, const std::function<void(const Record&, Reader& rest)>& f, size_t limit = SIZE_MAX) {
+// A record ends with the pack's durable point whenever it changed since the journal's last record.
+constexpr size_t kMarkBytes = sizeof(uint32_t) + sizeof(uint64_t);
+
+// Calls f for each whole record in the first `limit` bytes, up to the first that isn't one.
+JournalRead read_journal(const std::string& path, const std::function<void(const Record&)>& f = nullptr, size_t limit = SIZE_MAX) {
+    JournalRead out;
     std::vector<std::byte> data;
-    if (!read_file(path, data)) return false;
+    if (!read_file(path, data)) return out;
     if (data.size() > limit) data.resize(limit);
+    out.size = data.size();
     Frames frames(data);
-    if (!frames.open()) return false;
+    if (!frames.open()) return out;
+    out.whole = data.size() - frames.r.left();
     while (frames.more()) {
         Record rec;
         Reader rest(nullptr, 0);
-        if (!frames.next(rec, rest)) return false;
-        f(rec, rest);
+        if (!frames.next(rec, rest)) break;
+        out.whole = data.size() - frames.r.left();
+        if (!out.first) out.first = out.through = rec.step;
+        if (rec.step == out.through + 1) out.through = rec.step;
+        if (rest.left() == kMarkBytes) {
+            out.mark.emplace().pack = rest.u32();
+            out.mark->length = rest.u64();
+        }
+        if (f) f(rec);
     }
-    return frames.r.left() == 0;
+    return out;
 }
 
+// The same; false if any bytes are not whole records.
 bool each_record(const std::string& path, const std::function<void(const Record&)>& f, size_t limit = SIZE_MAX) {
-    return each_frame(path, [&](const Record& rec, Reader&) { f(rec); }, limit);
+    const JournalRead read = read_journal(path, f, limit);
+    return read.whole && read.whole == read.size;
 }
 
 bool journal_checked(const std::string& path);
@@ -474,9 +489,6 @@ bool each_record_from(const std::string& path, uint64_t at, const std::function<
     return frames.r.left() == 0;
 }
 
-// A record ends with the pack's durable point whenever it changed since the journal's last record.
-constexpr size_t kMarkBytes = sizeof(uint32_t) + sizeof(uint64_t);
-
 void put_mark(std::vector<std::byte>& record, Durable d) {
     Writer w;
     w.u32(d.pack);
@@ -484,37 +496,11 @@ void put_mark(std::vector<std::byte>& record, Durable d) {
     record.insert(record.end(), w.buf().begin(), w.buf().end());
 }
 
-// The newest durable point a journal records, read up to its first bad record.
-Durable journal_mark(const std::string& dir) {
-    std::vector<uint64_t> starts = journals_in(dir);
-    for (auto start = starts.rbegin(); start != starts.rend(); ++start) {
-        std::optional<Durable> mark;
-        each_frame(journal_path(dir, *start), [&](const Record&, Reader& rest) {
-            if (rest.left() != kMarkBytes) return;
-            Durable d;
-            d.pack = rest.u32();
-            d.length = rest.u64();
-            mark = d;
-        });
-        if (mark) return *mark;
-    }
+// The newest durable point the journals record.
+Durable journal_mark(const Journals& journals) {
+    for (auto at = journals.rbegin(); at != journals.rend(); ++at)
+        if (at->second.mark) return *at->second.mark;
     return {};
-}
-
-// Bytes of the journal's header and whole records; 0 when the header itself is unreadable.
-size_t journal_valid_length(const std::string& path) {
-    std::vector<std::byte> data;
-    if (!read_file(path, data)) return 0;
-    Frames frames(data);
-    if (!frames.open()) return 0;
-    size_t end = data.size() - frames.r.left();
-    while (frames.more()) {
-        Record rec;
-        Reader rest(nullptr, 0);
-        if (!frames.next(rec, rest)) break;
-        end = data.size() - frames.r.left();
-    }
-    return end;
 }
 
 // Whether a journal carries a CRC32C with each record; a carried-on older journal keeps its own format.
@@ -572,17 +558,11 @@ struct SnapshotReader {
     }
 };
 
-// The last step saved without a gap since the newest snapshot; 0 with no snapshot.
-uint64_t saved_through(const std::string& dir) {
-    std::vector<uint64_t> snaps = snapshots_in(dir);
-    if (snaps.empty()) return 0;
-    uint64_t at = snaps.back();
-    for (uint64_t start : journals_in(dir)) {
-        if (start < snaps.back()) continue;
-        each_record(journal_path(dir, start), [&](const Record& rec) {
-            if (rec.step == at + 1) at = rec.step;
-        });
-    }
+// The last step saved without a gap since the newest snapshot.
+uint64_t saved_through(uint64_t snapshot, const Journals& journals) {
+    uint64_t at = snapshot;
+    for (const auto& [start, read] : journals)
+        if (start >= snapshot && read.first <= at + 1) at = std::max(at, read.through);
     return at;
 }
 
@@ -631,7 +611,7 @@ Loaded load_until(const std::string& dir, uint64_t until, const std::function<st
     s.step = out.step;
     for (uint64_t start : journals_in(dir)) {
         if (start < snaps.back() || (until != UINT64_MAX && start >= until)) continue;
-        each_record(journal_path(dir, start), [&](const Record& rec) {
+        out.journals[start] = read_journal(journal_path(dir, start), [&](const Record& rec) {
             // A second record of the step reached is a clean stop's held values.
             if (rec.step < out.step || rec.step > until || !error.empty() || !out.warning.empty()) return;
             if (rec.step > out.step + 1) {
@@ -863,11 +843,10 @@ struct Saver::Disk {
         return set;
     }
 
-    // An existing journal is cut back to its last whole record before anything is appended.
-    bool open_journal(uint64_t step) {
+    // An existing journal is cut back to its whole records, its first `keep` bytes, before anything is appended.
+    bool open_journal(uint64_t step, size_t keep) {
         close_journal();
         std::string path = journal_path(dir, step);
-        size_t keep = access(path.c_str(), F_OK) == 0 ? journal_valid_length(path) : 0;
         bool listed;
         std::unique_ptr<RefSet> refs = carried_names(path, keep > 0, listed);
         journal_crc = !keep || journal_checked(path);
@@ -1009,7 +988,7 @@ struct Saver::Disk {
     }
 
     void rotate(const Job& j) {
-        if (!open_journal(j.step)) return;
+        if (!open_journal(j.step, 0)) return;
         std::lock_guard<std::mutex> g(m);
         snapshots.push_back(j.step);
         work.notify_all();
@@ -1148,7 +1127,7 @@ struct Saver::Disk {
     }
 };
 
-Saver::Saver(World& w, std::string dir, uint64_t board_id, Config config, Journals)
+Saver::Saver(World& w, std::string dir, uint64_t board_id, Config config, Journals read)
     : w_(w), dir_(std::move(dir)), board_(board_id), cfg_(config), disk_(std::make_unique<Disk>()) {
     make_dir(dir_);
     make_dir(dir_ + "/payloads");
@@ -1166,7 +1145,7 @@ Saver::Saver(World& w, std::string dir, uint64_t board_id, Config config, Journa
     disk_->board = board_;
     disk_->cfg = cfg_;
     disk_->world = &w_;
-    if (disk_->lock_board()) open_history();
+    if (disk_->lock_board()) open_history(read);
     else disk_->packs = Packs::view(dir_);
     // A journal carried on from before counts toward its size from where it ends.
     journal_bytes_ = disk_->journal_len;
@@ -1178,7 +1157,7 @@ Saver::Saver(World& w, std::string dir, uint64_t board_id, Config config, Journa
 }
 
 // Under the board's lock: the crash check, the packs readied for writing, then the history.
-void Saver::open_history() {
+void Saver::open_history(const Journals& read) {
     Store& s = w_.store();
     // After a crash, numbers used since the last save are skipped, the skip saved first.
     bool crashed = !snapshots_in(dir_).empty() && access(clean_path(dir_).c_str(), F_OK) != 0;
@@ -1187,20 +1166,28 @@ void Saver::open_history() {
         for (size_t d = 0; d < s.next_counters.n; ++d)
             if (w_.follows_registry() || d == s.device) s.set_next_counter(uint16_t(d), s.next_counters[d] + kCrashGap);
     ::unlink(clean_path(dir_).c_str());
-    disk_->packs = Packs::open(dir_, cfg_.packs, journal_mark(dir_));
+    Journals journals;
+    for (uint64_t start : journals_in(dir_)) {
+        const std::string path = journal_path(dir_, start);
+        const auto at = read.find(start);
+        struct stat now {};
+        const bool same = at != read.end() && stat(path.c_str(), &now) == 0 && size_t(now.st_size) == at->second.size;
+        journals[start] = same ? at->second : read_journal(path);
+    }
+    disk_->packs = Packs::open(dir_, cfg_.packs, journal_mark(journals));
     for (const std::string& note : disk_->packs->notes) w_.report("save: %s", note.c_str());
     if (disk_->packs->error) disk_->fail("cannot open the payload packs", disk_->packs->error);
-    if (!disk_->halted()) continue_history(crashed, !disk_->packs->set_aside.empty());
+    if (!disk_->halted()) continue_history(crashed, !disk_->packs->set_aside.empty(), std::move(journals));
 }
 
 // Continues the saved history from this world's step, cutting what is past it or torn.
-void Saver::continue_history(bool crashed, bool damaged) {
+void Saver::continue_history(bool crashed, bool damaged, Journals journals) {
     Store& s = w_.store();
     // Journals that start after this world's step belong to a history it never reached, such as one past a gap.
-    for (uint64_t start : journals_in(dir_))
-        if (start > s.step) remove_with_refs(journal_path(dir_, start));
+    for (auto at = journals.upper_bound(s.step); at != journals.end(); at = journals.erase(at)) remove_with_refs(journal_path(dir_, at->first));
     // A history not reaching this step exactly, or with damaged payloads, starts again from a snapshot.
-    if (crashed || damaged || snapshots_in(dir_).empty() || saved_through(dir_) != s.step) {
+    const std::vector<uint64_t> snaps = snapshots_in(dir_);
+    if (crashed || damaged || snaps.empty() || saved_through(snaps.back(), journals) != s.step) {
         // What this snapshot holds, the next record does not write again.
         types_written_ = s.type_count();
         revision_written_ = s.registry_revision;
@@ -1221,14 +1208,11 @@ void Saver::continue_history(bool crashed, bool damaged) {
         if (disk_->halted()) return;
         if (!write_snapshot(dir_, s.step, snapshot, refs)) return disk_->fail("cannot write a snapshot", errno);
     }
-    for (uint64_t start : journals_in(dir_)) {
-        std::string path = journal_path(dir_, start);
-        size_t keep = journal_valid_length(path);
-        struct stat st {};
-        if (keep && stat(path.c_str(), &st) == 0 && size_t(st.st_size) > keep && truncate(path.c_str(), off_t(keep)) != 0)
-            w_.report("save: cannot cut the torn end off %s", path.c_str());
+    for (const auto& [start, read] : journals) {
+        const std::string path = journal_path(dir_, start);
+        if (read.whole && read.size > read.whole && truncate(path.c_str(), off_t(read.whole)) != 0) w_.report("save: cannot cut the torn end off %s", path.c_str());
     }
-    disk_->open_journal(s.step);
+    disk_->open_journal(s.step, journals[s.step].whole);
 }
 
 Saver::~Saver() {

@@ -405,7 +405,7 @@ int run_board(const Args& args) {
     process::Processes processes(*world, {}, nullptr, windows);
 #endif
     device::Devices devices(*world, library.picking());
-    save::Saver saver(*world, args.board, board_id);
+    save::Saver saver(*world, args.board, board_id, {}, std::move(loaded.journals));
     sync::TreeSync tree_sync(*world, network, sync_config);
     wires::Wires event_wires(*world, network);
     streams::Streams record_streams(*world, network);
