@@ -1150,11 +1150,14 @@ TEST_CASE("loading: at the border between two sizes a photo doesn't change back 
         b.step();
         CHECK(screen.frame().scene_items == 1);
     };
-    screen.view.zoom = 0.26f;
-    REQUIRE(b.until([&] { return screen.frame().scene_items == 1; }));
+    int frames = 0;
+    REQUIRE(b.until([&] {
+        screen.view.zoom = frames++ % 2 ? 0.24f : 0.26f;
+        return screen.frame().scene_items == 1;
+    }));
     REQUIRE(screen.width() == 512);
     for (int i = 0; i < 40; ++i) {
-        show(i % 2 ? 0.26f : 0.24f);
+        show(i / 4 % 2 ? 0.26f : 0.24f);
         b.until([&] { return nothing_loads(*b.w); });
         CHECK(screen.width() == 512);
     }
