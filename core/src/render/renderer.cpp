@@ -510,7 +510,7 @@ bool Renderer::payload_of(Id entity, const Resource& r, Hash128& h, std::string&
 
 // How often a picture's sides are halved until it goes to the device in one piece.
 uint32_t Renderer::halvings_to_a_piece(const PayloadKey& key) const {
-    const PayloadBytes* payload = w_.payloads().get(key.payload);
+    const PayloadBytes* payload = w_.payloads().fetch(key.payload, w_.step_number());
     uint32_t halvings = 0;
     for (uint64_t bytes = payload ? views_.size(key.view, *payload) : 0; bytes > kPieceBytes; bytes /= 4) ++halvings;
     return halvings;
