@@ -184,7 +184,7 @@ private:
     RenderMethod method_of(Id id) const;
     bool drawn_here(Id id) const;
     bool make(Id id, bool first, ItemBuilder& out);
-    void remake(Id id, bool first);
+    void remake(Id id, bool first, Loader* beside);
     void refresh(Id id);
     void write(Id id, Member& m, const WorldPlacement& at);
     void remove(Id id);
@@ -203,8 +203,6 @@ private:
     std::deque<Id> next_;
     std::set<std::pair<uint64_t, TypeId>> changed_here_;
     std::unordered_set<uint64_t> plain_;
-    // Encodes outlines beside the frame; null in an update that makes everything.
-    Loader* beside_ = nullptr;
     std::vector<Item> items_;
     std::vector<ElementData> elements_;
     std::vector<uint32_t> order_;

@@ -33,15 +33,17 @@ public:
         by_age_.push_back({id, next_++});
     }
     void remove(Id id) { numbers_.erase(id); }
-    // Takes them out for `make`, first the one that has waited longest and then the nearest squares, until that says it is enough.
+    // Takes them out for `make`, first the one that has waited longest and then the nearest squares, until that says it is enough; it hears which were left over before.
     template <class F> void take(const Vec2d& around, F&& make) {
+        const uint64_t new_from = std::exchange(new_from_, next_);
+        const auto make_one = [&](const Entry& e) { return make(e.id, e.number < new_from); };
         for (bool found = false; !found && !by_age_.empty();) {
             const Entry oldest = by_age_.front();
             by_age_.pop_front();
             found = take(oldest);
-            if (found && !make(oldest.id)) return;
+            if (found && !make_one(oldest)) return;
         }
-        take_nearest(around, make);
+        take_nearest(around, make_one);
         if (numbers_.empty()) by_age_.clear();
     }
 
@@ -71,13 +73,14 @@ private:
             for (std::vector<Entry>& entries = square->second; !entries.empty();) {
                 const Entry last = entries.back();
                 entries.pop_back();
-                if (take(last) && !make(last.id)) return;
+                if (take(last) && !make(last)) return;
             }
             squares_.erase(square);
         }
     }
 
-    uint64_t next_ = 0;
+    // The next one's number, and the first that came since the last were taken.
+    uint64_t next_ = 0, new_from_ = 0;
     SteadyMap<Id, uint64_t, IdHash> numbers_;
     std::map<Square, std::vector<Entry>> squares_;
     std::deque<Entry> by_age_;
@@ -250,20 +253,20 @@ void GpuScene::update(uint32_t methods, const MakingTime& time) {
         w_.query<const WorldPlacement>().each([&](Id id, const WorldPlacement&) { make_in_time(id); });
         for (const auto& [v, m] : members_) make_in_time(Id(v));
     }
-    beside_ = time.until == std::chrono::steady_clock::time_point::max() ? nullptr : w_.payloads().loader.get();
     for (uint64_t v : std::exchange(to_make_, {})) {
         pools_->later.remove(Id(v));
-        remake(Id(v), true);
+        remake(Id(v), true, nullptr);
     }
-    const auto in_time = [&](Id id) {
-        remake(id, false);
+    Loader* const loader = time.until == std::chrono::steady_clock::time_point::max() ? nullptr : w_.payloads().loader.get();
+    const auto in_time = [&](Id id, bool left_over) {
+        remake(id, false, left_over ? loader : nullptr);
         return std::chrono::steady_clock::now() < time.until;
     };
     for (bool time_left = true; time_left && !next_.empty();) {
         const Id id = next_.front();
         next_.pop_front();
         pools_->later.remove(id);
-        time_left = in_time(id);
+        time_left = in_time(id, true);
     }
     pools_->later.take(time.around, in_time);
     changed_here_.clear();
@@ -307,11 +310,11 @@ bool GpuScene::make(Id id, bool first, ItemBuilder& out) {
     return true;
 }
 
-// What came from elsewhere has its first outline encoded beside the frame, and later ones at once, as one that always changes would else come late.
-void GpuScene::remake(Id id, bool first) {
+// With a loader, an entity's first outline is encoded beside the frame; later ones at once, as one that always changes would else come late.
+void GpuScene::remake(Id id, bool first, Loader* beside) {
     const auto known = members_.find(id.v);
     const bool shown = known != members_.end() && known->second.count;
-    ItemBuilder out(atlas_, id, first || shown ? nullptr : beside_);
+    ItemBuilder out(atlas_, id, shown ? nullptr : beside);
     if (!make(id, first, out)) {
         remove(id);
         return;
