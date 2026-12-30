@@ -6,6 +6,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <iterator>
 #include <mutex>
 #include <set>
 #include <tuple>
@@ -62,6 +63,9 @@ Access access_of(ParamKind k) {
     }
     return Access::Uniform;
 }
+
+constexpr uint32_t bit(Access a) { return 1u << uint32_t(a); }
+constexpr uint32_t kWrites = bit(Access::StorageWrite) | bit(Access::StorageTextureWrite) | bit(Access::Color) | bit(Access::Depth);
 
 bool is_world(const Resource& r, Source s) { return r.origin == Origin::World && r.world.source == s; }
 
@@ -146,9 +150,69 @@ struct Renderer::Prepared {
     bool has_code = false;
     WorldPlacement at;
     Bounds local;
+    bool has_bounds = false;
     uint32_t instances = 0, segments = 0;
     // For each segment, its own binding of each resource bound per segment (segments x resources).
     std::vector<Bound> segment_bound;
+
+    // Whether both may draw to the same pixels, by their bounds; one without bounds may draw anywhere.
+    bool meets(const Prepared& o) const {
+        return !has_bounds || !o.has_bounds ||
+               (at.bmin.x <= o.at.bmax.x && o.at.bmin.x <= at.bmax.x && at.bmin.y <= o.at.bmax.y && o.at.bmin.y <= at.bmax.y);
+    }
+    // The textures that a render pass draws onto.
+    RenderPassInfo onto(const Pass& pass) const {
+        RenderPassInfo info;
+        for (const Attachment& a : pass.color) info.colors.push_back({bound[a.resource].handle, a.load, a.clear});
+        const uint32_t depth = pass.depth.resource;
+        if (depth != kNone) info.depth = {bound[depth].handle, pass.depth.load, pass.depth.clear};
+        const Bound& size = bound[pass.color.empty() ? depth : pass.color[0].resource];
+        info.width = size.width;
+        info.height = size.height;
+        return info;
+    }
+};
+
+// What the device gets as one render pass: passes that follow each other onto the same textures, and what is computed for them before.
+struct Renderer::Together {
+    std::vector<Call> computed, drawn;
+    RenderPassInfo info;
+    // What it uses, and in which ways.
+    std::unordered_map<DeviceHandle, uint32_t> used;
+    // Those whose depths are in it.
+    std::vector<const Prepared*> deep;
+
+    bool begun() const { return info.width != 0; }
+    void begin(const RenderPassInfo& onto) {
+        info = onto;
+        std::vector<Use> uses;
+        for (const Target& c : onto.colors) uses.push_back({c.texture, Access::Color});
+        if (onto.depth.texture) uses.push_back({onto.depth.texture, Access::Depth});
+        use(uses);
+    }
+    void use(std::span<const Use> uses) {
+        for (const Use& u : uses) {
+            uint32_t& ways = used[u.resource];
+            if (!(ways & bit(u.access))) info.uses.push_back(u);
+            ways |= bit(u.access);
+        }
+    }
+    // Whether something would be written in it that is also used otherwise.
+    bool clashes(std::span<const Use> uses) const {
+        return std::any_of(uses.begin(), uses.end(), [&](const Use& u) {
+            const auto here = used.find(u.resource);
+            return here != used.end() && ((here->second | bit(u.access)) & kWrites);
+        });
+    }
+    // Whether a pass of p goes on where this one ends: onto the same colours, and where it draws, the depth texture is still as p would clear it.
+    bool takes(const Prepared& p, const RenderPassInfo& next) const {
+        const auto goes_on = [](const Target& here, const Target& then) { return here.texture == then.texture && then.load == Load::Keep; };
+        const auto cleared_alike = [](const Target& here, const Target& then) {
+            return here.load == Load::Clear && then.load == Load::Clear && here.clear.x == then.clear.x;
+        };
+        return std::equal(info.colors.begin(), info.colors.end(), next.colors.begin(), next.colors.end(), goes_on) && info.depth.texture == next.depth.texture &&
+               (!next.depth.texture || cleared_alike(info.depth, next.depth)) && std::none_of(deep.begin(), deep.end(), [&](const Prepared* o) { return o->meets(p); });
+    }
 };
 
 DrawKey draw_key(const WorldPlacement& at, Id id, const order::Index& order) { return {at.layer, order.rank(id), id}; }
@@ -1189,7 +1253,10 @@ bool Renderer::prepare(Id id, Hash128 with, Prepared& p, uint32_t width, uint32_
     p.id = p.asks = id;
     p.hash = with;
     p.at = *scene_->drawn_at(id);
-    if (const Bounds* b = w_.get<Bounds>(id)) p.local = *b;
+    if (const Bounds* b = w_.get<Bounds>(id)) {
+        p.local = *b;
+        p.has_bounds = true;
+    }
     p.d = description(p.hash, error);
     if (!p.d) return false;
     if (p.d->scope != Scope::Element) {
@@ -1260,37 +1327,37 @@ Call Renderer::call_of(const Prepared& p, const Command& c, uint32_t width, uint
     return call;
 }
 
-// A compute pass runs once; a render pass runs its commands for each segment in [first, end), one segment for an element.
-void Renderer::record_pass(const Prepared& p, const Pass& pass, uint32_t width, uint32_t height, uint32_t first, uint32_t end) {
-    if (pass.kind == PassKind::Compute) {
-        for (const Command& c : pass.commands) d_.execute(call_of(p, c, width, height, first));
-        return;
-    }
-    RenderPassInfo info;
-    for (const Attachment& a : pass.color) {
-        info.colors.push_back({p.bound[a.resource].handle, a.load, a.clear});
-        info.uses.push_back({info.colors.back().texture, Access::Color});
-    }
-    if (pass.depth.resource != kNone) {
-        info.depth = {p.bound[pass.depth.resource].handle, pass.depth.load, pass.depth.clear};
-        info.uses.push_back({info.depth.texture, Access::Depth});
-    }
-    const Bound& size = p.bound[pass.color.empty() ? pass.depth.resource : pass.color[0].resource];
-    info.width = size.width;
-    info.height = size.height;
+// A compute pass runs once; a render pass runs its commands for each segment in [first, end), one segment for an entity.
+void Renderer::record_pass(Together& t, const Prepared& p, const Pass& pass, uint32_t width, uint32_t height, uint32_t first, uint32_t end) {
+    const bool computes = pass.kind == PassKind::Compute;
     std::vector<Call> calls;
-    for (uint32_t s = first; s < end; ++s)
+    std::vector<Use> uses;
+    for (uint32_t s = first; s < (computes ? first + 1 : end); ++s)
         for (const Command& c : pass.commands) {
             calls.push_back(call_of(p, c, width, height, s));
-            info.uses.insert(info.uses.end(), calls.back().uses.begin(), calls.back().uses.end());
+            uses.insert(uses.end(), calls.back().uses.begin(), calls.back().uses.end());
         }
-    d_.begin_render_pass(info);
-    for (const Call& c : calls) d_.execute(c);
-    d_.end_render_pass();
+    if (t.clashes(uses)) draw(t);
+    if (computes) {
+        std::move(calls.begin(), calls.end(), std::back_inserter(t.computed));
+        return;
+    }
+    const RenderPassInfo onto = p.onto(pass);
+    if (t.begun() && !t.takes(p, onto)) draw(t);
+    if (!t.begun()) t.begin(onto);
+    if (onto.depth.texture) t.deep.push_back(&p);
+    t.use(uses);
+    std::move(calls.begin(), calls.end(), std::back_inserter(t.drawn));
 }
 
-void Renderer::record(const Prepared& p, uint32_t width, uint32_t height) {
-    for (const Pass& pass : p.d->passes) record_pass(p, pass, width, height, 0, 1);
+void Renderer::draw(Together& t) {
+    for (const Call& c : t.computed) d_.execute(c);
+    if (t.begun()) {
+        d_.begin_render_pass(t.info);
+        for (const Call& c : t.drawn) d_.execute(c);
+        d_.end_render_pass();
+    }
+    t = {};
 }
 
 void Renderer::clear_target(DeviceHandle target, uint32_t width, uint32_t height) {
@@ -1420,19 +1487,22 @@ RenderResult Renderer::render(const ViewParams& view, DeviceHandle target, uint3
         scene_ready = false;
     }
     if (options.clear) clear_target(target, width, height);
+    Together together;
     if (scene_ready)
         for (const Pass& pass : scene.d->passes)
-            if (pass.kind == PassKind::Compute) record_pass(scene, pass, width, height, 0, 1);
+            if (pass.kind == PassKind::Compute) record_pass(together, scene, pass, width, height, 0, 1);
     size_t next = 0;
     for (size_t i = 0; i <= ready.size(); ++i) {
         size_t end = next;
         while (scene_ready && end < segments_.size() && (i == ready.size() || drawn_before(segments_[end].first, keys[i]))) ++end;
         if (end > next)
             for (const Pass& pass : scene.d->passes)
-                if (pass.kind == PassKind::Render) record_pass(scene, pass, width, height, uint32_t(next), uint32_t(end));
+                if (pass.kind == PassKind::Render) record_pass(together, scene, pass, width, height, uint32_t(next), uint32_t(end));
         next = end;
-        if (i < ready.size()) record(ready[i], width, height);
+        if (i == ready.size()) break;
+        for (const Pass& pass : ready[i].d->passes) record_pass(together, ready[i], pass, width, height, 0, 1);
     }
+    draw(together);
     bool submitted = d_.submit(&result.failed);
     result.drawn = submitted ? uint32_t(ready.size()) : 0;
     result.scene_items = submitted && scene_ready ? scene_->items_drawn() : 0;
