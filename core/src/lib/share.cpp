@@ -98,7 +98,7 @@ void Share::run() {
 }
 
 void Share::keep_up() {
-    if (boards_of(w_).count > 1 && w_.step_number() <= turn_ + 1) copy_changes(false, false);
+    if (trees_.size() > 1 && w_.step_number() <= turn_ + 1) copy_changes(false, false);
 }
 
 bool Share::filling(Id machine) const {
@@ -259,15 +259,16 @@ void Share::add_tree(Id board, bool fresh) {
     if (fresh && !tree) return (void)enter(tree, board);
     if (fresh) {
         const Id first = trees_.front().board;
-        w_.set(board, Copy{originals_[*numbers_.find(first.v)]});
+        w_.set(board, Copy{originals_[*numbers_.find(first.v)], true});
         fresh_.push_back({first, board, kFilling});
     }
     const std::vector<Id> mine = under(board, false);
     for (Id id : mine) enter(tree, id);
-    if (!fresh) return;
+    if (const Copy* copy = w_.get<Copy>(board); !copy || !copy->filling) return;
     for (size_t k = 0; k < tree; ++k) {
         trees_[tree].fill.push_back(trees_[k].board);
         if (const Id top = topmost(w_, trees_[k].board)) bring(tree, top);
+        if (!fresh) continue;
         for (Id id : mine) copy_into(k, id);
     }
 }
@@ -275,7 +276,8 @@ void Share::add_tree(Id board, bool fresh) {
 // Each new iPad's tree gets some more of what the others have.
 void Share::fill() {
     write_as(kFilling);
-    for (size_t tree = 0; tree < trees_.size(); ++tree)
+    for (size_t tree = 0; tree < trees_.size(); ++tree) {
+        if (trees_[tree].fill.empty()) continue;
         for (size_t n = 0; n < piece_ && !trees_[tree].fill.empty(); ++n) {
             const Id id = trees_[tree].fill.front();
             trees_[tree].fill.pop_front();
@@ -285,6 +287,8 @@ void Share::fill() {
             for (Handle kid : w_.kids(id))
                 if (!own(kid.id)) trees_[tree].fill.push_back(kid.id);
         }
+        if (trees_[tree].fill.empty()) w_.write<Copy>(trees_[tree].board)->filling = false;
+    }
 }
 
 // The entity's number, that of the one it is a copy of if there is one.
