@@ -6,6 +6,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <memory>
+#include <string_view>
 #include <thread>
 #include <utility>
 
@@ -1402,6 +1403,20 @@ TEST_CASE("node picture: RenderOn alone draws and sends nothing; the picture goe
     REQUIRE(s.w->has<StreamSink>(id));
     CHECK(s.w->get<StreamSink>(id)->stream == wired);
     CHECK(s.w->has<StreamSource>(wired));
+}
+
+TEST_CASE("node picture: a video isn't drawn here, wired or not, and says so") {
+    const auto w = test_world(0, size_t(1) << 30);
+    board::Library lib(*w);
+    lib.open();
+    const Id node = w->create(), stream = w->create(node), id = video::create(*w, "none", 4, {}, lib.root());
+    w->add<StreamSource>(stream);
+    w->set(id, StreamSink{stream});
+    REQUIRE(stream::unwired(*w, id));
+    CHECK(std::string_view(stream::unwired(*w, id)).starts_with("it is a video"));
+    // One that an agent's own shader draws is that shader's.
+    w->set(id, RenderDescription{Hash128{5, 6}});
+    CHECK_FALSE(stream::unwired(*w, id));
 }
 
 TEST_CASE("node picture: what a picture is drawn with stays, however many others the same step draws") {

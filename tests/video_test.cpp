@@ -215,6 +215,10 @@ TEST_CASE("video: one that shows a part of its track is as long as that part") {
     const std::optional<File> half = video::read(file, problem);
     REQUIRE(half);
     CHECK(half->duration == doctest::Approx(0.5));
+    // The others are there for a decoder, and never shown.
+    CHECK(half->pictures.size() == 30);
+    CHECK(half->in_time.size() == 15);
+    CHECK(half->pictures[half->shown_at(0.5)].from == doctest::Approx(14.0 / 30));
 }
 
 TEST_CASE("video: at 60 and at 120 steps a second, each step has the picture whose time it is") {
@@ -270,7 +274,7 @@ TEST_CASE("video: whatever byte of a file is damaged, what is read of it lies in
                     CHECK(!problem.empty());
                     continue;
                 }
-                CHECK(file->in_time.size() == file->pictures.size());
+                CHECK_FALSE(file->in_time.empty());
                 CHECK(std::ranges::all_of(file->pictures, [&](const video::Picture& p) { return p.at + p.bytes <= damaged.size(); }));
             }
     }

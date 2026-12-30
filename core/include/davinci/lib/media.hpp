@@ -83,6 +83,8 @@ Id create(World& w, const void* data, size_t n, const Placement& at = {}, Id par
 bool bounds(World& w, Id id, Bounds& out);
 // Seconds into the video at the current step; one that loops begins again by itself.
 double position(World& w, Id id);
+// The same with the board at this step, which may be between two.
+double position(World& w, Id id, double step);
 // One that has ended plays from its start.
 void play(World& w, Id id, bool on);
 void seek(World& w, Id id, double seconds);

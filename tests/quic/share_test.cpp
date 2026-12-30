@@ -13,6 +13,7 @@
 #include <random>
 #include <set>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -21,6 +22,7 @@
 #include "davinci/lib/interact.hpp"
 #include "davinci/lib/share.hpp"
 #include "davinci/lib/wires.hpp"
+#include "davinci/render/description.hpp"
 #include "davinci/save.hpp"
 #include "scratch_dir.hpp"
 #include "sync_rig.hpp"
@@ -1128,6 +1130,26 @@ TEST_CASE("sync: sharing: a component kept from one iPad, and an entity kept for
     CHECK(Shared::paint_of(a.w(), box) == Paint{6, 9, 1});
     s.forest.run(30);
     CHECK_FALSE(s.at(b, box));
+}
+
+TEST_CASE("sync: sharing: why one iPad can't draw an entity is said there, and on no other") {
+    Shared s(2);
+    Pad& a = s.pad(0);
+    Pad& b = s.pad(1);
+    const Id box = draggable(s), there = s.at(b, box);
+    a.w().set(box, dv::RenderFailure{0, "this iPad decodes no more videos at once"});
+    a.w().write<Paint>(box)->red = 6;
+    REQUIRE(s.forest.until([&] { return s.painted(box, {6, 1, 1}) && s.w().has<dv::RenderFailure>(box); }));
+    s.forest.run(30);
+    CHECK_FALSE(b.w().has<dv::RenderFailure>(there));
+    b.w().set(there, dv::RenderFailure{0, "its file is damaged"});
+    b.w().write<Paint>(there)->red = 7;
+    REQUIRE(s.forest.until([&] { return s.painted(box, {7, 1, 1}) && s.w().has<dv::RenderFailure>(there); }));
+    s.forest.run(30);
+    CHECK(std::string_view(a.w().get<dv::RenderFailure>(box)->why).starts_with("this iPad"));
+    a.w().remove<dv::RenderFailure>(box);
+    s.forest.run(30);
+    CHECK(b.w().has<dv::RenderFailure>(there));
 }
 
 TEST_CASE("sync: sharing: an iPad's view, camera, parts and connections stay its own") {
