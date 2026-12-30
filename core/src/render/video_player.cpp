@@ -36,6 +36,8 @@ constexpr std::chrono::seconds kAskAgain{1};
 constexpr std::chrono::milliseconds kStill{50};
 // The most that the last pictures of videos out of view take together.
 constexpr uint64_t kUnseenBytes = 128u << 20;
+constexpr const char* kCantDecode = "holds pictures that this iPad can't decode: ffmpeg -i <the file> -pix_fmt yuv420p out.mp4 makes one that plays";
+constexpr const char* kHdr = "is in HDR, as many phones film, which an iPad can't show here yet: ffmpeg -i <the file> -vf zscale=p=bt709:t=bt709:m=bt709:r=tv:npl=203,format=yuv420p out.mp4 makes one that plays";
 const std::string kTooMany = std::string(model::kItsFile) + "waits, as this iPad decodes no more videos at once, and is shown as soon as another stops";
 
 } // namespace
@@ -188,7 +190,8 @@ private:
         open_ = opened == PictureDecoder::Opened::Yes;
         std::unique_lock lock(mutex_);
         problem_ = opened == PictureDecoder::Opened::TooMany ? kTooMany : std::string();
-        if (opened == PictureDecoder::Opened::No) give_up();
+        if (opened == PictureDecoder::Opened::No) give_up(kCantDecode);
+        if (opened == PictureDecoder::Opened::Hdr) give_up(kHdr);
         if (opened == PictureDecoder::Opened::TooMany) changed_.wait_for(lock, kAskAgain, [&] { return ending_; });
         return open_;
     }
@@ -207,11 +210,11 @@ private:
         if (++failed_ < 2) return;
         const std::lock_guard lock(mutex_);
         spoilt_.insert(place);
-        if (!worked_) give_up();
+        if (!worked_) give_up(kCantDecode);
     }
 
-    void give_up() {
-        problem_ = std::string(model::kItsFile) + "holds pictures that this iPad can't decode: ffmpeg -i <the file> -pix_fmt yuv420p out.mp4 makes one that plays";
+    void give_up(const char* why) {
+        problem_ = std::string(model::kItsFile) + why;
         ending_ = true;
     }
 

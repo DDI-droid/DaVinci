@@ -1,4 +1,4 @@
-// A node's video on an iPad: from HEVC's planes to the pixels of the entity's picture, in the squares that the video has news of.
+// Video on an iPad, from its planes to the pixels of the entity's picture: a node's, in the squares that it has news of, or a file's.
 
 struct Video {
     // The picture's pixels, and those of the video's plane of colour differences.
@@ -11,7 +11,19 @@ struct Video {
     uint pad;
 };
 
+// A file's picture as its entity shows it.
+struct Upright {
+    // The place in the file's picture, from that in the upright one and 1.
+    float4 x;
+    float4 y;
+    // The board's linear colours, from the file's.
+    float4 red;
+    float4 green;
+    float4 blue;
+};
+
 ConstantBuffer<Video> video;
+ConstantBuffer<Upright> upright;
 // x, y, width and height of each.
 StructuredBuffer<uint4> squares;
 Texture2D<float> luma;
@@ -29,18 +41,29 @@ float4 video_vertex(uint corner : SV_VertexID, uint index : SV_InstanceID) : SV_
 
 float3 light(float3 srgb) { return select(srgb <= 0.04045, srgb / 12.92, pow((srgb + 0.055) / 1.055, 2.4)); }
 
-// Limited-range Y'CbCr of colours that are premultiplied in linear light, which compression may leave above their alpha.
-[shader("fragment")]
-float4 video_fragment(float4 position : SV_Position) : SV_Target {
-    int3 at = int3(int2(position.xy), 0);
-    // HEVC's colour differences lie on every other column and between two rows.
-    float2 chroma_at = (position.xy / 2.0 + float2(0.25, 0.0)) / video.chroma_size;
-    float y = (luma.Load(at) * 255.0 - 16.0) / 219.0;
+// The light of limited-range Y'CbCr at a place in the video's picture.
+float3 light_at(float2 place) {
+    // The colour differences lie on every other column and between two rows.
+    float2 chroma_at = (place / 2.0 + float2(0.25, 0.0)) / video.chroma_size;
+    float y = (luma.Load(int3(int2(place), 0)) * 255.0 - 16.0) / 219.0;
     float2 c = (chroma.SampleLevel(between, chroma_at, 0.0) * 255.0 - 128.0) / 224.0;
     float r = y + 2.0 * (1.0 - video.kr) * c.y;
     float b = y + 2.0 * (1.0 - video.kb) * c.x;
     float g = (y - video.kr * r - video.kb * b) / (1.0 - video.kr - video.kb);
+    return light(saturate(float3(r, g, b)));
+}
+
+// A node's colours are the board's and premultiplied in linear light, which compression may leave above their alpha.
+[shader("fragment")]
+float4 video_fragment(float4 position : SV_Position) : SV_Target {
     float a = 1.0;
-    if (video.alpha != 0) a = alphas.Load(at);
-    return float4(min(light(saturate(float3(r, g, b))), float3(a, a, a)), a);
+    if (video.alpha != 0) a = alphas.Load(int3(int2(position.xy), 0));
+    return float4(min(light_at(position.xy), float3(a, a, a)), a);
+}
+
+[shader("fragment")]
+float4 upright_fragment(float4 position : SV_Position) : SV_Target {
+    float3 shown = float3(position.xy, 1.0);
+    float3 colour = light_at(float2(dot(upright.x.xyz, shown), dot(upright.y.xyz, shown)));
+    return float4(dot(upright.red.xyz, colour), dot(upright.green.xyz, colour), dot(upright.blue.xyz, colour), 1.0);
 }

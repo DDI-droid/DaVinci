@@ -17,21 +17,14 @@ Retained<CMSampleBufferRef> sample_of(VideoDecoder::Bytes picture, CMVideoFormat
     return Retained<CMSampleBufferRef>(sample);
 }
 
-bool has(CMVideoFormatDescriptionRef format, CFStringRef extension, CFStringRef value) {
-    const CFPropertyListRef found = CMFormatDescriptionGetExtension(format, extension);
-    return found && CFEqual(found, value);
-}
-
-// Whether its light goes beyond what a normal screen shows, as phones film it.
-bool is_hdr(CMVideoFormatDescriptionRef format) {
-    return has(format, kCMFormatDescriptionExtension_TransferFunction, kCMFormatDescriptionTransferFunction_ITU_R_2100_HLG) ||
-           has(format, kCMFormatDescriptionExtension_TransferFunction, kCMFormatDescriptionTransferFunction_SMPTE_ST_2084_PQ) ||
-           has(format, kCMFormatDescriptionExtension_ColorPrimaries, kCMFormatDescriptionColorPrimaries_ITU_R_2020);
-}
-
 } // namespace
 
 bool hardware_decodes_hevc(bool alpha) { return VTIsHardwareDecodeSupported(alpha ? kCMVideoCodecType_HEVCWithAlpha : kCMVideoCodecType_HEVC); }
+
+bool VideoDecoder::is_hdr() const {
+    const CFPropertyListRef light = format_ ? CMFormatDescriptionGetExtension(format_.get(), kCMFormatDescriptionExtension_TransferFunction) : nullptr;
+    return light && (CFEqual(light, kCMFormatDescriptionTransferFunction_ITU_R_2100_HLG) || CFEqual(light, kCMFormatDescriptionTransferFunction_SMPTE_ST_2084_PQ));
+}
 
 void VideoDecoder::close() {
     if (session_) VTDecompressionSessionInvalidate(session_.get());
@@ -72,15 +65,6 @@ OSStatus VideoDecoder::open(video::Codec codec, std::span<const Bytes> sets, uin
     if (opened != noErr) return opened;
     session_.reset(session);
     VTSessionSetProperty(session, kVTDecompressionPropertyKey_RealTime, kCFBooleanTrue);
-    if (is_hdr(format)) {
-        NSDictionary* normal = @{
-            (__bridge NSString*)kVTPixelTransferPropertyKey_DestinationColorPrimaries: (__bridge NSString*)kCVImageBufferColorPrimaries_ITU_R_709_2,
-            (__bridge NSString*)kVTPixelTransferPropertyKey_DestinationTransferFunction: (__bridge NSString*)kCVImageBufferTransferFunction_ITU_R_709_2,
-            (__bridge NSString*)kVTPixelTransferPropertyKey_DestinationYCbCrMatrix: (__bridge NSString*)kCVImageBufferYCbCrMatrix_ITU_R_709_2,
-        };
-        const OSStatus converts = VTSessionSetProperty(session, kVTDecompressionPropertyKey_PixelTransferProperties, (__bridge CFDictionaryRef)normal);
-        if (converts != noErr) return close(), converts;
-    }
     sets_ = std::move(all);
     return noErr;
 }

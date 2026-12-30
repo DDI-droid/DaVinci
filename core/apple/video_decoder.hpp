@@ -39,6 +39,8 @@ public:
     // The next picture then has to need no other too.
     void close();
     bool is_open() const { return session_ != nullptr; }
+    // Whether the open video's light goes beyond white, as phones film it.
+    bool is_hdr() const;
 
 private:
     // The parameter sets the session was opened with.
