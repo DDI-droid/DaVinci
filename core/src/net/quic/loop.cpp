@@ -300,7 +300,7 @@ std::int64_t QuicStack::Impl::next_timer_delay(std::uint64_t now_us, std::int64_
     if (net_change_at_us != 0) delay = std::min<std::int64_t>(delay, net_change_at_us > now_us ? static_cast<std::int64_t>(net_change_at_us - now_us) : 0);
     for (const auto& entry : links) {
         const Link& link = *entry.second;
-        if (link.reach && !link.session_confirmed && (!link.punch_to.empty() || link.heard.ss_family != AF_UNSPEC))
+        if (link.reach && !(link.session_confirmed && link.answered) && (!link.punch_to.empty() || link.heard.ss_family != AF_UNSPEC))
             delay = std::min<std::int64_t>(delay, link.punch_at_us > now_us ? static_cast<std::int64_t>(link.punch_at_us - now_us) : 0);
     }
     for (const auto& entry : links) {
