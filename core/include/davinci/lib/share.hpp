@@ -16,9 +16,10 @@
 // Several iPads on one board: what is under one iPad's board entity is kept the same under the others' by dv.share, on the main node.
 namespace dv::share {
 
-// On an entity dv.share made, on the main node: the one it was copied from, which every copy of it names.
+// On an entity dv.share made, on the main node: the one it was copied from, which every copy of it names, and on a board whether it still lacks some of what the others have, so that a main node that starts again goes on with it.
 struct Copy {
     Id of;
+    bool filling = false;
 };
 
 // On an entity under an iPad's board: what is that iPad's own from now on, the listed components (board type numbers), or with none the entity and everything under it.
@@ -49,7 +50,7 @@ public:
 
     // What dv.share does in its turn of each step: whatever changed since it last looked, as whoever changed it.
     void run();
-    // The same before the main node reads what arrived and after each iPad's changes, while dv.share has its turns and there are several iPads.
+    // The same after each iPad's changes arrived, while dv.share has its turns and there are several iPads.
     void keep_up();
     // Whether that iPad's board lacks some of what the others have, and dv.share still brings it.
     bool filling(Id machine) const;
@@ -149,7 +150,7 @@ private:
 
 } // namespace dv::share
 
-DV_FIELDS(dv::share::Copy, of)
+DV_FIELDS(dv::share::Copy, of, filling)
 DV_FIELDS(dv::share::NotShared, types)
 DV_DELIVERY(dv::share::NotShared, ::dv::Delivery::Pushed, types)
 DV_SPARSE(dv::share::NotShared)
