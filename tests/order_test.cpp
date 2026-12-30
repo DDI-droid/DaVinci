@@ -447,23 +447,38 @@ TEST_CASE("order: an entity that comes, goes or moves gives no other a new rank,
     CHECK(by_rank(w, b.lib.order()) == whole_tree(w));
 }
 
-TEST_CASE("order: thousands of siblings that arrive in any order, as a board does by sync, give few others a new rank") {
-    Board b;
-    World& w = *b.w;
+TEST_CASE("order: a full board that arrives in any order, as it does by sync, gives few that are there a new rank") {
     constexpr size_t kArrive = 100000, kAtOnce = 250;
     std::vector<uint32_t> places(kArrive);
     std::iota(places.begin(), places.end(), 1u);
-    std::shuffle(places.begin(), places.end(), std::mt19937(3));
-    size_t ranked = 0;
+    SUBCASE("from bottom to top") {}
+    SUBCASE("from top to bottom") { std::reverse(places.begin(), places.end()); }
+    SUBCASE("by chance") { std::shuffle(places.begin(), places.end(), std::mt19937(3)); }
+    SUBCASE("every 250th, then those beside them") {
+        std::stable_sort(places.begin(), places.end(), [](uint32_t a, uint32_t b) { return a % 250 < b % 250; });
+    }
+    SUBCASE("the nearest to the middle first, on pages of 20 rows by 20") {
+        const auto away = [](uint32_t place) {
+            constexpr double kPage = 20, kPages = 16, kMiddle = kPage * kPages / 2;
+            const uint32_t page = place / 400, at = place % 400;
+            return std::hypot(page % 16 * kPage + at % 20 - kMiddle, page / 16 * kPage + at / 20 - kMiddle);
+        };
+        std::stable_sort(places.begin(), places.end(), [&](uint32_t a, uint32_t b) { return away(a) < away(b); });
+    }
+    Board b;
+    World& w = *b.w;
+    size_t ranked = 0, most = 0;
     uint64_t seen = 0;
     for (size_t i = 0; i < kArrive; ++i) {
-        b.set_key(b.place(), Key(places[i]) << 100);
+        b.set_key(b.place(), order::kMiddle + order::kStep * places[i]);
         if ((i + 1) % kAtOnce) continue;
         w.step();
+        const size_t before = ranked;
         REQUIRE(b.lib.order().follow_ranks(seen, [&](Id) { ++ranked; }));
+        most = std::max(most, ranked - before);
     }
-    MESSAGE(kArrive << " that arrived took " << ranked << " ranks");
-    CHECK(ranked < 2 * kArrive);
+    MESSAGE(kArrive << " that arrived took " << ranked << " ranks, at most " << most << " at once");
+    CHECK(most <= 2 * kAtOnce);
     CHECK(by_rank(w, b.lib.order()) == whole_tree(w));
 }
 
