@@ -1,13 +1,16 @@
-// A board process that starts has the scene's shaders from the build, and never opens the compiler.
+// What a board process does without when it starts: it has the scene's shaders from the build and never opens the compiler.
 #include <doctest/doctest.h>
 
 #include <cstddef>
+#include <iterator>
 #include <optional>
 #include <span>
+#include <sstream>
 #include <string>
 #include <utility>
 #include <vector>
 
+#include "davinci/lib/ink.hpp"
 #include "davinci/payloads.hpp"
 #include "davinci/render/description.hpp"
 #include "davinci/render/gpu_scene.hpp"
@@ -16,6 +19,60 @@
 #include "render/slang_compiler.hpp"
 
 using namespace node_run;
+
+namespace {
+
+// Agent code that puts a thousand lines of ink on the one iPad's board.
+constexpr const char* kThousandStrokes = R"cpp(
+#include <vector>
+#include "agent/api.hpp"
+#include "davinci/lib/ink.hpp"
+#include "davinci/lib/machines.hpp"
+dv::code_process::once([](dv::World& w) {
+    dv::Id board;
+    w.query<const dv::machines::Board>().each([&](dv::Id id, const dv::machines::Board&) { board = id; });
+    const std::vector<dv::ink::Sample> line{{0, 0, 0.5f, 0}, {30, 10, 0.5f, 8}, {60, 0, 0.5f, 16}};
+    for (int n = 0; n < 1000; ++n) {
+        dv::Placement at;
+        at.pos.x = n;
+        dv::ink::create(w, line, dv::ink::Brush{}, dv::ink::Pen{}, at, board);
+    }
+});
+)cpp";
+
+// How often a process has taken a page of memory from the kernel.
+long pages_taken(pid_t pid) {
+    const std::string stat = text_of("/proc/" + std::to_string(pid) + "/stat");
+    std::istringstream after_name(stat.substr(stat.rfind(')') + 1));
+    std::vector<std::string> fields(std::istream_iterator<std::string>(after_name), {});
+    return std::stol(fields.at(7));
+}
+
+} // namespace
+
+TEST_CASE("boards: one that runs sends itself to an iPad from memory it already has" * doctest::skip(kSanitized)) {
+    const ScratchDir dir;
+    const std::string log = dir.path + "/node.log", board = dir.path + "/board";
+    const Node node(board, log, kCompileMs, kForIPads);
+    REQUIRE_MESSAGE(attached(board), text_of(log));
+    const Pairing pairing = pairing_in(log);
+    const auto open = [&](size_t strokes) {
+        Pad pad(pairing);
+        REQUIRE(pad.until([&] { return pad.board() && pad.on_board<dv::ink::Stroke>().size() == strokes; }));
+    };
+    constexpr size_t kStrokes = 10000;
+    open(0);
+    for (size_t made = 0; made < kStrokes; made += 1000) {
+        const Run run = clang(board, "", kThousandStrokes);
+        REQUIRE_MESSAGE(run.code == 0, run.output);
+    }
+    for (int i = 0; i < 3; ++i) open(kStrokes);
+    const long before = pages_taken(board_process(node.pid));
+    open(kStrokes);
+    const long taken = pages_taken(board_process(node.pid)) - before;
+    MESSAGE("the board process took " << taken << " pages from the kernel");
+    CHECK(taken < 200);
+}
 
 TEST_CASE("boards: one that starts compiles no shader") {
     const ScratchDir dir;
