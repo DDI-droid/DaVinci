@@ -2,6 +2,7 @@
 #include <doctest/doctest.h>
 
 #include <cstddef>
+#include <filesystem>
 #include <iterator>
 #include <optional>
 #include <span>
@@ -85,6 +86,25 @@ TEST_CASE("boards: one that starts compiles no shader") {
     const std::string loaded = text_of(loads + "." + std::to_string(board_process(node.pid)));
     REQUIRE(count_of(loaded, "libc.so") > 0);
     CHECK(count_of(loaded, "slang-glslang") == 0);
+}
+
+TEST_CASE("boards: a shader whose files are cut off is refused, and the reason names them") {
+    namespace fs = std::filesystem;
+    const ScratchDir dir;
+    const std::string shaders = dir.path + "/shaders", scene = shaders + "/scene";
+    fs::copy(fs::path(node_program()).parent_path() / "shaders", shaders);
+    std::string why;
+    const std::optional<dv::render::Compiled> whole = dv::render::read_compiled(scene, &why);
+    REQUIRE_MESSAGE(whole, why);
+
+    const std::string metal = scene + "." + whole->shader.entries.at(0).name + ".metal";
+    fs::resize_file(metal, fs::file_size(metal) / 2);
+    CHECK_FALSE(dv::render::read_compiled(scene, &why));
+    CHECK(why == scene + ": its files are not of one build");
+
+    fs::resize_file(scene + ".record", 2);
+    CHECK_FALSE(dv::render::read_compiled(scene, &why));
+    CHECK(why == scene + ".record: not a shader");
 }
 
 TEST_CASE("boards: the scene that an iPad gets is byte for byte what the compiler makes of the shaders in the tree") {
