@@ -13,7 +13,7 @@ namespace dv::machines {
 // Marks an iPad's board element, a child of its machine element: ink drawn on that iPad and what agent code makes for it go under it. The main node's own board is Root.
 struct Board {};
 
-// Installs the main node's pairing system and the system that removes both ends of a connection when either is deleted, which a main node may replace by name; takes Held off what an iPad held, and its Pencil's position, when its link goes down; and keeps the board's StepRate on every iPad's board.
+// Installs the main node's pairing system and the system that removes both ends of a connection when either is deleted, which a main node may replace by name; takes Held off what an iPad held, and its Pencil's position, when its link goes down or another connection takes its place; and keeps the board's StepRate on every iPad's board.
 void install(World& w);
 
 // The pairing system: the machine with this key gets its old element back, or a new one with the next free device number, with both ends of its star connection and, for an iPad, its board element.

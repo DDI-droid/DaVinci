@@ -99,17 +99,24 @@ void keep_ends(World& w) {
     }
 }
 
-// A machine whose link to the main node is down holds nothing, and where its Pencil is isn't known.
-void let_go(World& w, Id end, const ConnectionState& link) {
-    const Connection* c = w.get<Connection>(end);
-    if (!c || link.status == ConnectionStatus::Up || w.parent(end) != kMainMachine) return;
-    const Id machine = c->peer;
+// A machine that has lost its connection to the main node holds nothing, and where its Pencil is isn't known.
+void let_go(World& w, Id machine) {
     w.query<const input::Held>().each([&](Id entity, const input::Held& held) {
         if (machine_of(w, held.viewer) == machine) w.remove<input::Held>(entity);
     });
     w.query<const PencilPosition>().each([&](Id pencil, const PencilPosition&) {
         if (machine_of(w, pencil) == machine) w.remove<PencilPosition>(pencil);
     });
+}
+
+void link_changed(World& w, Id end, const ConnectionState& link) {
+    const Connection* c = w.get<Connection>(end);
+    if (c && link.status != ConnectionStatus::Up && w.parent(end) == kMainMachine) let_go(w, c->peer);
+}
+
+// Its last connection may have ended since the step before, which its link's state then never showed.
+void machine_arrived(World& w, Id, const MachineArrived& arrival) {
+    if (const Id machine = pair(w, arrival)) let_go(w, machine);
 }
 
 // The main node's copy of a Pencil's position goes once nothing asks its iPad for it.
@@ -127,10 +134,10 @@ void ask_anew(World& w, Id pencil, const LiveSync& live) {
 } // namespace
 
 void install(World& w) {
-    if (!w.has_observer("dv.pairing")) w.on<MachineArrived>("dv.pairing", [](World& w, Id, const MachineArrived& arrival) { pair(w, arrival); });
+    if (!w.has_observer("dv.pairing")) w.on<MachineArrived>("dv.pairing", machine_arrived);
     if (!w.in_library("dv.connection_ends")) w.system("dv.connection_ends", keep_ends);
     if (!w.has_observer("dv.step_rate")) w.on_set<StepRate>("dv.step_rate", say_new_rate);
-    if (!w.has_observer("dv.let_go")) w.on_set<ConnectionState>("dv.let_go", let_go);
+    if (!w.has_observer("dv.let_go")) w.on_set<ConnectionState>("dv.let_go", link_changed);
     if (!w.has_observer("dv.ask_anew")) w.on_set<LiveSync>("dv.ask_anew", ask_anew);
     if (!w.has_observer("dv.unask")) w.on_remove<LiveSync>("dv.unask", unask);
     tree_systems::install(w);
