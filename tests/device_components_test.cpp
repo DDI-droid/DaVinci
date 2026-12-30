@@ -64,7 +64,7 @@ TEST_CASE("device component types register in the same order on node and iPad") 
     CHECK(node->type<Screen>() == ipad->type<Screen>());
     CHECK(node->type<ScreenView>() == ipad->type<ScreenView>());
     CHECK(node->type<ViewState>() == ipad->type<ViewState>());
-    CHECK(node->type<GpuFeatures>() == ipad->type<GpuFeatures>());
+    CHECK(node->type<Processor>() == ipad->type<Processor>());
     CHECK(node->type<input::HidDescription>() == ipad->type<input::HidDescription>());
     CHECK(node->type<input::InputDevice>() == ipad->type<input::InputDevice>());
 }
@@ -79,7 +79,7 @@ TEST_CASE("device components and HID output descriptors survive save and load") 
         save::Saver saver(*node, dir.path, 43, save::Config{2, 2, 1});
         device = node->create();
         node->set(device, IPad{0x87654321});
-        node->set(device, GpuFeatures{0x13});
+        node->set(device, Processor{ProcessorType::Arm64});
         view = node->create();
         Id fullscreen = node->create();
         ViewState view_state;

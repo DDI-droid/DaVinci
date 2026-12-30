@@ -27,30 +27,13 @@ namespace {
 
 using Clock = std::chrono::steady_clock;
 
-// How often the node process looks for asks, which it can't wait for as it does for stops.
-constexpr int kLookEveryMs = 5;
 // By then a router has been asked in every way it may speak.
 constexpr auto kRouterAnswers = std::chrono::seconds(10);
 constexpr const char* kCannotOpen = "the main node cannot open this board; its log says why";
 constexpr const char* kNoSuchBoard = "the main node has no such board";
+constexpr const char* kNotRunning = "the board doesn't run on the main node, and another node doesn't open it";
 
 std::string port_of(const std::string& address) { return address.substr(address.rfind(':') + 1); }
-
-// Reads the stops one at a time, for every thread that starts from now on.
-int stops_of_this_process() {
-    sigset_t stop;
-    sigemptyset(&stop);
-    sigaddset(&stop, SIGINT);
-    sigaddset(&stop, SIGTERM);
-    // Under nohup SIGHUP is ignored, but a signalfd would still read it.
-    struct sigaction hangup;
-    sigaction(SIGHUP, nullptr, &hangup);
-    if (hangup.sa_handler != SIG_IGN) sigaddset(&stop, SIGHUP);
-    sigprocmask(SIG_BLOCK, &stop, nullptr);
-    const int stops = signalfd(-1, &stop, SFD_CLOEXEC);
-    DV_CHECK(stops >= 0, "node process: signalfd failed (%s)", std::strerror(errno));
-    return stops;
-}
 
 class NodeProcess {
 public:
@@ -126,7 +109,7 @@ private:
         invitation_.emplace(paired_, key, s.folder + "/" + kSocket, [this] { return pairing::reachable(listening_); }, show, named_);
     }
 
-    // Looks where paired devices reach the cluster now, at home and from outside, and tells them when that has changed.
+    // Looks where paired devices reach the cluster now, at home and from outside, and which boards run, and tells them when that has changed.
     void look_where() {
         const net::QuicStack& stack = cluster_.stack();
         const std::string outside = stack.external_address().value_or("");
@@ -140,9 +123,13 @@ private:
         processes_.ask_router_at(stack.upnp_root_url());
         const std::string opened = stack.opened_address().value_or("");
         say_outside(outside + (outside.empty() || opened.empty() ? "" : " and ") + opened);
-        if (home == home_ && outside == outside_) return;
+        std::vector<std::uint64_t> running;
+        for (const Board& b : list_.boards())
+            if (processes_.port(b.id)) running.push_back(b.id);
+        if (home == home_ && outside == outside_ && running == running_) return;
         home_ = std::move(home);
         outside_ = outside;
+        running_ = std::move(running);
         cluster_.tell(with_list({}));
     }
 
@@ -197,7 +184,12 @@ private:
                 answer.why = kNoSuchBoard;
                 break;
             }
-            processes_.open(board.id, board.folder);
+            if (cluster_.is_node(from)) {
+                answer.port = processes_.port(board.id);
+                if (!answer.port) answer.why = kNotRunning;
+            } else {
+                processes_.open(board.id, board.folder);
+            }
             find_board(answer);
             if (answer.more) openers_.push_back({from, answer});
         }
@@ -243,6 +235,7 @@ private:
     std::string listening_, named_; // Its own address, and the one its user named, each with the port.
     std::vector<std::string> home_; // Where it is dialed at home, in this order.
     std::string outside_;
+    std::vector<std::uint64_t> running_;
     std::optional<std::string> said_outside_;
     Clock::time_point began_ = Clock::now();
     std::uint64_t first_ = 0; // The board of the settings until it first listens.
@@ -250,6 +243,21 @@ private:
 };
 
 } // namespace
+
+int stops_of_this_process() {
+    sigset_t stop;
+    sigemptyset(&stop);
+    sigaddset(&stop, SIGINT);
+    sigaddset(&stop, SIGTERM);
+    // Under nohup SIGHUP is ignored, but a signalfd would still read it.
+    struct sigaction hangup;
+    sigaction(SIGHUP, nullptr, &hangup);
+    if (hangup.sa_handler != SIG_IGN) sigaddset(&stop, SIGHUP);
+    sigprocmask(SIG_BLOCK, &stop, nullptr);
+    const int stops = signalfd(-1, &stop, SFD_CLOEXEC);
+    DV_CHECK(stops >= 0, "node process: signalfd failed (%s)", std::strerror(errno));
+    return stops;
+}
 
 int run(const Settings& settings) {
     const int stops = stops_of_this_process();

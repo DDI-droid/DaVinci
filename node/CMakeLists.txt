@@ -21,7 +21,7 @@ if(TARGET dv_quic)
   target_include_directories(dv_pairing SYSTEM PRIVATE ${DV_QR_DIR} ${DV_MDNS_DIR})
   target_link_libraries(dv_pairing PUBLIC dv_quic PRIVATE dv_warnings)
 
-  add_executable(davinci-node main.cpp board_list.cpp board_processes.cpp node_process.cpp)
+  add_executable(davinci-node main.cpp board_list.cpp board_processes.cpp joined_node.cpp node_process.cpp)
   target_link_libraries(davinci-node PRIVATE dv_devices dv_pairing dv_process dv_quic dv_core dv_warnings)
   dv_hide_carried_libraries(davinci-node)
   set_target_properties(davinci-node PROPERTIES INSTALL_RPATH "$ORIGIN")

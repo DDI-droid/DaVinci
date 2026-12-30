@@ -38,8 +38,7 @@ constexpr const char* kElsewhere = "192.0.2.1:9";
 // The light margin a QR code needs on every side, in modules.
 constexpr int kQuietZone = 4;
 constexpr std::string_view kService = "_davinci._udp.local.";
-// Characters of the key in the names the node goes by.
-constexpr std::size_t kNameKeyChars = 12;
+constexpr const char* kLink = "davinci://join?";
 // The most packets one poll reads, so a flood cannot hold up the node process.
 constexpr int kPacketsPerPoll = 32;
 constexpr std::size_t kPacketBytes = 9000;
@@ -148,7 +147,7 @@ std::string Paired::code() const {
 // The code is spent once the device's key is on disk.
 bool Paired::pair(const std::string& key, MachineKind kind, const net::PairingCode& code) {
     if (!expects_one() || CRYPTO_memcmp(code.data(), code_.data(), code.size()) != 0) return false;
-    const Device device{key, kind == MachineKind::IPad ? "iPad" : "node", today()};
+    const Device device{key, kind == MachineKind::IPad ? kIPad : kNode, today()};
     const bool saved = change([&](std::vector<Device>& devices) {
         // Another main node with this key may have paired it a moment ago.
         std::erase_if(devices, [&](const Device& d) { return d.key == key; });
@@ -198,7 +197,16 @@ std::string reachable(const std::string& listening) {
 }
 
 std::string link(const std::string& address, const std::string& key, const std::string& code) {
-    return "davinci://join?address=" + address + (code.empty() ? "" : "&code=" + code) + "&key=" + key;
+    return kLink + ("address=" + address) + (code.empty() ? "" : "&code=" + code) + "&key=" + key;
+}
+
+std::optional<Invited> read_link(const std::string& link) {
+    const auto part = [&](const std::string& name) {
+        const std::size_t at = link.find(name + "="), from = at + name.size() + 1;
+        return at == std::string::npos ? std::string() : link.substr(from, link.find('&', from) - from);
+    };
+    if (!link.starts_with(kLink) || part("address").empty() || part("key").empty()) return std::nullopt;
+    return Invited{part("address") + "#" + part("key"), part("code")};
 }
 
 std::optional<std::string> ask_for_link(const std::string& socket) {
@@ -237,7 +245,7 @@ std::string qr_code(const std::string& text) {
 }
 
 void show_code(const std::string& link) {
-    std::printf("pair an iPad with this main node, once for all its boards, within 15 minutes: %s\n", link.c_str());
+    std::printf("pair an iPad with this main node, once for all its boards, within 15 minutes: %s\nor join another node to it: davinci-node --join '%s'\n", link.c_str(), link.c_str());
     if (isatty(STDOUT_FILENO)) std::fputs(qr_code(link).c_str(), stdout);
 }
 

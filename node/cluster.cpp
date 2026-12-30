@@ -1,5 +1,6 @@
 #include "cluster.hpp"
 
+#include <algorithm>
 #include <array>
 #include <optional>
 #include <span>
@@ -61,6 +62,12 @@ void Cluster::poll() {
 void Cluster::tell(const net::Answer& news) {
     for (const auto& [link, device] : devices_)
         if (device.paired) answer(link, news);
+}
+
+bool Cluster::is_node(net::LinkId device) const {
+    const std::vector<pairing::Device> paired = paired_.list();
+    const auto at = devices_.find(device);
+    return at != devices_.end() && std::any_of(paired.begin(), paired.end(), [&](const pairing::Device& d) { return d.key == at->second.key && d.kind == pairing::kNode; });
 }
 
 // False for a device that has no place here.

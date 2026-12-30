@@ -30,6 +30,8 @@ public:
     void answer(net::LinkId to, const net::Answer& answer) { net::send_message(stack_, to, net::bytes_of(answer)); }
     // Sends every paired device that is here what it didn't ask for.
     void tell(const net::Answer& news);
+    // Whether it is another node, which joins the boards that run and opens none.
+    bool is_node(net::LinkId device) const;
     const net::QuicStack& stack() const { return stack_; }
 
 private:

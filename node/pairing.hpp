@@ -16,7 +16,11 @@
 // How an iPad finds this main node and is let in: a link with its address, its key and a code, as text and as a QR code; and the first two over Bonjour.
 namespace dv::pairing {
 
-// A device on the list: its key's hash, "iPad" or "node", and the day it was paired.
+// Characters of a key in the names people read.
+inline constexpr std::size_t kNameKeyChars = 12;
+inline constexpr const char *kIPad = "iPad", *kNode = "node";
+
+// A device on the list: its key's hash, which of the two it is, and the day it was paired.
 struct Device {
     std::string key, kind, since;
 };
@@ -63,6 +67,13 @@ private:
 std::string reachable(const std::string& listening);
 
 std::string link(const std::string& address, const std::string& key, const std::string& code = {});
+
+// What a link says to a machine that joins: the main node, "host:port#key", and the code.
+struct Invited {
+    std::string main_node, code;
+};
+// Nothing if it is no such link.
+std::optional<Invited> read_link(const std::string& link);
 
 // Asks the main node that listens on this socket for a link with a new code: nothing when none does, empty while it has no address.
 std::optional<std::string> ask_for_link(const std::string& socket);

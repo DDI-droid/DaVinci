@@ -3,6 +3,7 @@
 #include <fcntl.h>
 #include <signal.h>
 #include <spawn.h>
+#include <sys/socket.h>
 #include <sys/wait.h>
 #include <sys/xattr.h>
 #include <unistd.h>
@@ -78,11 +79,16 @@ std::uint16_t BoardProcesses::free_port() const {
     return port;
 }
 
-void BoardProcesses::open(std::uint64_t board, const std::string& folder) {
-    if (std::any_of(processes_.begin(), processes_.end(), [&](const Process& p) { return p.board == board; })) return;
+void BoardProcesses::open(std::uint64_t board, const std::string& folder, const std::string& main_node) {
+    const auto at = std::find_if(processes_.begin(), processes_.end(), [&](const Process& p) { return p.board == board; });
+    if (at != processes_.end()) {
+        if (std::exchange(at->main_node, main_node) != main_node && at->pid) ::send(at->channel, main_node.data(), main_node.size(), MSG_NOSIGNAL);
+        return;
+    }
     Process p;
     p.board = board;
     p.folder = folder;
+    p.main_node = main_node;
     p.port = free_port();
     if (cgroup_) p.group = group_for(board);
     processes_.push_back(std::move(p));
@@ -95,14 +101,15 @@ bool BoardProcesses::start(Process& p) {
         return false;
     };
     int channel[2];
-    // With O_DIRECT each read gives what one write put in.
-    if (::pipe2(channel, O_CLOEXEC | O_NONBLOCK | O_DIRECT) != 0) return cannot(errno);
+    // Each read gives what one write put in.
+    if (::socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC | SOCK_NONBLOCK, 0, channel) != 0) return cannot(errno);
     // Open in this one program that is started.
     ::fcntl(channel[1], F_SETFD, 0);
     std::vector<std::string> args = command_;
     args.insert(args.end(), {"--board", p.folder, "--port", std::to_string(p.port), "--tell", std::to_string(channel[1])});
     if (p.group) args.insert(args.end(), {"--cgroup", p.group->path() + "/" + process::kNodeLeaf});
     if (!upnp_root_url_.empty()) args.insert(args.end(), {"--upnp-root-url", upnp_root_url_});
+    if (!p.main_node.empty()) args.insert(args.end(), {"--main-node", p.main_node});
     std::vector<char*> argv;
     for (std::string& arg : args) argv.push_back(arg.data());
     argv.push_back(nullptr);
@@ -112,7 +119,7 @@ bool BoardProcesses::start(Process& p) {
         ::close(channel[0]);
         return cannot(failed);
     }
-    p.told = channel[0];
+    p.channel = channel[0];
     p.starts = Clock::now();
     return true;
 }
@@ -139,7 +146,7 @@ std::vector<BoardProcesses::Ended> BoardProcesses::poll() {
             continue;
         }
         char text[64];
-        for (ssize_t n; (n = ::read(p.told, text, sizeof(text))) > 0;) {
+        for (ssize_t n; (n = ::read(p.channel, text, sizeof(text))) > 0;) {
             const std::string told(text, std::size_t(n)), port = told.substr(0, told.find(' '));
             p.port = std::uint16_t(std::stoi(port));
             p.outside = told.substr(std::min(port.size() + 1, told.size()));
@@ -147,7 +154,7 @@ std::vector<BoardProcesses::Ended> BoardProcesses::poll() {
         }
         int status = 0;
         if (::waitpid(p.pid, &status, WNOHANG) != p.pid) continue;
-        ::close(p.told);
+        ::close(p.channel);
         if (WIFSIGNALED(status)) {
             crashed(p, status);
             continue;
