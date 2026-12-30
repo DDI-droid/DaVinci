@@ -465,21 +465,25 @@ TEST_CASE("order: a full board that arrives in any order, as it does by sync, gi
         };
         std::stable_sort(places.begin(), places.end(), [&](uint32_t a, uint32_t b) { return away(a) < away(b); });
     }
-    Board b;
-    World& w = *b.w;
-    size_t ranked = 0, most = 0;
-    uint64_t seen = 0;
-    for (size_t i = 0; i < kArrive; ++i) {
-        b.set_key(b.place(), order::kMiddle + order::kStep * places[i]);
-        if ((i + 1) % kAtOnce) continue;
-        w.step();
-        const size_t before = ranked;
-        REQUIRE(b.lib.order().follow_ranks(seen, [&](Id) { ++ranked; }));
-        most = std::max(most, ranked - before);
+    // The board of another machine has a place itself, among what this machine's own holds.
+    for (const bool another : {false, true}) {
+        Board b;
+        World& w = *b.w;
+        const Id board = another ? b.place() : Id{};
+        size_t ranked = 0, most = 0;
+        uint64_t seen = 0;
+        for (size_t i = 0; i < kArrive; ++i) {
+            b.set_key(b.place(0, board), order::kMiddle + order::kStep * places[i]);
+            if ((i + 1) % kAtOnce) continue;
+            w.step();
+            const size_t before = ranked;
+            REQUIRE(b.lib.order().follow_ranks(seen, [&](Id) { ++ranked; }));
+            most = std::max(most, ranked - before);
+        }
+        MESSAGE(kArrive << " that arrived " << (another ? "on another machine's board" : "on this machine's board") << " took " << ranked << " ranks, at most " << most << " at once");
+        CHECK(most <= 2 * kAtOnce);
+        CHECK(by_rank(w, b.lib.order()) == whole_tree(w));
     }
-    MESSAGE(kArrive << " that arrived took " << ranked << " ranks, at most " << most << " at once");
-    CHECK(most <= 2 * kAtOnce);
-    CHECK(by_rank(w, b.lib.order()) == whole_tree(w));
 }
 
 TEST_CASE("order: the ranks are those of a walk through the whole tree, after each of thousands of random changes") {
