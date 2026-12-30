@@ -4,6 +4,10 @@ on:
   push: {}
   workflow_dispatch: {}
 
+env:
+  # About half of the agents' tests by time; the other half is all that this leaves out, so a new test is always in exactly one.
+  HALF: "compiled code:*,agent system:*,agent observer:*"
+
 jobs:
   comments:
     runs-on: ubuntu-24.04
@@ -41,13 +45,14 @@ jobs:
 
   # Agent code takes longest to build and to test, so it has a job of its own.
   code-process:
-    name: code-process (${{ matrix.slots }} slots)
+    name: code-process (${{ matrix.slots }} slots, ${{ matrix.half }} half)
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
         slots: [new, recycled]
+        half: [first, second]
     env:
       DV_TEST_SLOTS: ${{ matrix.slots }}
     steps:
@@ -67,7 +72,7 @@ jobs:
         run: cmake --build build --target dv_code_process_tests
       # Each test prints its name and time as it ends; past the limit doctest names the one still running.
       - name: Agent code
-        run: timeout 1200 stdbuf -oL ./build/tests/agent/dv_code_process_tests --duration=true
+        run: timeout 1200 stdbuf -oL ./build/tests/agent/dv_code_process_tests --duration=true "${{ matrix.half == 'first' && '-tc' || '-tce' }}=$HALF"
 
   # Agent code on arm64, where the world's place and the turn block's ordering meet a weaker memory model.
   code-process-arm64:
@@ -654,8 +659,6 @@ jobs:
     env:
       SLANG_VERSION: "2026.23.1"
       PROGRAMS: davinci-node-linux-${{ matrix.arch }}
-      # Half of the agents' tests by time, as all of them come close to one step's 900 s.
-      HALF: "compiled code:*,agent system:*,agent observer:*"
     steps:
       - uses: actions/checkout@v4
         with:
@@ -704,11 +707,13 @@ jobs:
           sudo chmod 0666 /dev/udmabuf
       # On the archive's own LLVM, headers and C++ library, with the scene, drawing on lavapipe, and in a cgroup of its own, where programs have to start.
       - name: Agents' systems and observers
+        id: first-half
         run: >
           DV_REQUIRE_PROGRAMS=1 DV_REQUIRE_GPU=1 DV_REQUIRE_VKHOOK=1 XDG_RUNTIME_DIR="/run/user/$(id -u)"
           systemd-run --user --scope --quiet -p Delegate=yes timeout 900 stdbuf -oL ./build/tests/agent/dv_code_process_tests --duration=true "-tc=$HALF"
-      # Exactly what the step before leaves out, so a new test is always in one of them.
+      # Also after a failure in the first half, which may not be the only one.
       - name: The rest of agent code, programs, and an iPad's first use
+        if: ${{ !cancelled() && steps.first-half.outcome != 'skipped' }}
         run: >
           DV_REQUIRE_PROGRAMS=1 DV_REQUIRE_GPU=1 DV_REQUIRE_VKHOOK=1 XDG_RUNTIME_DIR="/run/user/$(id -u)"
           systemd-run --user --scope --quiet -p Delegate=yes timeout 900 stdbuf -oL ./build/tests/agent/dv_code_process_tests --duration=true "-tce=$HALF"
