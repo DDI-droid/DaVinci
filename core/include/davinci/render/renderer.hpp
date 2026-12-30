@@ -162,7 +162,7 @@ private:
     void compile_scene();
     bool prepare_described(Prepared& p, uint32_t width, uint32_t height, std::string& error);
     bool sync_scene(std::string& error);
-    bool make_room(SceneBuffer& b, uint64_t bytes);
+    bool make_room(SceneBuffer& b, uint64_t bytes, uint64_t last = 0);
     bool bind_resources(Prepared& p, uint32_t width, uint32_t height, std::string& error);
     bool bind_world(Prepared& p, uint32_t index, const Resource& r, uint32_t usage, std::string& error);
     std::string check_component_binds(const Prepared& p, uint32_t index, const TypeInfo& t) const;
