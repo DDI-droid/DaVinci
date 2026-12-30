@@ -42,12 +42,23 @@ std::optional<Window> trackpad(World& w, Id window) {
     return Window{*mode, *placed, *covers};
 }
 
+std::vector<std::pair<Id, CursorPlace>> cursors(World& w) {
+    std::vector<std::pair<Id, CursorPlace>> all;
+    w.query<const CursorPlace>().each([&](Id id, const CursorPlace& c) { all.push_back({id, c}); });
+    return all;
+}
+
 Id cursor_of(World& w, Id window) {
-    Id found;
-    w.query<const CursorPlace>().each([&](Id id, const CursorPlace& c) {
-        if (c.window == window) found = id;
-    });
-    return found;
+    for (const auto& [cursor, c] : cursors(w))
+        if (c.window == window) return cursor;
+    return {};
+}
+
+void show_only(World& w, Id window) {
+    for (auto& [cursor, c] : cursors(w)) {
+        c.shown = c.window == window;
+        w.set(cursor, c);
+    }
 }
 
 // In the middle of its window; it is never saved, and an outline without points is never hit.
@@ -74,6 +85,7 @@ public:
         const auto window = trackpad(w, element.id);
         if (!window || source_category(w, down.source) != Source::Finger) return false;
         if (!cursor_of(w, element.id)) make_cursor(w, element.id, window->covers);
+        show_only(w, element.id);
         scrolls_ = !fingers_.empty();
         fingers_[down.pointer] = down.at;
         return true;
@@ -129,11 +141,9 @@ void draw(World& w, Id cursor, const CursorPlace& c, const WorldPlacement& windo
     put(w, cursor, image::Image{program.picture, program.width, program.height, kChannels, 0});
 }
 
-// "dv.cursor": each cursor goes where its program puts it, is drawn there, and goes once its window is no trackpad any more.
+// "dv.cursor": each cursor goes where its program puts it, and goes once its window is no trackpad any more; the one of the window touched last is drawn.
 void follow_cursors(World& w) {
-    std::vector<std::pair<Id, CursorPlace>> all;
-    w.query<const CursorPlace>().each([&](Id id, const CursorPlace& c) { all.push_back({id, c}); });
-    for (auto& [cursor, c] : all) {
+    for (auto& [cursor, c] : cursors(w)) {
         const auto window = trackpad(w, c.window);
         if (!window) {
             w.destroy(cursor);
@@ -141,13 +151,13 @@ void follow_cursors(World& w) {
         }
         const WindowCursor* said = w.get<WindowCursor>(c.window);
         const WindowCursor program = said ? *said : WindowCursor{};
-        if (program.moves != c.moves) {
+        if (said && program.moves != c.moves) {
             // A program that has started anew has moved it nowhere yet.
             if (program.moves) c.at = program.moved_to;
             c.moves = program.moves;
             w.set(cursor, c);
         }
-        if (program.picture && !program.locked) draw(w, cursor, c, window->placed, program);
+        if (c.shown && program.picture && !program.locked) draw(w, cursor, c, window->placed, program);
         else w.remove<image::Image>(cursor);
     }
 }

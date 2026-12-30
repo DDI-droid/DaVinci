@@ -13,7 +13,8 @@ struct CursorPlace {
     Vec2 moved;
     // How many of the program's own moves it has followed.
     uint32_t moves = 0;
-    uint32_t pad = 0;
+    // 1 for the window that this iPad touched last, whose cursor alone is drawn.
+    uint32_t shown = 0;
 };
 
 void register_trackpad(World& w);
@@ -24,5 +25,5 @@ Input on_trackpad(World& w, Id window, Input in);
 
 } // namespace dv::input
 
-DV_FIELDS(dv::input::CursorPlace, window, at, moved, moves, pad)
+DV_FIELDS(dv::input::CursorPlace, window, at, moved, moves, shown)
 DV_LOCAL(dv::input::CursorPlace)

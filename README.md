@@ -187,7 +187,7 @@ w.set(window, dv::process::TouchMode{dv::process::TouchAs::Mouse}); // only to h
 ```
 
 Fingers are touches for a program that listens for touch. For any other they are its mouse: one finger moves it and holds its left button, two scroll.
-As a trackpad, the window has the program's cursor on it, which lies over everything on that iPad's board:
+As a trackpad, the window has the program's cursor on it, which lies over everything on that iPad's board. An iPad shows one cursor, that of the window touched last:
 
 ```cpp
 w.set(window, dv::process::TouchMode{.as = dv::process::TouchAs::Trackpad, .speed = 1.5f}); // the cursor goes 1.5 times as far as the finger
