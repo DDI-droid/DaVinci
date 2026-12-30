@@ -1,0 +1,383 @@
+#include <doctest/doctest.h>
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <fstream>
+#include <iterator>
+#include <map>
+#include <memory>
+#include <set>
+#include <string>
+#include <thread>
+#include <vector>
+
+#include "davinci/lib/board.hpp"
+#include "davinci/lib/ink.hpp"
+#include "davinci/lib/machines.hpp"
+#include "davinci/lib/media.hpp"
+#include "davinci/lib/order.hpp"
+#include "davinci/lib/picking.hpp"
+#include "davinci/lib/text.hpp"
+#include "davinci/lib/tree_sync.hpp"
+#include "davinci/render/gpu_scene.hpp"
+#include "davinci/render/payload_view.hpp"
+#include "davinci/render/renderer.hpp"
+#include "draws_from.hpp"
+#include "null_device.hpp"
+#include "test_world.hpp"
+
+// The scene of an iPad holds what is near its view: what comes within NearView's first distance is made, and what is beyond the second goes.
+
+using namespace dv;
+using namespace dv::render;
+
+namespace {
+
+// Strokes stand so far apart in a row, each between two hundreds: number 3 from 330 to 370, and a little more.
+constexpr double kApart = 100, kWithin = 30;
+constexpr int kWidth = 40;
+constexpr Vec2 kScreen{400, 300};
+constexpr int kMostFrames = 2000;
+
+// Knows what its large buffers take together, which only outlines fill in these tests.
+struct SizeDevice : NullDevice {
+    static constexpr uint64_t kLarge = 512 << 10;
+    std::map<Handle, uint64_t> large;
+    uint64_t most = 0;
+
+    Handle create_buffer(const BufferInfo& info) override {
+        const Handle h = NullDevice::create_buffer(info);
+        if (info.bytes >= kLarge) large[h] = info.bytes;
+        uint64_t all = 0;
+        for (const auto& [buffer, bytes] : large) all += bytes;
+        most = std::max(most, all);
+        return h;
+    }
+    void destroy(Handle h) override { large.erase(h); }
+};
+
+// Another outline for each number, all about as large.
+std::vector<ink::Sample> scribble(int number) {
+    std::vector<ink::Sample> out;
+    for (int i = 0; i <= kWidth; ++i) out.push_back({float(i), 20 * std::sin(float(i * (std::abs(number) % 7 + 3)) / 10) + float(number) / 100, 0.5f, float(i) * 8});
+    return out;
+}
+
+// Numbers that follow each other, as "3..7".
+std::string runs(const std::set<int>& numbers) {
+    std::string out;
+    for (auto at = numbers.begin(); at != numbers.end();) {
+        const int first = *at;
+        int last = first;
+        while (++at != numbers.end() && *at == last + 1) ++last;
+        out += (out.empty() ? "" : ", ") + std::to_string(first) + ".." + std::to_string(last);
+    }
+    return out;
+}
+
+Placement at_x(double x) {
+    Placement p;
+    p.pos = {x, 0, 0};
+    return p;
+}
+
+// An iPad's board, a row of strokes on it, and its display.
+struct Pad {
+    std::unique_ptr<World> w = test_world(0, size_t(1) << 30);
+    board::Library lib{*w};
+    Id board = lib.open();
+    SizeDevice device;
+    Renderer renderer;
+    DeviceHandle target = device.create_texture({64, 64, kWorkingFormat, kUseAttachment});
+    ViewParams view{{0, 0, 0}, 1, kScreen, 1};
+    std::map<int, Id> row;
+    int frames = 0;
+
+    explicit Pad(bool knows_places = true) : renderer(*w, device, lib.order(), knows_places ? &lib.picking() : nullptr) {
+        Description scene = draws_from(*w, Scope::Instances, {from_world("items", Kind::Buffer, {Source::Instances}), from_world("atlas", Kind::Buffer, {Source::Atlas}),
+                                                              from_world("picture", Kind::Texture, {Source::Payload, Reflect<image::Image>::name, "encoded", kImageView})});
+        scene.query = renderer.scene().kinds();
+        REQUIRE(validate(scene) == "");
+        renderer.set_scene(put(*w, scene));
+    }
+    GpuScene& scene() { return renderer.scene(); }
+    Id stroke(int number) { return row[number] = ink::create(*w, scribble(number), {}, {}, at_x(number * kApart + kWithin)); }
+    template <class F> void by_the_main_node(F&& change) {
+        const Author own = w->author(), main_node{kNodeDevice, sync::kSyncAgent};
+        w->collect(own);
+        w->set_author(main_node);
+        change();
+        w->collect(main_node);
+        w->set_author(own);
+    }
+    void fill(int first, int last) {
+        by_the_main_node([&] {
+            for (int i = first; i <= last; ++i) stroke(i);
+        });
+    }
+    void frame() {
+        w->step();
+        RenderOptions options;
+        options.shown_at = double(++frames) / 120;
+        const RenderResult shown = renderer.render(view, target, 64, 64, options);
+        CHECK(shown.failed.empty());
+    }
+    // Which entities the scene has items of.
+    std::set<uint64_t> drawn() {
+        std::set<uint64_t> out;
+        for (const uint32_t item : scene().order()) {
+            const ElementData& e = scene().elements()[scene().items()[item].element];
+            out.insert(uint64_t(e.id[0]) | uint64_t(e.id[1]) << 32);
+        }
+        return out;
+    }
+    std::string held() {
+        const std::set<uint64_t> all = drawn();
+        std::set<int> numbers;
+        for (const auto& [number, id] : row)
+            if (all.contains(id.v)) numbers.insert(number);
+        return runs(numbers);
+    }
+    template <class F> bool until(F&& done) {
+        for (int i = 0; i < kMostFrames; ++i) {
+            frame();
+            if (done()) return true;
+            std::this_thread::sleep_for(std::chrono::microseconds(500));
+        }
+        return false;
+    }
+    // Which strokes the scene has once these are all, or after many frames.
+    std::string comes_to(const std::string& expected) {
+        until([&] { return held() == expected; });
+        return held();
+    }
+    void look_at(double x, float zoom = 1) {
+        view.camera.x = x;
+        view.zoom = zoom;
+    }
+};
+
+// A board of far more strokes than there is room for, all of them seen, and the scene once it is as full as it gets.
+struct Full : Pad {
+    static constexpr uint64_t kMost = 6 << 20;
+    static constexpr int kSide = 750;
+    // The view shows a third of the row and has another third on each side.
+    static constexpr double kThird = 2 * kSide * kApart / 3;
+
+    Full() {
+        scene().atlas().at_most(kMost);
+        look_at(0, float(kScreen.x / kThird));
+        fill(-kSide, kSide - 1);
+        settle();
+    }
+    // Until nothing more comes or goes.
+    void settle() {
+        int same = 0;
+        std::string before;
+        until([&] {
+            std::string now = held();
+            same = now == before ? same + 1 : 0;
+            before = std::move(now);
+            return same == 100;
+        });
+    }
+    // The strokes at the middle of the view that are all there, on each side of it.
+    int whole_around(int middle) {
+        const std::set<uint64_t> all = drawn();
+        int out = 0;
+        const auto there = [&](int number) { return !row.contains(number) || all.contains(row.at(number).v); };
+        while (out < 2 * kSide && there(middle + out) && there(middle - out)) ++out;
+        return out;
+    }
+};
+
+} // namespace
+
+TEST_CASE("near view: a scene holds what is within a screen of the view, and lets it go beyond two") {
+    Pad pad;
+    pad.fill(-30, 30);
+    CHECK(pad.comes_to("-6..5") == "-6..5");
+    pad.look_at(400);
+    CHECK(pad.comes_to("-6..9") == "-6..9");
+    pad.look_at(800);
+    CHECK(pad.comes_to("-2..13") == "-2..13");
+    pad.look_at(400);
+    CHECK(pad.comes_to("-2..13") == "-2..13");
+    pad.look_at(2000);
+    CHECK(pad.comes_to("10..25") == "10..25");
+    pad.look_at(-2000);
+    CHECK(pad.comes_to("-26..-15") == "-26..-15");
+}
+
+TEST_CASE("near view: code sets both distances on the machine's entity, and with large ones the scene holds the whole board") {
+    Pad pad;
+    pad.fill(-30, 30);
+    CHECK(pad.comes_to("-6..5") == "-6..5");
+    const Id machine = machines::machine_of(*pad.w, machines::own_board(*pad.w));
+    pad.w->set(machine, NearView{2, 3});
+    CHECK(pad.comes_to("-10..9") == "-10..9");
+    pad.w->set(machine, NearView{0, 0.5f});
+    CHECK(pad.comes_to("-4..3") == "-4..3");
+    pad.w->set(machine, NearView{1000, 1000});
+    CHECK(pad.comes_to("-30..30") == "-30..30");
+}
+
+TEST_CASE("near view: zooming out brings what is near then, and zooming in again lets it go") {
+    Pad pad;
+    pad.fill(-30, 30);
+    CHECK(pad.comes_to("-6..5") == "-6..5");
+    pad.look_at(0, 0.5f);
+    CHECK(pad.comes_to("-12..11") == "-12..11");
+    pad.look_at(0, 0.1f);
+    CHECK(pad.comes_to("-30..30") == "-30..30");
+    pad.look_at(0);
+    CHECK(pad.comes_to("-10..9") == "-10..9");
+}
+
+TEST_CASE("near view: what moves to where the view is comes, also with its parent, and what moves away goes") {
+    Pad pad;
+    pad.fill(-1, 1);
+    const Id group = pad.w->create(pad.board, at_x(5000));
+    const Id inside = ink::create(*pad.w, scribble(7), {}, {}, at_x(20), group);
+    CHECK(pad.comes_to("-1..1") == "-1..1");
+    CHECK_FALSE(pad.drawn().contains(inside.v));
+    pad.w->set(group, at_x(100));
+    pad.w->set(pad.row[0], at_x(-5000));
+    CHECK(pad.until([&] { return pad.drawn().contains(inside.v) && pad.held() == "-1..-1, 1..1"; }));
+    pad.w->set(group, at_x(-5000));
+    pad.w->set(pad.row[0], at_x(0));
+    CHECK(pad.until([&] { return !pad.drawn().contains(inside.v) && pad.held() == "-1..1"; }));
+}
+
+TEST_CASE("near view: a far picture isn't asked for and has no draw of its own, a far text has no glyphs, and both come with the view") {
+    Pad pad;
+    std::ifstream font(std::string(DV_ASSETS_DIR) + "/fonts/InterVariable.ttf", std::ios::binary);
+    const std::vector<char> bytes{std::istreambuf_iterator<char>(font), std::istreambuf_iterator<char>()};
+    const Id text = text::create(*pad.w, "far", text::add_font(*pad.w, bytes.data(), bytes.size()), {}, at_x(3000));
+    const Id picture = pad.w->create(Id{});
+    pad.w->set(picture, at_x(2900));
+    // Its file is nowhere, so one that is asked for waits.
+    pad.w->set(picture, image::Image{Hash128{3, 4}, 40, 30, 4, 0});
+    pad.stroke(0);
+    CHECK(pad.comes_to("0..0") == "0..0");
+    for (int i = 0; i < 20; ++i) pad.frame();
+    CHECK_FALSE(pad.scene().waits(picture));
+    CHECK_FALSE(pad.drawn().contains(text.v));
+    CHECK(pad.scene().size() == 1);
+    pad.look_at(2500);
+    CHECK(pad.until([&] { return pad.scene().waits(picture) && pad.drawn().contains(text.v); }));
+}
+
+TEST_CASE("near view: what is dragged or drawn here is there in every frame, wherever the view goes") {
+    Pad pad;
+    pad.fill(-30, 30);
+    CHECK(pad.comes_to("-6..5") == "-6..5");
+    const Id dragged = pad.row[1];
+    double x = 0;
+    std::set<int> missed;
+    for (int i = 0; i < 200; ++i) {
+        // Six points a frame, as fast as a hand at the edge of the screen.
+        x += 6;
+        pad.look_at(x);
+        pad.w->set(dragged, at_x(x + 100));
+        const Id drawn = ink::create(*pad.w, scribble(200 + i), {}, {}, at_x(x - 100));
+        pad.frame();
+        const std::set<uint64_t> all = pad.drawn();
+        if (!all.contains(dragged.v) || !all.contains(drawn.v)) missed.insert(i);
+    }
+    CHECK_MESSAGE(missed.empty(), "missing in the frames " << runs(missed));
+}
+
+TEST_CASE("near view: a long pan takes no more room among the outlines than its first part") {
+    constexpr int kStrokes = 400, kFirst = 500;
+    constexpr double kEachFrame = 25;
+    Pad pad;
+    pad.fill(0, kStrokes);
+    uint32_t early = 0, late = 0;
+    for (double x = 0; x < kStrokes * kApart; x += kEachFrame) {
+        pad.look_at(x);
+        pad.frame();
+        uint32_t& most = pad.frames <= kFirst ? early : late;
+        most = std::max(most, pad.scene().atlas().end());
+        std::this_thread::sleep_for(std::chrono::microseconds(200));
+    }
+    pad.look_at(kStrokes * kApart / 2, 0.005f);
+    CHECK(pad.until([&] { return pad.held() == "0.." + std::to_string(kStrokes); }));
+    const uint32_t whole = pad.scene().atlas().end();
+    MESSAGE("texels: " << early << " in the first " << kFirst << " frames, " << late << " after them, " << whole << " for the whole row");
+    CHECK(late < whole / 2);
+    CHECK(late < early * 5 / 4);
+}
+
+TEST_CASE("near view: the outlines stay within their GPU memory, also while a larger buffer takes over, and fill it from the middle of the view") {
+    Full full;
+    MESSAGE("at most " << full.device.most << " bytes of " << Full::kMost << ", held: " << full.held());
+    CHECK(full.device.most <= Full::kMost);
+    // The most of it is used, but for what the smaller buffer took before.
+    CHECK(full.device.most > Full::kMost / 4 * 3);
+    CHECK(uint64_t(full.scene().atlas().end()) * sizeof(Texel) > Full::kMost / 2);
+    const int around = full.whole_around(0);
+    CHECK(around > 50);
+    CHECK(full.scene().size() < size_t(around) * 3);
+}
+
+TEST_CASE("near view: without room for all, what is in the middle of the view takes the place of what is far from it") {
+    Full full;
+    const int before = full.whole_around(0);
+    const int there = 400;
+    CHECK_FALSE(full.drawn().contains(full.row[there].v));
+    full.look_at(there * kApart, full.view.zoom);
+    CHECK(full.until([&] { return full.whole_around(there) >= before * 2 / 3; }));
+    CHECK(full.device.most <= Full::kMost);
+    // Close up there is room for all that is near, and nothing else is left.
+    full.look_at(-600 * kApart);
+    CHECK(full.until([&] { return full.whole_around(-600) >= 6 && full.drawn().size() <= 20; }));
+    CHECK(full.device.most <= Full::kMost);
+}
+
+TEST_CASE("near view: without room, what another machine draws in the middle of the view takes the place of what is far from it") {
+    Full full;
+    Id drawn;
+    full.by_the_main_node([&] { drawn = ink::create(*full.w, scribble(5000), {}, {}, at_x(0)); });
+    CHECK(full.until([&] { return full.drawn().contains(drawn.v); }));
+    CHECK(full.device.most <= Full::kMost);
+}
+
+TEST_CASE("near view: what is drawn here is there at once, also when there is no room for more from elsewhere") {
+    Full full;
+    int missed = 0;
+    for (int i = 0; i < 12; ++i) {
+        const Id drawn = ink::create(*full.w, scribble(5000 + i), {}, {}, at_x(i * 10));
+        full.frame();
+        missed += !full.drawn().contains(drawn.v);
+    }
+    CHECK(missed == 0);
+    CHECK(full.device.most <= Full::kMost);
+}
+
+TEST_CASE("near view: without room, a picture whose file isn't here keeps the area over its box, as that takes no room") {
+    Full full;
+    const Id picture = full.w->create(Id{});
+    full.w->set(picture, at_x(Full::kThird / 3));
+    full.w->set(picture, image::Image{Hash128{3, 4}, 40, 30, 4, 0});
+    CHECK(full.until([&] { return full.drawn().contains(picture.v); }));
+    full.by_the_main_node([&] {
+        for (int i = 0; i < 12; ++i) ink::create(*full.w, scribble(5000 + i), {}, {}, at_x(i * 10));
+    });
+    int missed = 0;
+    for (int i = 0; i < 300; ++i) {
+        full.frame();
+        missed += !full.drawn().contains(picture.v);
+    }
+    CHECK(missed == 0);
+}
+
+TEST_CASE("near view: a scene that isn't told what is where, as a node's, holds all of the board") {
+    Pad node(false);
+    node.fill(-30, 30);
+    CHECK(node.comes_to("-30..30") == "-30..30");
+    node.look_at(2000);
+    for (int i = 0; i < 100; ++i) node.frame();
+    CHECK(node.held() == "-30..30");
+}

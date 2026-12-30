@@ -74,6 +74,8 @@ public:
     void hold(const AtlasKey& k);
     void release(const AtlasKey& k);
     void sweep(uint64_t rendering);
+    // The most GPU memory the outlines take, also while a larger buffer takes over from a smaller one; as much as they need until this is said.
+    void at_most(uint64_t bytes);
 
     // One past the last texel in use.
     uint32_t end() const;

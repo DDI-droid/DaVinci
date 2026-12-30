@@ -208,6 +208,11 @@ struct SyncRate {
     float hz = 0;
 };
 
+// On an iPad's machine entity, set by code: how far from what its screen shows an entity comes to be drawn from the GPU's memory, and how far it goes again, in screens on each side; the defaults when absent.
+struct NearView {
+    float comes = 1, goes = 2;
+};
+
 // On a machine's element, written by the main node as the machine joins: past every id it has had from the machine's device, deleted ones included; the machine numbers on from there.
 struct NextId {
     uint64_t counter = 0;
@@ -297,5 +302,7 @@ DV_FIELDS(dv::StepRate, hz)
 DV_SPARSE(dv::StepRate)
 DV_FIELDS(dv::SyncRate, hz)
 DV_SPARSE(dv::SyncRate)
+DV_FIELDS(dv::NearView, comes, goes)
+DV_SPARSE(dv::NearView)
 DV_FIELDS(dv::NextId, counter)
 DV_SPARSE(dv::NextId)

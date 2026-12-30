@@ -18,8 +18,13 @@
 #include "davinci/render/description.hpp"
 #include "davinci/render/device.hpp"
 #include "davinci/render/draw_order.hpp"
+#include "davinci/spatial.hpp"
 
 // Item-maker elements become ordered quads drawn by one kind-branching instances description.
+namespace dv::input {
+class Picking;
+}
+
 namespace dv::render {
 
 class Smoothing;
@@ -63,6 +68,8 @@ struct NodePicture {
 struct MakingTime {
     std::chrono::steady_clock::time_point until = std::chrono::steady_clock::time_point::max();
     Vec2d around;
+    // What the screen shows of the board; none when one entity is drawn alone.
+    std::optional<Box2> shown;
 };
 
 // The area over an entity's box while its own look is on its way or can't be drawn, in sRGB.
@@ -102,7 +109,8 @@ using ItemMaker = std::function<void(World& w, Id id, ItemBuilder& out)>;
 
 class GpuScene {
 public:
-    GpuScene(World& w, const order::Index& order);
+    // With the hit tests' index, it holds only what NearView says is near what the screen shows; without it, all that is on the board.
+    GpuScene(World& w, const order::Index& order, const input::Picking* places = nullptr);
     ~GpuScene();
     GpuScene(const GpuScene&) = delete;
     GpuScene& operator=(const GpuScene&) = delete;
