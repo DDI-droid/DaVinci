@@ -4,7 +4,6 @@
 #include <stb_rect_pack.h>
 
 #include <algorithm>
-#include <array>
 #include <cmath>
 #include <cstring>
 #include <memory>
@@ -45,27 +44,6 @@ Resource from_model(std::string field, Kind kind, std::string view) {
     r.world.field = std::move(field);
     r.world.view = std::move(view);
     return r;
-}
-
-// Linear light to and from 8-bit sRGB, in steps fine enough for the darkest colours.
-struct Srgb {
-    static constexpr int kSteps = 1 << 14;
-    std::array<float, 256> light;
-    std::array<uint8_t, kSteps + 1> codes;
-
-    Srgb() {
-        for (size_t i = 0; i < light.size(); ++i) light[i] = srgb_to_linear(float(i) / 255);
-        for (int i = 0, code = 0; i <= kSteps; ++i) {
-            while (code < 255 && srgb_to_linear((float(code) + 0.5f) / 255) < float(i) / kSteps) ++code;
-            codes[size_t(i)] = uint8_t(code);
-        }
-    }
-    uint8_t code(float of) const { return codes[size_t(of * kSteps + 0.5f)]; }
-};
-
-const Srgb& srgb() {
-    static const Srgb table;
-    return table;
 }
 
 struct Pixels {

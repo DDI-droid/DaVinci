@@ -3,6 +3,7 @@
 #include <array>
 #include <cmath>
 #include <cstring>
+#include <limits>
 
 namespace dv::render {
 
@@ -12,9 +13,6 @@ constexpr float kSrgbBreak = 0.04045f;
 constexpr float kSrgbLinearSlope = 12.92f;
 constexpr float kSrgbOffset = 0.055f;
 constexpr double kSrgbGamma = 2.4;
-constexpr float kByteMax = 255.f;
-constexpr float kWordMax = 65535.f;
-constexpr int kBytes = 256;
 // Terms of the series below: enough that float results are exact to their last bit.
 constexpr int kLogTerms = 8, kExpTerms = 14;
 constexpr double kLn2 = 0.693147180559945309417232121458;
@@ -139,29 +137,58 @@ float from_half(uint16_t h) {
 
 namespace {
 
-// Straight-alpha encoded RGBA, as linear light and alpha from 0 to 1, to premultiplied working-space half floats.
-template <class T, class Linear> std::vector<std::byte> to_working(std::span<const T> rgba, const Primaries& primaries, float max, Linear&& linear) {
-    Mat3 to_p3 = conversion(primaries, kDisplayP3);
-    std::vector<std::byte> out(rgba.size() / 4 * 4 * sizeof(uint16_t));
-    for (size_t i = 0; i + 3 < rgba.size(); i += 4) {
-        float a = float(rgba[i + 3]) / max;
-        Vec3 c = to_p3.apply({linear(rgba[i]), linear(rgba[i + 1]), linear(rgba[i + 2])});
-        uint16_t px[4] = {to_half(c.x * a), to_half(c.y * a), to_half(c.z * a), to_half(a)};
-        std::memcpy(out.data() + i * sizeof(uint16_t), px, sizeof(px));
-    }
+// The premultiplied light in Display P3 and the opacity of each pixel that is left, from linear light; every pixel counts for one of those.
+template <class T, class Linear, class Store>
+std::vector<std::byte> to_working(std::span<const T> rgba, uint32_t width, uint32_t halvings, const Primaries& primaries, Linear&& linear, Store&& store) {
+    constexpr float kMax = std::numeric_limits<T>::max();
+    const Mat3 to_p3 = conversion(primaries, kDisplayP3);
+    const uint32_t height = uint32_t(rgba.size() / 4 / width), columns = halved(width, halvings), rows = halved(height, halvings);
+    std::vector<std::byte> out(size_t(columns) * rows * 4 * sizeof(T));
+    std::byte* to = out.data();
+    for (uint32_t row = 0; row < rows; ++row)
+        for (uint32_t column = 0; column < columns; ++column, to += 4 * sizeof(T)) {
+            const uint32_t top = row * height / rows, bottom = (row + 1) * height / rows;
+            const uint32_t left = column * width / columns, right = (column + 1) * width / columns;
+            float sum[4] = {};
+            for (uint32_t y = top; y < bottom; ++y)
+                for (const T *p = &rgba[(size_t(y) * width + left) * 4], *end = p + size_t(right - left) * 4; p != end; p += 4) {
+                    const float opacity = float(p[3]) / kMax;
+                    for (int c = 0; c < 3; ++c) sum[c] += linear(p[c]) * opacity;
+                    sum[3] += opacity;
+                }
+            const float each = 1 / float((bottom - top) * (right - left));
+            const std::array<T, 4> px = store(to_p3.apply({sum[0] * each, sum[1] * each, sum[2] * each}), sum[3] * each);
+            std::memcpy(to, px.data(), sizeof(px));
+        }
     return out;
 }
 
 } // namespace
 
-std::vector<std::byte> srgb8_to_working(std::span<const uint8_t> rgba, uint32_t, uint32_t, const Primaries& primaries) {
-    std::array<float, kBytes> linear;
-    for (int i = 0; i < kBytes; ++i) linear[size_t(i)] = srgb_to_linear(float(i) / kByteMax);
-    return to_working(rgba, primaries, kByteMax, [&](uint8_t v) { return linear[v]; });
+Srgb::Srgb() {
+    for (size_t i = 0; i < light.size(); ++i) light[i] = srgb_to_linear(float(i) / 255);
+    for (int i = 0, code = 0; i <= kSteps; ++i) {
+        while (code < 255 && srgb_to_linear((float(code) + 0.5f) / 255) < float(i) / kSteps) ++code;
+        codes[size_t(i)] = uint8_t(code);
+    }
 }
 
-std::vector<std::byte> srgb16_to_working(std::span<const uint16_t> rgba, uint32_t, uint32_t, const Primaries& primaries) {
-    return to_working(rgba, primaries, kWordMax, [](uint16_t v) { return srgb_to_linear(float(v) / kWordMax); });
+const Srgb& srgb() {
+    static const Srgb table;
+    return table;
+}
+
+std::vector<std::byte> srgb8_to_working(std::span<const uint8_t> rgba, uint32_t width, uint32_t halvings, const Primaries& primaries) {
+    const Srgb& table = srgb();
+    return to_working(rgba, width, halvings, primaries, [&](uint8_t v) { return table.light[v]; }, [&](Vec3 c, float opacity) {
+        return std::array<uint8_t, 4>{table.code(c.x), table.code(c.y), table.code(c.z), uint8_t(opacity * 255 + 0.5f)};
+    });
+}
+
+std::vector<std::byte> srgb16_to_working(std::span<const uint16_t> rgba, uint32_t width, uint32_t halvings, const Primaries& primaries) {
+    return to_working(rgba, width, halvings, primaries, [](uint16_t v) { return srgb_to_linear(float(v) / 65535); }, [](Vec3 c, float opacity) {
+        return std::array<uint16_t, 4>{to_half(c.x), to_half(c.y), to_half(c.z), to_half(opacity)};
+    });
 }
 
 Vec4 working_colour(Vec4 srgb) {

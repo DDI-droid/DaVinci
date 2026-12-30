@@ -100,7 +100,10 @@ private:
         Hash128 payload;
         std::string view;
         uint32_t usage = 0;
+        // How often a picture of the scene is halved, as it is shown small; none for all else, which always gets all of it.
+        std::optional<uint32_t> halvings;
         bool operator<(const PayloadKey& o) const;
+        bool same_picture(const PayloadKey& o) const;
     };
     struct PayloadGpu {
         Kept kept;
@@ -166,6 +169,8 @@ private:
     std::string check_component_binds(const Prepared& p, uint32_t index, const TypeInfo& t) const;
     void note_missing(Hash128 h);
     bool payload_of(Id entity, const Resource& r, Hash128& h, std::string& error) const;
+    PayloadKey asked(Id entity, const Resource& r, Hash128 payload, uint32_t usage, bool in_scene) const;
+    PayloadGpu* there(PayloadKey key);
     std::shared_ptr<Coming> ask_for(Id entity, const Resource& r, const PayloadKey& key);
     OnDevice on_device(Id entity, const Resource& r, const PayloadKey& key, bool first, std::string& error);
     bool wanted(const PayloadKey& key, const Coming& c) const;
@@ -175,10 +180,10 @@ private:
     bool make_ahead(const PayloadKey& key, const std::shared_ptr<Coming>& c);
     bool send(const PayloadKey& key, const std::shared_ptr<Coming>& c, std::chrono::steady_clock::time_point until);
     void let_go(const PayloadKey& key);
-    bool payload_here(Id entity, const Resource& r, uint32_t usage, bool first);
+    bool payload_here(Id entity, const Resource& r, uint32_t usage, bool in_scene, bool first);
     bool image_here(Id entity, bool first);
     bool component_here(const Prepared& p, const std::string& type);
-    bool bind_payload(Id entity, const Resource& r, bool all_here, uint32_t usage, Bound& b, std::string& error);
+    bool bind_payload(Id entity, const Resource& r, bool all_here, uint32_t usage, bool in_scene, Bound& b, std::string& error);
     void bind_segment_payloads(Prepared& p, std::vector<Refusal>& refused);
     DeviceHandle placeholder_texture();
     PayloadGpu make_payload(GpuData& data, uint32_t usage);
@@ -222,6 +227,8 @@ private:
     uint64_t ahead_ = 0;
     // Until when this rendering prepares what comes, and the place whose surroundings come first.
     MakingTime making_;
+    // What this rendering shows of the board; none while it draws one entity alone.
+    std::optional<ViewParams> view_;
     // The rendering in which an entity first found no time for a small payload, and the one whose turn it is now, whatever the time.
     std::unordered_map<uint64_t, uint64_t> late_;
     Id turn_;
