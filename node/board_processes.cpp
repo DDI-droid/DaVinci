@@ -59,9 +59,19 @@ bool is_free(const std::string& host, std::uint16_t port) {
 BoardProcesses::BoardProcesses(std::vector<std::string> command, std::string host, std::uint16_t first_port)
     : command_(std::move(command)), host_(std::move(host)), first_port_(first_port), cgroup_(process::Supervisor::open({})) {}
 
-std::uint16_t BoardProcesses::port(std::uint64_t board) const {
+const BoardProcesses::Process* BoardProcesses::listening(std::uint64_t board) const {
     const auto at = std::find_if(processes_.begin(), processes_.end(), [&](const Process& p) { return p.board == board; });
-    return at != processes_.end() && at->listens ? at->port : 0;
+    return at != processes_.end() && at->listens ? &*at : nullptr;
+}
+
+std::uint16_t BoardProcesses::port(std::uint64_t board) const {
+    const Process* p = listening(board);
+    return p ? p->port : 0;
+}
+
+std::string BoardProcesses::outside(std::uint64_t board) const {
+    const Process* p = listening(board);
+    return p ? p->outside : std::string();
 }
 
 std::uint16_t BoardProcesses::free_port() const {
@@ -90,12 +100,14 @@ bool BoardProcesses::start(Process& p) {
         return false;
     };
     int channel[2];
-    if (::pipe2(channel, O_CLOEXEC | O_NONBLOCK) != 0) return cannot(errno);
+    // With O_DIRECT each read gives what one write put in.
+    if (::pipe2(channel, O_CLOEXEC | O_NONBLOCK | O_DIRECT) != 0) return cannot(errno);
     // Open in this one program that is started.
     ::fcntl(channel[1], F_SETFD, 0);
     std::vector<std::string> args = command_;
     args.insert(args.end(), {"--board", p.folder, "--port", std::to_string(p.port), "--tell", std::to_string(channel[1])});
     if (p.group) args.insert(args.end(), {"--cgroup", p.group->path() + "/" + process::kNodeLeaf});
+    if (!upnp_root_url_.empty()) args.insert(args.end(), {"--upnp-root-url", upnp_root_url_});
     std::vector<char*> argv;
     for (std::string& arg : args) argv.push_back(arg.data());
     argv.push_back(nullptr);
@@ -131,9 +143,11 @@ std::vector<BoardProcesses::Ended> BoardProcesses::poll() {
             at = processes_.erase(at - 1);
             continue;
         }
-        char text[16];
-        if (const ssize_t n = p.listens ? 0 : ::read(p.told, text, sizeof(text)); n > 0) {
-            p.port = std::uint16_t(std::stoi(std::string(text, std::size_t(n))));
+        char text[64];
+        for (ssize_t n; (n = ::read(p.told, text, sizeof(text))) > 0;) {
+            const std::string told(text, std::size_t(n)), port = told.substr(0, told.find(' '));
+            p.port = std::uint16_t(std::stoi(port));
+            p.outside = told.substr(std::min(port.size() + 1, told.size()));
             p.listens = true;
         }
         int status = 0;

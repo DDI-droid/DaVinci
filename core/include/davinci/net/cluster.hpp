@@ -70,6 +70,9 @@ private:
     std::vector<std::byte> message_;
 };
 
+// The addresses that "host:port,host:port#key" names, in the order they are dialed.
+std::vector<std::string> addresses_in(const std::string& endpoint);
+
 // A machine's connection to a cluster, kept only in memory. What it asks waits until the cluster is reached, goes again when that is reached anew, and is answered under the number it gives.
 class ClusterLink {
 public:
@@ -106,6 +109,7 @@ private:
         bool sent = false;
     };
     std::uint32_t ask(Ask ask);
+    std::string endpoint_of(const std::vector<std::string>& addresses) const;
     void hear_link();
     void take(Answer answer);
 

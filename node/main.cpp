@@ -61,13 +61,14 @@ struct Args {
     uint16_t port = 7700;
     float rate = 60;
     bool all_interfaces = false;
+    bool port_mapping = true;
     // The IPv4 address of this machine that goes into the pairing link, without the port; empty for the one its own traffic leaves from.
     std::string address;
     // The node's key and certificate as PEM files; by default the one pair this user has here for all their boards, made on first start.
     std::string key, cert;
-    // For a board process: the pipe it tells its node process its port through, and the cgroup it moves into, if it has one.
+    // For a board process: the pipe it tells its node process through where it is reached, the cgroup it moves into, if it has one, and the router's UPnP description, if known.
     int tell = -1;
-    std::string cgroup;
+    std::string cgroup, upnp_root_url;
 #if DV_CODE_PROCESS
     dv::code_process::HostSettings code_process;
     // Where the board's world is mapped, the same in the code process.
@@ -76,7 +77,7 @@ struct Args {
 };
 
 constexpr const char* kUsage =
-    "usage: davinci-node [--board DIR] [--port N] [--rate STEPS_PER_SECOND] [--all-interfaces [--address IPV4]] [--key PEM --cert PEM]\n"
+    "usage: davinci-node [--board DIR] [--port N] [--rate STEPS_PER_SECOND] [--all-interfaces [--address IPV4] [--no-port-mapping]] [--key PEM --cert PEM]\n"
     "                    [--code-process PROGRAM] [--code-process-turn-ms N] [--code-process-compile-ms N]\n"
     "                    [--code-process-memory-mb N] [--code-process-core-dumps] [--code-process-world-address HEX]\n"
     "       davinci-node pair [--key PEM --cert PEM]            shows a link that pairs one more iPad with the main node that runs\n"
@@ -138,11 +139,12 @@ Args parse(int argc, char** argv) {
         else if (k == "--rate") a.rate = std::stof(next());
         else if (k == "--all-interfaces") a.all_interfaces = true;
         else if (k == "--address") a.address = link_address(next());
-        else if (k == "--no-port-mapping") continue;
+        else if (k == "--no-port-mapping") a.port_mapping = false;
         else if (k == "--key") a.key = next();
         else if (k == "--cert") a.cert = next();
         else if (k == "--tell") a.tell = int(number(next()));
         else if (k == "--cgroup") a.cgroup = next();
+        else if (k == "--upnp-root-url") a.upnp_root_url = next();
 #if DV_CODE_PROCESS
         else if (k == "--code-process") a.code_process.program = next();
         else if (k == "--code-process-turn-ms") a.code_process.wait.deadline_ns = number(next()) * kNsPerMs;
@@ -301,11 +303,10 @@ void become_board_process(const Args& args) {
     sigprocmask(SIG_SETMASK, &none, nullptr);
 }
 
-// Tells the node process the port of this address, or stops if that is gone.
-void tell_port(int node_process, const std::string& address) {
-    const std::string port = address.substr(address.rfind(':') + 1);
-    if (write(node_process, port.data(), port.size()) < 0) g_stop = 1;
-    close(node_process);
+// Tells the node process the port of this address, and where that is reached from outside, or stops if that is gone.
+void tell_where(int node_process, const std::string& address, const std::optional<std::string>& outside) {
+    const std::string port = address.substr(address.rfind(':') + 1), text = outside ? port + " " + *outside : port;
+    if (write(node_process, text.data(), text.size()) < 0) g_stop = 1;
 }
 
 // The board process: it opens the board, which it owns until it is asked to stop.
@@ -364,6 +365,8 @@ int run_board(const Args& args) {
     quic.identity.certificate_file = args.cert;
     quic.accept_peer = net::Network::peer_hook(paired);
     quic.listen = {(args.all_interfaces ? std::string("0.0.0.0:") : std::string("127.0.0.1:")) + std::to_string(args.port)};
+    quic.port_mapping.enabled = args.all_interfaces && args.port_mapping;
+    quic.port_mapping.upnp_root_url = args.upnp_root_url;
     net::QuicStack stack(std::move(quic));
     if (!stack.error().empty()) {
         std::fprintf(stderr, "cannot start the network: %s\n", stack.error().c_str());
@@ -427,17 +430,18 @@ int run_board(const Args& args) {
     }
     if (refusal) library_system(*world, "dv.code_process", [&refusal](World&) { refusal->poll(); });
 #endif
-    const std::vector<std::string> addresses = stack.local_addresses();
-    std::printf("listening on %s#%s, %.0f steps a second, run %016llx\n", addresses.empty() ? "nowhere" : addresses.front().c_str(), stack.key().c_str(),
-                double(rate()), (unsigned long long)tree_sync.run());
+    const std::string listening = stack.local_addresses().front();
+    std::printf("listening on %s#%s, %.0f steps a second, run %016llx\n", listening.c_str(), stack.key().c_str(), double(rate()), (unsigned long long)tree_sync.run());
     std::fflush(stdout);
-    if (!addresses.empty()) tell_port(args.tell, addresses.front());
+    std::optional<std::string> outside = stack.external_address();
+    tell_where(args.tell, listening, outside);
 
     // Steps begin on time also while agents' systems keep every core busy.
     dv::ask_for_short_slices();
     auto next = std::chrono::steady_clock::now();
     while (!g_stop) {
         world->step();
+        if (const auto now = stack.external_address(); now != outside) tell_where(args.tell, listening, outside = now);
         float hz = std::max(1.0f, rate());
         next += std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::duration<double>(1.0 / hz));
         auto now = std::chrono::steady_clock::now();
@@ -475,6 +479,7 @@ int main(int argc, char** argv) {
                                   .identity = {args.cert, args.key},
                                   .port = args.port,
                                   .all_interfaces = args.all_interfaces,
+                                  .port_mapping = args.all_interfaces && args.port_mapping,
                                   .address = args.address,
                                   .board = args.board,
                                   .command = std::move(start_board)});

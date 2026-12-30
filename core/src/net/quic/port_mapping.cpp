@@ -50,7 +50,11 @@ public:
         if (session->ctx_ == nullptr) return nullptr;
         pcp_set_response_timeout(session->ctx_, kPcpResponseMs);
         if (pcp_add_server(session->ctx_, reinterpret_cast<sockaddr*>(&gateway), kPcpVersion) < 0) return nullptr;
-        session->flow_ = pcp_new_flow(session->ctx_, reinterpret_cast<sockaddr*>(&source), nullptr, nullptr, IPPROTO_UDP, lifetime, nullptr);
+        sockaddr_in same_port{};
+        same_port.sin_family = AF_INET;
+        same_port.sin_port = htons(local_port);
+        session->flow_ =
+            pcp_new_flow(session->ctx_, reinterpret_cast<sockaddr*>(&source), nullptr, reinterpret_cast<sockaddr*>(&same_port), IPPROTO_UDP, lifetime, nullptr);
         if (session->flow_ == nullptr) return nullptr;
         return session;
     }
@@ -144,6 +148,7 @@ public:
         out.address = external;
         out.port = static_cast<std::uint16_t>(std::stoul(port_));
         out.lifetime_seconds = lifetime_;
+        out.upnp_root_url = urls_.rootdescURL;
         return true;
     }
 
@@ -206,7 +211,6 @@ void PortMapper::rest(std::uint32_t milliseconds) const {
 }
 
 void PortMapper::run() {
-    const std::string gateway = config_.gateway.empty() ? default_gateway() : config_.gateway;
     std::unique_ptr<PcpSession> pcp;
     std::unique_ptr<UpnpSession> upnp;
     auto renew_at = std::chrono::steady_clock::time_point::max();
@@ -235,7 +239,8 @@ void PortMapper::run() {
             }
             continue;
         }
-        if (!gateway.empty()) {
+        const std::string gateway = config_.gateway.empty() ? default_gateway() : config_.gateway;
+        if (!gateway.empty() && config_.upnp_root_url.empty()) {
             pcp = PcpSession::open(gateway, config_.gateway_port, local_port_, config_.lifetime_seconds);
             if (pcp != nullptr) {
                 MappedAddress current;
@@ -258,6 +263,10 @@ void PortMapper::run() {
                 continue;
             }
             upnp.reset();
+        }
+        if (!config_.upnp_root_url.empty()) {
+            config_.upnp_root_url.clear(); // Another router by now, or the same one started again.
+            continue;
         }
         rest(kRetryMs);
     }

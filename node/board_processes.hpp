@@ -29,6 +29,10 @@ public:
     void open(std::uint64_t board, const std::string& folder);
     // Where the board listens; 0 while it doesn't.
     std::uint16_t port(std::uint64_t board) const;
+    // Where a board that listens is reached from outside, "ip:port"; empty while its router gives it no port.
+    std::string outside(std::uint64_t board) const;
+    // The router's UPnP description, if it needs one: a board started from now on asks there at once instead of looking for a router.
+    void ask_router_at(const std::string& upnp_root_url) { upnp_root_url_ = upnp_root_url; }
     // Hears what the processes tell and starts those again that crashed, without waiting.
     std::vector<Ended> poll();
     // Ends every board once it is saved; the exit code of one that failed to, else 0.
@@ -41,12 +45,14 @@ private:
         std::string folder;
         std::uint16_t port = 0;
         bool listens = false;
+        std::string outside;
         pid_t pid = 0; // 0 while it waits to be started.
-        int told = -1; // The pipe it tells its port through.
+        int told = -1; // The pipe it tells through where it is reached.
         std::optional<process::Cgroup> group; // Holds the board process and its programs.
         Clock::time_point starts{};
         std::chrono::milliseconds pause{0};
     };
+    const Process* listening(std::uint64_t board) const;
     std::uint16_t free_port() const;
     // False, once it has said why, when it can't.
     bool start(Process& p);
@@ -55,6 +61,7 @@ private:
     std::vector<std::string> command_;
     std::string host_;
     std::uint16_t first_port_;
+    std::string upnp_root_url_;
     // The cgroup this machine gave the node, shared out to the boards; null where it gave none, and then no board can start programs.
     std::unique_ptr<process::Supervisor> cgroup_;
     std::vector<Process> processes_;

@@ -3,10 +3,12 @@
 #include <algorithm>
 #include <array>
 #include <cstring>
+#include <iterator>
 #include <limits>
 
 #include "davinci/lib/machines.hpp"
 #include "davinci/net/buffer.hpp"
+#include "davinci/net/cluster.hpp"
 #include "davinci/net/sources.hpp"
 
 namespace dv::net {
@@ -58,7 +60,9 @@ std::string lowercase(std::string text) {
     return text;
 }
 
-std::string port_of(const std::string& endpoint) { return endpoint.substr(endpoint.rfind(':') + 1); }
+bool share_one(const std::vector<std::string>& some, const std::vector<std::string>& others) {
+    return std::find_first_of(some.begin(), some.end(), others.begin(), others.end()) != some.end();
+}
 
 Id machine_with(World& w, const std::string& key) {
     std::array<uint8_t, 32> bytes{};
@@ -119,19 +123,18 @@ Network::~Network() { w_.remove_system("dv.network"); }
 bool Network::set_main_endpoint(const std::string& endpoint) {
     const size_t hash = endpoint.find('#');
     if (hash == std::string::npos || lowercase(endpoint.substr(hash + 1)) != main_key_) return false;
-    main_endpoint_ = endpoint.substr(0, hash);
+    main_endpoints_ = addresses_in(endpoint);
     return true;
 }
 
 bool Network::open_board_at(const std::string& endpoint) {
-    const std::string before = port_of(main_endpoint_);
+    const std::vector<std::string> before = main_endpoints_;
     if (!set_main_endpoint(endpoint)) return false;
-    const std::string port = port_of(main_endpoint_);
-    if (port == before) return true;
+    if (share_one(before, main_endpoints_)) return true;
     board_moved_ = true;
     // The board calls the machines it knew, so it may have found this one already.
     const auto stats = stack_.link_stats(main_link_);
-    if (!stats || port_of(stats->peer_path) == port) return true;
+    if (!stats || share_one({stats->peer_path}, main_endpoints_)) return true;
     // With new sockets, as another board at the old port goes on calling this machine where it heard it.
     stack_.pause();
     forget(main_link_);
@@ -349,7 +352,7 @@ void Network::Inbound::aborted(TrafficKind traffic, ChannelId channel, RecordId,
         if (record.traffic == traffic && record.channel == channel) record.bytes = {};
 }
 
-// Every end in this machine's tree is reached, a changed one again, and a deleted end's link closes; with no end to the main node, the config's address is dialed.
+// Every end in this machine's tree is reached, a changed one again, and a deleted end's link closes; with no end to the main node, the config's addresses are dialed.
 void Network::reconcile(World& w) {
     std::unordered_map<uint64_t, EndLink> wanted;
     LinkId to_main = 0;
@@ -361,10 +364,13 @@ void Network::reconcile(World& w) {
             end.key = hex_of(c->key, sizeof(c->key));
             end.dial = c->dials != 0;
             end.endpoints = machines::endpoints(*c);
-            if (c->peer == kMainMachine && !main_endpoint_.empty()) {
-                const auto at_its_port = [port = port_of(main_endpoint_)](const std::string& endpoint) { return port_of(endpoint) == port; };
-                if (board_moved_ && std::none_of(end.endpoints.begin(), end.endpoints.end(), at_its_port)) end.endpoints.clear();
-                if (std::find(end.endpoints.begin(), end.endpoints.end(), main_endpoint_) == end.endpoints.end()) end.endpoints.push_back(main_endpoint_);
+            if (c->peer == kMainMachine && !main_endpoints_.empty()) {
+                if (board_moved_ && !share_one(end.endpoints, main_endpoints_)) end.endpoints.clear();
+                // In front, as the tree names the address outside last and that is to be dialed last.
+                std::vector<std::string> missing;
+                std::copy_if(main_endpoints_.begin(), main_endpoints_.end(), std::back_inserter(missing),
+                             [&](const std::string& address) { return !share_one({address}, end.endpoints); });
+                end.endpoints.insert(end.endpoints.begin(), missing.begin(), missing.end());
             }
             end.link = QuicStack::reach_link(end.key, end.dial);
             if (!end.link) continue;
@@ -373,10 +379,10 @@ void Network::reconcile(World& w) {
         }
     }
     EndLink dial;
-    if (!config_.main && !to_main && !main_key_.empty() && !main_endpoint_.empty()) {
+    if (!config_.main && !to_main && !main_key_.empty() && !main_endpoints_.empty()) {
         dial.key = main_key_;
         dial.dial = true;
-        dial.endpoints = {main_endpoint_};
+        dial.endpoints = main_endpoints_;
         dial.link = QuicStack::reach_link(main_key_, true);
         to_main = dial.link;
     }
@@ -453,10 +459,11 @@ void Network::write_addresses(World& w, Clock::time_point now) {
     if (!machine_ || !w.alive(machine_) || now - addresses_at_ < kEverySecond) return;
     addresses_at_ = now;
     Addresses addresses;
-    for (const std::string& text : stack_.addresses()) {
-        if (addresses.count >= kMaxAddresses) break;
+    std::vector<std::string> own = stack_.addresses();
+    // The one its router gave it comes last, and is there however many networks the machine has.
+    if (own.size() > kMaxAddresses) own.erase(own.begin() + (kMaxAddresses - 1), own.end() - 1);
+    for (const std::string& text : own)
         if (const auto address = machines::parse(text)) addresses.list[addresses.count++] = *address;
-    }
     const Addresses* had = w.get<Addresses>(machine_);
     if (!had || std::memcmp(had, &addresses, sizeof(addresses)) != 0) w.set(machine_, addresses);
 }

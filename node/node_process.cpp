@@ -5,12 +5,15 @@
 #include <sys/signalfd.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <cerrno>
 #include <chrono>
 #include <cstdio>
 #include <cstring>
 #include <optional>
+#include <string>
 #include <utility>
+#include <vector>
 
 #include "board_list.hpp"
 #include "board_processes.hpp"
@@ -26,6 +29,8 @@ using Clock = std::chrono::steady_clock;
 
 // How often the node process looks for asks, which it can't wait for as it does for stops.
 constexpr int kLookEveryMs = 5;
+// By then a router has been asked in every way it may speak.
+constexpr auto kRouterAnswers = std::chrono::seconds(10);
 constexpr const char* kCannotOpen = "the main node cannot open this board; its log says why";
 constexpr const char* kNoSuchBoard = "the main node has no such board";
 
@@ -51,7 +56,8 @@ class NodeProcess {
 public:
     explicit NodeProcess(const Settings& s)
         : paired_(s.folder + "/" + kPaired), list_(s.folder + "/" + kBoards), processes_(s.command, host(s), s.port ? std::uint16_t(s.port + 1) : 0),
-          cluster_(s.identity, host(s) + ":" + std::to_string(s.port), paired_, [this](net::LinkId from, const net::Ask& ask) { answer(from, ask); }) {}
+          cluster_(s.identity, host(s) + ":" + std::to_string(s.port), paired_, [this](net::LinkId from, const net::Ask& ask) { answer(from, ask); }, s.port_mapping),
+          router_asked_(s.port_mapping) {}
 
     // False, once it has said why, when it can't.
     bool start(const Settings& s) {
@@ -61,6 +67,8 @@ public:
             std::fprintf(stderr, "cannot start the network: %s\n", cluster_.stack().error().c_str());
             return false;
         }
+        listening_ = cluster_.stack().local_addresses().front();
+        if (!s.address.empty()) named_ = s.address + ":" + port_of(listening_);
         if (s.all_interfaces) invite(s);
         else std::puts("only this machine reaches its boards; to pair an iPad, start davinci-node with --all-interfaces");
         std::fflush(stdout);
@@ -90,15 +98,16 @@ public:
             next_look_ = Clock::now() + std::chrono::seconds(1);
             paired_.refresh();
             if (invitation_) invitation_->look();
+            look_where();
         }
         return processes_.stop();
     }
 
 private:
-    // A device that waits for a board that loads.
+    // A device that waits for a board that loads, or for its address outside.
     struct Opener {
         net::LinkId device = 0;
-        net::Answer answer;
+        net::Answer answer; // The last one it got.
     };
 
     static std::string host(const Settings& s) { return s.all_interfaces ? "0.0.0.0" : "127.0.0.1"; }
@@ -109,15 +118,43 @@ private:
     }
 
     void invite(const Settings& s) {
-        const std::string listening = cluster_.stack().local_addresses().front(), key = cluster_.stack().key();
+        const std::string key = cluster_.stack().key();
         // A code goes to a terminal, never to a log.
         const bool terminal = isatty(STDOUT_FILENO);
         if (terminal && paired_.list().empty()) paired_.new_code();
         const auto show = [this, terminal, key](const std::string& address) {
             pairing::show_link(address.empty() ? std::string() : pairing::link(address, key, terminal ? paired_.code() : std::string()));
         };
-        invitation_.emplace(paired_, key, s.folder + "/" + kSocket, [listening] { return pairing::reachable(listening); }, show,
-                            s.address.empty() ? std::string() : s.address + ":" + port_of(listening));
+        invitation_.emplace(paired_, key, s.folder + "/" + kSocket, [this] { return pairing::reachable(listening_); }, show, named_);
+    }
+
+    // Looks where paired devices reach the cluster now, at home and from outside, and tells them when that has changed.
+    void look_where() {
+        const net::QuicStack& stack = cluster_.stack();
+        const std::string outside = stack.external_address().value_or("");
+        std::vector<std::string> home;
+        const auto add = [&](const std::string& address) {
+            if (!address.empty() && address != outside && std::find(home.begin(), home.end(), address) == home.end()) home.push_back(address);
+        };
+        add(pairing::reachable(listening_));
+        for (const std::string& address : stack.addresses()) add(address);
+        add(named_);
+        processes_.ask_router_at(stack.upnp_root_url());
+        say_outside(outside);
+        if (home == home_ && outside == outside_) return;
+        home_ = std::move(home);
+        outside_ = outside;
+        cluster_.tell(with_list({}));
+    }
+
+    void say_outside(const std::string& outside) {
+        if (!router_asked_ || outside == said_outside_ || (outside.empty() && Clock::now() < began_ + kRouterAnswers)) return;
+        said_outside_ = outside;
+        if (outside.empty())
+            std::printf("no router gives this main node a port: paired iPads reach it at home only, unless you forward UDP port %s to it, and one for each open board\n",
+                        port_of(listening_).c_str());
+        else std::printf("from outside this home, paired iPads reach this main node at %s\n", outside.c_str());
+        std::fflush(stdout);
     }
 
     // Puts the board on the list as opened now; false if that isn't saved.
@@ -161,29 +198,39 @@ private:
                 break;
             }
             processes_.open(board.id, board.folder);
-            if (!(answer.port = port_for_opener(ask.board))) openers_.push_back({from, answer});
+            find_board(answer);
+            if (answer.more) openers_.push_back({from, answer});
         }
-        send(from, std::move(answer));
+        cluster_.answer(from, with_list(std::move(answer)));
     }
 
     static std::string not_saved() {
         return errno == EINVAL ? "a board's name is one line that isn't empty" : std::string("the main node cannot save its list of boards: ") + std::strerror(errno);
     }
 
-    // Tells who waits for a board where it listens, or why it never will.
-    void answer_openers() {
-        std::erase_if(openers_, [&](const Opener& o) {
-            net::Answer answer = o.answer;
-            answer.port = port_for_opener(answer.board);
-            if (!answer.port && answer.why.empty()) return false;
-            send(o.device, std::move(answer));
-            return true;
-        });
+    // Puts into the answer where the board is reached. More follows while it doesn't listen, and while its router has yet to give it a port as it gave the cluster one.
+    void find_board(net::Answer& answer) {
+        if (!answer.port) answer.port = port_for_opener(answer.board);
+        answer.outside = processes_.outside(answer.board);
+        answer.more = answer.why.empty() && (!answer.port || (answer.outside.empty() && !outside_.empty()));
     }
 
-    void send(net::LinkId to, net::Answer answer) {
+    // Tells who waits for a board where it is reached, or why it never will be.
+    void answer_openers() {
+        for (Opener& o : openers_) {
+            const std::uint16_t told = o.answer.port;
+            find_board(o.answer);
+            if (!o.answer.more || o.answer.port != told) cluster_.answer(o.device, with_list(o.answer));
+        }
+        std::erase_if(openers_, [](const Opener& o) { return !o.answer.more; });
+    }
+
+    // Every answer has the whole list, and where the cluster is dialed.
+    net::Answer with_list(net::Answer answer) const {
+        answer.cluster = home_;
+        answer.cluster_outside = outside_;
         for (const Board& b : list_.boards()) answer.boards.push_back({b.id, b.name, b.opened_ms, processes_.port(b.id) != 0});
-        cluster_.answer(to, answer);
+        return answer;
     }
 
     pairing::Paired paired_;
@@ -192,6 +239,12 @@ private:
     Cluster cluster_;
     std::optional<pairing::Invitation> invitation_;
     std::vector<Opener> openers_;
+    bool router_asked_ = false;
+    std::string listening_, named_; // Its own address, and the one its user named, each with the port.
+    std::vector<std::string> home_; // Where it is dialed at home, in this order.
+    std::string outside_;
+    std::optional<std::string> said_outside_;
+    Clock::time_point began_ = Clock::now();
     std::uint64_t first_ = 0; // The board of the settings until it first listens.
     Clock::time_point next_look_{};
 };

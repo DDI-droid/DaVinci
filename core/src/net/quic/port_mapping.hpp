@@ -16,6 +16,7 @@ struct MappedAddress {
     std::string address;
     std::uint16_t port = 0;
     std::uint32_t lifetime_seconds = 0;
+    std::string upnp_root_url; // The router's device description, if it was asked over UPnP.
 };
 
 // Keeps a UDP port mapping in the router, in a thread of its own: PCP or NAT-PMP through libpcpnatpmp, else UPnP IGD through miniupnpc; removes it when it ends.

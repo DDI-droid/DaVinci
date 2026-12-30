@@ -994,6 +994,30 @@ TEST_CASE("quic reach: the side that dials goes where it heard the peer's probes
     ::close(hole);
 }
 
+TEST_CASE("quic reach: where a peer answers at two addresses the one that is named first is used, also when the other is heard a moment earlier") {
+    QuicStack listener(make_config(make_identity("reach-listener"), {"127.0.0.1:0"}));
+    QuicStack dialer(make_config(make_identity("reach-dialer")));
+    UdpRelay first(address_of(listener)), second(address_of(listener));
+    first.limit(100 << 20, std::chrono::milliseconds(40));
+    second.limit(100 << 20, std::chrono::milliseconds(25));
+    const std::vector<std::string> listener_at{first.address(), second.address()};
+    const LinkId link = QuicStack::reach_link(listener.key(), true);
+    REQUIRE(dialer.reach(listener.key(), listener_at, true) == IntentResult::Accepted);
+    Side dialer_side(dialer, link);
+    Side listener_side(listener, QuicStack::reach_link(dialer.key(), false));
+    CHECK(wait_until(
+        [&] {
+            dialer_side.pump();
+            listener_side.pump();
+            return dialer_side.ups >= 1;
+        },
+        10000));
+    const auto stats = dialer.link_stats(link);
+    REQUIRE(stats);
+    INFO(stats->path_history);
+    CHECK(stats->peer_path == first.address());
+}
+
 // Both stacks are stepped here, so what a link says is read before its stack's next pass.
 TEST_CASE("quic reach: a link that comes up already says its peer's address") {
     QuicConfig listening = make_config(make_identity("reach-listener"), {"127.0.0.1:0"});
