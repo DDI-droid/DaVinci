@@ -676,6 +676,42 @@ TEST_CASE("loading: payloads that another machine changes in every step all have
     CHECK(newer.size() == kCharts);
 }
 
+TEST_CASE("loading: what was sent in the meantime takes no turn from an entity that still waits for one") {
+    constexpr uint32_t kAlways = 2, kAll = 26, kFrames = 4, kApart = 1000;
+    constexpr size_t kEach = size_t(1) << 20;
+    Reopened b([](World&, Id) {}, milliseconds(1));
+    Screened screen(b);
+    std::vector<Chart> charts;
+    by_the_main_node(*b.w, [&] {
+        for (uint32_t i = 0; i < kAll; ++i) charts.emplace_back(*b.w, b.lib->root(), kEach).change(i * kApart);
+    });
+    REQUIRE(b.until([&] { return screen.frame().drawn == kAll; }));
+    screen.device.each_megabyte = milliseconds(4);
+    const auto change = [&](uint32_t count, uint32_t to) {
+        by_the_main_node(*b.w, [&] {
+            for (uint32_t i = 0; i < count; ++i) charts[i].change(i * kApart + to);
+        });
+        b.step();
+    };
+    std::set<uint32_t> newer;
+    const auto frame = [&](uint32_t than) {
+        screen.device.all_drawn_from.clear();
+        CHECK(screen.frame().drawn == kAll);
+        for (render::DeviceHandle h : screen.device.all_drawn_from["bytes"])
+            if (const uint32_t number = screen.device.number.at(h); number % kApart > than) newer.insert(number / kApart);
+        return newer.size();
+    };
+    change(kAll, 1);
+    REQUIRE(b.until([&] { return frame(0) == kAll; }));
+    newer.clear();
+    for (uint32_t i = 1; i <= kFrames; ++i) {
+        change(kAlways, 1 + i);
+        frame(1);
+    }
+    MESSAGE(newer.size() << " of the " << kAlways << " that go on changing have shown something newer after " << kFrames << " frames");
+    CHECK(newer.size() == kAlways);
+}
+
 TEST_CASE("loading: a big picture gets a piece in every frame, however much comes that fits in one piece") {
     constexpr int kCharts = 40, kFrames = 10;
     constexpr size_t kEach = size_t(1) << 20;

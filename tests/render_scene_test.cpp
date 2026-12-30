@@ -1088,3 +1088,22 @@ TEST_CASE("render scene: after each of thousands of random changes the order and
         REQUIRE(entities_in(s, own[0].begin, own[0].end) == std::vector<Id>{one});
     }
 }
+
+TEST_CASE("render scene: hundreds of strokes put above the same one, each in its own frame, leave the order that of a full sort") {
+    constexpr int kThere = 700, kPut = 300;
+    Fixture b;
+    World& w = *b.w;
+    std::vector<Id> all;
+    for (int i = 0; i < kThere; ++i) all.push_back(b.stroke(float(i % 50)));
+    const Id below = all[kThere / 3];
+    GpuScene& s = b.start();
+    for (int i = 0; i < kPut; ++i) {
+        all.push_back(b.stroke(float(i % 50)));
+        REQUIRE(order::place_above(w, b.lib.order(), all.back(), below));
+        w.step();
+        s.update(~0u);
+        std::vector<Run> runs;
+        for (const Segment& run : s.segments({})) runs.push_back({entities_in(s, run.begin, run.end), run.image});
+        REQUIRE(runs == sorted_anew(w, b.lib.order(), all, {}));
+    }
+}

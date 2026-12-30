@@ -539,6 +539,22 @@ TEST_CASE("order: a stroke that an agent deletes and puts back is between the sa
     }
 }
 
+TEST_CASE("order: what comes and goes while nobody asks for a rank isn't kept in mind for good") {
+    constexpr int kThere = 1000, kSteps = 2000, kEach = 50;
+    Board b;
+    World& w = *b.w;
+    for (int i = 0; i < kThere; ++i) b.place();
+    std::vector<Id> made;
+    for (int i = 0; i < kSteps; ++i) {
+        for (Id id : std::exchange(made, {})) w.destroy(id);
+        for (int n = 0; n < kEach; ++n) made.push_back(b.place());
+        w.step();
+    }
+    uint64_t seen = 0;
+    CHECK_FALSE(b.lib.order().follow_ranks(seen, [](Id) {}));
+    CHECK(ranks_rise(w, b.lib.order()));
+}
+
 TEST_CASE("order: where there is no rank left above all others, the order stays that of the tree") {
     Board b;
     World& w = *b.w;
