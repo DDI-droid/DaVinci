@@ -302,7 +302,8 @@ void Share::copy_into(size_t tree, Id id) {
     if (!n || trees_[tree].at[*n]) return;
     const uint32_t number = *n;
     const Id parent = bring(tree, w_.parent(id));
-    if (!parent) return;
+    // What is brought for it may have brought it too.
+    if (!parent || trees_[tree].at[number]) return;
     const Id made = w_.create(parent, Copy{originals_[number]});
     trees_[tree].at[number] = made;
     numbers_[made.v] = number;
@@ -318,8 +319,13 @@ Id Share::bring(size_t tree, Id id) {
     if (there() || trees_[tree].fill.empty() || !s_.alive(id)) return there();
     const Author by = w_.author();
     write_as(kFilling);
-    if (!numbers_.contains(id.v)) place(id);
-    if (const uint32_t* n = numbers_.find(id.v); n && !trees_[tree].kept.count(originals_[*n].v)) copy_into(tree, id);
+    if (const uint32_t* n = numbers_.find(id.v); !n) {
+        place(id);
+    } else if (!trees_[tree].kept.count(originals_[*n].v)) {
+        copy_into(tree, id);
+        // What is in it still has its turn, wherever the iPad moves this one meanwhile.
+        trees_[tree].fill.push_back(id);
+    }
     write_as(by);
     return there();
 }
@@ -386,15 +392,18 @@ bool Share::place(Id id) {
         for (auto e = all.rbegin(); e != all.rend(); ++e) take_away(*e);
     }
     if (where != Where::Shared) return false;
+    // While all others are still being filled, the rest has its turn, and this one goes ahead with what it is in.
+    const bool alone = std::ranges::all_of(trees_, [&](const Tree& t) { return &t == &trees_[tree] || !t.fill.empty(); });
     Id top = id;
-    while (!spot_of(w_.parent(top))) top = w_.parent(top);
-    for (Id e : under(top, false)) {
+    while (!alone && !spot_of(w_.parent(top))) top = w_.parent(top);
+    for (Id e : alone ? std::vector{id} : under(top, false)) {
         if (spot_of(e)) continue;
         const uint32_t n = enter(tree, e);
         for (size_t k = 0; k < trees_.size(); ++k) {
             if (k == tree) continue;
             if (const Id there = trees_[k].at[n]) fresh_.push_back({there, e, kFilling, true});
             else copy_into(k, e);
+            if (alone) trees_[k].fill.push_back(e);
         }
     }
     return false;
