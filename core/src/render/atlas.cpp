@@ -64,7 +64,7 @@ Vec4 box_of(const hb_glyph_extents_t& e) {
 struct Encoded {
     Blob blob;
     std::vector<Texel> texels;
-    const char* refused = nullptr;
+    std::string refused;
 };
 
 // What the encoder was given to draw, of which `blob` says the origin and scale.
@@ -78,9 +78,9 @@ Encoded encode(hb_gpu_draw_t* draw, Blob blob) {
     blob.box = box_of(extents);
     if (!blob.texels) {
         hb_blob_destroy(encoded);
-        return {blob, {}, nullptr};
+        return {blob, {}, {}};
     }
-    Encoded out{blob, std::vector<Texel>(kCoverTexels + blob.texels), nullptr};
+    Encoded out{blob, std::vector<Texel>(kCoverTexels + blob.texels), {}};
     const std::span<Texel> shape = std::span(out.texels).subspan(kCoverTexels);
     std::memcpy(shape.data(), data, shape.size_bytes());
     const std::array<Texel, kCoverTexels> cover = pack(cover_of(shape));
@@ -159,7 +159,7 @@ struct Atlas::Impl {
     }
 
     Lookup store(const AtlasKey& k, Encoded made) {
-        if (made.refused) return {Found::Refused, nullptr, k, made.refused};
+        if (!made.refused.empty()) return {Found::Refused, nullptr, k, made.refused};
         if (!made.texels.empty()) {
             const uint32_t first = ranges.take(uint32_t(made.texels.size()));
             made.blob.at = first + kCoverTexels;
@@ -208,7 +208,12 @@ Lookup Atlas::outline_beside(Loader& loader, Hash128 version, std::vector<Vec2> 
     impl_->beside.emplace(entity.v, Impl::Beside{k, nullptr});
     auto work = [this, k, entity, points = std::move(points), atlas = std::weak_ptr(impl_)] {
         thread_local const std::unique_ptr<hb_gpu_draw_t, decltype(&hb_gpu_draw_destroy)> draw(hb_gpu_draw_create_or_fail(), hb_gpu_draw_destroy);
-        const auto made = std::make_shared<Encoded>(encode_outline(draw.get(), points));
+        const auto made = std::make_shared<Encoded>();
+        const auto run = [&] {
+            *made = encode_outline(draw.get(), points);
+            return true;
+        };
+        Loader::worked(run, made->refused);
         const auto finish = [this, k, entity, atlas, made](World&) {
             const std::shared_ptr<Impl> here = atlas.lock();
             if (!here) return;
@@ -221,8 +226,7 @@ Lookup Atlas::outline_beside(Loader& loader, Hash128 version, std::vector<Vec2> 
     };
     // Another atlas may have the same encoded, and another entity.
     const uint64_t whose = uint64_t(reinterpret_cast<uintptr_t>(impl_.get())) ^ (entity.v << 32 | entity.v >> 32);
-    // Beside the shaders, as those that decode pictures would hold it up.
-    loader.compile({version.hi ^ whose, version.lo}, entity, std::move(work));
+    loader.encode({version.hi ^ whose, version.lo}, entity, std::move(work));
     return waits;
 }
 

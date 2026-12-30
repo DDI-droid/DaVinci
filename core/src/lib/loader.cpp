@@ -265,7 +265,7 @@ public:
     CopyBlock& block() override { return *block_; }
     bool gone(std::string&) override {
         if (block_->stop.load() == Stop::No) return false;
-        const std::array<Pool*, 3> pools = loader_->pools();
+        const std::array<Pool*, 4> pools = loader_->pools();
         for (Pool* pool : pools) pool->ask_to_stop();
         return std::all_of(pools.begin(), pools.end(), [](const Pool* pool) { return pool->stopped(); });
     }
@@ -277,7 +277,7 @@ private:
 };
 
 Loader::Loader(World& w)
-    : w_(w), reading_(std::make_unique<Pool>(kReaders)), computing_(std::make_unique<Pool>(computing_threads())), compiling_(std::make_unique<Pool>(computing_threads())) {}
+    : w_(w), reading_(std::make_unique<Pool>(kReaders)), computing_(std::make_unique<Pool>(computing_threads())), compiling_(std::make_unique<Pool>(computing_threads())), encoding_(std::make_unique<Pool>(computing_threads())) {}
 Loader::~Loader() = default;
 
 void Loader::install(World& w) {
@@ -323,8 +323,10 @@ void Loader::compute(Hash128 key, Id entity, Work work) { computing_->ask(key, e
 
 void Loader::compile(Hash128 key, Id entity, Work work) { compiling_->ask(key, entity, std::move(work)); }
 
+void Loader::encode(Hash128 key, Id entity, Work work) { encoding_->ask(key, entity, std::move(work)); }
+
 bool Loader::idle() const {
-    const std::array<Pool*, 3> all = pools();
+    const std::array<Pool*, 4> all = pools();
     return std::all_of(all.begin(), all.end(), [](const Pool* pool) { return pool->idle(); });
 }
 
