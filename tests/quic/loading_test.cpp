@@ -1,8 +1,11 @@
 #include <doctest/doctest.h>
 
+#include <algorithm>
 #include <chrono>
+#include <cstring>
 #include <memory>
 #include <thread>
+#include <unordered_map>
 #include <vector>
 
 #include "scratch_dir.hpp"
@@ -113,6 +116,54 @@ TEST_CASE("sync: a main node that starts again sends an iPad what is only in its
     CHECK(until_there(forest, main, *x.m.world, made, steps));
     MESSAGE("longest step " << steps.ms << " ms, " << files.read().size() << " reads of " << kSlowRead.count() << " ms");
     CHECK(steps.ms < kLongStep);
+    CHECK(files.by_the_steps == 0);
+}
+
+TEST_CASE("sync: outlines that are read go to an iPad in the step that names them, however many the board asked for before them") {
+    constexpr int kFiles = 3000, kMostSteps = 20;
+    const int answer_ms = int(200 * kSlowdown);
+    Two two;
+    World& w = two.w();
+    std::unordered_map<dv::Hash128, Bytes, dv::Hash128Hash> kept;
+    std::vector<dv::Hash128> outlines;
+    for (int i = 0; i < kFiles; ++i) {
+        Bytes outline = bytes(400, 3);
+        std::memcpy(outline.data(), &i, sizeof(i));
+        outlines.push_back(dv::content_hash(outline.data(), outline.size()));
+        kept.emplace(outlines.back(), std::move(outline));
+    }
+    SlowFiles files(
+        [&kept](dv::Hash128 h, Bytes& out) {
+            const auto found = kept.find(h);
+            if (found != kept.end()) out = found->second;
+            return found != kept.end();
+        },
+        std::chrono::milliseconds(0));
+    w.payloads().backing = files.reader();
+    // The board asks for all of them itself, those the iPad gets first last.
+    for (size_t i = outlines.size(); i--;) w.payloads().held(outlines[i], w.step_number());
+    w.step();
+    REQUIRE(wait_until([&] { return files.read().size() == outlines.size(); }, kJoinMs));
+
+    std::vector<Id> made;
+    for (const dv::Hash128 outline : outlines) {
+        made.push_back(w.create(two.xe));
+        w.set(made.back(), Shape{outline});
+    }
+    const auto some_there = [&] { return std::any_of(outlines.begin(), outlines.end(), [&](dv::Hash128 h) { return two.xw().payloads().has(h); }); };
+    int steps = 0;
+    while (steps < kMostSteps && !some_there()) {
+        w.step();
+        ++steps;
+        wait_until(
+            [&] {
+                two.xw().step();
+                return some_there();
+            },
+            answer_ms);
+    }
+    CHECK(steps == 1);
+    CHECK(two.forest.until([&] { return holds_all(two.xw(), made); }));
     CHECK(files.by_the_steps == 0);
 }
 
