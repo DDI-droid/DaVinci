@@ -26,7 +26,8 @@ public:
 // What decodes one video on this platform, on the one thread that asks.
 class PictureDecoder {
 public:
-    enum class Opened { Yes, TooMany, No };
+    // Hdr: its light goes beyond white, and nothing here brings that into normal colours.
+    enum class Opened { Yes, TooMany, Hdr, No };
     virtual ~PictureDecoder() = default;
     // Begins this file, or begins it again; both stay as long as the decoder.
     virtual Opened open(const video::File& file, std::span<const std::byte> bytes) = 0;

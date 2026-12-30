@@ -69,7 +69,7 @@ TEST_CASE("shader compiler: the stored record names the SPIR-V and each entry po
     }
 }
 
-TEST_CASE("shader compiler: the shader for a node's video has the entry points and parameters that an iPad draws it with") {
+TEST_CASE("shader compiler: the shader for video has the entry points and parameters that an iPad draws it with") {
     // The Metal run draws videos with the one that is handed on here.
     gpu::library_shader(*test_world(0, size_t(1) << 26), "video");
     std::string error;
@@ -77,10 +77,12 @@ TEST_CASE("shader compiler: the shader for a node's video has the entry points a
     REQUIRE_MESSAGE(c, error);
     const EntryPoint *vertex = find_entry(c->shader, "video_vertex"), *fragment = find_entry(c->shader, "video_fragment");
     REQUIRE((vertex && fragment));
+    CHECK(find_entry(c->shader, "upright_fragment"));
     CHECK(vertex->stage == Stage::Vertex);
     CHECK(fragment->stage == Stage::Fragment);
     const std::pair<const char*, ParamKind> params[] = {{"video", ParamKind::Uniform},  {"squares", ParamKind::Storage}, {"luma", ParamKind::Texture},
-                                                        {"chroma", ParamKind::Texture}, {"alphas", ParamKind::Texture},  {"between", ParamKind::Sampler}};
+                                                        {"chroma", ParamKind::Texture}, {"alphas", ParamKind::Texture},  {"between", ParamKind::Sampler},
+                                                        {"upright", ParamKind::Uniform}};
     CHECK(c->shader.params.size() == std::size(params));
     for (const auto& [name, kind] : params) {
         INFO(name);
