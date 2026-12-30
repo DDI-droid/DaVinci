@@ -959,6 +959,29 @@ TEST_CASE("stream: a record that later ones need is not dropped, one that nothin
     CHECK(times_taken(consumer, 2) == "12 15 ");
 }
 
+TEST_CASE("stream: a record that begins also replaces those that have arrived and that nobody has taken yet") {
+    Rig r(1);
+    const Id stream = r.stream(kNewest);
+    const Id sink = r.shown(0, stream);
+    Consumer consumer = r.pads[0]->streams.consumer(sink);
+    Producer producer = r.main.streams.producer(stream);
+    r.wire(stream, 0, sink);
+    const auto arrived = [&](uint64_t newest, uint64_t dropped) {
+        return r.forest.until([&] {
+            const StreamState* state = r.pads[0]->world().get<StreamState>(sink);
+            return state && state->newest == newest && state->dropped == dropped;
+        });
+    };
+    CHECK(producer.put(record(1, 1000, true, true)));
+    REQUIRE(arrived(1, 0));
+    CHECK(producer.put(record(2, 1000, false, true)));
+    REQUIRE(arrived(2, 0));
+    CHECK(producer.put(record(3, 1000, true, true)));
+    REQUIRE(arrived(3, 2));
+    CHECK(producer.put(record(4, 1000, false)));
+    CHECK(times_taken(consumer, 2) == "3 4 ");
+}
+
 TEST_CASE("stream: a consumer that comes later, or lost its way, is given nothing until a record that begins") {
     Rig r(1);
     const Id stream = r.stream(kOrdered);
