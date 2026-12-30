@@ -77,6 +77,7 @@ add_library(dv_core STATIC
   src/lib/text_fonts.cpp
   src/lib/text_layout.cpp
   src/lib/text_payload.cpp
+  src/lib/trackpad.cpp
   src/lib/tree_sync.cpp
   src/lib/tree_systems.cpp
   src/lib/vendor_impl.cpp

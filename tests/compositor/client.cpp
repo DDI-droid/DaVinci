@@ -154,6 +154,20 @@ void draw(App& a, uint32_t colour) {
     a.drawn_height = a.height;
 }
 
+timespec now() {
+    timespec at{};
+    clock_gettime(CLOCK_MONOTONIC, &at);
+    return at;
+}
+
+// "answer" says when a finger or a movement came, by the clock that all programs of the machine share, and shows another colour.
+void answer(App& a, const timespec& came) {
+    if (a.mode != "answer") return;
+    a.colour ^= kAnswerColour;
+    draw(a, a.colour);
+    say("answered %lld\n", static_cast<long long>(came.tv_sec) * 1000000000 + came.tv_nsec);
+}
+
 void on_surface_configure(void* data, xdg_surface* xs, uint32_t serial) {
     App* a = static_cast<App*>(data);
     xdg_surface_ack_configure(xs, serial);
@@ -266,8 +280,10 @@ void on_pointer_enter(void* data, wl_pointer*, uint32_t serial, wl_surface*, wl_
     a->entered = true;
 }
 void on_pointer_leave(void*, wl_pointer*, uint32_t, wl_surface*) {}
-void on_pointer_motion(void*, wl_pointer*, uint32_t, wl_fixed_t x, wl_fixed_t y) {
+void on_pointer_motion(void* data, wl_pointer*, uint32_t, wl_fixed_t x, wl_fixed_t y) {
+    const timespec came = now();
     say("motion %.1f %.1f\n", wl_fixed_to_double(x), wl_fixed_to_double(y));
+    answer(*static_cast<App*>(data), came);
 }
 void on_pointer_button(void* data, wl_pointer*, uint32_t, uint32_t, uint32_t button, uint32_t state) {
     App* a = static_cast<App*>(data);
@@ -287,16 +303,10 @@ const wl_pointer_listener kPointer = {on_pointer_enter, on_pointer_leave, on_poi
                                       on_pointer_axis,  on_pointer_frame, on_axis_source,    on_axis_stop,
                                       on_axis_discrete, on_axis_value120, on_axis_direction};
 
-// "answer" says when a finger came, by the clock that all programs of the machine share, and shows another colour.
 void on_touch_down(void* data, wl_touch*, uint32_t, uint32_t, wl_surface*, int32_t id, wl_fixed_t x, wl_fixed_t y) {
-    timespec now{};
-    clock_gettime(CLOCK_MONOTONIC, &now);
+    const timespec came = now();
     say("touch-down %d %.1f %.1f\n", id, wl_fixed_to_double(x), wl_fixed_to_double(y));
-    App* a = static_cast<App*>(data);
-    if (a->mode != "answer") return;
-    a->colour ^= kAnswerColour;
-    draw(*a, a->colour);
-    say("answered %lld\n", static_cast<long long>(now.tv_sec) * 1000000000 + now.tv_nsec);
+    answer(*static_cast<App*>(data), came);
 }
 void on_touch_up(void*, wl_touch*, uint32_t, uint32_t, int32_t id) { say("touch-up %d\n", id); }
 void on_touch_motion(void*, wl_touch*, uint32_t, int32_t id, wl_fixed_t x, wl_fixed_t y) {

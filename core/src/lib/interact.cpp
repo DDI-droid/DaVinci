@@ -1,6 +1,7 @@
 #include "davinci/lib/interact.hpp"
 #include "davinci/lib/lasso.hpp"
 #include "davinci/lib/machines.hpp"
+#include "davinci/lib/trackpad.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -682,6 +683,7 @@ void register_types(World& w) {
     w.component<ObjectEraser>(Storage::Sparse);
     w.component<ActiveTool>(Storage::Sparse);
     register_lasso(w);
+    register_trackpad(w);
 }
 
 std::vector<TypeId> held_components(World& w, Hash128 list, TypeId fallback) {

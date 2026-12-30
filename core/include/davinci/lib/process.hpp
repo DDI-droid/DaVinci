@@ -90,12 +90,31 @@ struct ProcessState {
     char why[kWhyBytes] = {};
 };
 
-enum class TouchAs : uint8_t { Touch, Mouse };
+enum class TouchAs : uint8_t { Touch, Mouse, Trackpad };
 
 // On the entity that shows a program's window: what its fingers are there. Without it they are touches for a program that listens for touch, and its mouse otherwise.
 struct TouchMode {
     TouchAs as = TouchAs::Touch;
+    uint8_t pad[3] = {};
+    // On a trackpad: how far the cursor goes for each point that the finger goes.
+    float speed = 1;
     bool operator==(const TouchMode&) const = default;
+};
+
+// On the entity that shows a program's window as a trackpad: the cursor that the program set, and where it put it by itself, in the entity's own units. The main node writes it.
+struct WindowCursor {
+    // Nothing while the program shows none.
+    Hash128 picture;
+    uint32_t width = 0, height = 0;
+    // How large one of its pixels is.
+    Vec2 pixel;
+    // From its corner to the point that is where the cursor is.
+    Vec2 hot_spot;
+    // Where the program last moved it, and how often it has.
+    Vec2 moved_to;
+    uint32_t moves = 0;
+    // 1 while the program holds the pointer where it is and only hears how far it is moved.
+    uint32_t locked = 0;
 };
 
 void register_types(World& w);
@@ -107,5 +126,8 @@ DV_DELIVERY(dv::process::DaVinciProcess, ::dv::Delivery::Pushed, launch)
 DV_SPARSE(dv::process::DaVinciProcess)
 DV_FIELDS(dv::process::ProcessState, doing, pad, exit_code, signal, why)
 DV_SPARSE(dv::process::ProcessState)
-DV_FIELDS(dv::process::TouchMode, as)
+DV_FIELDS(dv::process::TouchMode, as, pad, speed)
 DV_SPARSE(dv::process::TouchMode)
+DV_FIELDS(dv::process::WindowCursor, picture, width, height, pixel, hot_spot, moved_to, moves, locked)
+DV_DELIVERY(dv::process::WindowCursor, ::dv::Delivery::Pushed, picture)
+DV_SPARSE(dv::process::WindowCursor)

@@ -19,6 +19,8 @@
 #include "davinci/lib/ink_interact.hpp"
 #include "davinci/lib/interact.hpp"
 #include "davinci/lib/routing.hpp"
+#include "davinci/lib/trackpad.hpp"
+#include "davinci/payloads.hpp"
 #include "davinci/save.hpp"
 #include "program_rig.hpp"
 
@@ -66,6 +68,7 @@ struct Hands {
     input::LocalHolds holds{pad.w()};
     input::Router router{pad.w(), pad.library.picking(), pad.view};
     Id finger = part(input::Source::Finger), pencil = part(input::Source::Pencil);
+    std::chrono::nanoseconds now = 1s;
 
     explicit Hands(IPad& on) : pad(on) {
         input::install(router, holds);
@@ -87,6 +90,13 @@ struct Hands {
         // Far from the edge where the escape gesture begins.
         in.screen = {float(at.x) + 1000, float(at.y) + 1000};
         return in;
+    }
+    // A finger's sample that long after the last one.
+    void touch_after(std::chrono::milliseconds time, uint64_t finger_number, Phase phase, Vec2d at) {
+        now += time;
+        Input in = sample(finger, finger_number, phase, at);
+        in.time_ns = uint64_t(now.count());
+        feed(in);
     }
     void feed(const Input& in) {
         router.on_screen(pad.w().board_step(), 1);
@@ -133,6 +143,33 @@ struct Touched {
     size_t count(const std::string& word) const { return said(log, word).size(); }
     void ask(process::Wanted wanted) { r.w.set(program, process::DaVinciProcess{process::store(r.w, spec), wanted}); }
 };
+
+// Makes the window a trackpad, as agents' code does it.
+void as_trackpad(Rig& r, IPad& pad, Id window, float speed = 1) {
+    r.w.set(window, process::TouchMode{.as = process::TouchAs::Trackpad, .speed = speed});
+    REQUIRE(r.until([&] {
+        const auto* cursor = pad.w().get<process::WindowCursor>(window);
+        return cursor && cursor->picture;
+    }, kSoonMs));
+}
+
+std::vector<Id> cursors(IPad& pad) {
+    std::vector<Id> all;
+    pad.w().query<const input::CursorPlace>().each([&](Id id, const input::CursorPlace&) { all.push_back(id); });
+    return all;
+}
+
+// The iPad's one cursor, where it is in its window, and whether it is drawn.
+Id cursor(IPad& pad) {
+    const std::vector<Id> all = cursors(pad);
+    REQUIRE(all.size() == 1);
+    return all.front();
+}
+bool points_at(IPad& pad, Vec2 at) {
+    const Vec2 is = pad.w().get<input::CursorPlace>(cursor(pad))->at;
+    return std::hypot(is.x - at.x, is.y - at.y) < 0.01;
+}
+bool drawn(IPad& pad) { return pad.w().has<dv::image::Image>(cursor(pad)); }
 
 // An event on the main node, as a keyboard there or agents' code raises it.
 Input key(Id source, uint32_t usage, Phase phase) {
@@ -412,12 +449,13 @@ TEST_CASE("program touch: an iPad whose app ends without a goodbye and is back b
 }
 
 TEST_CASE("program touch: two iPads hold a finger down in one window, and when one of them is gone the other's doesn't stay down") {
-    std::string client = "show 336699", down = "touch-down", up = "touch-up";
+    std::string client = "show 336699", down = "touch-down", up = "touch-up", leaves_behind = "touch-cancel";
     size_t lifted = 1;
     SUBCASE("touches") {}
     SUBCASE("the mouse") {
         client = "mouse 336699";
         down = up = "button";
+        leaves_behind = kButton + " 0";
         lifted = 4;
     }
     Rig r(2);
@@ -437,6 +475,7 @@ TEST_CASE("program touch: two iPads hold a finger down in one window, and when o
     r.forest.machines.erase(r.forest.machines.begin());
     r.pads.erase(r.pads.begin());
     REQUIRE(r.until([&] { return !quic_test::up(r.w, dv::kMainMachine, gone); }));
+    t.says(leaves_behind);
     r.run_for(200ms);
     stays.touch(1, Phase::Up, at);
     stays.touch(2, Phase::Down, at);
@@ -563,12 +602,222 @@ TEST_CASE("program touch: a program starts on the GPU that makes its pictures, u
     CHECK(r.until([&] { return said(spec.log, "gpu") == std::vector<std::string>{"/dev/dri/renderD201"}; }, kSoonMs));
 }
 
+TEST_CASE("program touch: on a trackpad window a finger moves the iPad's cursor in the same step and the program's pointer as far, by the window's scale and the speed") {
+    constexpr int kSteps = 30;
+    Rig r;
+    Touched t(r, "mouse 336699");
+    Hands hands(t.pad);
+    const Vec2 size{float(kWidth) / 2, float(kHeight) / 2};
+    dv::Placement placed;
+    placed.pos = {700, -300, 0};
+    placed.scale = {1.5f, 0.5f, 1};
+    placed.rot = {0, 0, std::sin(0.4f), std::cos(0.4f)};
+    r.w.set(t.window, placed);
+    r.w.set(t.window, dv::RenderDescription{{}, size});
+    as_trackpad(r, t.pad, t.window, 2);
+    REQUIRE(r.until([&] {
+        const dv::Bounds* covers = t.pad.w().get<dv::Bounds>(t.window);
+        return t.pad.w().get<dv::WorldPlacement>(t.window)->pos.x == placed.pos.x && covers && covers->max.x == size.x;
+    }));
+    r.run_for(100ms);
+
+    hands.touch(1, Phase::Down, t.at({10, 10}));
+    REQUIRE(t.says("pointer-enter " + pixel(kWidth / 2, kHeight / 2)));
+    std::vector<std::string> places;
+    for (int i = 1; i <= kSteps * kSamplesAStep; ++i) {
+        hands.touch(1, Phase::Move, t.at({10 + float(i) / 4, 10 + float(i) / 8}));
+        places.push_back(pixel(kWidth / 2 + i, kHeight / 2 + i / 2.0));
+        if (i % kSamplesAStep) continue;
+        t.pad.w().step();
+        CHECK(points_at(t.pad, {size.x / 2 + float(i) / 2, size.y / 2 + float(i) / 4}));
+        CHECK(drawn(t.pad));
+        r.run_for(1ms);
+    }
+    CHECK(t.soon([&] { return t.count("motion") >= places.size(); }));
+    CHECK(said(t.log, "motion") == places);
+    CHECK(t.count("button") == 0);
+}
+
+TEST_CASE("program touch: on a trackpad window a tap clicks where the cursor is, a finger that is down again soon after it holds the button, and two that tap are the right one") {
+    Rig r;
+    Touched t(r, "mouse 336699");
+    Hands hands(t.pad);
+    as_trackpad(r, t.pad, t.window);
+    const auto buttons = [&](size_t count) {
+        t.soon([&] { return t.count("button") >= count; });
+        r.run_for(200ms);
+        return said(t.log, "button");
+    };
+    const auto finger = [&](std::chrono::milliseconds after, uint64_t number, Phase phase, Vec2 at) { hands.touch_after(after, number, phase, t.at(at)); };
+    const std::string left = std::to_string(BTN_LEFT), right = std::to_string(BTN_RIGHT);
+    std::vector<std::string> pressed{left + " 1", left + " 0"};
+    finger(0ms, 1, Phase::Down, {10, 10});
+    finger(20ms, 1, Phase::Move, {13, 11});
+    finger(30ms, 1, Phase::Up, {13, 11});
+    REQUIRE(buttons(2) == pressed);
+    CHECK(said(t.log, "pointer-enter") == std::vector<std::string>{pixel(160, 100)});
+    CHECK(said(t.log, "motion") == std::vector<std::string>{pixel(163, 101)});
+
+    SUBCASE("a drag") {
+        finger(100ms, 2, Phase::Down, {50, 50});
+        pressed.push_back(left + " 1");
+        CHECK(buttons(3) == pressed);
+        finger(500ms, 2, Phase::Move, {90, 60});
+        CHECK(t.says("motion " + pixel(203, 111)));
+        SUBCASE("to its end") { finger(20ms, 2, Phase::Up, {90, 60}); }
+        SUBCASE("whose wire is taken away") { r.w.remove<dv::SendTo<Input>>(t.window); }
+        pressed.push_back(left + " 0");
+        CHECK(buttons(4) == pressed);
+    }
+    SUBCASE("a double click") {
+        finger(100ms, 2, Phase::Down, {50, 50});
+        finger(50ms, 2, Phase::Up, {50, 50});
+        pressed.insert(pressed.end(), {left + " 1", left + " 0"});
+        CHECK(buttons(4) == pressed);
+    }
+    SUBCASE("a finger that comes later only moves") {
+        finger(1000ms, 2, Phase::Down, {50, 50});
+        finger(20ms, 2, Phase::Move, {90, 60});
+        finger(20ms, 2, Phase::Up, {90, 60});
+        CHECK(t.says("motion " + pixel(203, 111)));
+        CHECK(buttons(2) == pressed);
+    }
+    SUBCASE("a finger that rests is no tap") {
+        finger(1000ms, 2, Phase::Down, {50, 50});
+        finger(600ms, 2, Phase::Up, {50, 50});
+        CHECK(buttons(2) == pressed);
+    }
+    SUBCASE("two fingers") {
+        finger(1000ms, 2, Phase::Down, {50, 50});
+        finger(20ms, 3, Phase::Down, {90, 50});
+        finger(60ms, 2, Phase::Up, {50, 50});
+        finger(20ms, 3, Phase::Up, {90, 50});
+        pressed.insert(pressed.end(), {right + " 1", right + " 0"});
+        CHECK(buttons(4) == pressed);
+    }
+}
+
+TEST_CASE("program touch: on a trackpad window two fingers scroll the program under its cursor by their mean way") {
+    Rig r;
+    Touched t(r, "mouse 336699");
+    Hands hands(t.pad);
+    as_trackpad(r, t.pad, t.window, 3);
+    hands.touch(1, Phase::Down, t.at({50, 90}));
+    hands.touch(2, Phase::Down, t.at({90, 90}));
+    REQUIRE(t.says("pointer-enter " + pixel(160, 100)));
+    hands.touch(1, Phase::Move, t.at({50, 40}));
+    hands.touch(2, Phase::Move, t.at({90, 60}));
+    CHECK(t.says("axis 0 25.0"));
+    CHECK(t.says("axis 0 15.0"));
+    CHECK(slurp(t.log).find("axis-stop") == std::string::npos);
+    hands.touch(1, Phase::Up, t.at({50, 40}));
+    hands.touch(2, Phase::Up, t.at({90, 60}));
+    CHECK(t.says("axis-stop 0"));
+    CHECK(t.count("axis") == 2);
+    CHECK(t.count("motion") == 0);
+    CHECK(t.count("button") == 0);
+    CHECK(points_at(t.pad, {160, 100}));
+}
+
+TEST_CASE("program touch: a program that locks the pointer of a trackpad window gets the finger's movements and has no cursor, which then stands where the program says") {
+    Rig r;
+    Touched t(r, "lock 336699");
+    Hands hands(t.pad);
+    as_trackpad(r, t.pad, t.window);
+    hands.touch(1, Phase::Down, t.at({10, 10}));
+    REQUIRE(t.says("locked"));
+    REQUIRE(t.soon([&] { return !drawn(t.pad); }));
+    hands.touch(1, Phase::Move, t.at({18, 6}));
+    CHECK(t.says("relative " + pixel(8, -4) + " " + pixel(8, -4)));
+    CHECK(points_at(t.pad, {160, 100}));
+    // The program ends the lock with its second movement, and hints at a place.
+    hands.touch(1, Phase::Move, t.at({20, 8}));
+    REQUIRE(t.says("unlock-requested"));
+    CHECK(t.count("motion") == 0);
+    CHECK(t.soon([&] { return drawn(t.pad); }));
+    CHECK(points_at(t.pad, {11, 22}));
+    hands.touch(1, Phase::Move, t.at({25, 13}));
+    CHECK(t.says("motion " + pixel(16, 27)));
+}
+
+TEST_CASE("program touch: a trackpad window's cursor has the picture and the hot spot that the program sets, an arrow before that, and is gone once the program hides it") {
+    Rig r;
+    std::string client = "cursor-image 336699";
+    SUBCASE("a picture") {}
+    SUBCASE("a named shape") { client = "cursor-shape 336699"; }
+    Touched t(r, client);
+    Hands hands(t.pad);
+    as_trackpad(r, t.pad, t.window);
+    const auto shown = [&] { return *t.pad.w().get<process::WindowCursor>(t.window); };
+    const dv::Hash128 arrow = shown().picture;
+    hands.touch_after(0ms, 1, Phase::Down, t.at({10, 10}));
+    REQUIRE(t.soon([&] { return shown().picture != arrow && drawn(t.pad); }));
+    const process::WindowCursor now = shown();
+    const dv::image::Image drawn_now = *t.pad.w().get<dv::image::Image>(cursor(t.pad));
+    CHECK(drawn_now.encoded == now.picture);
+    const dv::PayloadBytes* file = t.pad.w().payloads().get(now.picture);
+    REQUIRE(file);
+    std::vector<uint8_t> rgba;
+    uint32_t width = 0, height = 0;
+    REQUIRE(dv::image::decode_rgba({file->data(), file->size()}, rgba, width, height));
+    CHECK(width == drawn_now.width);
+    CHECK(height == drawn_now.height);
+    if (client.starts_with("cursor-shape")) return;
+
+    CHECK(width == 16);
+    CHECK(height == 16);
+    CHECK((rgba[0] << 16 | rgba[1] << 8 | rgba[2]) == int(kColour));
+    CHECK(rgba[3] == 255);
+    // Its hot spot is 3 pixels across and 4 down.
+    const dv::Vec3d at = t.pad.w().get<dv::WorldPlacement>(cursor(t.pad))->pos;
+    const Vec2d corner = t.at({160 - 3, 100 - 4});
+    CHECK(at.x == doctest::Approx(corner.x));
+    CHECK(at.y == doctest::Approx(corner.y));
+    // This program hides it with the first click.
+    hands.touch_after(50ms, 1, Phase::Up, t.at({10, 10}));
+    CHECK(t.soon([&] { return !drawn(t.pad); }));
+}
+
+TEST_CASE("program touch: only the iPad whose finger is on a trackpad window has a cursor there, and without the wire none has and nothing arrives") {
+    Rig r(2);
+    Touched t(r, "mouse 336699");
+    IPad& other = r.pad(1);
+    const Id theirs = r.show(other, t.stream);
+    touchable(r, other, theirs);
+    as_trackpad(r, t.pad, t.window);
+    as_trackpad(r, other, theirs);
+    Hands hands(t.pad);
+    hands.touch(1, Phase::Down, t.at({10, 10}));
+    hands.touch(1, Phase::Move, t.at({20, 10}));
+    REQUIRE(t.says("motion " + pixel(170, 100)));
+    r.run_for(200ms);
+    CHECK(cursors(t.pad).size() == 1);
+    CHECK(cursors(other).empty());
+
+    r.w.remove<dv::SendTo<Input>>(t.window);
+    CHECK(t.soon([&] { return cursors(t.pad).empty(); }));
+    hands.touch(1, Phase::Move, t.at({30, 10}));
+    hands.touch(1, Phase::Up, t.at({30, 10}));
+    hands.touch(2, Phase::Down, t.at({10, 10}));
+    r.run_for(200ms);
+    CHECK(cursors(t.pad).empty());
+    CHECK(t.count("motion") == 1);
+}
+
 TEST_CASE("program touch: how long a touch takes to the program, and to the picture it drew because of it") {
     using Clock = std::chrono::steady_clock;
     constexpr int kTouches = 25;
     Rig r;
     Touched t(r, "answer 336699");
     Hands hands(t.pad);
+    std::string what = "a touch";
+    SUBCASE("a touch") {}
+    SUBCASE("a movement on a trackpad window") {
+        what = "a movement";
+        as_trackpad(r, t.pad, t.window);
+        hands.touch(1, Phase::Down, t.at({40, 50}));
+        REQUIRE(t.says("pointer-enter " + pixel(160, 100)));
+    }
     // Both machines take their steps in their own time, the iPad's halfway between the main node's.
     auto main_step = Clock::now(), pad_step = main_step;
     const auto step_until = [&](Clock::duration period, const std::function<bool()>& done) {
@@ -604,17 +853,19 @@ TEST_CASE("program touch: how long a touch takes to the program, and to the pict
             step_until(period, [&] { return Clock::now() >= begin; });
             const size_t shown = t.pad.shown();
             const auto raised = Clock::now();
-            hands.touch(++number, Phase::Down, t.at({40, 50}));
+            ++number;
+            if (what == "a touch") hands.touch(number, Phase::Down, t.at({40, 50}));
+            else hands.touch(1, Phase::Move, t.at({40 + float(number % 2), 50}));
             step_until(period, [&] { return t.pad.shown() > shown; });
             seen.push_back(std::chrono::duration<double, std::milli>(Clock::now() - raised).count());
             step_until(period, [&] { return t.count("answered") == number; });
             const auto answered = Clock::time_point(std::chrono::nanoseconds(std::stoll(said(t.log, "answered").back())));
             reached.push_back(std::chrono::duration<double, std::milli>(answered - raised).count());
-            hands.touch(number, Phase::Up, t.at({40, 50}));
+            if (what == "a touch") hands.touch(number, Phase::Up, t.at({40, 50}));
         }
         std::sort(reached.begin(), reached.end());
         std::sort(seen.begin(), seen.end());
-        MESSAGE(hz << " steps a second: the program has a touch after " << reached[kTouches / 2] << " ms, at most " << reached.back() << "; the iPad has the picture after "
+        MESSAGE(hz << " steps a second: the program has " << what << " after " << reached[kTouches / 2] << " ms, at most " << reached.back() << "; the iPad has the picture after "
                    << seen[kTouches / 2] << " ms, at most " << seen.back());
         CHECK(reached[kTouches / 2] < 3000.0 / hz);
     }
