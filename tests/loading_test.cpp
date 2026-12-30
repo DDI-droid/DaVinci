@@ -25,10 +25,13 @@
 #include "davinci/lib/media.hpp"
 #include "davinci/lib/text.hpp"
 #include "davinci/lib/tree_sync.hpp"
+#include "davinci/render/gpu_scene.hpp"
+#include "davinci/render/model_look.hpp"
 #include "davinci/render/renderer.hpp"
 #include "davinci/save.hpp"
 #include "davinci/step_reads.hpp"
 #include "draws_from.hpp"
+#include "gltf.hpp"
 #include "scratch_dir.hpp"
 #include "slow_files.hpp"
 #include "stb_image_write.h"
@@ -297,6 +300,22 @@ Hash128 triangles(World& w, uint32_t shaders) {
     }
     REQUIRE(render::validate(d) == "");
     return render::put(w, d);
+}
+
+// The library's description for models on this board, with other words for its shader's code.
+void draw_models(World& w) {
+    const auto stored = [&](const std::string& text) { return w.payloads().put(text.data(), text.size(), w.step_number()); };
+    render::Shader shader;
+    for (const char* name : {"model_vertex", "solid_fragment", "see_through_fragment"})
+        shader.entries.push_back({name, shader.entries.empty() ? render::Stage::Vertex : render::Stage::Fragment, {1, 1, 1}, stored(name), {0, 1, 2, 3}});
+    shader.params = {{"view", render::ParamKind::Uniform, 0, 0, 0, 0, {}},
+                     {"element", render::ParamKind::Storage, 0, 1, 1, 0, {}},
+                     {"mesh", render::ParamKind::Storage, 0, 2, 2, 0, {}},
+                     {"pictures", render::ParamKind::Texture, 0, 3, 0, 0, {}}};
+    shader.spirv = stored("model.slang");
+    render::SceneShaders looks;
+    looks.models = render::put(w, render::model_description(render::put(w, shader)));
+    w.set(w.create(Id{}), looks);
 }
 
 // What the main node does, as it comes here.
@@ -645,6 +664,45 @@ TEST_CASE("loading: what fits in one piece needs no room among the big pictures 
     CHECK_FALSE(nothing_loads(*b.w));
     CHECK(Chart::drawn(screen.device) == 7);
     go_on = true;
+}
+
+TEST_CASE("loading: a model, photos and strokes of one board each have their turn, and the model is drawn once all of it is there") {
+    constexpr size_t kPhotos = 4, kStrokes = 100;
+    constexpr size_t kPiece = size_t(1) << 20;
+    const std::string pictured = R"({"pbrMetallicRoughness":{"baseColorTexture":{"index":0}}})";
+    Reopened b([&](World& w, Id root) {
+        const std::vector<std::byte> file = gltf::glb({gltf::rectangle({-10, -10}, {10, 10}, 0, pictured)}, {picture_of_width(1000, 1000)});
+        model::create(w, file.data(), file.size(), {}, root);
+        for (size_t i = 0; i < kPhotos; ++i) {
+            const std::vector<unsigned char> photo = picture_of_width(700 + int(i), 700);
+            image::create(w, photo.data(), photo.size(), at_x(1000 * double(i + 1)), root);
+        }
+        for (size_t i = 0; i < kStrokes; ++i) ink::create(w, line(20, float(i)), ink::Brush{}, {}, at_x(double(i)), root);
+        load_all(w);
+    }, milliseconds(1));
+    draw_models(*b.w);
+    Screened screen(b);
+    screen.device.each_megabyte = milliseconds(2);
+    size_t most = 0;
+    int model_at = 0, strokes_at = 0;
+    CHECK(b.until([&] {
+        const size_t before = screen.device.bytes_written, items = screen.renderer.scene().order().size();
+        screen.device.drawn_from.clear();
+        screen.frame();
+        most = std::max(most, screen.device.bytes_written - before);
+        const bool model = screen.device.drawn_from.contains("mesh");
+        if (model)
+            for (const char* part : {"mesh", "pictures"}) CHECK(screen.device.filled.at(screen.device.drawn_from.at(part)).whole());
+        if (model && !model_at) model_at = screen.frames;
+        if (items >= kStrokes && !strokes_at) strokes_at = screen.frames;
+        return (model && items == kStrokes + kPhotos) || screen.frames > 1000;
+    }));
+    MESSAGE("all strokes after " << strokes_at << " frames, the model after " << model_at << ", all after " << screen.frames << "; at most " << most << " bytes of pictures in a frame");
+    CHECK(strokes_at > 0);
+    CHECK(strokes_at < screen.frames);
+    CHECK(model_at > 0);
+    CHECK(screen.renderer.scene().order().size() == kStrokes + kPhotos);
+    CHECK(most <= 3 * kPiece);
 }
 
 TEST_CASE("loading: a picture for no display has all its photos once they are decoded, however many bytes that is") {
