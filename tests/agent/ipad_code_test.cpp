@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <future>
 #include <memory>
 #include <string>
@@ -186,6 +187,36 @@ dv::code_process::replace_system(kIPad, "dv.video.clock", [](dv::World&) {});
     app.w().emit(app.with("Lamp"), dv::input::Tap{});
     app.run(1);
     CHECK_FALSE(app.value<bool>("Lamp"));
+}
+
+TEST_CASE("agents' code on an iPad: a component it adds has zeros between its fields, whatever their memory held before") {
+    ScratchDir dir;
+    const std::string board = dir.path + "/board", log = dir.path + "/node.log";
+    Node node(board, log, kCompileMs, kForIPads);
+    REQUIRE_MESSAGE(attached(board), text_of(log));
+    App app(pairing_in(log));
+    REQUIRE_MESSAGE(app.joined(), text_of(log));
+    const Run put = clang(board, "", "#include <cstring>\n" + with_ipad(app.ipad()) + R"cpp(
+struct Spot { int32_t number = 0; };
+struct Gapped {
+    float zoom = 1;
+    dv::Id shown;
+    Gapped() {
+        std::memset(static_cast<void*>(this), 0xAB, sizeof(*this));
+        zoom = 1;
+        shown = dv::Id{};
+    }
+};
+dv::code_process::once([](dv::World& w) { w.set(w.create(kIPad.id), Spot{}); });
+dv::code_process::system(kIPad, "add", [](dv::World& w) {
+    w.query<const Spot>().without<Gapped>().each([&](dv::Id id, const Spot&) { w.add<Gapped>(id); });
+});
+)cpp");
+    REQUIRE_MESSAGE(put.code == 0, put.output);
+    REQUIRE_MESSAGE(app.until([&] { return bool(app.with("Gapped")); }), (put.output + text_of(log)));
+    const auto added = app.value<std::array<uint32_t, 4>>("Gapped");
+    CHECK(added[0] == std::bit_cast<uint32_t>(1.f));
+    CHECK(added[1] == 0);
 }
 
 TEST_CASE("agents' code on an iPad: where one name stands for other code on the main node than on the iPad, each runs its own") {

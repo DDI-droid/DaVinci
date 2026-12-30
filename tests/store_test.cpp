@@ -1,6 +1,8 @@
 #include <doctest/doctest.h>
 
 #include <cmath>
+#include <cstddef>
+#include <cstring>
 #include <unistd.h>
 
 #include "davinci/sync.hpp"
@@ -14,6 +16,33 @@
 #include "test_components.hpp"
 
 using namespace dv;
+
+namespace gap_test {
+// As in ViewState four bytes lie between its fields; its memory held something else before.
+struct Gapped {
+    static inline int before = 0;
+    float zoom;
+    Id shown;
+    Gapped() {
+        std::memset(static_cast<void*>(this), before, sizeof(*this));
+        zoom = 1;
+        shown = Id{};
+    }
+};
+} // namespace gap_test
+DV_FIELDS(gap_test::Gapped, zoom, shown)
+
+TEST_CASE("reflection: a type's defaults are its fields' and zeros between them, whatever their memory held before") {
+    using gap_test::Gapped;
+    std::vector<std::byte> fields(sizeof(Gapped));
+    const float zoom = 1;
+    std::memcpy(fields.data() + offsetof(Gapped, zoom), &zoom, sizeof(zoom));
+    for (const int before : {0xAB, 0x5C}) {
+        CAPTURE(before);
+        Gapped::before = before;
+        CHECK((describe<Gapped>().defaults == fields));
+    }
+}
 
 INDEX_CASE("ids: device and counter, never reused") {
     auto w = make_world(3, size_t(1) << 30, ix);
