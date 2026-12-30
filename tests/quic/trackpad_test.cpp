@@ -77,19 +77,24 @@ struct Desk {
         router = std::make_unique<input::Router>(pw(), pad_library.picking(), view);
         input::install(*router, holds);
 
-        window = w().create(machines::board_of(w(), machine));
-        w().set(window, placed);
-        w().set(window, dv::RenderDescription{{}, kWindow});
-        w().set(window, input::HandlesGestures{input::HandlesGestures::All});
-        w().set(window, SendTo<Input>{kMainMachine});
-        w().set(window, TouchMode{.as = TouchAs::Trackpad, .speed = speed});
+        window = put_window(placed, speed);
+        REQUIRE(forest.until([&] { return w().alive(finger); }));
+    }
+    Id put_window(const dv::Placement& placed, float speed) {
+        const Id on = w().create(machines::board_of(w(), machine));
+        w().set(on, placed);
+        w().set(on, dv::RenderDescription{{}, kWindow});
+        w().set(on, input::HandlesGestures{input::HandlesGestures::All});
+        w().set(on, SendTo<Input>{kMainMachine});
+        w().set(on, TouchMode{.as = TouchAs::Trackpad, .speed = speed});
         WindowCursor arrow;
         arrow.picture = picture(w(), 'a');
         arrow.width = arrow.height = 16;
         arrow.pixel = {0.5f, 0.25f};
         arrow.hot_spot = {2, 1};
-        w().set(window, arrow);
-        REQUIRE(forest.until([&] { return pw().has<WindowCursor>(window) && pw().has<dv::Bounds>(window) && w().alive(finger); }));
+        w().set(on, arrow);
+        REQUIRE(forest.until([&] { return pw().has<WindowCursor>(on) && pw().has<dv::Bounds>(on); }));
+        return on;
     }
     static Start compared() {
         Start start;
@@ -270,6 +275,54 @@ TEST_CASE("sync: a trackpad window's cursor goes where the program puts it, isn'
     check_near(d.points_at(), d.at({30, 20}));
     CHECK(d.pw().get<Image>(d.cursor())->encoded == text);
     CHECK(d.pw().get<Image>(d.cursor())->width == 9);
+}
+
+TEST_CASE("sync: a trackpad window's cursor stays where the finger left it when its main node has nothing to say of its program for a moment") {
+    Desk d;
+    d.program([](WindowCursor& c) {
+        c.moved_to = {30, 20};
+        ++c.moves;
+    });
+    d.touch(1, Phase::Down, d.at({20, 10}));
+    d.touch(1, Phase::Move, d.at({25, 15}));
+    d.pw().step();
+    const Vec2d stays = d.points_at();
+    const WindowCursor said = *d.w().get<WindowCursor>(d.window);
+    d.w().remove<WindowCursor>(d.window);
+    REQUIRE(d.forest.until([&] { return !d.pw().has<WindowCursor>(d.window); }));
+    CHECK_FALSE(d.drawn());
+    d.w().set(d.window, said);
+    REQUIRE(d.forest.until([&] { return d.pw().has<WindowCursor>(d.window); }));
+    check_near(d.points_at(), stays);
+}
+
+TEST_CASE("sync: an iPad shows only the cursor of the trackpad window it touched last, and the others stay where they are") {
+    Desk d;
+    dv::Placement beside;
+    beside.pos = {500, 0, 0};
+    const Id second = d.put_window(beside, 1);
+    // The windows whose cursors are drawn, and where in them those are.
+    const auto shown = [&] {
+        std::vector<std::pair<Id, Vec2>> all;
+        d.pw().query<const CursorPlace, const Image>().each([&](Id, const CursorPlace& c, const Image&) { all.push_back({c.window, c.at}); });
+        return all;
+    };
+    const auto shows_only = [&](Id window, Vec2 at) {
+        d.pw().step();
+        REQUIRE(shown().size() == 1);
+        CHECK(shown().front().first == window);
+        check_near({shown().front().second.x, shown().front().second.y}, {at.x, at.y});
+    };
+    d.touch(1, Phase::Down, d.at({20, 10}));
+    d.touch(1, Phase::Move, d.at({60, 30}));
+    d.touch(1, Phase::Up, d.at({60, 30}));
+    shows_only(d.window, {140, 70});
+    d.touch(2, Phase::Down, {520, 10});
+    shows_only(second, kMiddle);
+    d.touch(2, Phase::Up, {520, 10});
+    d.forest.run(kSettle);
+    d.touch(3, Phase::Down, d.at({20, 10}));
+    shows_only(d.window, {140, 70});
 }
 
 TEST_CASE("sync: nothing of a trackpad window's cursor reaches the main node, whose comparison of the trees doesn't see it and whose full state leaves it") {

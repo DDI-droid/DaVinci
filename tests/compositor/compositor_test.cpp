@@ -546,6 +546,11 @@ TEST_CASE("compositor: the cursor the app sets reaches the node to draw on the i
         REQUIRE(r.until([&] { return r.cursors.size() == 2; }));
         CHECK(picture_of(r.cursors.back()) != arrow);
     }
+    SUBCASE("none, over many frames") {
+        Rig r({"animate", kColour});
+        REQUIRE(r.until([&] { return r.came > 5; }));
+        CHECK(r.cursors.size() == 1);
+    }
     SUBCASE("an image, then none") {
         Rig r({"cursor-image", kColour});
         REQUIRE(r.until_printed("mapped 320x200"));
