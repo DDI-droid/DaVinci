@@ -6,6 +6,7 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <queue>
 #include <span>
 #include <string>
 #include <unordered_map>
@@ -79,7 +80,7 @@ public:
     TreeSync(const TreeSync&) = delete;
     TreeSync& operator=(const TreeSync&) = delete;
 
-    // A machine: its tree holds the main node's copy and is live. The main node: that machine has joined.
+    // A machine: its tree is live, with what has come of the main node's copy; BoardJoined says that all of it has. The main node: that machine has joined.
     bool joined() const;
     bool joined(Id machine) const;
     // A machine: the main node's run its world holds and the last main-node step it applied.
@@ -154,6 +155,17 @@ private:
             return found == through.end() ? read : found->second;
         }
     };
+    template <class T> using Lowest = std::priority_queue<T, std::vector<T>, std::greater<>>;
+    // A full board on its way to a machine that joined.
+    struct Board {
+        Vec3d looks_at;
+        TypeId placed = kNoType;
+        // How many buckets were looked through, and what they had that the machine lacks, by its distance.
+        uint32_t looked = 0;
+        Lowest<std::pair<double, uint64_t>> nearest;
+        // Lives until the last step has left for the network.
+        std::weak_ptr<const void> leaving;
+    };
     // The other end of one star connection, from this side.
     struct Peer {
         Id machine;
@@ -177,6 +189,8 @@ private:
         IdSet held;
         std::unordered_set<uint64_t> structure;
         SendQueue values, live;
+        ValueSteps value_steps;
+        std::unique_ptr<Board> board;
         // Records of live values sent so far, and the last of them while it has not all left for the network.
         uint64_t live_records = 0;
         std::weak_ptr<const void> live_leaving;
@@ -202,12 +216,13 @@ private:
         std::vector<net::Arrival> growing;
         // The channel each payload went on: a growing payload's versions share one, so each finds its base.
         std::unordered_map<Hash128, net::ChannelId, Hash128Hash> chains;
-        // What the other side hasn't taken yet: the records of small payloads, and the last one of the board it joined.
+        // The records of small payloads that the other side hasn't taken yet.
         std::vector<std::weak_ptr<const std::vector<std::byte>>> small_sent;
-        std::weak_ptr<const std::vector<std::byte>> board_sent;
         size_t types_sent = 0;
         uint64_t registry_seen = 0;
         BucketSums sums;
+        // How many buckets have been hashed since the join.
+        uint32_t hashed = 0;
         // The hash check's answers to the record being read.
         FrameWriter check;
         // On the main node, the buckets the machine asked for.
@@ -229,6 +244,8 @@ private:
         bool read = false;
         // Whether a full board brings it.
         bool board = false;
+        // The entities whose held changes lack it.
+        std::vector<uint64_t> holds;
     };
     // A held change: the step it came in, the first it may be from when that step stood for several, the main-node step it was made with, and on a machine how it applies.
     struct HeldFrame {
@@ -243,6 +260,11 @@ private:
         // What they lack, and how many of the first can go: up to the last after which no component's latest value lacks anything.
         std::vector<Hash128> missing;
         size_t go = 0;
+    };
+    // A full board on its way here, from its first piece on: what this machine had that hasn't come with it yet.
+    struct Coming {
+        bool began = false;
+        std::unordered_set<uint64_t> had;
     };
     // A payload that is checked against its hash beside the steps.
     struct Check {
@@ -287,7 +309,10 @@ private:
 
     void on_join(Peer& p, Reader& r);
     void turn_away(Peer& p, uint64_t join, uint64_t board);
-    void snapshot(Peer& p, FrameWriter& f);
+    void begin_board(Peer& p);
+    void line_up(Board& b, Id id);
+    void write_piece(Peer& p, FrameWriter& f);
+    void write_end(Peer& p, FrameWriter& f, uint64_t step);
     void catch_up(Peer& p, FrameWriter& f, uint64_t since);
     void send_types(Peer& p, FrameWriter& f);
     void begin_step(Peer& p, FrameWriter& f, uint64_t step);
@@ -295,11 +320,13 @@ private:
     void on_welcome(Peer& p, Reader& r);
     void on_typedef(Reader& r);
     void on_joined(Peer& p, Reader& r);
+    void start(Peer& p);
+    void write_cursor(Peer& p);
     void put_value(Id id, TypeId t, const std::vector<std::byte>& value);
     void apply_live(Peer& p, Reader& r);
     void forget_waits(std::span<const LoggedOp> ops);
     void missing_in(Msg kind, Reader r, std::vector<Hash128>& missing, const std::vector<TypeId>* replaced = nullptr);
-    void count_missing(Waiting& wt);
+    void count_missing(uint64_t v, Waiting& wt);
     bool lacking(const Waiting& wt, size_t n);
     bool in_check(Hash128 h) const;
     bool names(Msg kind, Reader r, Hash128 h);
@@ -314,6 +341,7 @@ private:
     void on_group_hashes(Peer& p, Reader& r);
     void on_want_buckets(Peer& p, Reader& r);
     void send_buckets(Peer& p);
+    bool hash_some(Peer& p);
     void on_bucket_data(Peer& p, Reader& r);
     Hash128 lacking_base(const net::Arrival& a);
     void take_in(Peer& p, size_t at_most);
@@ -323,6 +351,9 @@ private:
     void put(Check& c);
     void put_checked();
     bool lacks(Hash128 h, Delivery d);
+    Want& wanted(Hash128 h, uint64_t at);
+    void came(Hash128 h);
+    bool needed(Hash128 h, const Want& want) const;
     void ask(Peer& p, Hash128 h, Hash128 base);
     void ask_for_late();
     void push(Peer& p, Hash128 h, Hash128 base, Turn turn);
@@ -387,9 +418,11 @@ private:
     void rebuild_own(uint64_t done);
     void send(Peer& p);
     bool encode_step(Peer& p, FrameWriter& f, uint64_t step, uint64_t applied);
+    void write_entity(Peer& p, Id id, FrameWriter& f, Turn turn = Turn::New);
+    size_t write_above(Peer& p, Id id, FrameWriter& f, Turn turn = Turn::New);
     void write_create(Peer& p, Id id, FrameWriter& f, std::unordered_set<uint64_t>& sent);
     void write_values(Peer& p, Id id, const std::vector<TypeId>& types, FrameWriter& f);
-    void offer(Peer& p, const TypeInfo& t, const void* value);
+    void offer(Peer& p, const TypeInfo& t, const void* value, Turn turn = Turn::New);
     void send_live(Peer& p);
     void send_summary(Peer& p);
     void queue(Peer& p, FrameWriter& f);
@@ -444,28 +477,31 @@ private:
     std::unordered_map<uint64_t, Hidden> hidden_;
     std::unordered_map<Hash128, uint32_t, Hash128Hash> pins_;
     std::unordered_map<uint64_t, Waiting> waiting_;
+    // Those whose payloads are here.
+    std::unordered_set<uint64_t> ready_;
+    // On a machine, the step of each one's first change; one that is gone by now stays until it is looked at.
+    mutable Lowest<std::pair<uint64_t, uint64_t>> first_held_;
     std::vector<std::shared_ptr<Check>> checks_;
     std::unordered_map<Hash128, Want, Hash128Hash> wanted_;
     // The steps by which one is late; on a machine it stands still while the line is silent.
     uint64_t clock_ = 1;
     // When the last step looked for what came: a long step of its own is no silence.
     std::chrono::steady_clock::time_point looked_;
-    std::vector<Hash128> wants_;
-    uint64_t arrivals_seen_ = 0;
+    std::vector<Hash128> wants_, ask_now_;
+    // Which part of what is wanted was looked through last.
+    size_t wanted_at_ = 0;
     // How much of this step's changes sync has read: the main node stamps them, a machine cuts them into its step.
     size_t stamped_changes_ = 0, stamped_ops_ = 0;
     // The main node: what dv.share does.
     std::unique_ptr<share::Share> share_;
     // A machine: what runs there, as its tree says.
     std::unique_ptr<tree_systems::Follower> systems_;
-    // The snapshot being received, whose elements stay at Joined.
-    std::unique_ptr<IdSet> snapshot_;
+    std::unique_ptr<Coming> coming_;
     bool types_changed_ = false, persist_dirty_ = false, caught_up_ = false;
     // A machine: types the main node gave no number, each reported once.
     std::unordered_set<TypeId> unnumbered_;
     std::unordered_set<Hash128, Hash128Hash> over_limit_;
     uint64_t payload_bytes_ = 0, payload_records_ = 0, asks_ = 0;
-    ValueSteps value_steps_;
     ChangeIndex changes_;
     // The main node's next number for each device as this run began, from its save: every id below it it had, so one absent and not held back is deleted.
     std::vector<uint64_t> first_next_;

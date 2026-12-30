@@ -6,6 +6,7 @@
 #include <optional>
 #include <span>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include "davinci/steady.hpp"
@@ -34,15 +35,21 @@ Id in_tree(World& w, Id entity, Id machine);
 // Where an event on this entity is raised on the main node: on the one it was copied from, as what observers change there reaches every copy, or on itself when either is one iPad's own.
 Id raised_on(World& w, Id entity);
 
+// Giving an iPad what the others have is nobody's change, so what that iPad does meanwhile still counts.
+extern const Author kFilling;
+
 // Gives each iPad's tree what changed in the others'. With one iPad there is nothing to do.
 class Share {
 public:
-    explicit Share(World& w);
+    // An iPad that joins others gets so many entities a step.
+    Share(World& w, size_t piece);
 
     // What dv.share does in its turn of each step: whatever changed since it last looked, as whoever changed it.
     void run();
     // The same after each iPad's changes arrived, while dv.share has its turns and there are several iPads.
     void keep_up();
+    // Whether that iPad's board lacks some of what the others have, and dv.share still brings it.
+    bool filling(Id machine) const;
     // The step an iPad has to have applied to know what dv.share last brought to a component from another one, 0 for nothing; kNoType is the entity's place.
     uint64_t brought(Id id, TypeId t) const;
     // Puts only the fields an iPad changed itself, which had applied less than that, onto what is there now; null is a component it removed. False if it changed none.
@@ -53,6 +60,9 @@ private:
     struct Tree {
         Id machine, board;
         std::vector<Id> at;
+        // While it is being filled: what of the others' comes next, each before what is in it, and by number what the iPad has since kept for itself.
+        std::deque<Id> fill;
+        std::unordered_set<uint32_t> kept;
     };
     struct Spot {
         uint32_t number = 0;
@@ -80,11 +90,12 @@ private:
     };
     enum class Where : uint8_t { Outside, Own, Shared };
 
-    void copy_changes(bool again);
+    void copy_changes(bool again, bool in_turn);
     bool shares(Id board) const;
     void drop_trees();
     void find_trees(bool again);
-    void add_tree(Id board, bool fill);
+    void add_tree(Id board, bool fresh);
+    void fill();
     void catch_up();
     void forget();
 
@@ -106,11 +117,13 @@ private:
     std::vector<Id> under(Id top, bool with_own) const;
     uint32_t enter(size_t tree, Id id);
     void copy_into(size_t tree, Id id);
+    Id bring(size_t tree, Id id);
     void clear(size_t tree, uint32_t number);
     void write_as(const Author& by);
 
     World& w_;
     Store& s_;
+    size_t piece_;
     std::vector<Tree> trees_;
     // Each shared entity's number, also by the original its copies name, and each number's original.
     SteadyMap<uint64_t, uint32_t> numbers_;
