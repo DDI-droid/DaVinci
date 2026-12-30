@@ -1,9 +1,12 @@
 #include <doctest/doctest.h>
 
+#include <algorithm>
 #include <cstring>
 #include <map>
+#include <numeric>
 #include <random>
 #include <set>
+#include <vector>
 
 #include "davinci/hid.hpp"
 #include "davinci/input.hpp"
@@ -38,6 +41,22 @@ bool same_input(const Input& a, const Input& b) {
            a.delta.y == b.delta.y && a.pressure == b.pressure && a.altitude == b.altitude && a.azimuth == b.azimuth && a.roll == b.roll &&
            a.pointer == b.pointer && a.code == b.code && a.mods == b.mods && a.kind == b.kind && a.phase == b.phase && a.flags == b.flags &&
            a.text_len == b.text_len && std::memcmp(a.text, b.text, sizeof(a.text)) == 0 && std::memcmp(a.pad, b.pad, sizeof(a.pad)) == 0;
+}
+
+Box2 stroke_at(double x, double y) { return {{x, y}, {x + 40, y + 15}}; }
+
+// How many of the tree's boxes a hit test looks at, on average over a board from 0, 0 to side, side.
+double looked_at(const SpatialIndex& index, double side) {
+    constexpr int kAcross = 32;
+    size_t boxes = 0;
+    for (int i = 0; i < kAcross * kAcross; ++i)
+        boxes += index.query(Box2::around({side * (i % kAcross + 0.5) / kAcross, side * (i / kAcross + 0.5) / kAcross}, 4), [](Handle) {});
+    return double(boxes) / (kAcross * kAcross);
+}
+
+double looked_at_once_rebuilt(SpatialIndex index, double side) {
+    index.rebuild();
+    return looked_at(index, side);
 }
 
 // A device that draws nothing: the tests need only the renderer's drawing order.
@@ -441,6 +460,62 @@ TEST_CASE("spatial index: a bulk rebuild of many boxes stays shallow and exact")
     size_t n = 0;
     index.query(Box2::around({52, 52}, 1), [&](Handle) { ++n; });
     CHECK(n == 1);
+}
+
+TEST_CASE("spatial index: strokes that come nearest the middle first, after a thing at each end of the board, leave it nearly as good as a rebuild") {
+    constexpr int kAcross = 100;
+    constexpr double kApart = 50, kSide = kAcross * kApart;
+    SpatialIndex index;
+    uint64_t id = 0;
+    index.place(Id(++id), {{0, 0}, {0, 0}});
+    index.place(Id(++id), {{kSide, kSide}, {kSide, kSide}});
+    std::vector<int> strokes(kAcross * kAcross);
+    std::iota(strokes.begin(), strokes.end(), 0);
+    auto from_middle = [](int i) {
+        int x = i % kAcross - kAcross / 2, y = i / kAcross - kAcross / 2;
+        return x * x + y * y;
+    };
+    std::stable_sort(strokes.begin(), strokes.end(), [&](int a, int b) { return from_middle(a) < from_middle(b); });
+    for (int i : strokes) index.place(Id(++id), stroke_at(i % kAcross * kApart, i / kAcross * kApart));
+    CHECK(index.valid());
+    double now = looked_at(index, kSide), rebuilt = looked_at_once_rebuilt(index, kSide);
+    INFO("a hit test looks at ", now, " boxes, once rebuilt at ", rebuilt);
+    CHECK(now < 3 * rebuilt);
+}
+
+TEST_CASE("spatial index: random inserts, moves and removals leave it nearly as good as a rebuild") {
+    constexpr uint64_t kThings = 20000;
+    constexpr uint32_t kSide = 7000;
+    SpatialIndex index;
+    std::mt19937 rng(7);
+    auto place = [&](uint64_t id) {
+        double x = rng() % kSide, y = rng() % kSide;
+        index.place(Id(id), stroke_at(x, y));
+    };
+    for (uint64_t id = 1; id <= kThings; ++id) place(id);
+    for (int round = 0; round < 5; ++round) {
+        for (uint64_t i = 0; i < kThings; ++i) {
+            uint64_t id = 1 + rng() % kThings;
+            if (rng() % 3 == 0) index.remove(Id(id));
+            else place(id);
+        }
+        CHECK(index.valid());
+        double now = looked_at(index, kSide), rebuilt = looked_at_once_rebuilt(index, kSide);
+        INFO("round ", round, ": a hit test looks at ", now, " boxes, once rebuilt at ", rebuilt);
+        CHECK(now < 2 * rebuilt);
+    }
+}
+
+TEST_CASE("spatial index: many boxes in one place, or in a line, stay shallow") {
+    SpatialIndex pile, line;
+    for (uint64_t id = 1; id <= 20000; ++id) {
+        pile.place(Id(id), stroke_at(0, 0));
+        line.place(Id(id), stroke_at(double(id) * 50, 0));
+    }
+    CHECK(pile.valid());
+    CHECK(line.valid());
+    CHECK(pile.height() < 36);
+    CHECK(line.height() < 36);
 }
 
 TEST_CASE("picking: front to back is the draw order: higher layer first, then the later id") {

@@ -28,8 +28,8 @@ public:
     void remove(Id id);
     size_t size() const { return count_; }
     void clear();
-    // f(Handle) for every element whose kept box overlaps box.
-    template <class F> void query(const Box2& box, F&& f) const;
+    // f(Handle) for every entity whose kept box overlaps box; returns how many of the tree's boxes it looked at.
+    template <class F> size_t query(const Box2& box, F&& f) const;
     // Rebuilds the whole tree by median splits, after many elements arrived at once.
     void rebuild();
     int height() const { return root_ < 0 ? 0 : int(nodes_[size_t(root_)].meta & kHeightMask); }
@@ -89,8 +89,9 @@ private:
     size_t used_ = 0;
 };
 
-template <class F> void SpatialIndex::query(const Box2& box, F&& f) const {
-    if (root_ < 0 || box.empty()) return;
+template <class F> size_t SpatialIndex::query(const Box2& box, F&& f) const {
+    if (root_ < 0 || box.empty()) return 0;
+    size_t looked_at = 0;
     const Fbox q = outward(box);
     int32_t stack[kMaxStack];
     int depth = 0;
@@ -98,6 +99,7 @@ template <class F> void SpatialIndex::query(const Box2& box, F&& f) const {
     while (depth) {
         int32_t n = stack[--depth];
         const Node& node = nodes_[size_t(n)];
+        ++looked_at;
         if (!touches(node.box, q)) continue;
         if (node.meta & kLeaf) {
             f(Handle(Id(node.link)));
@@ -107,6 +109,7 @@ template <class F> void SpatialIndex::query(const Box2& box, F&& f) const {
         stack[depth++] = kid(n, 0);
         stack[depth++] = kid(n, 1);
     }
+    return looked_at;
 }
 
 } // namespace dv
