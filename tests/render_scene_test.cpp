@@ -321,6 +321,22 @@ struct Display {
     }
 };
 
+// The first buffer that held what the scene is drawn from under this name, once something is drawn.
+DeviceHandle scene_buffer(Display& d, const std::string& name) {
+    Description scene = draws_from(*d.b.w, Scope::Instances,
+        {from_world("items", Kind::Buffer, {Source::Instances}), from_world("records", Kind::Buffer, {Source::Elements}), from_world("order", Kind::Buffer, {Source::Order}),
+         from_world("atlas", Kind::Buffer, {Source::Atlas})});
+    scene.query = d.renderer.scene().kinds();
+    REQUIRE(validate(scene) == "");
+    d.renderer.set_scene(put(*d.b.w, scene));
+    while (d.device.drawn_from.empty() && d.frames < 1000) {
+        d.frame();
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    REQUIRE(d.device.drawn_from.size() == 4);
+    return d.device.first_of.at(d.device.drawn_from.at(name));
+}
+
 // Whether the frames in which a row came to be so run from its end to its start, but for the few that are as near and one in each frame that has waited longest.
 bool nearest_first(const std::vector<int>& frame_of) {
     constexpr size_t kAsNear = 30;
@@ -835,19 +851,8 @@ TEST_CASE("renderer: a scene buffer that grows takes over what it held on the de
     constexpr size_t kAtlasBytes = size_t(12) << 20;
     Fixture b;
     Display d(b);
-    Description scene = draws_from(*b.w, Scope::Instances,
-        {from_world("items", Kind::Buffer, {Source::Instances}), from_world("records", Kind::Buffer, {Source::Elements}), from_world("order", Kind::Buffer, {Source::Order}),
-         from_world("atlas", Kind::Buffer, {Source::Atlas})});
-    scene.query = d.renderer.scene().kinds();
-    REQUIRE(validate(scene) == "");
-    d.renderer.set_scene(put(*b.w, scene));
     b.stroke(0);
-    while (d.device.drawn_from.empty() && d.frames < 1000) {
-        d.frame();
-        std::this_thread::sleep_for(std::chrono::milliseconds(1));
-    }
-    REQUIRE(d.device.drawn_from.size() == 4);
-    const DeviceHandle atlas = d.device.first_of.at(d.device.drawn_from.at("atlas"));
+    const DeviceHandle atlas = scene_buffer(d, "atlas");
     // Whether the buffer that the last frame drew from holds all of these.
     const auto holds = [&](const char* name, std::span<const std::byte> all) {
         const std::vector<std::byte>& bytes = d.device.buffers.at(d.device.drawn_from.at(name));
@@ -971,8 +976,8 @@ TEST_CASE("renderer: a stroke that comes, goes or moves in the order writes few 
     Fixture b;
     Display d(b);
     d.row_arrives();
+    const DeviceHandle order = scene_buffer(d, "order");
     while (d.drawn().size() < d.row.size()) REQUIRE(d.frame().refused.empty());
-    const DeviceHandle order = d.device.created_buffers[2];
     const auto written = [&] {
         d.device.written_to.clear();
         CHECK(d.frame().refused.empty());
