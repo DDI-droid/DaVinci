@@ -169,6 +169,7 @@ private:
     std::string check_component_binds(const Prepared& p, uint32_t index, const TypeInfo& t) const;
     void note_missing(Hash128 h);
     bool payload_of(Id entity, const Resource& r, Hash128& h, std::string& error) const;
+    uint32_t halvings_to_a_piece(const PayloadKey& key) const;
     PayloadKey asked(Id entity, const Resource& r, Hash128 payload, uint32_t usage, bool in_scene) const;
     PayloadGpu* there(PayloadKey key);
     std::shared_ptr<Coming> ask_for(Id entity, const Resource& r, const PayloadKey& key);
