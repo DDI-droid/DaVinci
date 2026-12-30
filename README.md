@@ -86,7 +86,8 @@ On Tailscale, which the iPad then needs too:
 
 A paired iPad reaches the main node from outside your home too, through your router. With `--all-interfaces` the main node asks the router, by PCP, NAT-PMP
 or UPnP, to send it its own UDP port and one for each open board, and to let the same ports in over IPv6. The log says at which address, and the iPad learns
-it while it is connected at home. `--no-port-mapping` asks the router for nothing.
+it while it is connected at home. `--no-port-mapping` asks the router for nothing. Some routers give a port only without an end: if the
+main node loses power, such a port stays open until the router restarts, or until the main node runs again and stops.
 
 A router that gives no ports can have them forwarded to the main node by hand: 7700, and one after it for each open board, each under the same number outside.
 Then start the main node with `--address` and the router's own address outside. Everything goes over UDP, so a network that blocks it keeps the iPad out.
