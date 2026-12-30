@@ -151,6 +151,7 @@ void QuicStack::Impl::on_ready(Link& link) {
 void QuicStack::Impl::confirm_session(Link& link) {
     if (link.session_confirmed || !verify_peer(link)) return;
     link.session_confirmed = true;
+    link.answered = true;
     link.failure_reported = false;
     link.backoff_ms = config.reconnect_min_ms;
     LinkStatus candidate;
@@ -418,12 +419,16 @@ void QuicStack::Impl::on_punch(const quic::UdpDatagram& datagram) {
     if (request && !listening.empty()) send_punch(datagram.peer, true);
 }
 
-// A dialing side whose attempt has not reached the peer moves it to the first address the peer is heard from, and an idle one dials there now; other addresses wait until that attempt ends, unless they are named before that one.
+// A dialing side whose attempt has not reached the peer moves it to the first address the peer is heard from, and an idle one dials there now; other addresses wait until that attempt ends, unless they are named before that one. A connection on another network than before is dialed anew where the peer is heard first, unless that is where it is.
 void QuicStack::Impl::heard_from(Link& link, const sockaddr_storage& from) {
     const auto place = [&](const sockaddr_storage& address) {
         return std::find_if(link.punch_to.begin(), link.punch_to.end(), [&](const sockaddr_storage& to) { return quic::same_address(to, address); });
     };
-    if (link.session_confirmed || (link.answered && place(from) >= place(link.heard))) return;
+    if (link.answered && (link.session_confirmed || place(from) >= place(link.heard))) return;
+    if (link.session_confirmed && !quic::same_address(from, link.path_peer)) {
+        if (link.cnx != nullptr) on_connection_end(link, link.cnx);
+        end_connection(link, picoquic_current_time());
+    }
     link.answered = !link.inbound;
     if (quic::same_address(link.heard, from)) return;
     link.heard = from;
@@ -494,7 +499,7 @@ void QuicStack::Impl::do_migrate(Link& link, std::uint64_t now_us) {
     if (quic::parse_address(address, local)) probe_from(link, local, now_us);
 }
 
-// After the system's addresses or routes changed: if the source address now used to reach the peer is not the connection's, move the connection to it.
+// After the system's addresses or routes changed: if the source address now used to reach the peer is not the connection's, move the connection to it. From another network the peer may only be reached at another of its addresses, so all are probed again.
 void QuicStack::Impl::follow_network(Link& link, std::uint64_t now_us) {
     if (link.inbound || link.cnx == nullptr || !link.connection_ready) return;
     sockaddr* peer = nullptr;
@@ -507,8 +512,12 @@ void QuicStack::Impl::follow_network(Link& link, std::uint64_t now_us) {
     std::memcpy(&peer_address, peer, peer->sa_family == AF_INET ? sizeof(sockaddr_in) : sizeof(sockaddr_in6));
     std::memcpy(&current_address, current, current->sa_family == AF_INET ? sizeof(sockaddr_in) : sizeof(sockaddr_in6));
     sockaddr_storage source{};
-    if (!quic::source_for(peer_address, source) || quic::is_wildcard(current_address) || quic::same_ip(source, current_address)) return;
-    if (probe_from(link, source, now_us)) ++link.stats.network_changes;
+    const bool leads_there = quic::source_for(peer_address, source);
+    if (quic::is_wildcard(current_address) || (leads_there && quic::same_ip(source, current_address))) return;
+    link.answered = false;
+    link.punches = 0;
+    link.punch_at_us = 0;
+    if (leads_there && probe_from(link, source, now_us)) ++link.stats.network_changes;
 }
 
 void QuicStack::Impl::track_path(Link& link) {
@@ -568,7 +577,7 @@ void QuicStack::Impl::reap_path_sockets(std::uint64_t now_us) {
 
 void QuicStack::Impl::drive_link(Link& link, std::uint64_t now_us) {
     if (link.connection_ended) end_connection(link, now_us);
-    if (link.reach && !link.session_confirmed && now_us >= link.punch_at_us) punch(link, now_us);
+    if (link.reach && !(link.session_confirmed && link.answered) && now_us >= link.punch_at_us) punch(link, now_us);
     if (link.cnx == nullptr) {
         if (!link.inbound && link.phase == Phase::Idle && !link.close_requested && now_us >= link.dial_at_us) start_dial(link, now_us);
         return;
