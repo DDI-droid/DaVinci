@@ -28,6 +28,7 @@ constexpr std::uint32_t kPcpResponseMs = 2000;
 constexpr std::uint32_t kOpenWaitMs = 3500;
 constexpr std::uint32_t kRetryMs = 30000;
 constexpr int kPcpVersion = 2;
+constexpr int kOnlyWithoutAnEnd = 725; // UPnP's error of a router that gives no port for a time.
 // An address in /proc/net/if_inet6 that is temporary, deprecated, not usable yet or taken.
 constexpr unsigned long kPassingAddress = 0x01 | 0x20 | 0x40 | 0x08;
 
@@ -215,7 +216,7 @@ private:
         if (UPNP_GetExternalIPAddress(urls_.controlURL, data_.first.servicetype, external) != UPNPCOMMAND_SUCCESS || external[0] == '\0') return false;
         const std::string lease = std::to_string(lifetime_);
         int result = UPNP_AddPortMapping(urls_.controlURL, data_.first.servicetype, port_.c_str(), port_.c_str(), lan_.c_str(), "DaVinci", "UDP", nullptr, lease.c_str());
-        if (result != UPNPCOMMAND_SUCCESS)
+        if (result == kOnlyWithoutAnEnd)
             result = UPNP_AddPortMapping(urls_.controlURL, data_.first.servicetype, port_.c_str(), port_.c_str(), lan_.c_str(), "DaVinci", "UDP", nullptr, "0");
         if (result != UPNPCOMMAND_SUCCESS) return false;
         mapped_ = true;
@@ -298,7 +299,13 @@ void PortMapper::run(bool ipv6) {
     if (ipv6) config.upnp_root_url.clear(); // It names the router over IPv4.
     std::unique_ptr<PcpSession> pcp;
     std::unique_ptr<UpnpSession> upnp;
+    std::string asked_from; // This machine's address that the UPnP router sends to.
     auto renew_at = std::chrono::steady_clock::time_point::max();
+    const auto way_now = [&] {
+        return ipv6 ? ipv6_way(config.gateway_port, local_port_)
+                    : ipv4_way(config.gateway.empty() ? default_gateway() : config.gateway, config.gateway_port, local_port_);
+    };
+    const auto own = [](const std::optional<Way>& way) { return way ? format_address(way->own) : std::string(); };
     while (!stopping_) {
         if (pcp != nullptr) {
             const pcp_fstate_e state = pcp->pump(200);
@@ -315,7 +322,7 @@ void PortMapper::run(bool ipv6) {
             rest(200);
             if (std::chrono::steady_clock::now() < renew_at) continue;
             MappedAddress current;
-            if (upnp->map(current)) {
+            if (own(way_now()) == asked_from && upnp->map(current)) {
                 publish(ipv6, current);
                 renew_at = std::chrono::steady_clock::now() + std::chrono::seconds(std::max<std::uint32_t>(1, current.lifetime_seconds / 2));
             } else {
@@ -324,8 +331,7 @@ void PortMapper::run(bool ipv6) {
             }
             continue;
         }
-        const std::optional<Way> way =
-            ipv6 ? ipv6_way(config.gateway_port, local_port_) : ipv4_way(config.gateway.empty() ? default_gateway() : config.gateway, config.gateway_port, local_port_);
+        const std::optional<Way> way = way_now();
         if (way && config.upnp_root_url.empty()) {
             pcp = PcpSession::open(*way, config.lifetime_seconds);
             if (pcp != nullptr) {
@@ -341,6 +347,7 @@ void PortMapper::run(bool ipv6) {
             }
         }
         if (config.upnp && !stopping_ && (way || !ipv6)) {
+            asked_from = own(way);
             upnp = UpnpSession::open(config, local_port_, ipv6);
             MappedAddress current;
             if (upnp != nullptr && upnp->map(current)) {
