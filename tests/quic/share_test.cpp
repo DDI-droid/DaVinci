@@ -881,32 +881,81 @@ TEST_CASE("sync: sharing: a full board is copied for a second iPad in pieces, an
     CHECK(count(w) == count(aw) * 2);
 }
 
-TEST_CASE("sync: sharing: an iPad that still gets the board can erase something although the main node just named what the iPad lacks of it") {
-    Start small;
-    small.sync.piece = 50;
-    Shared s(1, std::move(small));
+// An iPad that has the group and what stands beside it, and gets five a step of the two thousand in the group; the others have all of it.
+struct Filling {
+    Shared s;
     Pad& a = s.pad(0);
-    const Id group = s.make(a, {1, 1, 1}), other = s.make(a, {2, 2, 2});
-    std::vector<Id> inside;
-    for (int i = 0; i < 2000; ++i) inside.push_back(a.w().create(group));
-    REQUIRE(s.forest.until([&] { return s.w().alive(inside.back()); }));
-    s.pads.push_back(std::make_unique<Pad>(kNames[1], s.main, Start{}));
-    Pad& b = s.pad(1);
-    s.forest.machines.push_back(&b.m);
-    Id there;
-    REQUIRE(s.forest.until([&] {
-        b.machine = s.forest.element(b.m);
-        there = b.machine ? s.at(b, group) : Id{};
-        return there && b.w().alive(there) && b.w().alive(s.at(b, other));
-    }));
-    REQUIRE_FALSE(s.at(b, inside.back()));
-    Shared::in_a_step(s.w(), [&](World& w) { w.set(other, Link{inside.back()}); });
-    REQUIRE(s.at(b, inside.back()));
-    b.w().destroy(there);
-    CHECK(s.forest.until([&] { return !s.w().alive(group) && !a.w().alive(group) && !s.w().alive(there); }));
-    CHECK_FALSE(b.w().alive(there));
-    b.board = machines::own_board(b.w());
-    s.settle();
+    const Id group = s.make(a, {1, 1, 1}), beside = s.make(a, {2, 2, 2});
+    // The one that comes last, what is in it, and what is in that.
+    Id last, in_it, deep;
+    Pad* b = nullptr;
+
+    explicit Filling(int others = 1) : s(others, pieces()) {
+        for (int i = 0; i < 500; ++i) last = a.w().create(group);
+        in_it = a.w().create(last);
+        deep = a.w().create(in_it);
+        REQUIRE(s.forest.until([&] { return s.w().alive(deep); }));
+        s.pads.push_back(std::make_unique<Pad>(kNames[size_t(others)], s.main, Start{}));
+        b = &s.pad(size_t(others));
+        s.forest.machines.push_back(&b->m);
+        REQUIRE(s.forest.until([&] {
+            b->machine = s.forest.element(b->m);
+            return b->machine && has(group) && has(beside);
+        }));
+        b->board = machines::own_board(b->w());
+        REQUIRE_FALSE(s.at(*b, last));
+    }
+    static Start pieces() {
+        Start start;
+        start.sync.piece = 10;
+        return start;
+    }
+    bool has(Id id) {
+        const Id there = s.at(*b, id);
+        return there && b->w().alive(there);
+    }
+    // The iPad gets that at once.
+    void name_last() {
+        Shared::in_a_step(s.w(), [&](World& w) { w.set(beside, Link{last}); });
+        REQUIRE(s.at(*b, last));
+    }
+};
+
+TEST_CASE("sync: sharing: an iPad that still gets the board can erase something although the main node just named what the iPad lacks of it") {
+    Filling f;
+    f.name_last();
+    const Id there = f.s.at(*f.b, f.group);
+    f.b->w().destroy(there);
+    CHECK(f.s.forest.until([&] { return !f.s.w().alive(f.group) && !f.a.w().alive(f.group) && !f.s.w().alive(there); }));
+    CHECK_FALSE(f.b->w().alive(there));
+    f.s.settle();
+}
+
+TEST_CASE("sync: sharing: what an iPad moves before it has all that is in it gets the rest where it stands then") {
+    int others = 1;
+    SUBCASE("with one other iPad") {}
+    SUBCASE("with two, of which each has all of it") { others = 2; }
+    Filling f(others);
+    // Something new comes at once, with what it is in.
+    f.a.w().create(f.in_it);
+    REQUIRE(f.s.forest.until([&] { return f.has(f.in_it); }));
+    REQUIRE_FALSE(f.s.at(*f.b, f.deep));
+    REQUIRE(f.b->w().set_parent(f.s.at(*f.b, f.in_it), f.b->board));
+    f.s.settle();
+    CHECK(f.s.w().parent(f.in_it) == f.a.board);
+    CHECK(f.has(f.deep));
+}
+
+TEST_CASE("sync: sharing: an iPad that still gets the board gets nothing twice when much is made and moved in one step") {
+    Filling f(2);
+    World& w = f.a.w();
+    const Id made = w.create(f.a.board);
+    REQUIRE(w.set_parent(f.last, made));
+    w.create(f.last);
+    w.create(f.last);
+    REQUIRE(f.s.forest.until([&] { return bool(f.s.at(*f.b, made)); }));
+    CHECK(f.s.w().kids(f.s.at(*f.b, made)).size() == 1);
+    f.s.settle();
 }
 
 TEST_CASE("sync: sharing: a component that names another entity of the board names each iPad's own copy of it") {
