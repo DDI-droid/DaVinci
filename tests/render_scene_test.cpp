@@ -1036,16 +1036,22 @@ TEST_CASE("renderer: a stroke that comes, goes or moves in the order writes few 
 }
 
 TEST_CASE("render scene: after each of thousands of random changes the order and its runs are those of a full sort") {
+    int there = 700, changes = 3000;
+    SUBCASE("in a board where most go to their place one by one") {}
+    SUBCASE("in a small board, where one pass puts most of them there") {
+        there = 40;
+        changes = 300;
+    }
+    constexpr size_t kGroups = 10;
     Fixture b;
     World& w = *b.w;
     std::mt19937 random(5);
     std::vector<Id> all;
     const auto any = [&] { return all[random() % all.size()]; };
     const auto stroke = [&] { all.push_back(b.stroke(float(random() % 50))); };
-    for (int i = 0; i < 700; ++i) stroke();
+    for (int i = 0; i < there; ++i) stroke();
     GpuScene& s = b.start();
-    constexpr int kChanges = 3000;
-    for (int i = 0; i < kChanges; ++i) {
+    for (int i = 0; i < changes; ++i) {
         const uint32_t what = random() % 12;
         const Id id = any();
         if (what < 4) {
@@ -1065,7 +1071,7 @@ TEST_CASE("render scene: after each of thousands of random changes the order and
             if (w.get<Placement>(id)) w.write<Placement>(id)->layer = int32_t(random() % 3) - 1;
         } else {
             // Into a group and out of it again.
-            const Id group = all[random() % 10];
+            const Id group = all[random() % kGroups];
             if (id != group && !w.parent(group)) w.set_parent(id, w.parent(id) ? Id{} : group);
         }
         // Several changes in some steps, one in others.
@@ -1073,6 +1079,7 @@ TEST_CASE("render scene: after each of thousands of random changes the order and
         w.step();
         s.update(~0u);
         std::erase_if(all, [&](Id one) { return !w.alive(one); });
+        REQUIRE(all.size() >= kGroups);
         std::vector<Id> drawn;
         std::vector<DrawKey> others;
         for (Id one : all)
@@ -1092,7 +1099,7 @@ TEST_CASE("render scene: after each of thousands of random changes the order and
 }
 
 TEST_CASE("render scene: a large group that gets another place in the order costs not much more than one that only moves, and leaves the order that of a full sort") {
-    constexpr int kStrokes = 30000, kRounds = 3;
+    constexpr int kStrokes = 30000, kRounds = 5;
     constexpr double kNotMuchMore = 12;
     Fixture b;
     World& w = *b.w;
@@ -1104,22 +1111,22 @@ TEST_CASE("render scene: a large group that gets another place in the order cost
         w.set_parent(all.back(), i % 3 ? group : b.lib.root());
     }
     GpuScene& s = b.start();
-    const auto quickest = [&](auto&& change) {
-        double least = std::numeric_limits<double>::infinity();
-        for (int round = 0; round < kRounds; ++round) {
-            change(round);
-            w.step();
-            const double before = thread_ran_ms();
-            s.update(~0u);
-            least = std::min(least, thread_ran_ms() - before);
-            const std::vector<Segment> runs = s.segments({});
-            REQUIRE(runs.size() == 1);
-            CHECK(entities_in(s, runs[0].begin, runs[0].end) == sorted_anew(w, b.lib.order(), all, {})[0].entities);
-        }
-        return least;
+    double moved = std::numeric_limits<double>::infinity(), placed = moved;
+    const auto update = [&](double& quickest) {
+        w.step();
+        const double before = thread_ran_ms();
+        s.update(~0u);
+        quickest = std::min(quickest, thread_ran_ms() - before);
+        const std::vector<Segment> runs = s.segments({});
+        REQUIRE(runs.size() == 1);
+        CHECK(entities_in(s, runs[0].begin, runs[0].end) == sorted_anew(w, b.lib.order(), all, {})[0].entities);
     };
-    const double moved = quickest([&](int round) { w.write<Placement>(group)->pos.x = round + 1; });
-    const double placed = quickest([&](int round) { round % 2 ? order::to_back(w, b.lib.order(), group) : order::to_front(w, b.lib.order(), group); });
+    for (int round = 0; round < kRounds; ++round) {
+        w.write<Placement>(group)->pos.x = round + 1;
+        update(moved);
+        round % 2 ? order::to_back(w, b.lib.order(), group) : order::to_front(w, b.lib.order(), group);
+        update(placed);
+    }
     MESSAGE(placed << " ms, and " << moved << " ms where it only moves");
     CHECK(placed < kNotMuchMore * moved);
 }
