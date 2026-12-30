@@ -11,7 +11,7 @@ namespace dv::compositor {
 class Cursor {
 public:
     bool start(Server& server);
-    // Behind the first frame, as there is nothing to point at before it.
+    // Behind the first frame, unless the app has set a cursor by then.
     void send_arrow();
     void stop();
 
@@ -31,6 +31,7 @@ private:
     wlr_xcursor_theme* theme_ = nullptr;
     wlr_surface* surface_ = nullptr; // the app's cursor surface, if it set one
     int32_t hotspot_x_ = 0, hotspot_y_ = 0;
+    bool sent_ = false;
     Hook set_cursor_, set_shape_, commit_, surface_gone_;
 };
 
