@@ -159,23 +159,24 @@ void SpatialIndex::remove_leaf(int32_t leaf) {
     if (grand >= 0) refit_up(grand);
 }
 
-// Rebalances and refits every node from here to the root.
+// Balances, rotates and refits every node from here to the root.
 void SpatialIndex::refit_up(int32_t from) {
     for (int32_t at = from; at >= 0; at = nodes_[size_t(at)].parent) {
         at = balance(at);
+        rotate(at);
         int32_t a = kid(at, 0), b = kid(at, 1);
         set_height(at, 1 + std::max(node_height(a), node_height(b)));
         nodes_[size_t(at)].box = join(nodes_[size_t(a)].box, nodes_[size_t(b)].box);
     }
 }
 
-// Box2D's AVL rotation: lifts the taller grandchild pair when one side is two levels deeper.
+// Box2D's AVL rotation: lifts the taller grandchild pair when one side is too many levels deeper.
 int32_t SpatialIndex::balance(int32_t ia) {
     if (is_leaf(ia) || node_height(ia) < 2) return ia;
     int32_t ib = kid(ia, 0), ic = kid(ia, 1);
     int32_t diff = node_height(ic) - node_height(ib);
-    if (diff > 1 || diff < -1) {
-        bool lift_c = diff > 1;
+    if (std::abs(diff) > kUneven) {
+        bool lift_c = diff > 0;
         int32_t up = lift_c ? ic : ib, stay = lift_c ? ib : ic;
         int32_t f = kid(up, 0), g = kid(up, 1);
         int32_t parent = nodes_[size_t(ia)].parent;
@@ -195,6 +196,30 @@ int32_t SpatialIndex::balance(int32_t ia) {
         return up;
     }
     return ia;
+}
+
+// Box2D 3's rotation: one child changes places with a grandchild under the other where that makes the other's box smaller.
+void SpatialIndex::rotate(int32_t a) {
+    float most = 0;
+    int32_t rises = -1, sinks = -1, stays = -1, under = -1;
+    for (int k = 0; k < 2; ++k) {
+        const int32_t inner = kid(a, k), other = kid(a, 1 - k);
+        if (is_leaf(inner)) continue;
+        for (int g = 0; g < 2; ++g) {
+            const int32_t up = kid(inner, g), rest = kid(inner, 1 - g);
+            const int below = 1 + std::max(node_height(other), node_height(rest));
+            if (std::abs(node_height(other) - node_height(rest)) > kUneven || std::abs(node_height(up) - below) > kUneven) continue;
+            const float saved = perimeter(nodes_[size_t(inner)].box) - perimeter(join(nodes_[size_t(other)].box, nodes_[size_t(rest)].box));
+            if (saved > most) most = saved, rises = up, sinks = other, stays = rest, under = inner;
+        }
+    }
+    if (under < 0) return;
+    set_kids(under, sinks, stays);
+    set_height(under, 1 + std::max(node_height(sinks), node_height(stays)));
+    nodes_[size_t(under)].box = join(nodes_[size_t(sinks)].box, nodes_[size_t(stays)].box);
+    nodes_[size_t(sinks)].parent = under;
+    set_kids(a, rises, under);
+    nodes_[size_t(rises)].parent = a;
 }
 
 void SpatialIndex::rebuild() {
