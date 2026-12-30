@@ -44,8 +44,10 @@ struct PayloadHeader {
 constexpr size_t kPayloadHeader = sizeof(PayloadHeader);
 // A machine that has had no record for so long, though the main node sends one with every step, has a silent line.
 constexpr std::chrono::milliseconds kSilent{50};
-// How many entities a step looks at for the nearest of a full board, and hashes for the first check after a join.
-constexpr size_t kLookedAt = 25000, kHashedInAStep = 4000;
+// For each entity of a piece of a full board, how many a step looks at for the nearest.
+constexpr size_t kLookedAt = 16;
+// How many entities a step hashes for the first check after a join.
+constexpr size_t kHashedInAStep = 4000;
 // How much of what is wanted a step looks through for what is late.
 constexpr size_t kWantedInAStep = 2000;
 // How many entities that wait for their payloads the cursor lists; of more it says that any may.
@@ -328,7 +330,7 @@ TreeSync::TreeSync(World& w, net::Links& links, SyncConfig config) : w_(w), s_(w
             begin();
             stamp_main();
         });
-        share_ = std::make_unique<share::Share>(w_, config_.piece / 2);
+        share_ = std::make_unique<share::Share>(w_, config_.piece / 4);
         library_system(w_, "dv.share", [this](World&) { share_->run(); });
         tree_systems::open(w_);
     } else {
@@ -992,21 +994,25 @@ void TreeSync::line_up(Board& b, Id id) {
 // The nearest of what the machine doesn't have yet, each after what it is in.
 void TreeSync::write_piece(Peer& p, FrameWriter& f) {
     Board& b = *p.board;
-    for (size_t n = 0; b.looked < kBuckets && n < kLookedAt; ++b.looked)
+    const auto write_nearest = [&] {
+        for (size_t sent = 0; sent < config_.piece && !b.nearest.empty(); b.nearest.pop()) {
+            const Id id(b.nearest.top().second);
+            if (p.held.has(id) || !in_tree(p, id)) continue;
+            sent += write_above(p, id, f, Turn::Board) + 1;
+            write_entity(p, id, f, Turn::Board);
+        }
+    };
+    // The machine with what is right in it goes at once; which of the rest are nearest is known once all have been looked at.
+    if (!b.looked) write_nearest();
+    for (size_t n = 0; b.looked < kBuckets && n < kLookedAt * config_.piece; ++b.looked)
         index_.each(b.looked, w_, [&](Id id) {
             ++n;
             if (!p.held.has(id) && in_tree(p, id)) line_up(b, id);
         });
-    // Which are nearest is known once all have been looked at.
     if (b.looked < kBuckets) return;
     write_state(p, f);
-    for (size_t sent = 0; sent < config_.piece && !b.nearest.empty(); b.nearest.pop()) {
-        const Id id(b.nearest.top().second);
-        if (p.held.has(id) || !in_tree(p, id)) continue;
-        sent += write_above(p, id, f, Turn::Board) + 1;
-        write_entity(p, id, f, Turn::Board);
-    }
-    if (b.looked == kBuckets && b.nearest.empty() && !share_->filling(p.machine)) p.board.reset();
+    write_nearest();
+    if (b.nearest.empty() && !share_->filling(p.machine)) p.board.reset();
 }
 
 // The end of a main-node step, with the next piece of a board once the one before has left with what it shows.
@@ -2656,6 +2662,8 @@ void TreeSync::note(Peer& p, std::span<const Change> changes, std::span<const Lo
     for (const LoggedOp& o : ops) {
         const Op op = o.op.op;
         if (op != Op::Create && op != Op::Destroy && op != Op::Parent) continue;
+        // What is made in another machine's tree changes none of these.
+        if (op == Op::Create && !in_tree(p, o.op.id)) continue;
         std::vector<Id> below{o.op.id};
         while (!below.empty()) {
             const Id id = below.back();

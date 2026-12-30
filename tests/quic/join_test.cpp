@@ -947,6 +947,24 @@ TEST_CASE("sync: a full board comes in pieces, the nearest first, and the iPad w
     CHECK(had == PlainBoard::kThings);
 }
 
+TEST_CASE("sync: of a board that takes several steps to look through, the iPad itself comes at once, and then the nearest first") {
+    Start start;
+    start.sync.piece = 200;
+    PlainBoard b({}, std::move(start));
+    World& w = *b.main.world;
+    const Id group = w.create(b.xe);
+    for (Id id : b.ids) REQUIRE(w.set_parent(id, group));
+    b.forest.run(5);
+    b.joined();
+    CHECK(b.xw().alive(b.xe));
+    CHECK(b.xw().alive(group));
+    REQUIRE(b.until([&] { return b.all_there() > 0; }));
+    const int came = b.all_there();
+    CHECK(came < b.shapes / 4);
+    CHECK(b.there(came - 1));
+    CHECK(b.until([&] { return b.all_there() == b.shapes; }));
+}
+
 TEST_CASE("sync: what is drawn, erased, moved and picked on an iPad while a full board still comes stays as it was made there") {
     PlainBoard b;
     World& w = *b.main.world;
