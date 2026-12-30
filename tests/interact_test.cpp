@@ -450,18 +450,44 @@ TEST_CASE("held: what fingers drag, resize and turn while they rest is marked ag
         CHECK(held_here(e));
     }
 
-    // Of two fingers on one thing the first to lift takes the mark off.
-    hold({350, 50});
-    b.feed(pointer(finger, Phase::Up, 380, 50));
-    CHECK(b.stages(resized).back() == Stage::Ended);
-    next_step();
-    CHECK(held_here(resized));
-
     const Id other = b.w->create();
     b.w->set(dragged, Held{other});
     next_step();
     CHECK(b.stages(dragged).back() == Stage::Cancelled);
     CHECK(b.w->get<Held>(dragged)->viewer == other);
+}
+
+TEST_CASE("held: a second finger on a thing is refused, which takes the mark off, and the first one's rest puts it back") {
+    Rig r;
+    LocalHolds holds{*r.w};
+    install(*r.router, holds);
+    std::vector<Stage> stages;
+    r.w->on<Interaction>([&](World&, Id, const Interaction& e) { stages.push_back(e.stage); });
+    const Id card = r.box(0, 0, 100, 100);
+    r.w->set(card, Draggable{});
+    r.w->set(r.box(100, 100, 10, 10, card), Resizable{});
+    r.settle();
+    const auto next_step = [&] {
+        r.router->tick(0);
+        r.w->dispatch();
+    };
+    r.feed(pointer(1, Phase::Down, 105, 105));
+    r.feed(pointer(1, Phase::Move, 135, 105));
+    REQUIRE(r.w->has<Held>(card));
+    next_step();
+
+    r.feed(pointer(2, Phase::Down, 50, 50));
+    r.feed(pointer(2, Phase::Move, 80, 50));
+    CHECK(stages.back() == Stage::Refused);
+    CHECK_FALSE(r.w->has<Held>(card));
+    CHECK(r.w->get<Placement>(card)->pos.x == 0);
+
+    next_step();
+    REQUIRE(r.w->has<Held>(card));
+    CHECK(r.w->get<Held>(card)->viewer == r.viewer);
+    r.feed(pointer(1, Phase::Up, 145, 105));
+    CHECK(stages.back() == Stage::Ended);
+    CHECK_FALSE(r.w->has<Held>(card));
 }
 
 TEST_CASE("held: the mark syncs, and is neither copied with its entity nor saved") {
