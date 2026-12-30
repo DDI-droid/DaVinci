@@ -35,8 +35,10 @@ void set_option(int fd, int level, int name, int value) { ::setsockopt(fd, level
 
 std::string describe(const char* what) { return std::string(what) + ": " + std::strerror(errno); }
 
-// An earlier packet that was refused, found nobody, no way or a closed one, wherever it went, fails the next send once.
-bool of_an_earlier_packet(int error) { return error == ECONNREFUSED || error == EHOSTUNREACH || error == ENETUNREACH || error == EACCES; }
+// An earlier packet that was refused, found nobody, no way or a closed one, or was too big for a line, wherever it went, fails the next send once.
+bool of_an_earlier_packet(int error) {
+    return error == ECONNREFUSED || error == EHOSTUNREACH || error == ENETUNREACH || error == EACCES || error == EMSGSIZE;
+}
 
 } // namespace
 
