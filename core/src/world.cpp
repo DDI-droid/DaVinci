@@ -1004,11 +1004,7 @@ void World::emit_raw(TypeId t, Id id, const void* data, size_t size, uint64_t st
         send_raw(id, t, data, size);
         return;
     }
-    size_t at = events_.size(), padded = align_up(size, 8);
-    events_.resize(at + sizeof(EventHdr) + padded);
-    EventHdr h{t, uint32_t(size), id, step};
-    std::memcpy(events_.data() + at, &h, sizeof(h));
-    std::memcpy(events_.data() + at + sizeof(EventHdr), data, size);
+    std::memcpy(add_event({t, uint32_t(size), id, step}), data, size);
     if (t != raised_type_) {
         raised_type_ = t;
         raised_names_ = t < s_->type_count() && names_payloads(s_->type(t));
@@ -1332,7 +1328,7 @@ void World::hear_events() {
 }
 
 // Heard events stay until the next Publish ends, also those dispatched outside a step.
-void World::keep_for_publish(std::vector<std::byte>& heard) {
+void World::keep_for_publish(PackedEvents& heard) {
     if (!keeps_step_events_ || heard.empty()) return heard.clear();
     if (heard_.empty()) return heard_.swap(heard);
     const size_t at = heard_.size();

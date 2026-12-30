@@ -196,6 +196,13 @@ private:
 using SystemFn = Function<World&>;
 using EntityFn = Function<World&, Id>;
 
+// Memory that is written by whoever uses it, so growing doesn't fill it with zeros first.
+template <class T> struct Unfilled : std::allocator<T> {
+    template <class U> struct rebind { using other = Unfilled<U>; };
+    template <class U> void construct(U* p) { ::new (static_cast<void*>(p)) U; }
+};
+using PackedEvents = std::vector<std::byte, Unfilled<std::byte>>;
+
 // What an observer hears in one call: one thing that happened, or events of its type that stand in a row.
 struct HeardRow {
     Id id;
@@ -751,7 +758,11 @@ public:
     // What was asked, leaving none.
     std::vector<SystemAsk> take_asks() { return std::exchange(asks_, {}); }
 
-    template <class E> void emit(Id id, const E& e) { emit_raw(type<E>(), id, &e, sizeof(E)); }
+    template <class E> void emit(Id id, const E& e) {
+        const TypeId t = type<E>();
+        if (DV_UNLIKELY(deferred_ || t != raised_type_ || raised_names_)) return emit_raw(t, id, &e, sizeof(E));
+        std::memcpy(add_event({t, sizeof(E), id, board_step()}), &e, sizeof(E));
+    }
     // An event is tagged with the board step it was sent at: now for one emitted here, else its sender's.
     void emit_raw(TypeId t, Id id, const void* data, size_t size) { emit_raw(t, id, data, size, board_step()); }
     void emit_raw(TypeId t, Id id, const void* data, size_t size, uint64_t step);
@@ -881,6 +892,14 @@ private:
         uint64_t step;
     };
 
+    // Room for its bytes.
+    DV_INLINE std::byte* add_event(const EventHdr& h) {
+        const size_t at = events_.size(), n = sizeof(EventHdr) + align_up(h.size, 8);
+        if (DV_UNLIKELY(events_.capacity() - at < n)) events_.reserve(std::max(at + n, 2 * events_.capacity()));
+        events_.resize(at + n);
+        std::memcpy(events_.data() + at, &h, sizeof(h));
+        return events_.data() + at + sizeof(h);
+    }
     TypeId resolve(uint32_t key, TypeDesc (*describe_fn)());
     void remember(uint32_t key, TypeDesc (*describe_fn)(), TypeId t);
     TypeId placeholder(uint32_t key) const { return kUnboundBase + key; }
@@ -974,9 +993,9 @@ private:
     void collect_writes(Author by, const SystemAccess& access);
     void write_as(Author author);
     void dispatch_observers();
-    void keep_for_publish(std::vector<std::byte>& heard);
+    void keep_for_publish(PackedEvents& heard);
     // Calls f(const RaisedEvent&) for each packed event.
-    template <class F> static void each_event(const std::vector<std::byte>& packed, F&& f) {
+    template <class F> static void each_event(const PackedEvents& packed, F&& f) {
         for (size_t at = 0; at < packed.size();) {
             EventHdr h;
             std::memcpy(&h, packed.data() + at, sizeof(h));
@@ -1079,7 +1098,7 @@ private:
     // Each queued type's placeholder and its Register in structure_.
     std::vector<std::pair<TypeId, size_t>> queued_types_;
     std::vector<std::vector<std::byte>> reshape_defaults_;
-    std::vector<std::byte> events_, events_work_, heard_;
+    PackedEvents events_, events_work_, heard_;
     // The type of the last event raised, and whether it names payloads.
     TypeId raised_type_ = kNoType;
     bool raised_names_ = false;
