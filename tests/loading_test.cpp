@@ -5,6 +5,7 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <cstring>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -144,6 +145,10 @@ struct PictureDevice : render::Device {
         bool whole() const { return given >= room; }
     };
     std::map<Handle, Filled> filled;
+    // The first four bytes each buffer was given.
+    std::map<Handle, uint32_t> number;
+    // So many textures it has no memory for.
+    int no_memory_for = 0;
     // What the draws since this was cleared have bound, by the name it has there.
     std::map<std::string, Handle> drawn_from;
     milliseconds compiling{0}, each_megabyte{0};
@@ -167,6 +172,7 @@ struct PictureDevice : render::Device {
         return next++;
     }
     Handle create_texture(const render::TextureInfo& info) override {
+        if (no_memory_for && no_memory_for--) return render::kNoHandle;
         widths[next] = info.width;
         filled[next] = {uint64_t(info.width) * info.height * render::bytes_per_pixel(info.format), 0};
         return next++;
@@ -178,7 +184,10 @@ struct PictureDevice : render::Device {
         return [this] { return next++; };
     }
     void destroy(Handle h) override { filled.erase(h); }
-    void write_buffer(Handle h, uint64_t, std::span<const std::byte> bytes) override { filled.at(h).given += bytes.size(); }
+    void write_buffer(Handle h, uint64_t offset, std::span<const std::byte> bytes) override {
+        filled.at(h).given += bytes.size();
+        if (offset == 0 && bytes.size() >= sizeof(uint32_t)) std::memcpy(&number[h], bytes.data(), sizeof(uint32_t));
+    }
     void zero_buffer(Handle) override {}
     void copy_buffer(Handle, Handle, uint64_t, uint64_t) override {}
     void write_rows(Handle texture, uint32_t first, std::span<const std::byte> pixels) override {
@@ -197,6 +206,10 @@ struct PictureDevice : render::Device {
     bool read_buffer(Handle, uint64_t, uint64_t, std::vector<std::byte>&) override { return false; }
 };
 
+render::Resource picture_from(const char* name, const char* type, const char* field) {
+    return from_world(name, render::Kind::Texture, {render::Source::Payload, type, field, render::kImageView});
+}
+
 // The board on a screen, whose scene binds each image's picture.
 struct Screened {
     PictureDevice device;
@@ -205,21 +218,14 @@ struct Screened {
     Longest drawing;
     int frames = 0;
 
-    explicit Screened(Reopened& b) : renderer(*b.w, device, b.lib->order()) {
-        render::Resource shows;
-        shows.name = "picture";
-        shows.kind = render::Kind::Texture;
-        shows.origin = render::Origin::World;
-        shows.world.source = render::Source::Payload;
-        shows.world.type = Reflect<image::Image>::name;
-        shows.world.field = "encoded";
-        shows.world.view = render::kImageView;
+    explicit Screened(Reopened& b) : renderer(*b.w, device, b.lib->order()) { show(*b.w, {picture_from("picture", Reflect<image::Image>::name, "encoded")}); }
+    void show(World& w, std::vector<render::Resource> resources) {
         render::Description scene;
         scene.scope = render::Scope::Instances;
         scene.query = renderer.scene().kinds();
-        scene.resources = {shows};
+        scene.resources = std::move(resources);
         REQUIRE(render::validate(scene) == "");
-        renderer.set_scene(render::put(*b.w, scene));
+        renderer.set_scene(render::put(w, scene));
     }
     render::RenderResult draw(const render::RenderOptions& options = {}) {
         render::RenderResult out;
@@ -233,6 +239,26 @@ struct Screened {
         return draw(options);
     }
     size_t pictures(uint32_t width) const { return size_t(std::count(device.written.begin(), device.written.end(), width)); }
+};
+
+// An entity whose own description draws from a kilobyte, which begins with a number.
+struct Chart {
+    World& w;
+    Id id;
+
+    Chart(World& world, Id root) : w(world), id(world.create(root)) {
+        w.set(id, Placement{});
+        change(0);
+        const render::WorldBinding bytes{render::Source::Payload, Reflect<Album>::name, "second", render::kBytesView};
+        const render::Description d = draws_from(w, render::Scope::Element, {from_world("bytes", render::Kind::Buffer, bytes)});
+        REQUIRE(render::validate(d) == "");
+        w.set(id, RenderDescription{render::put(w, d)});
+    }
+    void change(uint32_t number) {
+        const std::vector<uint32_t> bytes(256, number);
+        w.set(id, Album{w.payloads().put(bytes.data(), bytes.size() * sizeof(uint32_t), w.step_number()), {}});
+    }
+    static uint32_t drawn(const PictureDevice& device) { return device.number.at(device.drawn_from.at("bytes")); }
 };
 
 // A description that draws a triangle with each of so many shaders.
@@ -567,6 +593,140 @@ TEST_CASE("loading: only so many pictures are decoded as wait for their turn, ho
     CHECK(most <= 2 * kPixels);
 }
 
+TEST_CASE("loading: what fits in one piece doesn't wait for a big picture that is there in part, and is in the very next frame when it changes here") {
+    constexpr int kWidth = 2000, kHeight = 1500, kFrames = 15;
+    bool here = false;
+    SUBCASE("changed here") { here = true; }
+    SUBCASE("changed elsewhere") {}
+    Reopened b([](World&, Id) {}, milliseconds(1));
+    Screened screen(b);
+    Chart chart(*b.w, b.lib->root());
+    REQUIRE(b.until([&] { return screen.frame().drawn == 1; }));
+    const std::vector<unsigned char> png = picture_of_width(kWidth, kHeight);
+    by_the_main_node(*b.w, [&] { image::create(*b.w, png.data(), png.size(), Placement{}, b.lib->root()); });
+    b.step();
+    screen.frame();
+    REQUIRE(b.until([&] { return nothing_loads(*b.w); }));
+
+    // A piece takes more than its part of a frame's time, so there is one in each.
+    screen.device.each_megabyte = milliseconds(2);
+    int newest = 0;
+    for (uint32_t number = 1; number <= kFrames; ++number) {
+        if (here) chart.change(number);
+        else by_the_main_node(*b.w, [&] { chart.change(number); });
+        b.step();
+        CHECK(screen.frame().drawn == 1);
+        newest += Chart::drawn(screen.device) == number;
+    }
+    REQUIRE(screen.pictures(kWidth) == 1);
+    CHECK(screen.device.bytes_written < size_t(kWidth) * kHeight * 8);
+    MESSAGE("the newest in " << newest << " of " << kFrames << " frames");
+    CHECK(newest >= (here ? kFrames : kFrames / 4));
+}
+
+TEST_CASE("loading: what fits in one piece needs no room among the big pictures that are decoded ahead") {
+    std::atomic<bool> go_on{false};
+    Reopened b([](World&, Id) {}, milliseconds(1));
+    Screened screen(b);
+    Chart chart(*b.w, b.lib->root());
+    REQUIRE(b.until([&] { return screen.frame().drawn == 1; }));
+    const auto takes_long = [&](std::span<const std::byte>, render::GpuData&, std::string&) {
+        for (int waited = 0; !go_on && waited < 10'000; ++waited) std::this_thread::sleep_for(milliseconds(1));
+        return false;
+    };
+    screen.renderer.views().add(render::kImageView, takes_long, [](std::span<const std::byte>) { return uint64_t(390) << 20; });
+    by_the_main_node(*b.w, [&] { image::create(*b.w, kRedPng, sizeof(kRedPng), Placement{}, b.lib->root()); });
+    b.step();
+    screen.frame();
+    REQUIRE_FALSE(nothing_loads(*b.w));
+    by_the_main_node(*b.w, [&] { chart.change(7); });
+    b.step();
+    for (int i = 0; i < 5; ++i) screen.frame();
+    CHECK_FALSE(nothing_loads(*b.w));
+    CHECK(Chart::drawn(screen.device) == 7);
+    go_on = true;
+}
+
+TEST_CASE("loading: a picture for no display has all its photos once they are decoded, however many bytes that is") {
+    constexpr int kPictures = 5, kWidth = 4000, kHeight = 3000;
+    Reopened b([](World&, Id) {}, milliseconds(1));
+    Screened screen(b);
+    std::vector<unsigned char> png = picture_of_width(kWidth, kHeight);
+    for (int i = 0; i < kPictures; ++i) {
+        png.push_back(uint8_t(i));
+        REQUIRE(image::create(*b.w, png.data(), png.size(), Placement{}, b.lib->root()));
+    }
+    b.step();
+    CHECK(screen.draw().scene_items == 0);
+    REQUIRE(b.until([&] { return nothing_loads(*b.w); }));
+    b.step();
+    CHECK(screen.draw().scene_items == kPictures);
+}
+
+TEST_CASE("loading: a picture that the device has no memory for is tried again") {
+    Reopened b([](World&, Id) {}, milliseconds(1));
+    Screened screen(b);
+    const auto add = [&](int width) {
+        const auto png = picture_of_width(width);
+        image::create(*b.w, png.data(), png.size(), Placement{}, b.lib->root());
+    };
+    const auto all_shown = [](const render::RenderResult& drawn, uint32_t items) { return drawn.scene_items == items && drawn.refused.empty(); };
+    add(5);
+    REQUIRE(b.until([&] { return all_shown(screen.frame(), 1); }));
+    screen.device.no_memory_for = 1;
+    add(6);
+    bool refused = false, shown = false;
+    CHECK(b.until([&] {
+        const render::RenderResult drawn = screen.frame();
+        refused |= std::any_of(drawn.refused.begin(), drawn.refused.end(), [](const render::Refusal& r) { return !r.loading; });
+        shown = all_shown(drawn, 2);
+        return shown || screen.frames > 500;
+    }));
+    CHECK(refused);
+    CHECK(shown);
+    CHECK(screen.pictures(6) == 1);
+}
+
+TEST_CASE("loading: a picture that an entity shows through another component comes to it also when the one that asked first is deleted") {
+    Reopened b([](World&, Id) {}, milliseconds(1));
+    Screened screen(b);
+    screen.show(*b.w, {picture_from("picture", Reflect<image::Image>::name, "encoded"), picture_from("second", Reflect<Album>::name, "second")});
+    const auto add = [&](int width, int height) {
+        Id out;
+        const auto png = picture_of_width(width, height);
+        by_the_main_node(*b.w, [&] { out = image::create(*b.w, png.data(), png.size(), Placement{}, b.lib->root()); });
+        return out;
+    };
+    const auto decoded = [&] {
+        b.step();
+        screen.frame();
+        CHECK(b.until([&] { return nothing_loads(*b.w); }));
+        b.step();
+    };
+    const Id small = add(5, 1);
+    REQUIRE(b.until([&] { return screen.frame().scene_items == 1; }));
+    // While the big one is being sent, the next has to wait.
+    screen.device.each_megabyte = milliseconds(2);
+    add(2000, 1500);
+    decoded();
+    screen.frame();
+    REQUIRE(screen.pictures(2000) == 1);
+    const Id first = add(400, 400);
+    decoded();
+    by_the_main_node(*b.w, [&] {
+        const Id both = b.w->create(b.lib->root());
+        b.w->set(both, Placement{});
+        b.w->set(both, *b.w->get<image::Image>(small));
+        b.w->set(both, Album{b.w->get<image::Image>(first)->encoded, {}});
+    });
+    decoded();
+    by_the_main_node(*b.w, [&] { b.w->destroy(first); });
+    REQUIRE(screen.pictures(400) == 0);
+    uint32_t shown = 0;
+    CHECK(b.until([&] { return (shown = screen.frame().scene_items) == 3 || screen.frames > 300; }));
+    CHECK(shown == 3);
+}
+
 TEST_CASE("loading: a picture that is added here is sent first, then the nearest to the view, and one that is deleted isn't") {
     Reopened b([](World&, Id) {}, milliseconds(1));
     Screened screen(b);
@@ -580,7 +740,7 @@ TEST_CASE("loading: a picture that is added here is sent first, then the nearest
         CHECK(b.until([&] { return nothing_loads(*b.w); }));
         b.step();
     };
-    // While the first is being sent, the others wait.
+    // While the first is being sent, the others wait, as each is more than a piece.
     screen.device.each_megabyte = milliseconds(2);
     by_the_main_node(*b.w, [&] { add(2000, 1500, 0); });
     decoded();
@@ -588,17 +748,17 @@ TEST_CASE("loading: a picture that is added here is sent first, then the nearest
     REQUIRE(screen.device.written == std::vector<uint32_t>{2000});
     Id deleted;
     by_the_main_node(*b.w, [&] {
-        add(301, 1, 3000);
-        deleted = add(302, 1, 4000);
-        add(303, 1, 5000);
+        add(301, 500, 3000);
+        deleted = add(302, 500, 4000);
+        add(303, 500, 5000);
     });
     decoded();
     by_the_main_node(*b.w, [&] {
-        add(202, 1, 2000);
-        add(201, 1, 1000);
+        add(202, 700, 2000);
+        add(201, 700, 1000);
     });
     decoded();
-    add(100, 1, 9000);
+    add(100, 1400, 9000);
     decoded();
     by_the_main_node(*b.w, [&] { b.w->destroy(deleted); });
     REQUIRE(screen.device.written.size() == 1);
