@@ -396,6 +396,35 @@ TEST_CASE("boards: one whose process can't be started is said in the log and to 
     std::filesystem::remove(program);
 }
 
+TEST_CASE("boards: one that can't be opened, however often an iPad asks for it, doesn't become the one that was opened last") {
+    const Cluster cluster;
+    const Node node({}, cluster.log, kCompileMs, kForIPads);
+    Asking asking(pairing_in(cluster.log), kAsker);
+    const std::uint64_t broken = asking.make("Broken");
+    const std::string where = asking.open(asking.make("Used"));
+    REQUIRE_MESSAGE(!where.empty(), text_of(cluster.log));
+    spoil(cluster.folder(broken));
+    for (int i = 0; i < 2; ++i) CHECK(refusal(asking, asking.link.open(broken)).find("cannot open this board") != std::string::npos);
+    const std::vector<dv::net::BoardInfo> boards = asking.boards();
+    REQUIRE(boards.size() == 2);
+    CHECK(named(boards, "Used")->opened_ms > named(boards, "Broken")->opened_ms);
+    CHECK(asking.open_last() == where);
+}
+
+TEST_CASE("boards: one that is open is told where it listens also when the list can't keep the time, and the log says why") {
+    const Cluster cluster;
+    const Node node({}, cluster.log, kCompileMs, kForIPads);
+    Asking asking(pairing_in(cluster.log), kAsker);
+    const std::uint64_t first = asking.make("First"), second = asking.make("Second");
+    const std::string where = asking.open(first);
+    REQUIRE_MESSAGE(!where.empty(), text_of(cluster.log));
+    // A folder stands where the new list goes.
+    std::filesystem::create_directory(cluster.dir.path + "/data/davinci/boards.new");
+    CHECK(asking.open(first) == where);
+    CHECK_FALSE(asking.open(second).empty());
+    CHECK_MESSAGE(count_of(text_of(cluster.log), "cannot save when the board in ") == 2, text_of(cluster.log));
+}
+
 TEST_CASE("boards: a device that isn't paired gets no list and opens nothing, not at a board's own address either") {
     const Cluster cluster;
     const Node node({}, cluster.log, kCompileMs, kForIPads);
