@@ -1,5 +1,6 @@
 #pragma once
 #include <chrono>
+#include <deque>
 #include <functional>
 #include <map>
 #include <memory>
@@ -63,8 +64,11 @@ struct MakingTime {
 // Where an item maker puts one element's items.
 class ItemBuilder {
 public:
-    explicit ItemBuilder(Atlas& atlas) : atlas_(atlas) {}
+    // With a loader, for an entity whose outline may be encoded beside the frame.
+    explicit ItemBuilder(Atlas& atlas, Id entity = {}, Loader* beside = nullptr) : atlas_(atlas), entity_(entity), beside_(beside) {}
     Atlas& atlas() { return atlas_; }
+    // The blob of a closed outline; Waiting while it is encoded beside the frame, after which the entity is made again.
+    Lookup encoded(std::vector<Vec2> points);
     // An item covering an atlas blob, which it holds while it lives; nothing when the blob is not Ready or the rect is empty.
     void outline(Vec4 rect, Vec4 shape, const Lookup& blob, Vec4 color);
     // An item showing the element's image across `rect`, drawn in a segment of its own.
@@ -79,6 +83,8 @@ public:
 
 private:
     Atlas& atlas_;
+    Id entity_;
+    Loader* beside_;
     bool waiting_ = false;
 };
 
@@ -107,7 +113,7 @@ public:
     uint64_t shown_step() const;
 
     // Has the entity's items made again before all else that waits for time.
-    void make_next(Id id) { next_.insert(id.v); }
+    void make_next(Id id) { next_.push_back(id); }
     // Whether such a component of an entity with a description of its own was changed on this machine since the last update.
     bool changed_here(Id id, std::string_view component) const;
     // Draws an entity as its kind is, although it has a description of its own; for one that can't be drawn by it.
@@ -194,9 +200,11 @@ private:
     std::unordered_map<uint64_t, Member> members_;
     std::unordered_map<uint64_t, FromNode> pictures_;
     std::unordered_set<uint64_t> to_make_, to_refresh_, moved_, waiting_;
-    std::set<uint64_t> next_;
+    std::deque<Id> next_;
     std::set<std::pair<uint64_t, TypeId>> changed_here_;
     std::unordered_set<uint64_t> plain_;
+    // Encodes outlines beside the frame; null in an update that makes everything.
+    Loader* beside_ = nullptr;
     std::vector<Item> items_;
     std::vector<ElementData> elements_;
     std::vector<uint32_t> order_;

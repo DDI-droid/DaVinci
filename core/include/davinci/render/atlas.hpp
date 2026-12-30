@@ -1,10 +1,15 @@
 #pragma once
+#include <functional>
 #include <memory>
 #include <span>
 #include <string>
 #include <vector>
 
 #include "davinci/world.hpp"
+
+namespace dv {
+class Loader;
+}
 
 // The outline atlas: shapes encoded by HarfBuzz's GPU encoder (hb-gpu, the Slug method), shared by every element drawn.
 namespace dv::render {
@@ -60,6 +65,11 @@ public:
     Lookup glyph(World& w, Hash128 font, float weight, uint32_t glyph);
     // A closed outline, keyed by its version; its points are scaled so the box fills hb-gpu's 16-bit range.
     Lookup outline(Hash128 version, std::span<const Vec2> points);
+    // The same for an entity, encoded on the loader's threads: Waiting until `encoded` names it. At once if the entity gets another outline meanwhile.
+    Lookup outline_beside(Loader& loader, Hash128 version, std::vector<Vec2> points, Id entity);
+    // Nothing waits any more for what is encoded beside for the entity.
+    void forget_beside(Id entity);
+    std::function<void(Id)> encoded;
     // Items hold the blobs they draw; a blob nothing holds stays for kKeepRenderings renderings, then goes.
     void hold(const AtlasKey& k);
     void release(const AtlasKey& k);
@@ -72,7 +82,7 @@ public:
 
 private:
     struct Impl;
-    std::unique_ptr<Impl> impl_;
+    std::shared_ptr<Impl> impl_;
 };
 
 } // namespace dv::render
