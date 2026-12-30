@@ -3,8 +3,10 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <map>
 #include <random>
 #include <set>
+#include <unordered_map>
 
 #include "davinci/lib/board.hpp"
 #include "davinci/lib/order.hpp"
@@ -46,6 +48,38 @@ struct Board {
     bool drawn_before(Id a, Id b) { return render::drawn_before(render::draw_key(at(a), a, lib.order()), render::draw_key(at(b), b, lib.order())); }
     bool in_front(Id a, Id b) { return input::in_front(at(a), a, at(b), b, lib.order()); }
 };
+
+// All that has a place in the tree, from the world alone: a parent before its children, siblings by key and then id, and what has no parent with a place by that parent's id.
+std::vector<Id> whole_tree(World& w) {
+    std::map<uint64_t, std::vector<order::Entry>> children;
+    std::set<uint64_t> placed;
+    w.query<const Placement>().each([&](Id id, const Placement& p) {
+        if (w.has<Root>(id)) return;
+        placed.insert(id.v);
+        children[w.parent(id).v].push_back({order::key_of(p), id});
+    });
+    std::vector<Id> out;
+    const std::function<void(uint64_t)> walk = [&](uint64_t parent) {
+        const auto here = children.find(parent);
+        if (here == children.end()) return;
+        std::sort(here->second.begin(), here->second.end());
+        for (const order::Entry& e : here->second) {
+            out.push_back(e.id);
+            walk(e.id.v);
+        }
+    };
+    for (const auto& [parent, entries] : children)
+        if (!placed.contains(parent)) walk(parent);
+    return out;
+}
+
+// The same entities as their ranks put them.
+std::vector<Id> by_rank(World& w, const order::Index& index) {
+    std::vector<Id> out = whole_tree(w);
+    std::sort(out.begin(), out.end(), [&](Id a, Id b) { return a < b; });
+    std::sort(out.begin(), out.end(), [&](Id a, Id b) { return index.rank(a) < index.rank(b); });
+    return out;
+}
 
 // Counts Placement writes, to see how many keys a move rewrites.
 struct Writes {
@@ -368,4 +402,90 @@ TEST_CASE("order: without the index any row of moves leaves the siblings as movi
     }
     w.step();
     CHECK(b.stack() == expected);
+}
+
+TEST_CASE("order: an entity that comes, goes or moves gives no other a new rank, but for a few beside it where there is no room") {
+    Board b;
+    World& w = *b.w;
+    constexpr size_t kMany = 5000;
+    std::vector<Id> all;
+    for (size_t i = 0; i < kMany; ++i) all.push_back(b.place());
+    w.step();
+    std::unordered_map<uint64_t, uint64_t> ranks;
+    const auto other_ranks = [&](Id but) {
+        size_t changed = 0;
+        for (Id id : whole_tree(w)) {
+            const uint64_t now = b.lib.order().rank(id);
+            const auto [at, fresh] = ranks.try_emplace(id.v, now);
+            changed += !fresh && at->second != now && id != but;
+            at->second = now;
+        }
+        return changed;
+    };
+    other_ranks({});
+    const Id made = b.place();
+    w.step();
+    CHECK(other_ranks(made) == 0);
+    REQUIRE(order::place_above(w, b.lib.order(), made, all[kMany / 2]));
+    w.step();
+    CHECK(other_ranks(made) == 0);
+    w.destroy(all[10]);
+    w.step();
+    CHECK(other_ranks({}) == 0);
+    constexpr size_t kThere = 300;
+    size_t moved = 0;
+    for (size_t i = 0; i < kThere; ++i) {
+        const Id id = b.place();
+        w.step();
+        REQUIRE(order::place_above(w, b.lib.order(), id, all[kMany / 3]));
+        w.step();
+        moved += other_ranks(id);
+    }
+    MESSAGE(kThere << " entities put in one place gave " << moved << " others a new rank");
+    CHECK(moved < 10 * kThere);
+    CHECK(by_rank(w, b.lib.order()) == whole_tree(w));
+}
+
+TEST_CASE("order: the ranks are those of a walk through the whole tree, after each of thousands of random changes") {
+    Board b;
+    World& w = *b.w;
+    std::mt19937 random(11);
+    std::vector<Id> all;
+    const auto any = [&] { return all[random() % all.size()]; };
+    const auto inside = [&](Id id, Id above) {
+        for (; id; id = w.parent(id))
+            if (id == above) return true;
+        return false;
+    };
+    constexpr int kChanges = 3000;
+    for (int i = 0; i < kChanges; ++i) {
+        const uint32_t what = random() % 12;
+        if (all.size() < 20 || what < 5) {
+            all.push_back(b.place(0, all.empty() || what % 2 ? Id{} : any()));
+        } else if (what == 5) {
+            w.destroy(any());
+            std::erase_if(all, [&](Id id) { return !w.alive(id); });
+        } else if (what == 6) {
+            const Id id = any(), parent = any();
+            if (!inside(parent, id)) w.set_parent(id, parent);
+        } else if (what == 7) {
+            w.set_parent(any(), b.lib.root());
+        } else if (what == 8) {
+            const Id id = any();
+            if (w.get<Placement>(id)) w.remove<Placement>(id);
+            else w.set(id, Placement{});
+        } else if (what == 9) {
+            order::to_back(w, b.lib.order(), any());
+        } else if (what == 10) {
+            order::to_front(w, b.lib.order(), any());
+        } else {
+            order::place_above(w, b.lib.order(), any(), any());
+        }
+        // Several changes in some steps, one in others.
+        if (random() % 3) continue;
+        w.step();
+        const std::vector<Id> expected = whole_tree(w);
+        REQUIRE(by_rank(w, b.lib.order()) == expected);
+        for (size_t n = 1; n < expected.size(); ++n) REQUIRE(b.lib.order().rank(expected[n - 1]) < b.lib.order().rank(expected[n]));
+    }
 }

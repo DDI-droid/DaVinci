@@ -7,6 +7,7 @@
 #include <fstream>
 #include <iterator>
 #include <memory>
+#include <random>
 #include <set>
 #include <string>
 #include <thread>
@@ -126,6 +127,8 @@ struct AllocationDevice : Device {
     DeviceHandle next_handle = 1;
     // What the scene's buffers were given by the CPU and by the GPU since this was last set to 0.
     uint64_t written = 0, copied = 0;
+    // The same of what the CPU gave, by the first buffer of each line.
+    std::unordered_map<DeviceHandle, uint64_t> written_to;
     // The first of the buffers that took over one from the other, by each of the later ones.
     std::unordered_map<DeviceHandle, DeviceHandle> first_of;
     // All that was ever written to such a line of buffers, as if the first had been large enough.
@@ -180,6 +183,7 @@ struct AllocationDevice : Device {
         std::copy(bytes.begin(), bytes.end(), it->second.begin() + At(offset));
         if (uploads.contains(handle)) return;
         written += bytes.size();
+        written_to[first_of.at(handle)] += bytes.size();
         std::vector<std::byte>& all = line[first_of.at(handle)];
         all.resize(std::max(all.size(), size_t(offset) + bytes.size()));
         std::copy(bytes.begin(), bytes.end(), all.begin() + At(offset));
@@ -190,6 +194,12 @@ struct AllocationDevice : Device {
         std::copy_n(source.begin() + At(offset), bytes, buffers.at(to).begin() + At(offset));
         first_of[to] = first_of.at(from);
         copied += bytes;
+    }
+    // What the last of the buffers that began with this one holds.
+    const std::vector<std::byte>& newest(DeviceHandle first) const {
+        const auto last = std::find_if(created_buffers.rbegin(), created_buffers.rend(), [&](DeviceHandle h) { return first_of.at(h) == first && buffers.contains(h); });
+        REQUIRE(last != created_buffers.rend());
+        return buffers.at(*last);
     }
     void zero_buffer(DeviceHandle handle) override {
         auto it = buffers.find(handle);
@@ -211,6 +221,38 @@ struct AllocationDevice : Device {
         return true;
     }
 };
+
+// The entities a part of the scene's order draws, one after the other; free places draw nothing.
+std::vector<Id> entities_in(const GpuScene& s, size_t begin, size_t end) {
+    std::vector<Id> out;
+    for (size_t at = begin; at < end; ++at)
+        if (const Id id = element_at(s, at); id && (out.empty() || out.back() != id)) out.push_back(id);
+    return out;
+}
+
+// What one draw covers: an image, or a run of other entities.
+struct Run {
+    std::vector<Id> entities;
+    Id image;
+    bool operator==(const Run&) const = default;
+};
+
+// The runs a sort of all the entities and a walk over them give, cut around each image and at each of the others.
+std::vector<Run> sorted_anew(World& w, const order::Index& index, std::vector<Id> ids, std::span<const DrawKey> others) {
+    const auto key = [&](Id id) { return draw_key(*w.get<WorldPlacement>(id), id, index); };
+    std::sort(ids.begin(), ids.end(), [&](Id a, Id b) { return drawn_before(key(a), key(b)); });
+    std::vector<Run> out;
+    bool open = false;
+    size_t next = 0;
+    for (Id id : ids) {
+        for (; next < others.size() && drawn_before(others[next], key(id)); ++next) open = false;
+        const bool image = w.has<image::Image>(id);
+        if (image || !open) out.push_back({{}, image ? id : Id{}});
+        out.back().entities.push_back(id);
+        open = !image;
+    }
+    return out;
+}
 
 // What the main node does, as it comes here.
 template <class F> void by_the_main_node(World& w, F&& run) {
@@ -922,4 +964,90 @@ TEST_CASE("render scene: its description validates and queries the kinds with ma
     Description d = scene_description(Hash128{1, 2}, Hash128{3, 4}, kinds);
     CHECK(validate(d).empty());
     CHECK(features(d) == (kFeatureCompute | kFeatureIndirect));
+}
+
+TEST_CASE("renderer: a stroke that comes, goes or moves in the order writes few places of the draw order, among thousands") {
+    Fixture b;
+    Display d(b);
+    d.row_arrives();
+    while (d.drawn().size() < d.row.size()) REQUIRE(d.frame().refused.empty());
+    const DeviceHandle order = d.device.created_buffers[2];
+    const auto written = [&] {
+        d.device.written_to.clear();
+        CHECK(d.frame().refused.empty());
+        return d.device.written_to[order] / sizeof(uint32_t);
+    };
+    constexpr uint64_t kFew = kRow / 4;
+    const Id made = b.stroke(0);
+    CHECK(written() < kFew);
+    CHECK(entities_in(d.renderer.scene(), 0, d.renderer.scene().order().size()).back() == made);
+    b.w->destroy(d.row[kRow / 2]);
+    CHECK(written() < kFew);
+    REQUIRE(order::to_back(*b.w, b.lib.order(), d.row[kRow - 10]));
+    CHECK(written() < kFew);
+    CHECK(entities_in(d.renderer.scene(), 0, d.renderer.scene().order().size()).front() == d.row[kRow - 10]);
+    REQUIRE(order::place_above(*b.w, b.lib.order(), d.row[7], d.row[kRow / 3]));
+    CHECK(written() < kFew);
+    CHECK(written() == 0);
+    const std::vector<std::byte>& there = d.device.newest(order);
+    const auto wanted = std::as_bytes(std::span(d.renderer.scene().order()));
+    CHECK(std::equal(wanted.begin(), wanted.end(), there.begin()));
+}
+
+TEST_CASE("render scene: after each of thousands of random changes the order and its runs are those of a full sort") {
+    Fixture b;
+    World& w = *b.w;
+    std::mt19937 random(5);
+    std::vector<Id> all;
+    const auto any = [&] { return all[random() % all.size()]; };
+    const auto stroke = [&] { all.push_back(b.stroke(float(random() % 50))); };
+    for (int i = 0; i < 700; ++i) stroke();
+    GpuScene& s = b.start();
+    constexpr int kChanges = 3000;
+    for (int i = 0; i < kChanges; ++i) {
+        const uint32_t what = random() % 12;
+        const Id id = any();
+        if (what < 4) {
+            stroke();
+        } else if (what == 4) {
+            all.push_back(text::create(w, "Hi", b.font));
+        } else if (what == 5) {
+            all.push_back(random() % 2 ? b.image(2, 2) : b.described());
+        } else if (what == 6 || what == 7) {
+            w.destroy(id);
+            std::erase_if(all, [&](Id gone) { return !w.alive(gone); });
+        } else if (what == 8) {
+            order::place_above(w, b.lib.order(), id, any());
+        } else if (what == 9) {
+            if (random() % 2) order::to_back(w, b.lib.order(), id);
+            else order::to_front(w, b.lib.order(), id);
+        } else if (what == 10) {
+            Placement at = *w.get<Placement>(id);
+            at.layer = int32_t(random() % 3) - 1;
+            w.set(id, at);
+        } else {
+            // Into a group and out of it again.
+            const Id group = all[random() % 10];
+            if (id != group && !w.parent(group)) w.set_parent(id, w.parent(id) ? Id{} : group);
+        }
+        // Several changes in some steps, one in others.
+        if (random() % 4) continue;
+        w.step();
+        s.update(~0u);
+        std::vector<Id> drawn;
+        std::vector<DrawKey> others;
+        for (Id one : all)
+            if (w.has<RenderDescription>(one)) others.push_back(draw_key(*w.get<WorldPlacement>(one), one, b.lib.order()));
+            else drawn.push_back(one);
+        std::sort(others.begin(), others.end(), drawn_before);
+        std::vector<Run> runs;
+        for (const Segment& run : s.segments(others)) runs.push_back({entities_in(s, run.begin, run.end), run.image});
+        REQUIRE(runs == sorted_anew(w, b.lib.order(), drawn, others));
+        const std::vector<Id> in_order = entities_in(s, 0, s.order().size());
+        REQUIRE(in_order.size() == drawn.size());
+        const Id one = drawn[random() % drawn.size()];
+        const std::vector<Segment> own = s.segments_of(one);
+        REQUIRE(own.size() == 1);
+        REQUIRE(entities_in(s, own[0].begin, own[0].end) == std::vector<Id>{one});
+    }
 }
