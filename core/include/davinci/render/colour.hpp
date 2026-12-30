@@ -23,6 +23,7 @@ struct Primaries {
 constexpr Chromaticity kD65{0.3127, 0.3290};
 constexpr Primaries kSrgb{{0.64, 0.33}, {0.30, 0.60}, {0.15, 0.06}, kD65};
 constexpr Primaries kDisplayP3{{0.680, 0.320}, {0.265, 0.690}, {0.150, 0.060}, kD65};
+constexpr Primaries kBt2020{{0.708, 0.292}, {0.170, 0.797}, {0.131, 0.046}, kD65};
 
 struct Mat3 {
     double m[3][3] = {};
