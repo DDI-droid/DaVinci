@@ -34,9 +34,9 @@ public:
 
     // Begins a video with these parameter sets, whose pictures' units each stand behind their length in so many bytes. One that is open goes on if they are the same.
     OSStatus open(video::Codec codec, std::span<const Bytes> sets, uint32_t length_bytes);
-    // The picture's Y'CbCr in video range, and its alpha as a third plane if the video has that layer. Nothing when it can't be decoded, and then the next has to need no other; and nothing for one whose pixels aren't wanted.
+    // The picture's Y'CbCr in video range, and its alpha as a third plane if the video has that layer. Nothing when it can't be decoded, and nothing for one whose pixels aren't wanted.
     Retained<CVPixelBufferRef> decode(Bytes picture, bool wanted = true);
-    // The next picture then has to need no other too.
+    // The next picture then has to need no other.
     void close();
     bool is_open() const { return session_ != nullptr; }
     // Whether the open video's light goes beyond white, as phones film it.

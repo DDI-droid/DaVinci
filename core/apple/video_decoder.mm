@@ -80,7 +80,6 @@ Retained<CVPixelBufferRef> VideoDecoder::decode(Bytes picture, bool wanted) {
                 if (status == noErr && image) decoded = CVPixelBufferRetain(image);
             });
     }
-    if (!decoded && wanted) close();
     return Retained<CVPixelBufferRef>(decoded);
 }
 
