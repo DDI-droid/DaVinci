@@ -654,6 +654,7 @@ TEST_CASE("save: a board that opens reads and checks its journal once, and still
         CHECK(Reads::count == (after ? 1 : 0));
     }
     CHECK(std::filesystem::file_size(journal) == whole);
+    CHECK(count_files(dir.path, "snap-") == 1);
 
     save_steps(*l.world, 5, {});
     save::Loaded again = save::load(dir.path);
