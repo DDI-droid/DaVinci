@@ -881,6 +881,50 @@ TEST_CASE("sync: sharing: a full board is copied for a second iPad in pieces, an
     CHECK(count(w) == count(aw) * 2);
 }
 
+TEST_CASE("sync: sharing: what is drawn on an iPad while a full board still comes lies on top of all that was there") {
+    const size_t many = 10000;
+    Start small;
+    small.sync.piece = 200;
+    Shared s(1, std::move(small));
+    World& w = s.w();
+    const Id board = s.pad(0).board;
+    size_t opens = 1;
+    bool at_once = false;
+    SUBCASE("the iPad opens its own board again") { opens = 0; }
+    SUBCASE("the iPad is new, and gets a copy of another one's board") {}
+    SUBCASE("it is new and joins in the step that makes its board") { at_once = true; }
+    if (!opens) {
+        s.forest.machines.clear();
+        s.pads.clear();
+    }
+    for (size_t i = 0; i < many; ++i) w.create(board, Placement{});
+    s.forest.run(5);
+
+    s.pads.push_back(std::make_unique<Pad>(kNames[opens], s.main, Start{}));
+    Pad& b = *s.pads.back();
+    s.forest.machines.push_back(&b.m);
+    if (at_once) {
+        const auto connected = [&] {
+            b.w().step();
+            return b.m.network->epoch(b.m.network->main_link()) != 0;
+        };
+        REQUIRE(wait_until(connected, kJoinMs));
+        Shared::travel();
+    }
+    REQUIRE(s.forest.until([&] { return bool(b.board = machines::own_board(b.w())); }));
+    b.machine = s.forest.element(b.m);
+    REQUIRE(b.w().kids(b.board).size() < many / 2);
+    const Id drawn = b.w().create(b.board, Placement{});
+    REQUIRE(s.forest.until([&] { return w.alive(drawn) && b.w().kids(b.board).size() == many + 1; }, 4 * kJoinMs));
+    s.settle(4 * kJoinMs);
+    for (const auto& p : s.pads)
+        for (World* world : {&w, &p->w()}) {
+            Id top;
+            dv::order::children(*world, p->board, [&](Id id) { top = id; });
+            CHECK(original(w, top) == drawn);
+        }
+}
+
 // An iPad that has the group and what stands beside it, and gets five a step of the two thousand in the group; the others have all of it.
 struct Filling {
     Shared s;
