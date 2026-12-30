@@ -255,9 +255,7 @@ void Index::update(World& w, Id id) {
     children_[now.first].insert({now.second, id});
     if (!at_.contains(now.first)) tops_.insert(now.first);
     tops_.erase(id.v);
-    moved_.push_back(id.v);
-    // Where nobody asks for a rank, this would grow for good.
-    if (moved_.size() > 2 * at_.size()) rank_new();
+    moved_.insert(id.v);
 }
 
 void Index::erase(Id id) {
@@ -265,10 +263,11 @@ void Index::erase(Id id) {
     leave_siblings(id.v);
     at_.erase(id.v);
     ranks_.erase(id.v);
+    moved_.erase(id.v);
     const std::set<Entry>* kids = children(id);
     if (!kids) return;
     tops_.insert(id.v);
-    for (const Entry& e : *kids) moved_.push_back(e.id.v);
+    for (const Entry& e : *kids) moved_.insert(e.id.v);
 }
 
 void Index::leave_siblings(uint64_t id) {
@@ -285,6 +284,7 @@ void Index::rebuild(World& w) {
     at_.clear();
     tops_.clear();
     ranks_.clear();
+    moved_.clear();
     w.query<const Placement>().each([&](Id id, const Placement&) { update(w, id); });
 }
 
@@ -349,15 +349,29 @@ uint64_t Index::next(uint64_t id) const {
     return kids ? kids->begin()->id.v : after(id);
 }
 
-void Index::unrank(uint64_t id) const {
-    ranks_.erase(id);
+void Index::with_all_under(uint64_t id, std::vector<uint64_t>& out) const {
+    out.push_back(id);
     if (const std::set<Entry>* kids = children(Id(id)))
-        for (const Entry& e : *kids) unrank(e.id.v);
+        for (const Entry& e : *kids) with_all_under(e.id.v, out);
+}
+
+// It and the siblings after it that have no rank either, each with all under it; gives the entity after those.
+uint64_t Index::without_rank(uint64_t id, std::vector<uint64_t>& out) const {
+    const auto [parent, key] = at_.at(id);
+    const std::set<Entry>& siblings = children_.at(parent);
+    auto one = siblings.find({key, Id(id)});
+    for (; one != siblings.end() && !ranks_.contains(one->id.v); ++one) with_all_under(one->id.v, out);
+    return one != siblings.end() ? one->id.v : after(std::prev(one)->id.v);
 }
 
 // The rank that an entity's key asks for beside a sibling's, so that it doesn't matter in which order they come; 0 when no sibling near it has one.
-uint64_t Index::rank_by_key(uint64_t id) const {
+uint64_t Index::rank_by_key(uint64_t id, uint64_t under, uint64_t rank) const {
     const auto [parent, key] = at_.at(id);
+    // Mostly the one under it is its sibling, which is quicker to see than to look for.
+    if (const auto at = at_.find(under); at != at_.end() && at->second.first == parent) {
+        const Key away = (key - at->second.second) >> kKeyBitsBelowRank;
+        return away > kFarthest ? 0 : rank + uint64_t(away);
+    }
     const std::set<Entry>& siblings = children_.at(parent);
     auto beside = siblings.find({key, Id(id)});
     const bool lowest = beside == siblings.begin();
@@ -366,8 +380,8 @@ uint64_t Index::rank_by_key(uint64_t id) const {
     if (beside == siblings.end()) return 0;
     const Key away = (lowest ? beside->key - key : key - beside->key) >> kKeyBitsBelowRank;
     if (away > kFarthest) return 0;
-    const uint64_t rank = ranks_.at(beside->id.v);
-    return lowest ? rank - uint64_t(away) : rank + uint64_t(away);
+    const uint64_t its = ranks_.at(beside->id.v);
+    return lowest ? its - uint64_t(away) : its + uint64_t(away);
 }
 
 // Gives all a new rank, as nothing is left above the last.
@@ -379,31 +393,37 @@ void Index::rank_anew(uint64_t any) const {
 
 // Each run of entities without a rank gets some between those beside it; where there is no room, so do some after it, all as far apart.
 void Index::rank_new() const {
-    const std::vector<uint64_t> moved = std::exchange(moved_, {});
-    for (uint64_t id : moved) unrank(id);
+    if (moved_.empty()) return;
+    const std::unordered_set<uint64_t> moved = std::exchange(moved_, {});
+    std::vector<uint64_t> without;
+    for (uint64_t id : moved) with_all_under(id, without);
+    for (uint64_t id : without) ranks_.erase(id);
     const auto rank_of = [&](uint64_t id, uint64_t none) {
         const auto it = ranks_.find(id);
         return it == ranks_.end() ? none : it->second;
     };
     for (uint64_t id : moved) {
-        if (!at_.contains(id) || ranks_.contains(id)) continue;
+        if (ranks_.contains(id)) continue;
         uint64_t under = before(id), over = id;
         for (; under && !ranks_.contains(under); under = before(under)) over = under;
         uint64_t rank = rank_of(under, 0), high = UINT64_MAX;
         bool crowded = false;
         std::vector<uint64_t> run;
-        for (; over; over = next(over)) {
-            if (ranks_.contains(over)) {
-                high = ranks_.at(over);
-                if ((high - rank) / (run.size() + 1) >= (crowded ? kNewRankStep : 1)) break;
-                high = UINT64_MAX;
-                crowded = true;
+        while (over) {
+            if (!ranks_.contains(over)) {
+                over = without_rank(over, run);
+                continue;
             }
+            high = ranks_.at(over);
+            if ((high - rank) / (run.size() + 1) >= (crowded ? kNewRankStep : 1)) break;
+            high = UINT64_MAX;
+            crowded = true;
             run.push_back(over);
+            over = next(over);
         }
         if (!over && (high - rank) / (run.size() + 1) < kNewRankStep) return rank_anew(id);
         for (size_t left = run.size(); left; --left) {
-            const uint64_t one = run[run.size() - left], room = high - rank, by_key = crowded ? 0 : rank_by_key(one);
+            const uint64_t one = run[run.size() - left], room = high - rank, by_key = crowded ? 0 : rank_by_key(one, std::exchange(under, one), rank);
             uint64_t step = std::min(kRankStep, room / (left + 1));
             if (by_key > rank && by_key < high && high - by_key >= left) step = by_key - rank;
             else if (!crowded && !by_key && room / 2 >= kWideRoom) step = room / 2;
