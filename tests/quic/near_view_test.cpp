@@ -1,0 +1,57 @@
+// The distances within which an iPad's scene holds things, set by code on the main node, over real stacks and the real sync.
+#include <algorithm>
+#include <vector>
+
+#include "davinci/lib/board.hpp"
+#include "davinci/lib/ink.hpp"
+#include "davinci/lib/machines.hpp"
+#include "davinci/lib/picking.hpp"
+#include "davinci/render/gpu_scene.hpp"
+#include "sync_rig.hpp"
+
+namespace quic_test {
+namespace {
+
+constexpr int kStrokes = 20;
+constexpr double kApart = 300;
+constexpr dv::Box2 kShown{{-200, -150}, {200, 150}};
+
+TEST_CASE("sync: the distances that code on the main node sets on an iPad's machine entity are those of that iPad's scene") {
+    Machine main = main_node("near-view-main");
+    dv::board::Library library{*main.world};
+    library.open();
+    Machine pad = joining("near-view-pad", dv::MachineKind::IPad, main);
+    dv::board::Library pad_library{*pad.world};
+    pad_library.open();
+    dv::render::GpuScene scene{*pad.world, pad_library.order(), &pad_library.picking()};
+    dv::render::add_ready_made_makers(scene);
+    Forest forest{main, {&pad}};
+    World& w = *main.world;
+    World& pw = *pad.world;
+    const Id machine = join(forest, pad), board = dv::machines::board_of(w, machine);
+    std::vector<dv::ink::Sample> line;
+    for (int i = 0; i <= 40; ++i) line.push_back({float(i), 0, 0.5f, float(i) * 8});
+    std::vector<Id> row;
+    for (int i = 0; i < kStrokes; ++i) {
+        dv::Placement at;
+        at.pos = {50 + i * kApart, 0, 0};
+        row.push_back(dv::ink::create(w, line, {}, {}, at, board));
+    }
+    REQUIRE(forest.until([&] { return std::all_of(row.begin(), row.end(), [&](Id id) { return pw.alive(id) && pw.has<dv::Bounds>(id); }); }));
+    const auto held = [&] {
+        dv::render::MakingTime all_now;
+        all_now.shown = kShown;
+        scene.update(~0u, all_now);
+        return scene.size();
+    };
+    CHECK(held() == 2);
+    w.set(machine, dv::NearView{4, 5});
+    REQUIRE(forest.until([&] { return pw.has<dv::NearView>(machine); }));
+    CHECK(held() == 6);
+    w.set(machine, dv::NearView{0, 0});
+    REQUIRE(forest.until([&] { return pw.get<dv::NearView>(machine)->comes == 0; }));
+    CHECK(held() == 1);
+}
+
+} // namespace
+} // namespace quic_test

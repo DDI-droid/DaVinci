@@ -226,7 +226,8 @@ bool drawn_before(const DrawKey& a, const DrawKey& b) {
     return a.id < b.id;
 }
 
-Renderer::Renderer(World& w, Device& d, const order::Index& order) : w_(w), d_(d), order_(order), scene_(std::make_unique<GpuScene>(w, order)) {
+Renderer::Renderer(World& w, Device& d, const order::Index& order, const input::Picking* places)
+    : w_(w), d_(d), order_(order), scene_(std::make_unique<GpuScene>(w, order, places)) {
     add_ready_made_makers(*scene_);
     scene_->image_here = [this](Id id, bool first) { return image_here(id, first); };
 }

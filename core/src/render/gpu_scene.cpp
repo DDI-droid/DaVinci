@@ -149,7 +149,7 @@ void ItemBuilder::area(const Bounds& box) {
     has_area = true;
 }
 
-GpuScene::GpuScene(World& w, const order::Index& order) : w_(w), order_index_(order), pools_(std::make_unique<Pools>()) {
+GpuScene::GpuScene(World& w, const order::Index& order, const input::Picking*) : w_(w), order_index_(order), pools_(std::make_unique<Pools>()) {
     atlas_.encoded = [this](Id id) { make_next(id); };
     auto follow = [this, missed = MissedSteps(w_)](World& w) mutable {
         if (missed(w)) started_ = false;

@@ -261,6 +261,8 @@ void Atlas::sweep(uint64_t rendering) {
     }
 }
 
+void Atlas::at_most(uint64_t) {}
+
 uint32_t Atlas::end() const { return impl_->ranges.end(); }
 
 std::vector<Written> Atlas::take_written() { return std::exchange(impl_->written, {}); }
