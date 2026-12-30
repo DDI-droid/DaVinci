@@ -1139,12 +1139,12 @@ TEST_CASE("loading: a photo has as many pixels on the device as it shows, and wh
 }
 
 TEST_CASE("loading: at the border between two sizes a photo doesn't change back and forth, and far away it gives its memory back") {
-    Reopened b([&](World& w, Id root) {
-        const auto photo = picture_of_width(1024, 512);
-        image::create(w, photo.data(), photo.size(), Placement{}, root);
-    }, milliseconds(1));
+    Reopened b([](World&, Id) {}, milliseconds(1));
     Screened screen(b);
     screen.draw_images(*b.w);
+    const auto photo = picture_of_width(1024, 512);
+    image::create(*b.w, photo.data(), photo.size(), Placement{}, b.lib->root());
+    b.step();
     const auto show = [&](float zoom) {
         screen.view.zoom = zoom;
         b.step();
