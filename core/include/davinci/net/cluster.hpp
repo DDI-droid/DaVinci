@@ -97,7 +97,7 @@ public:
     bool not_paired() const { return not_paired_; }
     // Why the cluster can't be reached, in words, once a try has failed since it last was.
     std::string problem() const;
-    // Something answered where the cluster is dialed, so the network lets this machine through.
+    // Something has answered where the cluster is dialed since it was last connected, so this network leads there.
     bool heard() const;
     // For an app about to be suspended, and once it is back; see QuicStack.
     void pause() { stack_.pause(); }
@@ -118,6 +118,7 @@ private:
     QuicStack stack_;
     LinkId link_ = 0;
     bool connected_ = false, failed_ = false, not_paired_ = false;
+    std::uint64_t heard_before_ = 0; // Packets up to the end of the last connection.
     std::uint32_t last_number_;
     std::vector<Asked> asked_;
     MessageReader reader_;

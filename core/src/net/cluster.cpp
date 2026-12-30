@@ -163,12 +163,14 @@ void ClusterLink::hear_link() {
         for (std::size_t i = 0; i < count; ++i) {
             const LinkStatusKind kind = statuses[i].kind;
             if (kind == LinkStatusKind::RecordFailed) continue;
+            const auto stats = stack_.link_stats(link_);
+            if (connected_ && stats) heard_before_ = stats->packets_received;
             connected_ = kind == LinkStatusKind::Up;
             failed_ = kind == LinkStatusKind::Error;
             // The answers of the connection before may be lost.
             if (connected_)
                 for (Asked& a : asked_) a.sent = false;
-            if (const auto stats = stack_.link_stats(link_); failed_ && stats && stats->key_refused) not_paired_ = true;
+            if (failed_ && stats && stats->key_refused) not_paired_ = true;
         }
     }
 }
@@ -226,7 +228,7 @@ std::string ClusterLink::problem() const {
 
 bool ClusterLink::heard() const {
     const auto stats = stack_.link_stats(link_);
-    return stats && stats->packets_received;
+    return stats && stats->packets_received > heard_before_;
 }
 
 } // namespace dv::net
