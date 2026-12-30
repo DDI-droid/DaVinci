@@ -189,6 +189,7 @@ struct PictureDevice : render::Device {
     void destroy(Handle h) override { filled.erase(h); }
     void write_buffer(Handle h, uint64_t offset, std::span<const std::byte> bytes) override {
         filled.at(h).given += bytes.size();
+        std::this_thread::sleep_for(each_megabyte * (bytes.size() >> 20));
         if (offset == 0 && bytes.size() >= sizeof(uint32_t)) std::memcpy(&number[h], bytes.data(), sizeof(uint32_t));
     }
     void zero_buffer(Handle) override {}
@@ -628,8 +629,8 @@ TEST_CASE("loading: what fits in one piece doesn't wait for a big picture that i
     screen.frame();
     REQUIRE(b.until([&] { return nothing_loads(*b.w); }));
 
-    // There is a piece in each frame, which leaves no time at all where it changes here, and a little where it doesn't.
-    screen.device.each_megabyte = milliseconds(here ? 4 : 2);
+    // There is a piece in each frame, which takes longer than all the time that a frame has.
+    screen.device.each_megabyte = milliseconds(4);
     int newest = 0;
     for (uint32_t number = 1; number <= kFrames; ++number) {
         if (here) chart.change(number);
@@ -642,6 +643,34 @@ TEST_CASE("loading: what fits in one piece doesn't wait for a big picture that i
     CHECK(screen.device.bytes_written < size_t(kWidth) * kHeight * 8);
     MESSAGE("the newest in " << newest << " of " << kFrames << " frames");
     CHECK(newest >= (here ? kFrames : kFrames / 4));
+}
+
+TEST_CASE("loading: a big picture gets a piece in every frame, however much comes that fits in one piece") {
+    constexpr int kCharts = 40, kFrames = 10;
+    constexpr size_t kEach = size_t(1) << 20;
+    Reopened b([](World&, Id) {}, milliseconds(1));
+    Screened screen(b);
+    const std::vector<unsigned char> png = picture_of_width(2000, 1500);
+    by_the_main_node(*b.w, [&] { image::create(*b.w, png.data(), png.size(), Placement{}, b.lib->root()); });
+    b.step();
+    screen.frame();
+    REQUIRE(b.until([&] { return nothing_loads(*b.w); }));
+    screen.device.each_megabyte = milliseconds(2);
+    by_the_main_node(*b.w, [&] {
+        for (uint32_t i = 0; i < kCharts; ++i) Chart(*b.w, b.lib->root(), kEach).change(i + 1);
+    });
+    int with_a_piece = 0;
+    uint32_t drawn = 0;
+    for (int i = 0; i < kFrames; ++i) {
+        const size_t before = screen.device.bytes_written;
+        b.step();
+        drawn = screen.frame().drawn;
+        with_a_piece += screen.device.bytes_written > before;
+    }
+    MESSAGE("a piece in " << with_a_piece << " of " << kFrames << " frames, beside " << drawn << " charts");
+    CHECK(with_a_piece == kFrames);
+    CHECK(drawn >= kFrames / 2);
+    CHECK(drawn < kCharts);
 }
 
 TEST_CASE("loading: what fits in one piece needs no room among the big pictures that are decoded ahead") {
