@@ -997,6 +997,8 @@ void TreeSync::write_piece(Peer& p, FrameWriter& f) {
             ++n;
             if (!p.held.has(id) && in_tree(p, id)) line_up(b, id);
         });
+    // Which are nearest is known once all have been looked at.
+    if (b.looked < kBuckets) return;
     write_state(p, f);
     for (size_t sent = 0; sent < config_.piece && !b.nearest.empty(); b.nearest.pop()) {
         const Id id(b.nearest.top().second);
