@@ -968,15 +968,22 @@ void TreeSync::turn_away(Peer& p, uint64_t join, uint64_t board) {
     drain(p);
 }
 
-// Its whole tree goes nearest first to where the machine looks, a new one at the middle of the board, and the machine with what is right in it before all.
+// Its whole tree goes nearest first to where the machine looks, a new one at the middle of the board, and before all what it works with from the start: itself, its parts, what is in its view, such as its tool, and the topmost thing on its board.
 void TreeSync::begin_board(Peer& p) {
     p.held.clear();
     p.board = std::make_unique<Board>();
     p.board->placed = s_.find_type(Reflect<WorldPlacement>::name);
-    for (Handle kid : w_.kids(p.machine))
-        if (const ViewState* view = w_.get<ViewState>(kid)) p.board->looks_at = view->camera;
-    line_up(*p.board, p.machine);
-    for (Handle kid : w_.kids(p.machine)) line_up(*p.board, kid.id);
+    std::vector<Id> first{p.machine};
+    for (Handle kid : w_.kids(p.machine)) {
+        first.push_back(kid.id);
+        if (const ViewState* view = w_.get<ViewState>(kid)) {
+            p.board->looks_at = view->camera;
+            for (Handle in_view : w_.kids(kid)) first.push_back(in_view.id);
+        }
+        if (!w_.has<machines::Board>(kid)) continue;
+        if (const Id top = share::topmost(w_, kid.id)) first.push_back(top);
+    }
+    for (Id id : first) line_up(*p.board, id);
 }
 
 // By how far it is from where the machine looks; what has no place on the board comes first.
@@ -998,7 +1005,7 @@ void TreeSync::write_piece(Peer& p, FrameWriter& f) {
             write_entity(p, id, f, Turn::Board);
         }
     };
-    // The machine with what is right in it goes at once; which of the rest are nearest is known once all have been looked at.
+    // What the machine works with goes at once; which of the rest are nearest is known once all have been looked at.
     if (!b.looked) write_nearest();
     for (size_t n = 0; b.looked < kBuckets && n < kLookedAt * config_.piece; ++b.looked)
         index_.each(b.looked, w_, [&](Id id) {
