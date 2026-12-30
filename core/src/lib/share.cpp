@@ -366,6 +366,17 @@ void Share::follow(std::span<const LoggedOp> ops, std::span<const Change> change
         before = moves.size();
         std::erase_if(moves, [&](const auto& m) { return move(m.first, m.second); });
     }
+    // The rest of what was deleted goes too, but for what moved out of it.
+    write_as(kFilling);
+    for (; !rest_.empty(); rest_.pop_front()) {
+        const Id id = rest_.front();
+        if (!s_.alive(id) || w_.parent(id)) continue;
+        const std::vector<Id> all = under(id, true);
+        for (auto e = all.rbegin(); e != all.rend(); ++e) {
+            take_away(*e);
+            w_.destroy(*e);
+        }
+    }
     // With other components kept, or none any more, the entity takes the others' for the rest.
     const auto again = [&](Id id) {
         const std::optional<Spot> at = spot_of(id);
@@ -450,7 +461,10 @@ void Share::take_away(Id id) {
     for (size_t k = 0; k < trees_.size(); ++k) {
         const Id copy = trees_[k].at[at->number];
         clear(k, at->number);
-        if (copy && copy != id) w_.destroy(copy);
+        if (!copy || copy == id) continue;
+        for (Handle kid : w_.kids(copy))
+            if (const uint32_t* n = numbers_.find(kid.id.v); n ? !trees_[at->tree].at[*n] : !own(kid.id)) rest_.push_back(kid.id);
+        w_.destroy(copy);
     }
 }
 
