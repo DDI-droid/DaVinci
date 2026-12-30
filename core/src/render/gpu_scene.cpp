@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cstring>
 #include <deque>
+#include <iterator>
 #include <limits>
 #include <map>
 #include <numeric>
@@ -103,6 +104,8 @@ constexpr DrawKey kOverAll{std::numeric_limits<int32_t>::max(), std::numeric_lim
 // At most so many entities, and items of several, share a block of the order; one that is laid out begins with half of them, and has an eighth more places than items unless the board only grows at the end.
 constexpr size_t kBlockEntities = 256;
 constexpr uint32_t kBlockItems = 1024, kSpare = 8;
+// Where more than one entity in so many gets another place, one pass over the whole order is quicker than a place for each.
+constexpr size_t kOneInSoMany = 32;
 // Off any board.
 constexpr double kNowhere = 1e30;
 
@@ -272,9 +275,11 @@ void GpuScene::update(uint32_t methods, const MakingTime& time) {
         pools_->later.remove(Id(v));
         remake(Id(v), true, nullptr);
     }
+    place();
     Loader* const loader = time.until == std::chrono::steady_clock::time_point::max() ? nullptr : w_.payloads().loader.get();
     const auto in_time = [&](Id id, bool left_over) {
         remake(id, false, left_over ? loader : nullptr);
+        place();
         return std::chrono::steady_clock::now() < time.until;
     };
     const auto make_told = [&](std::chrono::steady_clock::time_point until) {
@@ -283,6 +288,7 @@ void GpuScene::update(uint32_t methods, const MakingTime& time) {
             next_.pop_front();
             pools_->later.remove(id);
             remake(id, false, loader);
+            place();
         }
     };
     // What was told leaves half of the time to what just came, and takes what that doesn't need.
@@ -306,10 +312,11 @@ void GpuScene::update(uint32_t methods, const MakingTime& time) {
     if (!order_index_.follow_ranks(ranks_seen_, reranked))
         for (const auto& [v, m] : members_) reranked(Id(v));
     for (uint64_t v : std::exchange(to_refresh_, {}))
-        if (members_.count(v) && !moves(v)) refresh(Id(v));
+        if (const auto m = members_.find(v); m != members_.end() && !moves(v)) refresh(Id(v), m->second);
     if (smoothing_)
         for (const Smoothing::Moving& m : smoothing_->moving())
             if (const auto member = members_.find(m.id.v); member != members_.end()) write(m.id, member->second, m.drawn);
+    place();
 }
 
 // An entity's own items, or a node's picture of it until they can be drawn; false when the scene draws nothing of it.
@@ -345,7 +352,7 @@ void GpuScene::remake(Id id, bool first, Loader* beside) {
     if (out.waiting()) waiting_.insert(id.v);
     else atlas_.forget_beside(id);
     if (out.waiting() && !picture(id)) {
-        if (const auto m = members_.find(id.v); m != members_.end() && m->second.count) return refresh(id);
+        if (const auto m = members_.find(id.v); m != members_.end() && m->second.count) return refresh(id, m->second);
         if (out.has_image) out.items.clear();
         out.has_image = false;
     }
@@ -371,11 +378,11 @@ void GpuScene::remake(Id id, bool first, Loader* beside) {
     }
     pools_->items_written.mark(m.first, n);
     m.image = out.has_image;
-    refresh(id);
+    refresh(id, m);
 }
 
-void GpuScene::refresh(Id id) {
-    if (const WorldPlacement* at = drawn_at(id)) write(id, members_.at(id.v), *at);
+void GpuScene::refresh(Id id, Member& m) {
+    if (const WorldPlacement* at = drawn_at(id)) write(id, m, *at);
 }
 
 // An entity's record from where it is drawn and its bounds, and its place in draw order; a node's picture turns only by what the entity turned since.
@@ -388,11 +395,8 @@ void GpuScene::write(Id id, Member& m, const WorldPlacement& at) {
     }
     elements_[m.slot] = element_data(id, shown, b ? *b : Bounds{});
     pools_->elements_written.mark(m.slot, 1);
-    const Placed now{draw_key(at, id, order_index_), m.first, m.count, m.image};
-    if (now == m.placed) return;
-    take_from_order(m.placed);
-    put_in_order(now);
-    m.placed = now;
+    const Placed now{draw_key(at, id, order_index_), m.slot, m.first, m.count, m.image};
+    if (now != m.placed) moves_.push_back({std::exchange(m.placed, now), now});
 }
 
 void GpuScene::remove(Id id) {
@@ -401,11 +405,39 @@ void GpuScene::remove(Id id) {
     if (it == members_.end()) return;
     Member& m = it->second;
     for (const AtlasKey& k : m.held) atlas_.release(k);
-    take_from_order(m.placed);
+    moves_.push_back({m.placed, {}});
     pools_->items.give(m.first, m.count);
     pools_->slots.give(m.slot, 1);
     members_.erase(it);
     waiting_.erase(id.v);
+}
+
+// Brings the order up to date with what moved.
+void GpuScene::place() {
+    if (moves_.size() * kOneInSoMany <= members_.size()) {
+        for (const Move& m : moves_) {
+            take_from_order(m.from);
+            if (m.to.key.id) put_in_order(m.to);
+        }
+        moves_.clear();
+        return;
+    }
+    std::vector<bool> leaves(elements_.size());
+    std::vector<Placed> come, stay, all;
+    for (const Move& m : std::exchange(moves_, {})) {
+        if (m.from.key.id) leaves[m.from.slot] = true;
+        if (m.to.key.id) come.push_back(m.to);
+        items_placed_ += m.to.count - m.from.count;
+    }
+    blocks_.resize(std::max<size_t>(blocks_.size(), 1));
+    for (Block& b : blocks_)
+        for (const Placed& p : std::exchange(b.placed, {}))
+            if (!leaves[p.slot]) stay.push_back(p);
+    const auto before = [](const Placed& a, const Placed& b) { return drawn_before(a.key, b.key); };
+    std::sort(come.begin(), come.end(), before);
+    std::merge(stay.begin(), stay.end(), come.begin(), come.end(), std::back_inserter(all), before);
+    blocks_.front().placed = std::move(all);
+    lay_out(0, blocks_.size());
 }
 
 // The last block that begins before the key, or the first.
