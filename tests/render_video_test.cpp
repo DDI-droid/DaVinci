@@ -5,6 +5,7 @@
 #include <chrono>
 #include <climits>
 #include <condition_variable>
+#include <cstdint>
 #include <cstring>
 #include <functional>
 #include <map>
@@ -97,17 +98,21 @@ struct Decoders {
     std::mutex m;
     std::condition_variable let_go;
     std::vector<size_t> decoded;
-    int open = 0, most = INT_MAX;
+    int open = 0, opened = 0, most = INT_MAX;
     // Pictures that can't be decoded, and how many fail whatever they are.
     std::set<size_t> broken;
     int fail = 0;
-    bool held = false, out_of_order = false;
+    // How many pictures may be begun.
+    size_t may = SIZE_MAX;
+    bool out_of_order = false;
     std::chrono::milliseconds takes{0};
 
-    void hold(bool on) {
+    void hold(bool on) { let(on ? 0 : SIZE_MAX); }
+    // Only so many pictures more are begun.
+    void let(size_t more) {
         {
             const std::lock_guard lock(m);
-            held = on;
+            may = more == SIZE_MAX ? more : decoded.size() + more;
         }
         let_go.notify_all();
     }
@@ -129,12 +134,13 @@ public:
         const std::lock_guard lock(all_.m);
         if (all_.open == all_.most) return Opened::TooMany;
         ++all_.open;
+        ++all_.opened;
         open_ = true;
         return Opened::Yes;
     }
     std::shared_ptr<const DecodedPicture> decode(size_t picture, bool wanted) override {
         std::unique_lock lock(all_.m);
-        all_.let_go.wait(lock, [&] { return !all_.held; });
+        all_.let_go.wait(lock, [&] { return all_.decoded.size() < all_.may; });
         all_.decoded.push_back(picture);
         all_.out_of_order |= picture != next_ && !file_->pictures[picture].key;
         next_ = picture + 1;
@@ -245,9 +251,9 @@ Bytes bytes_of(std::string_view text) {
     return out;
 }
 
-// The H.264 file with other bytes at a place in one of its boxes.
-Bytes changed(std::string_view box, size_t at, const Bytes& bytes) {
-    Bytes file = media(kH264);
+// A file with another number at a place in one of its boxes.
+Bytes changed(Bytes file, std::string_view box, size_t at, uint32_t number) {
+    const Bytes bytes = {std::byte(number >> 24), std::byte(number >> 16), std::byte(number >> 8), std::byte(number)};
     const auto found = std::ranges::search(file, bytes_of(box)).begin();
     REQUIRE(found != file.end());
     std::ranges::copy(bytes, found + std::ptrdiff_t(box.size() + at));
@@ -255,9 +261,11 @@ Bytes changed(std::string_view box, size_t at, const Bytes& bytes) {
 }
 
 // A second of 8000 by 8000 pixels, by what its file says.
-Bytes huge() { return changed("stsd", 40, {std::byte{0x1F}, std::byte{0x40}, std::byte{0x1F}, std::byte{0x40}}); }
+Bytes huge() { return changed(media(kH264), "stsd", 40, 8000u << 16 | 8000u); }
 // All its pictures build on the first.
-Bytes one_key() { return changed("stss", 4, {std::byte{0}, std::byte{0}, std::byte{0}, std::byte{1}}); }
+Bytes one_key() { return changed(media(kH264), "stss", 4, 1); }
+// Each of its pictures lasts so many seconds, and all are shown.
+Bytes slides(uint32_t seconds) { return changed(changed(media(kH264), "stts", 12, seconds * 15360), "elst", 8, 0); }
 
 } // namespace
 
@@ -339,25 +347,51 @@ TEST_CASE("video player: a seek shows the picture asked for, forwards and back")
 TEST_CASE("video player: a seek that takes long shows a key picture on its way, unless what is shown is nearer") {
     Pad p;
     const Id id = p.video(kH264);
-    p.decoders.takes = 15ms;
-    std::vector<double> seen;
-    const auto seek = [&](double to) {
+    p.shows_what_is_due(id);
+    // The key picture is there once the one after it has been begun.
+    const auto seek_past_key = [&](double to) {
+        const size_t before = p.decoders.so_far().size();
+        p.decoders.let(2);
         video::seek(*p.w, id, to);
         p.step();
-        seen.clear();
-        const double wanted = p.due(id);
-        return p.until([&] {
-            const double now = p.shown(id);
-            if (seen.empty() || seen.back() != now) seen.push_back(now);
-            return now == wanted;
-        });
+        REQUIRE(p.until([&] { return p.decoders.so_far().size() == before + 2; }));
+        p.frame();
     };
-    REQUIRE(seek(0));
-    REQUIRE(seek(0.9));
-    REQUIRE(seen.size() == 3);
-    CHECK(seen[1] == doctest::Approx(0.5));
-    REQUIRE(seek(0.84));
-    CHECK(seen.size() == 2);
+    seek_past_key(0.91);
+    CHECK(p.shown(id) == doctest::Approx(0.5));
+    p.decoders.hold(false);
+    p.shows_what_is_due(id);
+    const double last = p.shown(id);
+    // Decoded before the one that is shown, so the way there begins at the key picture again.
+    seek_past_key(0.81);
+    CHECK(p.shown(id) == last);
+    p.decoders.hold(false);
+    p.shows_what_is_due(id);
+}
+
+TEST_CASE("video player: a seek back during play shows at once, also where each picture lasts a second") {
+    Pad p;
+    const Id id = p.video(slides(1));
+    video::play(*p.w, id, true);
+    p.step(330);
+    p.shows_what_is_due(id);
+    video::seek(*p.w, id, 4.2);
+    p.step();
+    p.shows_what_is_due(id);
+}
+
+TEST_CASE("video player: at another rate each step shows the picture whose time it is") {
+    for (const float rate : {0.5f, 2.f}) {
+        INFO("rate " << rate);
+        Pad p;
+        const Id id = p.video(kH264);
+        video::rate(*p.w, id, rate);
+        video::play(*p.w, id, true);
+        for (int i = 0; i < 40; ++i) {
+            if (!p.shows_what_is_due(id)) return;
+            p.step();
+        }
+    }
 }
 
 TEST_CASE("video player: a loop goes round without a gap") {
@@ -378,7 +412,7 @@ TEST_CASE("video player: a loop goes round without a gap") {
 TEST_CASE("video player: a loop of three pictures goes round too") {
     Pad p;
     // Its table of sizes says that there are three.
-    const Id id = p.video(changed("stsz", 8, {std::byte{0}, std::byte{0}, std::byte{0}, std::byte{3}}));
+    const Id id = p.video(changed(media(kH264), "stsz", 8, 3));
     video::loop(*p.w, id, true);
     video::play(*p.w, id, true);
     for (int i = 0; i < 20; ++i) {
@@ -482,43 +516,52 @@ TEST_CASE("video player: with a decoder that is slower than the video the pictur
     Pad p;
     const Id id = p.video(one_key());
     p.shows_what_is_due(id);
-    // Pictures 33 ms long.
     p.decoders.takes = 50ms;
+    p.decoders.hold(true);
     video::play(*p.w, id, true);
-    using Clock = std::chrono::steady_clock;
-    const auto began = Clock::now();
-    auto since = began;
-    double last = p.shown(id), longest = 0;
-    for (int i = 1; i <= 57; ++i) {
-        std::this_thread::sleep_until(began + i * 1s / 60.0);
-        p.step();
-        p.frame();
+    double last = p.shown(id);
+    int since = 0, most = 0;
+    // One and a half pictures are due for each that is decoded.
+    for (int i = 0; i < 18; ++i) {
+        const size_t before = p.decoders.so_far().size();
+        p.decoders.let(1);
+        REQUIRE(p.until([&] { return p.decoders.so_far().size() > before; }));
         const double shown = p.shown(id);
         CHECK(shown >= last);
-        if (shown != std::exchange(last, shown)) since = Clock::now();
-        longest = std::max(longest, std::chrono::duration<double>(Clock::now() - since).count());
+        since = shown == std::exchange(last, shown) ? since + 1 : 0;
+        most = std::max(most, since);
+        p.step(3);
     }
-    INFO("the same picture stayed for " << longest << " s");
-    CHECK(longest < 0.4);
+    INFO(most << " pictures were decoded and none of them shown");
+    CHECK(most < 6);
 }
 
-TEST_CASE("video player: the board's clock goes back a little after a step that came late, and no picture is decoded again") {
+TEST_CASE("video player: one whose pictures stay for long keeps its decoder while it plays") {
+    Pad p;
+    const Id id = p.video(slides(5));
+    video::play(*p.w, id, true);
+    p.shows_what_is_due(id);
+    p.frames_for(3500ms);
+    CHECK(p.player.decoding() == 1);
+    const std::lock_guard lock(p.decoders.m);
+    CHECK(p.decoders.opened == 1);
+}
+
+TEST_CASE("video player: the clock that frames show never goes back for a step that came late, and no picture is decoded again") {
     Pad p;
     const Id id = p.video(kH264);
     p.shows_what_is_due(id);
     video::play(*p.w, id, true);
     double time = 0, last = 0;
-    int back = 0;
     for (int i = 0; i < 70; ++i) {
         // Two of nine frames have no step.
         if (i % 9 < 7) p.step();
         p.scene.show_at(1000 + i / 60.0);
-        back += p.scene.shown_time() < std::exchange(time, p.scene.shown_time());
+        CHECK(p.scene.shown_time() >= std::exchange(time, p.scene.shown_time()));
         const double wanted = p.due(id, time);
         REQUIRE(p.until([&] { return p.shown(id) >= wanted; }));
         CHECK(p.shown(id) >= std::exchange(last, p.shown(id)));
     }
-    CHECK(back > 3);
     std::vector<size_t> decoded = p.decoders.so_far();
     std::ranges::sort(decoded);
     CHECK(std::ranges::adjacent_find(decoded) == decoded.end());
@@ -556,6 +599,34 @@ TEST_CASE("video player: a video too many says so and stays plain, those that pl
     CHECK(p.until([&] { return p.shown(second) == 0; }));
     p.frame();
     CHECK(p.why(second).empty());
+}
+
+TEST_CASE("video player: one too many keeps the picture it had, and plays once it can, also if that picture was let go out of view") {
+    Pad p;
+    p.decoders.most = 1;
+    const Id first = p.video(huge());
+    p.shows_what_is_due(first);
+    REQUIRE(p.until([&] { return p.player.decoding() == 0; }));
+    const Id second = p.video(kH264);
+    video::loop(*p.w, second, true);
+    video::play(*p.w, second, true);
+    p.shows_what_is_due(second);
+    video::play(*p.w, first, true);
+    p.step(10);
+    REQUIRE(p.until([&] { return !p.why(first).empty(); }));
+    CHECK(p.why(first).starts_with("its file waits, as this iPad decodes no more videos at once"));
+    CHECK(p.shown(first) == 0);
+    p.w->set(first, Placement{{50000, 0, 0}});
+    p.step();
+    p.frame();
+    p.frame();
+    CHECK(p.shown(first) == kNothing);
+    CHECK(p.why(first).empty());
+    p.w->destroy(second);
+    p.w->set(first, Placement{});
+    p.step();
+    p.shows_what_is_due(first);
+    CHECK(p.why(first).empty());
 }
 
 TEST_CASE("video player: a board that opens again says of a video why it can't play, until it has a file that can") {
@@ -600,6 +671,11 @@ TEST_CASE("video player: a picture that can't be decoded is left out, and a file
     p.step();
     p.frames_for(50ms);
     CHECK(p.shown(id) < 7.0 / 30);
+    // Twice at most from the key picture on, of which there is one in fifteen.
+    REQUIRE(p.decoders.so_far().size() <= 30);
+    CHECK(p.until([&] { return p.player.decoding() == 0; }));
+    p.frames_for(50ms);
+    CHECK(p.decoders.so_far().size() <= 30);
     video::seek(*p.w, id, 0.3);
     p.step();
     p.shows_what_is_due(id);
