@@ -53,14 +53,16 @@ Bytes media(const std::string& name) {
     return out;
 }
 
-// Textures that only know from which second of a video they are shown.
+// Textures that only know from which second of a video they are shown, and how often its picture was halved.
 class Textures final : public Device {
 public:
-    DeviceHandle of(double from) {
+    DeviceHandle of(double from, uint32_t halvings = 0) {
         shown_from[++made_] = from;
+        halved[made_] = halvings;
         return made_;
     }
     std::map<DeviceHandle, double> shown_from;
+    std::map<DeviceHandle, uint32_t> halved;
 
     uint32_t features() const override { return kAllFeatures; }
     Limits limits() const override { return {}; }
@@ -88,9 +90,10 @@ private:
 };
 
 struct TimedPicture final : DecodedPicture {
-    explicit TimedPicture(double f) : from(f) {}
-    DeviceHandle texture(Device& device) const override { return static_cast<Textures&>(device).of(from); }
+    TimedPicture(double f, uint32_t h) : from(f), halvings(h) {}
+    DeviceHandle texture(Device& device) const override { return static_cast<Textures&>(device).of(from, halvings); }
     const double from;
+    const uint32_t halvings;
 };
 
 // All the decoders of one iPad: what they were asked for, and what goes wrong with them.
@@ -139,7 +142,7 @@ public:
         open_ = true;
         return Opened::Yes;
     }
-    std::shared_ptr<const DecodedPicture> decode(size_t picture, bool wanted) override {
+    std::shared_ptr<const DecodedPicture> decode(size_t picture, std::optional<uint32_t> halvings) override {
         std::unique_lock lock(all_.m);
         all_.let_go.wait(lock, [&] { return all_.decoded.size() < all_.may; });
         all_.decoded.push_back(picture);
@@ -149,7 +152,7 @@ public:
         const auto takes = all_.takes;
         lock.unlock();
         std::this_thread::sleep_for(takes);
-        return wanted && !fails ? std::make_shared<TimedPicture>(file_->pictures[picture].from) : nullptr;
+        return halvings && !fails ? std::make_shared<TimedPicture>(file_->pictures[picture].from, *halvings) : nullptr;
     }
 
 private:
@@ -182,7 +185,7 @@ struct Pad {
         for (int i = 0; i < n; ++i) w->step();
     }
     void frame() {
-        player.update(kView);
+        player.update(view);
         scene.update(kIpad);
     }
     // Frames until this holds, ten seconds at most.
@@ -216,6 +219,12 @@ struct Pad {
         const auto known = picture ? device.shown_from.find(picture->texture) : device.shown_from.end();
         return known == device.shown_from.end() ? kNothing : known->second;
     }
+    // How often it was halved; -1 for none.
+    int halvings(Id id) const {
+        const NodePicture* picture = scene.picture(id);
+        const auto known = picture ? device.halved.find(picture->texture) : device.halved.end();
+        return known == device.halved.end() ? -1 : int(known->second);
+    }
     // And of the one that it should be.
     double due(Id id) { return due(id, double(w->board_step())); }
     double due(Id id, double step) {
@@ -237,6 +246,7 @@ struct Pad {
         return f ? f->why : "";
     }
 
+    ViewParams view = kView;
     std::unique_ptr<World> w;
     board::Library lib;
     Id root;
@@ -691,6 +701,61 @@ TEST_CASE("video player: a picture that can't be decoded is left out, and a file
     const size_t tried = none.decoders.so_far().size();
     none.frames_for(50ms);
     CHECK(none.decoders.so_far().size() == tried);
+}
+
+TEST_CASE("video player: a video that is shown small is halved as often, as photos are, and none changes back and forth between two sizes") {
+    Pad p;
+    const Id id = p.video(kH264);
+    p.shows_what_is_due(id);
+    CHECK(p.halvings(id) == 0);
+    const auto at_zoom = [&](float zoom, int halvings) {
+        INFO("at zoom " << zoom);
+        p.view.zoom = zoom;
+        CHECK(p.until([&] { return p.halvings(id) == halvings; }));
+        CHECK(p.shown(id) == p.due(id));
+    };
+    const auto keeps_at_zoom = [&](float zoom, int halvings) {
+        INFO("at zoom " << zoom);
+        p.view.zoom = zoom;
+        const size_t before = p.decoders.so_far().size();
+        p.frames_for(20ms);
+        CHECK(p.halvings(id) == halvings);
+        CHECK(p.decoders.so_far().size() == before);
+    };
+    keeps_at_zoom(0.4f, 0);
+    at_zoom(0.24f, 2);
+    keeps_at_zoom(0.1f, 2);
+    at_zoom(0.08f, 3);
+    keeps_at_zoom(0.12f, 3);
+    at_zoom(0.3f, 1);
+    at_zoom(2, 0);
+    p.w->set(id, Placement{.scale = {0.25f, 0.25f, 1}});
+    p.step();
+    at_zoom(1, 2);
+}
+
+TEST_CASE("video player: while it plays a video changes its size with the next pictures, and decodes none for it unless one stays for long") {
+    Pad p;
+    const Id id = p.video(kH264);
+    video::play(*p.w, id, true);
+    p.shows_what_is_due(id);
+    p.view.zoom = 0.24f;
+    for (int i = 0; i < 20; ++i) {
+        p.step();
+        if (!p.shows_what_is_due(id)) return;
+    }
+    CHECK(p.halvings(id) == 2);
+    std::vector<size_t> decoded = p.decoders.so_far();
+    std::ranges::sort(decoded);
+    CHECK(std::ranges::adjacent_find(decoded) == decoded.end());
+
+    Pad stays;
+    const Id slide = stays.video(slides(1));
+    video::play(*stays.w, slide, true);
+    stays.shows_what_is_due(slide);
+    stays.view.zoom = 0.24f;
+    CHECK(stays.until([&] { return stays.halvings(slide) == 2; }));
+    CHECK(stays.shown(slide) == stays.due(slide));
 }
 
 TEST_CASE("video player: a video in HDR stays plain, and says how to make one that plays") {

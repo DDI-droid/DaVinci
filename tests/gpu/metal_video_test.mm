@@ -215,6 +215,24 @@ TEST_CASE("metal video: a file whose camera was held any way stands upright") {
     }
 }
 
+// Of every four of the file's pixels in a row one is white, which only their mean shows at a quarter.
+TEST_CASE("metal video: shown small, each pixel is the mean light of those it stands for, held any way") {
+    MetalDevice* d = metal_device();
+    if (!d) return;
+    const Bytes file = media("columns.mp4");
+    for (uint32_t turns = 0; turns < 4; ++turns) {
+        INFO(turns << " quarter turns");
+        Ipad s(*d, 80, 80);
+        const Id id = s.video(turned(file, turns), {}, 0.25f);
+        CHECK(s.until(20, 20, {0.25f, 0.25f, 0.25f, 1}));
+        const uint32_t right = turns % 2 ? 44 : 79, low = turns % 2 ? 79 : 44;
+        for (const auto& [x, y] : {std::pair{1u, 1u}, {right - 1, 1u}, {right - 1, low - 1}, {1u, low - 1}}) {
+            INFO("at " << x << ", " << y << " it is " << rgba(s.pixels.at(x, y)) << "; " << s.why(id));
+            CHECK(alike(s.pixels.at(x, y), {0.25f, 0.25f, 0.25f, 1}));
+        }
+    }
+}
+
 TEST_CASE("metal video: one in HDR, as phones film it, isn't shown in wrong colours but says so") {
     MetalDevice* d = metal_device();
     if (!d) return;

@@ -171,7 +171,7 @@ private:
         const size_t now = goes_on ? next_ : start;
         next_ = now + 1;
         const bool wanted = place_of_[now] != kNone && (!goes_on || is_wanted(place_of_[now]));
-        std::shared_ptr<const DecodedPicture> decoded = decoder_->decode(now, wanted);
+        std::shared_ptr<const DecodedPicture> decoded = decoder_->decode(now, wanted ? std::optional(0u) : std::nullopt);
         if (wanted && now == needed) {
             if (!decoded) return begin_again(place);
             failed_ = 0;

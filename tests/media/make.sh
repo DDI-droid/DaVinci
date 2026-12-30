@@ -18,6 +18,9 @@ corners="[0][1][2][3]xstack=inputs=4:layout=0_0|w0_0|0_h0|w0_h0,scale=out_color_
 quarters=()
 for c in red lime blue white; do quarters+=(-f lavfi -i "color=c=$c:s=160x90:r=30:d=0.1,format=gbrp"); done
 run "${quarters[@]}" -filter_complex "$corners" -map "[v]" "${exact[@]}" -c:v libx264 -crf 18 "$out/corners.mp4"
+# One column in four is white: shown small, it is a quarter of white's light.
+columns="format=yuv420p,geq=lum='if(mod(X,4),16,235)':cb=128:cr=128,setparams=range=tv:color_primaries=bt709:color_trc=bt709:colorspace=bt709"
+run -f lavfi -i "color=c=black:s=320x180:r=30:d=0.1,$columns" "${exact[@]}" -c:v libx264 -crf 1 "$out/columns.mp4"
 # As phones film light: HLG with BT.2020's colours in 10 bits. The five colours are white, half grey, red, green and blue.
 light=()
 for c in white gray red lime blue; do light+=(-f lavfi -i "color=c=$c:s=320x180:r=30:d=0.1,format=gbrp"); done
