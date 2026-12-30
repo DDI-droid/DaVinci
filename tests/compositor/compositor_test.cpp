@@ -8,6 +8,7 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <chrono>
 #include <climits>
 #include <cstring>
@@ -45,7 +46,6 @@ constexpr auto kOneFinger = 200ms;
 // What the test app asks for in its modes (tests/compositor/client.cpp).
 constexpr double kHintX = 11, kHintY = 22;
 constexpr double kRegionLow = 10, kRegionHigh = 50;
-constexpr uint32_t kCursorShapeText = 9;
 constexpr uint32_t kCursorSide = 16;
 constexpr int32_t kHotspotX = 3, kHotspotY = 4;
 
@@ -65,6 +65,19 @@ uint32_t pixel(int fd, size_t offset, uint32_t stride, uint32_t width, uint32_t 
     std::memcpy(&px, row + (width / 2) * sizeof(uint32_t), sizeof(px));
     ::munmap(map, size);
     return px;
+}
+
+// Every pixel of a cursor's picture, after its size.
+std::vector<uint32_t> picture_of(const display::ReceivedCursor& c) {
+    REQUIRE(c.cursor.kind == display::CursorKind::Image);
+    std::vector<uint32_t> all{c.cursor.width, c.cursor.height};
+    for (uint32_t y = 0; y < c.cursor.height; ++y)
+        for (uint32_t x = 0; x < c.cursor.width; ++x) {
+            uint32_t p = 0;
+            REQUIRE(::pread(c.image.get(), &p, sizeof(p), off_t(y * c.cursor.stride + x * sizeof(p))) == ssize_t(sizeof(p)));
+            all.push_back(p);
+        }
+    return all;
 }
 
 uint32_t centre_pixel(const display::ReceivedFrame& r) {
@@ -518,23 +531,26 @@ TEST_CASE("compositor: scrolling reaches the app by wheel steps and by finger") 
     CHECK(r.until_printed("axis-stop 1"));
 }
 
-TEST_CASE("compositor: the cursor the app sets reaches the node to draw on the iPad") {
+TEST_CASE("compositor: the cursor the app sets reaches the node to draw on the iPad, and an arrow before that") {
     display::PointerMotion m;
     m.x = 20;
     m.y = 20;
     SUBCASE("a named shape") {
         Rig r({"cursor-shape", kColour});
         REQUIRE(r.until_printed("mapped 320x200"));
-        send_message(r.display, m);
         REQUIRE(r.until([&] { return !r.cursors.empty(); }));
-        CHECK(r.cursors.back().cursor.kind == display::CursorKind::Named);
-        CHECK(r.cursors.back().cursor.shape == kCursorShapeText);
+        const std::vector<uint32_t> arrow = picture_of(r.cursors.back());
+        CHECK(std::count_if(arrow.begin() + 2, arrow.end(), [](uint32_t p) { return p >> 24 == 255; }) > 0);
+        CHECK(r.cursors.size() == 1);
+        send_message(r.display, m);
+        REQUIRE(r.until([&] { return r.cursors.size() == 2; }));
+        CHECK(picture_of(r.cursors.back()) != arrow);
     }
     SUBCASE("an image, then none") {
         Rig r({"cursor-image", kColour});
         REQUIRE(r.until_printed("mapped 320x200"));
         send_message(r.display, m);
-        REQUIRE(r.until([&] { return !r.cursors.empty(); }));
+        REQUIRE(r.until([&] { return r.cursors.size() == 2; }));
         const auto& c = r.cursors.back();
         REQUIRE(c.cursor.kind == display::CursorKind::Image);
         CHECK(c.cursor.width == kCursorSide);

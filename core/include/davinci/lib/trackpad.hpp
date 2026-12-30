@@ -1,0 +1,24 @@
+#pragma once
+#include "davinci/lib/routing.hpp"
+
+// A program's window as a trackpad: a finger anywhere on it moves the program's cursor, which only this iPad has and draws.
+namespace dv::input {
+
+// The cursor of a program's window, on an entity of its own that stands in no machine's tree, so nothing of it leaves this iPad.
+struct CursorPlace {
+    Id window;
+    // Where it is, in the window's own units.
+    Vec2 at;
+    // How far the newest sample's finger went on the board, times the window's speed.
+    Vec2 moved;
+    // How many of the program's own moves it has followed.
+    uint32_t moves = 0;
+    uint32_t pad = 0;
+};
+
+void register_trackpad(World& w);
+
+} // namespace dv::input
+
+DV_FIELDS(dv::input::CursorPlace, window, at, moved, moves, pad)
+DV_LOCAL(dv::input::CursorPlace)
