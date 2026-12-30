@@ -1,10 +1,12 @@
 #include <doctest/doctest.h>
 
+#include <chrono>
 #include <cmath>
 #include <cstring>
 #include <memory>
 #include <numbers>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "davinci/lib/board.hpp"
@@ -17,6 +19,7 @@
 #include "gpu/faulty_device.hpp"
 #include "gpu/gpu_device.hpp"
 #include "gpu/render_whole.hpp"
+#include "stb_image_write.h"
 #include "test_world.hpp"
 
 // What follows each other in draw order onto the same textures is one render pass and looks as if it weren't, on every backend.
@@ -36,6 +39,7 @@ namespace {
 constexpr uint32_t kSide = 64;
 constexpr const char *kRed = "1,0,0,1", *kGreen = "0,1,0,1", *kBlue = "0,0,1,1";
 constexpr Vec4 kRedCard{1, 0, 0, 1}, kGreenCard{0, 1, 0, 1};
+const ViewParams kWhole{{kSide / 2, kSide / 2, 0}, 1, {kSide, kSide}, 1};
 
 struct Board {
     std::unique_ptr<World> w = test_world(0, size_t(1) << 30);
@@ -67,6 +71,19 @@ struct Board {
         load_all(*w);
         return id;
     }
+    // Until its shape is made, and nothing of that is on the device yet.
+    void replace(Id id, const std::vector<std::byte>& file) {
+        model::Model m = *w->get<model::Model>(id);
+        const Hash128 before = m.mesh;
+        m.file = w->payloads().put(file.data(), file.size(), w->step_number());
+        w->set(id, m);
+        for (int i = 0; i < 10000 && w->get<model::Model>(id)->mesh == before; ++i) {
+            w->step();
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        REQUIRE(w->get<model::Model>(id)->mesh != before);
+        w->step();
+    }
     Id card(Hash128 look, Vec3d at, Vec4 rgba = kGreenCard) {
         const Id id = w->create(lib.root());
         Placement p;
@@ -94,7 +111,12 @@ struct Board {
         w->step();
     }
     void render(const RenderOptions& options = {}) {
-        for (const Refusal& r : render_whole(*w, *renderer, {{kSide / 2, kSide / 2, 0}, 1, {kSide, kSide}, 1}, target, kSide, kSide, options).refused) FAIL_CHECK("refused: " << r.reason);
+        for (const Refusal& r : render_whole(*w, *renderer, kWhole, target, kSide, kSide, options).refused) FAIL_CHECK("refused: " << r.reason);
+    }
+    // One frame's pixels, with what is here by then.
+    std::vector<std::byte> frame() {
+        renderer->render(kWhole, target, kSide, kSide);
+        return pixels();
     }
     // How many render passes draw the board, without the one that clears it.
     int passes() {
@@ -140,6 +162,23 @@ void exchange(const std::string& name, const std::vector<std::byte>& pixels) {
 }
 
 std::vector<std::byte> ball(float radius, const char* rgba, const char* more = "") { return gltf::glb({gltf::ball({0, 0, 0}, radius, true, gltf::colour(rgba, more))}); }
+
+// A square around the origin that far towards the viewer.
+gltf::Part square(float half, float near, const std::string& material) { return gltf::rectangle({-half, -half}, {half, half}, near, material); }
+
+// Green, and so large that a shape is ready some frames before it is decoded.
+std::vector<unsigned char> large_picture() {
+    constexpr int kWide = 2048;
+    std::vector<uint8_t> rgba;
+    for (int i = 0; i < kWide * kWide; ++i) rgba.insert(rgba.end(), {0, 255, 0, 255});
+    std::vector<unsigned char> out;
+    const auto take = [](void* to, void* data, int n) {
+        const auto* from = static_cast<const unsigned char*>(data);
+        static_cast<std::vector<unsigned char>*>(to)->insert(static_cast<std::vector<unsigned char>*>(to)->end(), from, from + n);
+    };
+    stbi_write_png_to_func(take, &out, kWide, kWide, 4, rgba.data(), kWide * 4);
+    return out;
+}
 
 Resource from_world(const char* name, Kind kind, Source source, const char* type = "") {
     Resource r;
@@ -299,6 +338,55 @@ TEST_CASE("one pass: an agent's look that clears a depth as a model's does share
     b.w->step();
     CHECK(b.passes() == 3);
     looks_right();
+}
+
+TEST_CASE("one pass: while a new file is on its way, a model still drawn in its old shape hides none that is drawn later, also outside its new bounds") {
+    Device* d = scene_device();
+    if (!d) return;
+    Board b(*d);
+    const Id wide = b.model(gltf::glb({square(20, 100, gltf::colour(kRed))}), {24, 32, 0});
+    b.model(gltf::glb({square(6, -100, gltf::colour(kBlue))}), {38, 32, 0});
+    b.render();
+    b.replace(wide, gltf::glb({square(4, 0, R"({"pbrMetallicRoughness":{"metallicFactor":0,"baseColorTexture":{"index":0}}})")}, {large_picture()}));
+    REQUIRE(b.w->get<Bounds>(wide)->max.x == 4);
+    int frames = 0;
+    for (char seen = 'r'; seen == 'r' && frames < 10000; ++frames) {
+        const std::vector<std::byte> p = b.frame();
+        seen = colour_at(p, 8, 32);
+        INFO("frame " << frames << " shows " << seen);
+        REQUIRE(colour_at(p, 38, 32) == 'b');
+        b.w->step();
+    }
+    CHECK(frames > 1);
+    b.render();
+    const std::vector<std::byte> after = b.pixels();
+    CHECK(colour_at(after, 8, 32) == '.');
+    CHECK(colour_at(after, 24, 32) == 'g');
+    CHECK(colour_at(after, 38, 32) == 'b');
+}
+
+TEST_CASE("one pass: while a new look is being compiled, what is still drawn by the one before hides none that is drawn later, also outside its new bounds") {
+    Device* d = scene_device();
+    if (!d) return;
+    Board b(*d);
+    const Id card = b.card(put(*b.w, card_look(*b.w)), {24, 32, 0}, kRedCard);
+    b.model(gltf::glb({square(8, -100, gltf::colour(kBlue))}), {36, 32, 0});
+    b.render();
+    b.device.hold_compiling();
+    b.w->set(card, RenderDescription{put(*b.w, without_depth(card_look(*b.w))), {2, 2}});
+    b.w->step();
+    REQUIRE(b.w->get<Bounds>(card)->max.x == 2);
+    for (int beside = 0, frames = 0; beside < 3 && frames < 10000; beside += b.device.compiles_held > 0, ++frames) {
+        const std::vector<std::byte> p = b.frame();
+        INFO("frame " << frames);
+        REQUIRE(colour_at(p, 18, 32) == 'r');
+        REQUIRE(colour_at(p, 30, 32) == 'b');
+        b.w->step();
+    }
+    CHECK(b.device.compiles_held > 0);
+    b.device.let_go();
+    b.render();
+    CHECK_FALSE(b.device.held_too_long);
 }
 
 TEST_CASE("one pass: looks without a depth share it with each other and with the strokes between them") {
