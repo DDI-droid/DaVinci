@@ -3,6 +3,8 @@
 #include <optional>
 #include <set>
 #include <unordered_map>
+#include <unordered_set>
+#include <vector>
 
 #include "davinci/framework.hpp"
 
@@ -60,8 +62,9 @@ private:
     uint64_t after(uint64_t id) const;
     uint64_t next(uint64_t id) const;
     void leave_siblings(uint64_t id);
-    void unrank(uint64_t id) const;
-    uint64_t rank_by_key(uint64_t id) const;
+    void with_all_under(uint64_t id, std::vector<uint64_t>& out) const;
+    uint64_t without_rank(uint64_t id, std::vector<uint64_t>& out) const;
+    uint64_t rank_by_key(uint64_t id, uint64_t under, uint64_t rank) const;
     void rank_new() const;
     void rank_anew(uint64_t any) const;
 
@@ -71,7 +74,7 @@ private:
     std::set<uint64_t> tops_;
     mutable std::unordered_map<uint64_t, uint64_t> ranks_;
     // Whose rank, and that of all under them, is no longer right.
-    mutable std::vector<uint64_t> moved_;
+    mutable std::unordered_set<uint64_t> moved_;
     // Who got a rank last, and how many did before those.
     mutable std::vector<uint64_t> ranked_;
     mutable uint64_t ranked_before_ = 0;
