@@ -4,8 +4,9 @@
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
-#include <deque>
+#include <iterator>
 #include <limits>
+#include <list>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -79,7 +80,10 @@ public:
     bool under_way(Hash128 key) const { return under_way_.contains(key); }
     bool idle() const { return under_way_.empty(); }
     bool hand_over(World& w, const std::vector<Area>& views);
+    // As much of what is done as a step has room for, first come first.
     std::vector<Done> take();
+    // This one, if it is done and the step has room.
+    std::optional<Done> take(Hash128 key);
 
     void start();
     void ask_to_stop();
@@ -104,7 +108,11 @@ private:
     };
     void run();
     void put_in_order(std::unique_lock<std::mutex>& g);
+    bool room() const { return taken_ < kDonePerStep && taken_bytes_ < kBytesPerStep; }
+    Done take_out(std::list<Result>::iterator at);
 
+    // What was taken since a step last took what is done.
+    size_t taken_ = 0, taken_bytes_ = 0;
     SteadySet<Hash128, Hash128Hash> under_way_;
     std::vector<Asked> asked_;
 
@@ -112,7 +120,8 @@ private:
     std::condition_variable wake_;
     std::vector<Asked> handed_;
     std::vector<Area> views_;
-    std::deque<Result> done_;
+    std::list<Result> done_;
+    SteadyMap<Hash128, std::list<Result>::iterator, Hash128Hash> done_at_;
     size_t done_bytes_ = 0;
     bool stop_ = false;
     // Whether something came or a view moved since the jobs were put in order, and when that may be done again.
@@ -152,19 +161,39 @@ bool Loader::Pool::hand_over(World& w, const std::vector<Area>& views) {
     return any;
 }
 
+// Under the lock.
+Loader::Done Loader::Pool::take_out(std::list<Result>::iterator at) {
+    Done done = std::move(at->done);
+    ++taken_;
+    taken_bytes_ += done.bytes;
+    done_bytes_ -= done.bytes;
+    under_way_.erase(at->key);
+    done_at_.erase(at->key);
+    done_.erase(at);
+    return done;
+}
+
 std::vector<Loader::Done> Loader::Pool::take() {
     std::vector<Done> out;
     {
         std::lock_guard<std::mutex> g(m_);
-        for (size_t bytes = 0; !done_.empty() && out.size() < kDonePerStep && bytes < kBytesPerStep; done_.pop_front()) {
-            Result& r = done_.front();
-            bytes += r.done.bytes;
-            done_bytes_ -= r.done.bytes;
-            under_way_.erase(r.key);
-            out.push_back(std::move(r.done));
-        }
+        while (!done_.empty() && room()) out.push_back(take_out(done_.begin()));
     }
+    taken_ = taken_bytes_ = 0;
     if (!out.empty()) wake_.notify_all();
+    return out;
+}
+
+std::optional<Loader::Done> Loader::Pool::take(Hash128 key) {
+    if (!room() || !under_way(key)) return std::nullopt;
+    std::optional<Done> out;
+    {
+        std::lock_guard<std::mutex> g(m_);
+        const auto* at = done_at_.find(key);
+        if (!at) return std::nullopt;
+        out = take_out(*at);
+    }
+    if (out->bytes) wake_.notify_all();
     return out;
 }
 
@@ -205,6 +234,7 @@ void Loader::Pool::run() {
         g.lock();
         done_bytes_ += done.bytes;
         done_.push_back({job.key(), std::move(done)});
+        done_at_.try_emplace(job.key(), std::prev(done_.end()));
     }
     running_.fetch_sub(1);
 }
@@ -341,10 +371,18 @@ void Loader::hand_over() {
 void Loader::step() {
     hand_over();
     for (Pool* pool : pools())
-        for (Done& done : pool->take()) {
-            done.finish(w_);
-            if (block_) block_->last_push.store(w_.step_number());
-        }
+        for (Done& done : pool->take()) finish(done);
+}
+
+bool Loader::take(Hash128 h) {
+    std::optional<Done> done = reading_->take(h);
+    if (done) finish(*done);
+    return done.has_value();
+}
+
+void Loader::finish(Done& done) {
+    done.finish(w_);
+    if (block_) block_->last_push.store(w_.step_number());
 }
 
 } // namespace dv

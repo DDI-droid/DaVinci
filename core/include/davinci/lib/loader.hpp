@@ -56,6 +56,8 @@ public:
     void hand_over();
     // In dv.payloads: hands over, and takes what is done.
     void step();
+    // Takes one payload that is read already now, ahead of its turn; it counts to what the next step() takes.
+    bool take(Hash128 h);
     // Nothing is asked for that hasn't been handed in.
     bool idle() const;
 
@@ -63,6 +65,7 @@ private:
     class Pool;
     class Run;
     void stop();
+    void finish(Done& done);
     std::array<Pool*, 4> pools() const { return {reading_.get(), computing_.get(), compiling_.get(), encoding_.get()}; }
 
     World& w_;

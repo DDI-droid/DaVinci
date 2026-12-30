@@ -272,8 +272,11 @@ const PayloadBytes* Payloads::held(Hash128 h, uint64_t step) { return bring(h, s
 const PayloadBytes* Payloads::bring(Hash128 h, uint64_t step, bool ask) {
     if (!h) return nullptr;
     if (const PayloadBytes* here = get(h)) return here;
-    if (!loader)
+    if (!loader) {
         if (const PayloadBytes* read = read_now(h, step)) return read;
+    } else if (loader->take(h)) {
+        if (const PayloadBytes* here = get(h)) return here;
+    }
     if (asks_) asks_->missed_ = true;
     if (on_miss) {
         on_miss(h, ask);
