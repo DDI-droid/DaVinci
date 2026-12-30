@@ -176,6 +176,9 @@ stay, in memory and in saves, while an entity is drawn by a description that nam
 look there. Where its description can't be drawn, it is drawn as its kind is, that machine sets `RenderFailure` on it with the reason, which is never saved, and
 the agent that brought the shader is told.
 
+A look that uses a depth texture draws inside its entity's bounds: what lies outside may be hidden by a neighbour. A wider part, such as a stand or a glow
+around a model, is an entity of its own.
+
 ## Between machines
 
 Nothing goes from one machine to another because of what code does on one of them, apart from each machine's own tree, which is the same there and on the main
