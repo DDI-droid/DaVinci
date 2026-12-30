@@ -608,8 +608,8 @@ TEST_CASE("loading: what fits in one piece doesn't wait for a big picture that i
     screen.frame();
     REQUIRE(b.until([&] { return nothing_loads(*b.w); }));
 
-    // A piece takes more than its part of a frame's time, so there is one in each.
-    screen.device.each_megabyte = milliseconds(2);
+    // There is a piece in each frame, which leaves no time at all where it changes here, and a little where it doesn't.
+    screen.device.each_megabyte = milliseconds(here ? 4 : 2);
     int newest = 0;
     for (uint32_t number = 1; number <= kFrames; ++number) {
         if (here) chart.change(number);
@@ -685,6 +685,30 @@ TEST_CASE("loading: a picture that the device has no memory for is tried again")
     CHECK(refused);
     CHECK(shown);
     CHECK(screen.pictures(6) == 1);
+}
+
+TEST_CASE("loading: a picture that can't be decoded is decoded once, however long it is in view") {
+    constexpr int kFrames = 300;
+    std::atomic<int> decoded{0};
+    Reopened b([](World&, Id) {}, milliseconds(1));
+    Screened screen(b);
+    screen.renderer.views().add(render::kImageView, [&](std::span<const std::byte>, render::GpuData&, std::string& error) {
+        ++decoded;
+        error = "broken";
+        return false;
+    });
+    const Id broken = image::create(*b.w, kRedPng, sizeof(kRedPng), Placement{}, b.lib->root());
+    const auto refused = [&](const render::RenderResult& drawn) {
+        return std::any_of(drawn.refused.begin(), drawn.refused.end(), [&](const render::Refusal& r) { return r.element == broken && r.reason == "broken"; });
+    };
+    REQUIRE(b.until([&] { return refused(screen.frame()); }));
+    int told = 0;
+    for (int i = 0; i < kFrames; ++i) {
+        b.step();
+        told += refused(screen.frame());
+    }
+    CHECK(told == kFrames);
+    CHECK(decoded == 1);
 }
 
 TEST_CASE("loading: a picture that an entity shows through another component comes to it also when the one that asked first is deleted") {
