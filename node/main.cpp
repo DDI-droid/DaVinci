@@ -138,6 +138,7 @@ Args parse(int argc, char** argv) {
         else if (k == "--rate") a.rate = std::stof(next());
         else if (k == "--all-interfaces") a.all_interfaces = true;
         else if (k == "--address") a.address = link_address(next());
+        else if (k == "--no-port-mapping") continue;
         else if (k == "--key") a.key = next();
         else if (k == "--cert") a.cert = next();
         else if (k == "--tell") a.tell = int(number(next()));

@@ -20,6 +20,8 @@ public:
     void poll();
     // Sends the answer; a device that is away asks again once it is back.
     void answer(net::LinkId to, const net::Answer& answer) { net::send_message(stack_, to, net::bytes_of(answer)); }
+    // Sends every paired device that is here what it didn't ask for.
+    void tell(const net::Answer& news);
     const net::QuicStack& stack() const { return stack_; }
 
 private:

@@ -535,7 +535,74 @@ TEST_CASE("cluster link: what the node process heard but didn't answer is asked 
         answer = device->poll();
         return answer && answer->number == ask;
     }));
-    CHECK(device->board_endpoint(7) == "127.0.0.1:7#" + again.cluster.stack().key());
+    CHECK(device->board_endpoint({.port = 7}) == "127.0.0.1:7#" + again.cluster.stack().key());
+}
+
+TEST_CASE("cluster link: where the cluster says it is dialed, asked or not, is where it is dialed from then on, at home first, and what is kept with the pairing") {
+    Cluster cluster;
+    Paired paired = cluster.list();
+    auto front = std::make_unique<Front>(paired);
+    const auto device = front->device("paired-a", paired.new_code());
+    REQUIRE(front->lets_in(*device));
+    const std::string key = "#" + front->cluster.stack().key(), home = front->cluster.stack().local_addresses().front(), outside = "203.0.113.7:7702";
+    CHECK(device->cluster() == home + key);
+
+    front->cluster.tell({.cluster = {"127.0.0.1:9", home}, .cluster_outside = outside});
+    std::optional<dv::net::Answer> news;
+    REQUIRE(front->until([&] { return (news = device->poll()).has_value(); }));
+    CHECK(news->number == 0);
+    CHECK(device->cluster() == "127.0.0.1:9," + home + "," + outside + key);
+
+    // With that alone it finds the cluster again.
+    dv::net::ClusterLink kept(identity_of("paired-a"), dv::MachineKind::IPad, device->cluster());
+    device->pause();
+    kept.list();
+    CHECK(front->lets_in(kept));
+    CHECK(kept.cluster() == device->cluster());
+}
+
+TEST_CASE("cluster link: a board is dialed where the cluster was reached and then from outside, and by an iPad that is outside only there") {
+    Cluster cluster;
+    Paired paired = cluster.list();
+    Front front(paired);
+    const auto device = front.device("paired-a", paired.new_code());
+    REQUIRE(front.lets_in(*device));
+    const std::string key = "#" + front.cluster.stack().key(), outside = "203.0.113.7", here = "127.0.0.1";
+    CHECK(device->board_endpoint({.port = 7, .cluster_outside = outside + ":6"}) == here + ":7" + key);
+    CHECK(device->board_endpoint({.port = 7, .outside = outside + ":8", .cluster_outside = outside + ":6"}) == here + ":7," + outside + ":8" + key);
+    CHECK(device->board_endpoint({.port = 7, .outside = here + ":8", .cluster_outside = here + ":6"}) == here + ":8" + key);
+    // Another program may have the board's number on the router, so it waits for the answer that says which is the board's.
+    CHECK(device->board_endpoint({.port = 7, .cluster_outside = here + ":6"}).empty());
+}
+
+TEST_CASE("cluster link: an ask whose answer says that more follows goes again when the cluster is reached anew, until its last answer") {
+    Cluster cluster;
+    Paired paired = cluster.list();
+    Front front(paired, false);
+    const auto device = front.device("paired-a", paired.new_code());
+    REQUIRE(front.until([&] { return !device->poll() && front.asked.size() == 2; }));
+    const std::uint32_t ask = device->open(5);
+    const auto asked = [&] { return std::count_if(front.asked.begin(), front.asked.end(), [&](const dv::net::Ask& a) { return a.number == ask; }); };
+    const auto answer = [&](dv::net::Answer with) {
+        with.number = ask;
+        front.cluster.tell(with);
+        std::optional<dv::net::Answer> got;
+        CHECK(front.until([&] { return (got = device->poll()).has_value(); }));
+        return got.value_or(dv::net::Answer{});
+    };
+    REQUIRE(front.until([&] { return !device->poll() && asked() == 1; }));
+    const dv::net::Answer first = answer({.board = 5, .port = 7, .more = true});
+    CHECK(first.port == 7);
+    CHECK(first.more);
+    device->pause();
+    device->unpause();
+    CHECK(front.until([&] { return !device->poll() && asked() == 2; }));
+    CHECK(answer({.board = 5, .port = 7, .outside = "203.0.113.7:8"}).outside == "203.0.113.7:8");
+    device->pause();
+    device->unpause();
+    const std::uint32_t last = device->list();
+    CHECK(front.until([&] { return !device->poll() && front.asked.back().number == last; }));
+    CHECK(asked() == 2);
 }
 
 TEST_CASE("cluster link: with an address where nothing answers it still finds the node process where it was before") {

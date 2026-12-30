@@ -72,7 +72,7 @@ std::vector<std::byte> bytes_of(const Answer& answer) {
 
 std::optional<Answer> read_answer(std::span<const std::byte> bytes) {
     Reader in(bytes);
-    Answer answer{in.u32(), in.u64(), in.u16(), in.str(), {}};
+    Answer answer{in.u32(), in.u64(), in.u16(), {}, false, in.str(), {}, {}, {}};
     while (!in.done()) answer.boards.push_back({in.u64(), in.str(), in.get<std::int64_t>(), in.u8() != 0});
     return if_whole(in, std::move(answer));
 }
@@ -169,10 +169,12 @@ void ClusterLink::take(Answer answer) {
     answers_.push_back(std::move(answer));
 }
 
-std::string ClusterLink::board_endpoint(std::uint16_t port) const {
+std::string ClusterLink::cluster() const { return addresses_.front() + "#" + key_; }
+
+std::string ClusterLink::board_endpoint(const Answer& answer) const {
     const auto stats = stack_.link_stats(link_);
     const std::string reached = stats && !stats->peer_path.empty() ? stats->peer_path : addresses_.front();
-    return reached.substr(0, reached.rfind(':') + 1) + std::to_string(port) + "#" + key_;
+    return reached.substr(0, reached.rfind(':') + 1) + std::to_string(answer.port) + "#" + key_;
 }
 
 void ClusterLink::set_address(const std::string& address) {

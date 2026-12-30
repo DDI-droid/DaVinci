@@ -1,0 +1,121 @@
+#!/usr/bin/env bash
+# Builds, restarts or removes, as root, a home behind a real router, miniupnpd: the main node and an iPad in it, and the place outside where the iPad goes.
+set -euo pipefail
+
+NAMESPACES=(far-router far-node far-home far-away)
+FILES=/run/far-router
+OUTSIDE=11.7.0.1 # Miniupnpd maps nothing on an address that is private or meant for documentation.
+
+link() {
+    ip link add "$2" netns "$1" type veth peer name net netns "$3"
+    ip -n "$3" addr add "$4" dev net
+    ip -n "$3" addr add "$5" dev net
+    ip -n "$1" link set "$2" up
+    ip -n "$3" link set net up
+    ip -n "$3" route add default via "$6" dev net
+    ip -n "$3" -6 route add default via "$7" dev net
+}
+
+# Lets everything out, and in only what belongs to that or was mapped; the home's own traffic to the address outside it turns round, as many routers do.
+rules() {
+    ip netns exec far-router nft -f - <<RULES
+flush ruleset
+table inet filter {
+    chain miniupnpd { }
+    chain prerouting_miniupnpd { }
+    chain postrouting_miniupnpd { }
+    # Nothing outside carries a home's own addresses.
+    chain arriving {
+        type filter hook prerouting priority -300;
+        iifname "wan" ip daddr 10.0.0.0/8 drop
+    }
+    chain input {
+        type filter hook input priority 0;
+        iifname "wan" meta l4proto udp drop
+        iifname "lan" udp dport { 1900, 5351 } counter
+    }
+    chain forward {
+        type filter hook forward priority 0; policy drop;
+        ct state established,related accept
+        iifname "lan" accept
+        jump miniupnpd
+    }
+    chain prerouting {
+        type nat hook prerouting priority -100;
+        jump prerouting_miniupnpd
+        iifname "lan" ip daddr $OUTSIDE meta l4proto udp dnat ip to 10.7.0.2
+    }
+    chain postrouting {
+        type nat hook postrouting priority 100;
+        jump postrouting_miniupnpd
+        oifname "wan" ip saddr 10.7.0.0/24 masquerade
+        iifname "lan" oifname "lan" ct status dnat masquerade
+    }
+}
+RULES
+}
+
+# PCP=no leaves the router with UPnP only, and LEASE is the most seconds it gives a port away for.
+settings() {
+    cat <<CONF
+ext_ifname=wan
+listening_ip=lan
+enable_pcp_pmp=${PCP:-yes}
+enable_upnp=yes
+system_uptime=no
+secure_mode=yes
+uuid=5b7b0e3e-6d4c-4c43-9d51-0f1d2f3a4b5c
+min_lifetime=1
+max_lifetime=${LEASE:-86400}
+CONF
+}
+
+start() { ip netns exec far-router miniupnpd -f "$FILES/conf" -P "$FILES/pid"; }
+
+stop() {
+    [ -f "$FILES/pid" ] || return 0
+    local pid
+    pid=$(cat "$FILES/pid")
+    kill "$pid" 2>/dev/null || true
+    while kill -0 "$pid" 2>/dev/null; do sleep 0.05; done
+    rm -f "$FILES/pid"
+}
+
+up() {
+    mkdir -p "$FILES"
+    settings > "$FILES/conf"
+    for ns in "${NAMESPACES[@]}"; do
+        ip netns add "$ns"
+        ip netns exec "$ns" sysctl -qw net.ipv6.conf.all.accept_dad=0 net.ipv6.conf.default.accept_dad=0
+        ip -n "$ns" link set lo up
+    done
+    ip netns exec far-router sysctl -qw net.ipv4.ip_forward=1 net.ipv6.conf.all.forwarding=1
+    ip -n far-router link add lan type bridge
+    ip -n far-router link set lan up
+    ip -n far-router addr add 10.7.0.1/24 dev lan
+    ip -n far-router addr add fe80::1/64 dev lan
+    ip -n far-router addr add 2001:db8:7::1/64 dev lan
+    link far-router node far-node 10.7.0.2/24 2001:db8:7::2/64 10.7.0.1 fe80::1
+    link far-router home far-home 10.7.0.3/24 2001:db8:7::3/64 10.7.0.1 fe80::1
+    link far-router wan far-away 11.7.0.2/24 2001:db8:11::2/64 "$OUTSIDE" 2001:db8:11::1
+    ip -n far-router link set node master lan
+    ip -n far-router link set home master lan
+    ip -n far-router addr add "$OUTSIDE/24" dev wan
+    ip -n far-router addr add 2001:db8:11::1/64 dev wan
+    rules
+    start
+}
+
+down() {
+    stop
+    for ns in "${NAMESPACES[@]}"; do ip netns del "$ns" 2>/dev/null || true; done
+    rm -rf "$FILES"
+}
+
+case "${1:-}" in
+    up) down; up ;;
+    down) down ;;
+    # As after a power cut: it has forgotten every port.
+    restart) stop; rules; start ;;
+    *) echo "usage: $0 up|down|restart" >&2; exit 2 ;;
+esac
