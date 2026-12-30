@@ -35,6 +35,7 @@ add_executable(dv_code_process_tests
   node_process_test.cpp
   node_test.cpp
   observers_test.cpp
+  other_node_test.cpp
   pairing_test.cpp
   payloads_test.cpp
   programs_test.cpp
