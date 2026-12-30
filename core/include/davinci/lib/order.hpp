@@ -50,6 +50,8 @@ public:
     uint64_t rank(Id id) const;
     // f(Id) for each entity that got a rank since `seen`, which moves on; false when that is too long ago to know them.
     bool follow_ranks(uint64_t& seen, const std::function<void(Id)>& f) const;
+    // How many wait for a rank until somebody asks for one, each for all under it too.
+    size_t unranked() const { return moved_.size(); }
 
 private:
     // Neighbours in tree order, 0 for none: the last under an entity, the one before it, the one after all under it, and the next.
