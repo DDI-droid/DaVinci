@@ -974,10 +974,20 @@ TEST_CASE("program touch: a program draws as often as the display of the iPad th
     CHECK(at_120 > 1.6 * at_60);
 }
 
-TEST_CASE("program touch: every window of a program says who controls it, also on an iPad that joins later, and only while it shows that program") {
+TEST_CASE("program touch: every window of a program says who controls it, also on an iPad that joins later, and only while it shows that program; what else is written there counts for nothing") {
     Both b("show 336699");
     b.control({b.one.here, process::Control::Exclusive});
     CHECK(b.controls(b.one));
+    const process::ControlledBy wrong{b.other.here, process::Control::Exclusive};
+    b.r.w.set(b.t.window, wrong);
+    b.other.w().set(b.theirs, wrong);
+    b.second.touch(1, Phase::Down, b.t.at({100, 60}));
+    b.first.touch(1, Phase::Down, b.t.at({40, 50}));
+    b.settle();
+    REQUIRE(b.t.count("touch-down") == 1);
+    CHECK(place(said(b.t.log, "touch-down").back()) == pixel(40, 50));
+    CHECK(b.controls(b.one));
+
     b.r.join(std::make_unique<IPad>("programs-pad-late", b.r.main));
     IPad& late = b.r.pad(2);
     const Id there = shared_with(b.r, b.t.window, late);
@@ -1079,6 +1089,8 @@ TEST_CASE("program touch: a Pencil that only hovers neither takes control nor ke
     pencil(b.second, 2, Phase::Down, {60, 70});
     CHECK(b.t.says("pen-out"));
     CHECK(b.t.says("pen-down"));
+    const std::string log = slurp(b.t.log);
+    CHECK(log.find("pen-out") < log.find("pen-down"));
     CHECK(b.controls(b.other));
     pencil(b.first, 1, Phase::Hover, {25, 30});
     pencil(b.second, 2, Phase::Up, {60, 70});
