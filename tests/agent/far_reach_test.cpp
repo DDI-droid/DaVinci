@@ -1,10 +1,14 @@
 // An iPad that is paired at home reaches its cluster and its boards from outside, through a real router between two networks (router.sh).
+#include <arpa/inet.h>
+#include <dlfcn.h>
 #include <doctest/doctest.h>
 #include <fcntl.h>
+#include <netdb.h>
 #include <sched.h>
 #include <unistd.h>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <cstdlib>
@@ -24,14 +28,38 @@ using namespace std::chrono_literals;
 
 namespace {
 
+// The iPad is on a network with IPv6 only.
+std::atomic<bool> only_ipv6 = false;
+
+// An IPv4 address as such a network names it, and any other host as it is.
+std::string translated(const char* host) {
+    in6_addr named{};
+    if (!host || ::inet_pton(AF_INET, host, &named.s6_addr[12]) != 1) return host ? host : "";
+    named.s6_addr[1] = 0x64;
+    named.s6_addr[2] = 0xff;
+    named.s6_addr[3] = 0x9b;
+    char text[INET6_ADDRSTRLEN];
+    return ::inet_ntop(AF_INET6, &named, text, sizeof(text));
+}
+
+} // namespace
+
+// On such a network Apple's resolver names the IPv6 address that leads to an IPv4 one, which glibc's never does.
+extern "C" int getaddrinfo(const char* host, const char* service, const addrinfo* hints, addrinfo** found) {
+    static const auto system = reinterpret_cast<decltype(&::getaddrinfo)>(::dlsym(RTLD_NEXT, "getaddrinfo"));
+    return system(only_ipv6 ? translated(host).c_str() : host, service, hints, found);
+}
+
+namespace {
+
 using Clock = std::chrono::steady_clock;
 
 // Each needs root, for its networks, and the program miniupnpd.
 const auto kNeedsRouter = doctest::skip(std::getenv("DV_FAR_ROUTER") == nullptr);
 
 constexpr const char *kPad = "n7-app-pad", *kStranger = "far-stranger";
-// Where the main node is at home, and where the router has it outside.
-const std::string kInside = "10.7.0.2:", kOutside = "11.7.0.1:";
+// Where the main node is at home, over IPv6 too, and where the router has it outside.
+const std::string kInside = "10.7.0.2:", kInside6 = "[2001:db8:7::2]:", kOutside = "11.7.0.1:";
 
 double ms_since(Clock::time_point then) { return std::chrono::duration<double, std::milli>(Clock::now() - then).count(); }
 
@@ -47,11 +75,13 @@ void go(const std::string& place) { enter("/run/netns/far-" + place); }
 
 Run router(const std::string& command, const std::string& options = {}) { return run(options + " bash " + DV_TESTS_DIR + "/agent/router.sh " + command + " 2>&1"); }
 
-// Whether anything in the home has asked the router for a port, or looked for one that gives them.
-bool router_was_asked() {
-    const Run rules = run("ip netns exec far-router nft list chain inet filter input 2>&1");
-    REQUIRE_MESSAGE(rules.output.find("counter packets") != std::string::npos, rules.output);
-    return rules.output.find("counter packets 0 ") == std::string::npos;
+// How often anything in the home has asked the router for a port, at 5351, or looked for one that speaks UPnP, at 1900.
+int asked_at(const std::string& port) {
+    const Run rules = run("ip netns exec far-router nft list chain inet filter arriving 2>&1");
+    const std::string count = "dport " + port + " counter packets ";
+    const std::size_t at = rules.output.find(count);
+    REQUIRE_MESSAGE(at != std::string::npos, rules.output);
+    return std::stoi(rules.output.substr(at + count.size()));
 }
 
 // A home with a router, and the main node in it.
@@ -69,12 +99,17 @@ struct Home {
         node.reset();
         router("down");
         enter("/proc/1/ns/net");
+        only_ipv6 = false;
     }
     void start(const std::vector<std::string>& more = {}) {
         std::vector<std::string> options = {"--all-interfaces", "--port", "7700"};
         options.insert(options.end(), more.begin(), more.end());
         go("node");
         node.emplace("", log, kCompileMs, options);
+    }
+    // Whether its log says that it is reached here from outside.
+    bool says_outside(const std::string& at) const {
+        return within(20s, [&] { return text_of(log).find("from outside this home, paired iPads reach this main node at " + at + "\n") != std::string::npos; });
     }
     // An iPad in the home that has just scanned the code.
     Asking pair() const {
@@ -165,8 +200,8 @@ TEST_CASE("far reach: an iPad that was paired at home finds its cluster from out
     Asking cluster = home.pair();
     const std::uint64_t first = cluster.make("First"), second = cluster.make("Second");
     REQUIRE_MESSAGE(knows_outside(cluster), text_of(home.log));
-    CHECK(router_was_asked());
-    CHECK(said(home.log, "from outside this home, paired iPads reach this main node at ") == kOutside + "7700");
+    CHECK(asked_at("5351") > 0);
+    CHECK(home.says_outside(kOutside + "7700 and " + kInside6 + "7700"));
     CHECK(cluster.link.cluster().starts_with(kInside));
 
     carry("away", cluster);
@@ -286,7 +321,79 @@ TEST_CASE("far reach: with --no-port-mapping the router is asked for nothing, an
     OpenBoard one{cluster, cluster.make("First")};
     REQUIRE(one.joined());
     CHECK(one.stats().peer_path == kInside + "7701");
-    CHECK_FALSE(router_was_asked());
+    CHECK(asked_at("5351") == 0);
+    CHECK(asked_at("1900") == 0);
+}
+
+TEST_CASE("far reach: where no router gives ports the main node says so, and it stops without waiting for one" * kNeedsRouter) {
+    Home home("MAPS=no");
+    home.start();
+    Asking cluster = home.pair();
+    CHECK(cluster.make("First"));
+    REQUIRE(within(20s, [] { return asked_at("1900") > 0; }));
+    const auto stopped = Clock::now();
+    CHECK(home.node->stop() == 0);
+    MESSAGE("stopped in " << ms_since(stopped) << " ms while it looked for a router");
+    CHECK(ms_since(stopped) < 3000);
+    home.start();
+    said(home.log, "no router gives this main node a port: paired iPads reach it at home only");
+}
+
+TEST_CASE("far reach: an iPad that was put away at home is back at its board without a second round of probes" * kNeedsRouter) {
+    Home home;
+    home.start();
+    Asking cluster = home.pair();
+    OpenBoard one{cluster, cluster.make("First")};
+    REQUIRE(one.joined());
+    REQUIRE(one.until([&] { return one.knows_outside(); }));
+    std::vector<double> took;
+    for (int i = 0; i < 5; ++i) {
+        const std::uint64_t connections = one.stats().connections;
+        carry("home", cluster, &one);
+        const auto opened = Clock::now();
+        REQUIRE(comes_back(one, connections));
+        took.push_back(ms_since(opened));
+        CHECK(one.stats().peer_path == kInside + "7701");
+    }
+    std::sort(took.begin(), took.end());
+    MESSAGE("back in " << took.front() << " to " << took.back() << " ms, most often " << took[2]);
+    CHECK(took[2] < 100);
+}
+
+TEST_CASE("far reach: over IPv6 the iPad comes in at the main node's own address, once the router has opened its firewall for it" * kNeedsRouter) {
+    // The last router has no address outside itself, as at many providers.
+    const std::string both = kOutside + "7700 and " + kInside6 + "7700";
+    for (const auto& how : {std::pair{"AWAY=6", both}, std::pair{"AWAY=6 PCP=no", both}, std::pair{"AWAY=6 WAN=100.64.0.1", kInside6 + "7700"}}) {
+        const std::string options = how.first;
+        CAPTURE(options);
+        Home home(options);
+        home.start();
+        Asking cluster = home.pair();
+        const std::uint64_t first = cluster.make("First");
+        CHECK_MESSAGE(home.says_outside(how.second), text_of(home.log));
+
+        carry("away", cluster);
+        OpenBoard one{cluster, first};
+        REQUIRE_MESSAGE(one.joined(), one.endpoint << ": " << text_of(home.log));
+        MESSAGE(options << ": joined " << ms_since(one.asked) << " ms after it was asked for");
+        CHECK(one.stats().peer_path == kInside6 + "7701");
+    }
+}
+
+TEST_CASE("far reach: a network with IPv6 only reaches a home with IPv4 only at the addresses the iPad's system names for it" * kNeedsRouter) {
+    Home home("AWAY=translated");
+    home.start();
+    Asking cluster = home.pair();
+    const std::uint64_t first = cluster.make("First");
+    REQUIRE_MESSAGE(knows_outside(cluster), text_of(home.log));
+    CHECK(cluster.link.cluster().find('[') == std::string::npos);
+
+    only_ipv6 = true;
+    carry("away", cluster);
+    OpenBoard one{cluster, first};
+    REQUIRE_MESSAGE(one.joined(), one.endpoint << ": " << text_of(home.log));
+    CHECK(one.endpoint.starts_with(kOutside + "7701#"));
+    CHECK(one.stats().peer_path == "[64:ff9b::b07:1]:7701");
 }
 
 TEST_CASE("far reach: a machine that isn't paired gets nothing from outside, neither from the cluster nor from a board" * kNeedsRouter) {
