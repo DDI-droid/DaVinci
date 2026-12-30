@@ -678,14 +678,19 @@ void Renderer::tell(const Coming& c) {
 
 // Gives the turn to the entity that has found no time for longest, of those that still wait for something small.
 void Renderer::give_turn() {
+    turn_ = {};
+    if (late_.empty()) return;
     std::unordered_map<uint64_t, uint64_t> still;
-    for (const auto& [key, c] : coming_)
+    for (const auto& [key, c] : coming_) {
+        if (!c->small()) continue;
         for (const uint64_t v : c->waiting)
-            if (const auto late = late_.find(v); late != late_.end() && c->small() && w_.alive(Id(v))) still.insert(*late);
+            if (const auto late = late_.find(v); late != late_.end() && w_.alive(Id(v))) still.insert(*late);
+    }
     late_ = std::move(still);
     const auto longest = std::ranges::min_element(late_, {}, [](const auto& late) { return late.second; });
-    turn_ = longest == late_.end() ? Id{} : Id(longest->first);
-    if (turn_) late_.erase(longest);
+    if (longest == late_.end()) return;
+    turn_ = Id(longest->first);
+    late_.erase(longest);
 }
 
 // Sends what is made until the time is up, first what is small, and has more made while there is room and time; at least one of each, in their turn.
