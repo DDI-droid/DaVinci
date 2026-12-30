@@ -307,6 +307,27 @@ TEST_CASE("far reach: a router that speaks only UPnP lets the iPad in too, and a
     CHECK(took < 1500);
 }
 
+TEST_CASE("far reach: an iPad that leaves the house with the app open goes on from outside at once, and inside when it is back" * kNeedsRouter) {
+    Home home;
+    home.start();
+    Asking cluster = home.pair();
+    OpenBoard one{cluster, cluster.make("First")};
+    REQUIRE(one.joined());
+    REQUIRE_MESSAGE(knows_outside(cluster), text_of(home.log));
+    REQUIRE(one.until([&] { return one.knows_outside(); }));
+    for (const bool outside : {true, false}) {
+        const std::string way = outside ? "leave" : "return";
+        CAPTURE(way);
+        const Clock::time_point went = Clock::now();
+        REQUIRE(router(way).code == 0);
+        CHECK(one.until([&] { return one.up() && one.stats().peer_path.starts_with(kOutside) == outside; }));
+        const double took = ms_since(went);
+        MESSAGE(way << ": the board goes on at " << one.stats().peer_path << " " << took << " ms later: " << one.stats().path_history);
+        CHECK(took < 3000);
+        CHECK(cluster.boards().size() == 1);
+    }
+}
+
 TEST_CASE("far reach: over UPnP the router sends the port to a machine's new address at home once that asks again" * kNeedsRouter) {
     const Home home("PCP=no SECURE=no");
     const auto machine = neighbour("7700", 2);
