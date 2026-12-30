@@ -343,11 +343,17 @@ std::optional<Compiled> read_compiled(const std::string& path, std::string* why)
         return std::string(std::istreambuf_iterator<char>(file), {});
     };
     const std::string record = read(".record"), spirv = read(".spv");
-    const std::optional<Shader> shader = decode_shader(std::as_bytes(std::span(record)), why->empty() ? why : nullptr);
-    if (!shader) return std::nullopt;
+    const auto recorded = std::as_bytes(std::span(record));
+    std::string undecoded;
+    const std::optional<Shader> shader = decode_shader(recorded, &undecoded);
+    if (!shader) {
+        if (why->empty()) *why = path + ".record: " + undecoded;
+        return std::nullopt;
+    }
     const auto code = std::as_bytes(std::span(spirv));
     Compiled c{*shader, {code.begin(), code.end()}, {}};
     for (const EntryPoint& entry : shader->entries) c.msl.push_back(read("." + entry.name + ".metal"));
+    if (why->empty() && !std::ranges::equal(payloads_of(c).back(), recorded)) *why = path + ": its files are not of one build";
     return why->empty() ? std::optional(std::move(c)) : std::nullopt;
 }
 
