@@ -3,6 +3,7 @@
 #import <Metal/Metal.h>
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -196,10 +197,10 @@ TEST_CASE("metal video: each second of a file has its colours, whichever codec a
     }
 }
 
-TEST_CASE("metal video: a file's colours are those it was made with, by BT.601 too, in full range, and when it names nothing") {
+TEST_CASE("metal video: a file's colours are those it was made with, by BT.601 and BT.2020 too, in full range, and when it names nothing") {
     MetalDevice* d = metal_device();
     if (!d) return;
-    for (const char* name : {"bt601.mp4", "full-range.mp4", "unnamed-180.mp4", "unnamed-720.mp4"}) {
+    for (const char* name : {"bt601.mp4", "full-range.mp4", "unnamed-180.mp4", "unnamed-720.mp4", "bt2020.mp4"}) {
         INFO(name);
         Ipad s(*d, 320, 320);
         const Id id = s.video(media(name));
@@ -275,17 +276,35 @@ TEST_CASE("metal video: a file with a damaged picture plays on right after it") 
     CHECK(s.why(id).empty());
 }
 
-TEST_CASE("metal video: one in HDR, as phones film it, isn't shown in wrong colours but says so") {
+// Above sixteen greys, from none of the film's signal to all of it; below white, half grey, red, lime, blue, yellow, magenta and cyan, of which white has 203 nits.
+TEST_CASE("metal video: a film in HDR shows in the board's light, with white as white and no grey darker than the one before") {
     MetalDevice* d = metal_device();
     if (!d) return;
-    for (const char* name : {"hlg.mp4", "pq.mp4"}) {
-        INFO(name);
+    // In sRGB's 8 bits, calculated apart from the shader by the same reports of the ITU.
+    const std::pair<const char*, std::array<Vec4, 8>> films[] = {
+        {"hlg.mp4", {{{229, 229, 229}, {128, 128, 128}, {231, 47, 25}, {80, 230, 54}, {44, 18, 205}, {229, 229, 57}, {226, 49, 222}, {79, 228, 228}}}},
+        {"pq.mp4", {{{229, 229, 229}, {128, 128, 128}, {249, 0, 0}, {11, 233, 0}, {0, 0, 235}, {229, 230, 0}, {234, 1, 235}, {0, 230, 230}}}},
+    };
+    for (const auto& film : films) {
+        INFO(film.first);
         Ipad s(*d, 320, 180);
-        const Id id = s.video(media(name));
-        const auto end = Clock::now() + 10s;
-        while (s.why(id).empty() && Clock::now() < end) s.draw();
-        CHECK(s.why(id).starts_with("its file is in HDR"));
-        CHECK(alike(s.draw().at(160, 90), working_colour(kPlainLook)));
+        const Id id = s.video(media(film.first));
+        const auto want = [&](size_t i) { return working_colour({film.second[i].x / 255, film.second[i].y / 255, film.second[i].z / 255, 1}); };
+        const bool white = s.until(20, 135, want(0));
+        INFO("white is " << rgba(s.pixels.at(20, 135)) << "; " << s.why(id));
+        REQUIRE(white);
+        for (uint32_t i = 1; i < film.second.size(); ++i) {
+            const Vec4 got = s.pixels.at(20 + 40 * i, 135);
+            INFO("colour " << i << " is " << rgba(got) << " and not " << rgba(want(i)));
+            CHECK(alike(got, want(i)));
+        }
+        const bool all_apart = std::string_view(film.first) == "hlg.mp4";
+        for (uint32_t i = 0; i < 16; ++i) {
+            const Vec4 grey = s.pixels.at(10 + 20 * i, 45), before = i ? s.pixels.at(20 * i - 10, 45) : Vec4{-1, -1, -1, 1};
+            INFO("grey " << i << " is " << rgba(grey) << " after " << rgba(before));
+            CHECK((all_apart ? grey.y > before.y : grey.y >= before.y));
+            CHECK(alike(grey, {grey.y, grey.y, grey.y, 1}, 0.01f));
+        }
     }
 }
 

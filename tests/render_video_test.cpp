@@ -118,7 +118,7 @@ struct Decoders {
     int fail = 0;
     // How many pictures may be begun.
     size_t may = SIZE_MAX;
-    bool out_of_order = false, hdr = false;
+    bool out_of_order = false;
     std::chrono::milliseconds takes{0};
 
     void hold(bool on) { let(on ? 0 : SIZE_MAX); }
@@ -149,7 +149,6 @@ public:
         next_ = file.pictures.size();
         refuses_ = false;
         const std::lock_guard lock(all_.m);
-        if (all_.hdr) return Opened::Hdr;
         if (all_.open == all_.most) return Opened::TooMany;
         ++all_.open;
         ++all_.opened;
@@ -821,17 +820,6 @@ TEST_CASE("video player: while the app is away, only the picture on show and the
     p.decoders.hold(false);
     p.step(10);
     p.shows_what_is_due(id);
-}
-
-TEST_CASE("video player: a video in HDR stays plain, and says how to make one that plays") {
-    Pad p;
-    p.decoders.hdr = true;
-    const Id id = p.video(kHevc);
-    CHECK(p.until([&] { return !p.why(id).empty(); }));
-    CHECK(p.why(id).starts_with("its file is in HDR"));
-    CHECK(p.why(id).ends_with("out.mp4 makes one that plays"));
-    CHECK(p.plain(id));
-    CHECK(p.player.decoding() == 0);
 }
 
 TEST_CASE("video player: one that lost its decoder while the app was away goes on with another") {
