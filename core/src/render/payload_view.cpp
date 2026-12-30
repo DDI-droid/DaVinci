@@ -5,6 +5,7 @@
 #include <algorithm>
 
 #include "davinci/render/colour.hpp"
+#include "davinci/render/device.hpp"
 #include "davinci/render/model_look.hpp"
 #include "image_tags.hpp"
 
@@ -57,20 +58,31 @@ bool image_view(std::span<const std::byte> payload, GpuData& out, std::string& e
     return true;
 }
 
+uint64_t image_bytes(std::span<const std::byte> payload) {
+    int width = 0, height = 0, channels = 0;
+    if (!stbi_info_from_memory(reinterpret_cast<const stbi_uc*>(payload.data()), int(payload.size()), &width, &height, &channels)) return 0;
+    return uint64_t(width) * uint64_t(height) * bytes_per_pixel(kWorkingFormat);
+}
+
 } // namespace
 
 PayloadViews::PayloadViews() {
     add(kBytesView, bytes_view);
-    add(kImageView, image_view);
+    add(kImageView, image_view, image_bytes);
     add(kModelMeshView, model_mesh_view);
-    add(kModelPicturesView, model_pictures_view);
+    add(kModelPicturesView, model_pictures_view, model_pictures_bytes);
 }
 
-void PayloadViews::add(std::string name, PayloadView view) { views_[std::move(name)] = std::move(view); }
+void PayloadViews::add(std::string name, PayloadView view, PayloadSize size) { views_[std::move(name)] = {std::move(view), std::move(size)}; }
 
 const PayloadView* PayloadViews::find(std::string_view name) const {
     auto it = views_.find(name);
-    return it == views_.end() ? nullptr : &it->second;
+    return it == views_.end() ? nullptr : &it->second.make;
+}
+
+uint64_t PayloadViews::size(std::string_view name, std::span<const std::byte> payload) const {
+    const auto it = views_.find(name);
+    return it == views_.end() || !it->second.size ? payload.size() : it->second.size(payload);
 }
 
 } // namespace dv::render

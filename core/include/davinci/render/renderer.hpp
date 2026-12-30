@@ -1,6 +1,5 @@
 #pragma once
 #include <chrono>
-#include <deque>
 #include <map>
 #include <memory>
 #include <optional>
@@ -94,7 +93,8 @@ private:
         DeviceHandle handle = kNoHandle;
         uint64_t used = 0;
     };
-    struct Made;
+    // A payload on its way to the device.
+    struct Coming;
     // A payload made into GPU data through a view, for a usage.
     struct PayloadKey {
         Hash128 payload;
@@ -107,9 +107,6 @@ private:
         uint64_t size = 0;
         uint32_t width = 0, height = 0;
         Format format = kWorkingFormat;
-        // What it is made from, of which so many bytes are on the device; null once all are.
-        std::shared_ptr<Made> from;
-        uint64_t sent = 0;
     };
     // Whether a payload is on the device: not yet, or never, for which there is an error.
     enum class OnDevice : uint8_t { All, Coming, Never };
@@ -169,16 +166,20 @@ private:
     std::string check_component_binds(const Prepared& p, uint32_t index, const TypeInfo& t) const;
     void note_missing(Hash128 h);
     bool payload_of(Id entity, const Resource& r, Hash128& h, std::string& error) const;
-    std::shared_ptr<Made> made(Id entity, Hash128 h, const std::string& view);
-    OnDevice on_device(Id entity, const Resource& r, const PayloadKey& key, std::string& error);
-    void send_payloads(std::chrono::steady_clock::time_point until);
-    bool payload_here(Id entity, const Resource& r, uint32_t usage);
-    bool image_here(Id entity);
+    std::shared_ptr<Coming> ask_for(Id entity, const Resource& r, const PayloadKey& key);
+    OnDevice on_device(Id entity, const Resource& r, const PayloadKey& key, bool first, std::string& error);
+    bool wanted(const PayloadKey& key, const Coming& c) const;
+    void bring_payloads(std::chrono::steady_clock::time_point until);
+    bool make_ahead(const PayloadKey& key, const std::shared_ptr<Coming>& c);
+    bool send(const PayloadKey& key, const std::shared_ptr<Coming>& c, std::chrono::steady_clock::time_point until);
+    void let_go(const PayloadKey& key);
+    bool payload_here(Id entity, const Resource& r, uint32_t usage, bool first);
+    bool image_here(Id entity, bool first);
     bool component_here(const Prepared& p, const std::string& type);
     bool bind_payload(Id entity, const Resource& r, bool all_here, uint32_t usage, Bound& b, std::string& error);
     void bind_segment_payloads(Prepared& p, std::vector<Refusal>& refused);
     DeviceHandle placeholder_texture();
-    PayloadGpu make_payload(const std::shared_ptr<Made>& from, uint32_t usage);
+    PayloadGpu make_payload(GpuData& data, uint32_t usage);
     bool fits(const Prepared& p, uint32_t index, uint64_t& total, std::string& error) const;
     bool check_commands(const Prepared& p, uint32_t width, uint32_t height, std::string& error) const;
     bool make_pipelines(Prepared& p, std::string& error);
@@ -211,12 +212,14 @@ private:
     std::map<std::string, std::shared_ptr<Compiled>> pipelines_;
     std::map<std::string, Kept> samplers_, constants_;
     std::map<PersistentKey, DeviceHandle> persistent_;
+    // Those all of which is on the device, those that are not or can't be, and the one that is there in part.
     std::map<PayloadKey, PayloadGpu> payload_data_;
-    // Those of which some is still to be sent, and until when this rendering prepares what comes.
-    std::deque<PayloadKey> sending_;
-    std::chrono::steady_clock::time_point prepare_until_;
-    // What the views have made that is not on the device yet, or could not make.
-    std::map<PayloadKey, std::shared_ptr<Made>> made_;
+    std::map<PayloadKey, std::shared_ptr<Coming>> coming_;
+    std::shared_ptr<Coming> sending_;
+    // The bytes that those being made and those made take.
+    uint64_t ahead_ = 0;
+    // Until when this rendering prepares what comes, and the place whose surroundings come first.
+    MakingTime making_;
     std::unordered_map<uint64_t, Shown> shown_;
     // The library's description for models, as this frame found it.
     Hash128 models_look_;

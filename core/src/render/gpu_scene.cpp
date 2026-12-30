@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstring>
+#include <deque>
 #include <limits>
 #include <map>
 #include <utility>
@@ -22,15 +23,33 @@ namespace dv::render {
 
 namespace {
 
-// Entities to be made when there is time, by the square of the board they are in.
+// Entities to be made when there is time, by when they came and by the square of the board they are in.
 class Later {
 public:
     void add(Id id, const Vec3d& at) {
-        if (ids_.insert(id)) squares_[{std::floor(at.x / kSquare), std::floor(at.y / kSquare)}].push_back(id);
+        if (!ids_.insert(id)) return;
+        squares_[{std::floor(at.x / kSquare), std::floor(at.y / kSquare)}].push_back(id);
+        by_age_.push_back(id);
     }
     void remove(Id id) { ids_.erase(id); }
-    // Takes them out for `make`, the nearest squares first, until that says it is enough.
+    // Takes them out for `make`, first the one that has waited longest and then the nearest squares, until that says it is enough.
     template <class F> void take(const Vec2d& around, F&& make) {
+        for (bool found = false; !found && !by_age_.empty();) {
+            const Id id = by_age_.front();
+            by_age_.pop_front();
+            found = ids_.erase(id);
+            if (found && !make(id)) return;
+        }
+        take_nearest(around, make);
+        if (ids_.empty()) by_age_.clear();
+    }
+
+private:
+    using Square = std::pair<double, double>;
+    // A square's side on the board.
+    static constexpr double kSquare = 512;
+    static double distance(const Square& s, const Vec2d& from) { return std::hypot((s.first + 0.5) * kSquare - from.x, (s.second + 0.5) * kSquare - from.y); }
+    template <class F> void take_nearest(const Vec2d& around, F&& make) {
         std::vector<std::pair<double, Square>> next;
         next.reserve(squares_.size());
         for (const auto& [square, ids] : squares_) next.push_back({distance(square, around), square});
@@ -48,14 +67,9 @@ public:
         }
     }
 
-private:
-    using Square = std::pair<double, double>;
-    // A square's side on the board.
-    static constexpr double kSquare = 512;
-    static double distance(const Square& s, const Vec2d& from) { return std::hypot((s.first + 0.5) * kSquare - from.x, (s.second + 0.5) * kSquare - from.y); }
-
     SteadySet<Id, IdHash> ids_;
     std::map<Square, std::vector<Id>> squares_;
+    std::deque<Id> by_age_;
 };
 
 } // namespace
@@ -216,10 +230,10 @@ void GpuScene::update(uint32_t methods, const MakingTime& time) {
     }
     for (uint64_t v : std::exchange(to_make_, {})) {
         pools_->later.remove(Id(v));
-        remake(Id(v));
+        remake(Id(v), true);
     }
     pools_->later.take(time.around, [&](Id id) {
-        remake(id);
+        remake(id, false);
         return std::chrono::steady_clock::now() < time.until;
     });
     const Store& s = w_.store();
@@ -243,14 +257,14 @@ void GpuScene::update(uint32_t methods, const MakingTime& time) {
 }
 
 // An entity's own items, or a node's picture of it until they can be drawn; false when the scene draws nothing of it.
-bool GpuScene::make(Id id, ItemBuilder& out) {
+bool GpuScene::make(Id id, bool first, ItemBuilder& out) {
     if (!w_.alive(id) || method_of(id) == RenderMethod::None) pictures_.erase(id.v);
     if (!w_.alive(id) || !w_.get<WorldPlacement>(id)) return false;
     const Payloads::For look(w_.payloads(), id);
     const bool here = drawn_here(id);
     const ItemMaker* maker = here ? maker_for(id) : nullptr;
     if (maker) (*maker)(w_, id, out);
-    if (out.has_image && image_here && !image_here(id)) out.wait();
+    if (out.has_image && image_here && !image_here(id, first)) out.wait();
     const auto shown = pictures_.find(id.v);
     if (shown != pictures_.end() && here && (maker ? !out.waiting() : shown->second.leaving)) pictures_.erase(shown);
     const NodePicture* from_node = picture(id);
@@ -262,9 +276,9 @@ bool GpuScene::make(Id id, ItemBuilder& out) {
     return true;
 }
 
-void GpuScene::remake(Id id) {
+void GpuScene::remake(Id id, bool first) {
     ItemBuilder out(atlas_);
-    if (!make(id, out)) {
+    if (!make(id, first, out)) {
         remove(id);
         return;
     }

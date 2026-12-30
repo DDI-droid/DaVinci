@@ -33,5 +33,7 @@ std::vector<std::byte> pack_model_pictures(std::span<ModelPicture> pictures);
 // The payload views: a mesh as it is, once it is seen to be whole, and the pictures decoded onto one texture, where one that can't be is white.
 bool model_mesh_view(std::span<const std::byte> payload, GpuData& out, std::string& error);
 bool model_pictures_view(std::span<const std::byte> payload, GpuData& out, std::string& error);
+// The bytes of that texture, before it is made.
+uint64_t model_pictures_bytes(std::span<const std::byte> payload);
 
 } // namespace dv::render

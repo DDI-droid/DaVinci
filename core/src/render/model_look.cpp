@@ -220,6 +220,13 @@ bool model_mesh_view(std::span<const std::byte> payload, GpuData& out, std::stri
     return true;
 }
 
+uint64_t model_pictures_bytes(std::span<const std::byte> payload) {
+    PicturesHead head;
+    if (payload.size() < sizeof(head)) return 0;
+    std::memcpy(&head, payload.data(), sizeof(head));
+    return uint64_t(std::min(head.width, kMostSide)) * std::min(head.height, kMostSide) * kPixel;
+}
+
 bool model_pictures_view(std::span<const std::byte> payload, GpuData& out, std::string& error) {
     error = "the model's pictures can't be read";
     PicturesHead head;

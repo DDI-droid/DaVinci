@@ -92,8 +92,8 @@ public:
 
     // Register or replace a type's maker and the components that retrigger it.
     void add_maker(std::string type, ItemMaker maker, std::vector<std::string> also = {});
-    // Whether an entity's image can be drawn, for whoever draws the images; without it each can.
-    std::function<bool(Id)> image_here;
+    // Whether an entity's image can be drawn, for whoever draws the images, and whether it is wanted before the others; without it each can.
+    std::function<bool(Id, bool first)> image_here;
     // The component types that have makers, sorted.
     std::vector<std::string> kinds() const;
 
@@ -104,6 +104,8 @@ public:
     // The board step that is drawn, for the input made on what it shows.
     uint64_t shown_step() const;
 
+    // Has the next update make the entity's items again, however much else waits.
+    void make_next(Id id) { to_make_.insert(id.v); }
     // Draws an entity as its kind is, although it has a description of its own; for one that can't be drawn by it.
     void set_plain(Id id, bool on);
 
@@ -171,8 +173,8 @@ private:
     const ItemMaker* maker_for(Id id) const;
     RenderMethod method_of(Id id) const;
     bool drawn_here(Id id) const;
-    bool make(Id id, ItemBuilder& out);
-    void remake(Id id);
+    bool make(Id id, bool first, ItemBuilder& out);
+    void remake(Id id, bool first);
     void refresh(Id id);
     void write(Id id, Member& m, const WorldPlacement& at);
     void remove(Id id);
