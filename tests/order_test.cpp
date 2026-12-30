@@ -539,19 +539,26 @@ TEST_CASE("order: a stroke that an agent deletes and puts back is between the sa
     }
 }
 
-TEST_CASE("order: what comes and goes while nobody asks for a rank isn't kept in mind for good") {
-    constexpr int kThere = 1000, kSteps = 2000, kEach = 50;
+TEST_CASE("order: while nobody asks for a rank, no more wait for one than there are entities, however often they come, go and change places") {
+    constexpr size_t kThere = 1000, kInGroup = 500;
+    constexpr int kSteps = 5000;
     Board b;
     World& w = *b.w;
-    for (int i = 0; i < kThere; ++i) b.place();
-    std::vector<Id> made;
+    const Id group = b.place();
+    for (size_t i = 0; i < kInGroup; ++i) b.place(0, group);
+    std::vector<Id> others;
+    while (1 + kInGroup + others.size() < kThere) others.push_back(b.place());
+    size_t most = 0;
     for (int i = 0; i < kSteps; ++i) {
-        for (Id id : std::exchange(made, {})) w.destroy(id);
-        for (int n = 0; n < kEach; ++n) made.push_back(b.place());
+        REQUIRE((i % 2 ? order::to_back(w, b.lib.order(), group) : order::to_front(w, b.lib.order(), group)));
+        Id& other = others[size_t(i) % others.size()];
+        w.destroy(other);
+        other = b.place();
         w.step();
+        most = std::max(most, b.lib.order().unranked());
     }
-    uint64_t seen = 0;
-    CHECK_FALSE(b.lib.order().follow_ranks(seen, [](Id) {}));
+    MESSAGE("at most " << most);
+    CHECK(most <= kThere);
     CHECK(ranks_rise(w, b.lib.order()));
 }
 

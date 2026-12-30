@@ -6,6 +6,7 @@
 #include <cmath>
 #include <fstream>
 #include <iterator>
+#include <limits>
 #include <memory>
 #include <random>
 #include <set>
@@ -27,6 +28,7 @@
 #include "davinci/render/gpu_scene.hpp"
 #include "davinci/render/renderer.hpp"
 #include "draws_from.hpp"
+#include "slow_files.hpp"
 #include "test_world.hpp"
 
 using namespace dv;
@@ -1087,6 +1089,39 @@ TEST_CASE("render scene: after each of thousands of random changes the order and
         REQUIRE(own.size() == 1);
         REQUIRE(entities_in(s, own[0].begin, own[0].end) == std::vector<Id>{one});
     }
+}
+
+TEST_CASE("render scene: a large group that gets another place in the order costs not much more than one that only moves, and leaves the order that of a full sort") {
+    constexpr int kStrokes = 30000, kRounds = 3;
+    constexpr double kNotMuchMore = 12;
+    Fixture b;
+    World& w = *b.w;
+    const Id group = w.create(b.lib.root());
+    w.set(group, Placement{});
+    std::vector<Id> all;
+    for (int i = 0; i < kStrokes; ++i) {
+        all.push_back(b.stroke(float(i % 50)));
+        w.set_parent(all.back(), i % 3 ? group : b.lib.root());
+    }
+    GpuScene& s = b.start();
+    const auto quickest = [&](auto&& change) {
+        double least = std::numeric_limits<double>::infinity();
+        for (int round = 0; round < kRounds; ++round) {
+            change(round);
+            w.step();
+            const double before = thread_ran_ms();
+            s.update(~0u);
+            least = std::min(least, thread_ran_ms() - before);
+            const std::vector<Segment> runs = s.segments({});
+            REQUIRE(runs.size() == 1);
+            CHECK(entities_in(s, runs[0].begin, runs[0].end) == sorted_anew(w, b.lib.order(), all, {})[0].entities);
+        }
+        return least;
+    };
+    const double moved = quickest([&](int round) { w.write<Placement>(group)->pos.x = round + 1; });
+    const double placed = quickest([&](int round) { round % 2 ? order::to_back(w, b.lib.order(), group) : order::to_front(w, b.lib.order(), group); });
+    MESSAGE(placed << " ms, and " << moved << " ms where it only moves");
+    CHECK(placed < kNotMuchMore * moved);
 }
 
 TEST_CASE("render scene: hundreds of strokes put above the same one, each in its own frame, leave the order that of a full sort") {
