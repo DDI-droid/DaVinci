@@ -6,16 +6,17 @@
 #include <utility>
 
 #include "davinci/net/limits.hpp"
+#include "davinci/net/quic/udp.hpp"
 
 namespace dv::node_process {
 
 namespace {
 
-net::QuicConfig config_for(const net::QuicIdentity& identity, const std::string& listen, const pairing::Paired& paired, bool port_mapping) {
+net::QuicConfig config_for(const net::QuicIdentity& identity, const std::vector<std::string>& listen, const pairing::Paired& paired, bool port_mapping) {
     net::QuicConfig config;
     config.limits = net::default_limits();
     config.identity = identity;
-    config.listen = {listen};
+    config.listen = listen;
     config.port_mapping.enabled = port_mapping;
     config.accept_peer = [&paired](std::span<const std::byte> key) { return paired.has(net::key_fingerprint(key)) || paired.expects_one(); };
     return config;
@@ -23,7 +24,21 @@ net::QuicConfig config_for(const net::QuicIdentity& identity, const std::string&
 
 } // namespace
 
-Cluster::Cluster(const net::QuicIdentity& identity, const std::string& listen, pairing::Paired& paired, Asked asked, bool port_mapping)
+bool can_listen(const std::string& at) {
+    sockaddr_storage address{};
+    std::string error;
+    return net::quic::parse_address(at, address) && net::quic::UdpSocket::open(address, {.gro = false}, &error);
+}
+
+std::vector<std::string> listen_at(bool all_interfaces, std::uint16_t port) {
+    const std::string end = ":" + std::to_string(port);
+    if (!all_interfaces) return {"127.0.0.1" + end};
+    // A port the system chooses would be another one over IPv6.
+    if (!port || !can_listen("[::]:0")) return {"0.0.0.0" + end};
+    return {"0.0.0.0" + end, "[::]" + end};
+}
+
+Cluster::Cluster(const net::QuicIdentity& identity, const std::vector<std::string>& listen, pairing::Paired& paired, Asked asked, bool port_mapping)
     : paired_(paired), asked_(std::move(asked)), stack_(config_for(identity, listen, paired, port_mapping)) {}
 
 void Cluster::poll() {

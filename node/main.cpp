@@ -36,6 +36,7 @@
 #include "davinci/process/cgroup.hpp"
 #include "davinci/process/processes.hpp"
 #include "davinci/save.hpp"
+#include "cluster.hpp"
 #include "devices/devices.hpp"
 #include "node_process.hpp"
 #include "pairing.hpp"
@@ -364,7 +365,7 @@ int run_board(const Args& args) {
     quic.identity.key_file = args.key;
     quic.identity.certificate_file = args.cert;
     quic.accept_peer = net::Network::peer_hook(paired);
-    quic.listen = {(args.all_interfaces ? std::string("0.0.0.0:") : std::string("127.0.0.1:")) + std::to_string(args.port)};
+    quic.listen = node_process::listen_at(args.all_interfaces, args.port);
     quic.port_mapping.enabled = args.all_interfaces && args.port_mapping;
     quic.port_mapping.upnp_root_url = args.upnp_root_url;
     net::QuicStack stack(std::move(quic));

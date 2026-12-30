@@ -231,6 +231,8 @@ public:
     std::vector<std::string> local_addresses() const;
     // The address a router's port mapping made reachable from outside, once it has answered.
     std::optional<std::string> external_address() const;
+    // This machine's own IPv6 address and port, once a router lets others in there.
+    std::optional<std::string> opened_address() const;
     // The device description of the router that made it so, if it speaks UPnP; another stack on this machine needn't look for the router then.
     std::string upnp_root_url() const;
     std::optional<QuicLinkStats> link_stats(LinkId link) const;

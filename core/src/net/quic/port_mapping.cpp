@@ -2,6 +2,7 @@
 
 #include <arpa/inet.h>
 #include <miniupnpc.h>
+#include <net/if.h>
 #include <netinet/in.h>
 #include <pcpnatpmp.h>
 #include <poll.h>
@@ -27,34 +28,82 @@ constexpr std::uint32_t kPcpResponseMs = 2000;
 constexpr std::uint32_t kOpenWaitMs = 3500;
 constexpr std::uint32_t kRetryMs = 30000;
 constexpr int kPcpVersion = 2;
+// An address in /proc/net/if_inet6 that is temporary, deprecated, not usable yet or taken.
+constexpr unsigned long kPassingAddress = 0x01 | 0x20 | 0x40 | 0x08;
 
 std::once_flag library_quiet;
 
+// As an endpoint has it.
 std::string text_of(const in6_addr& address) {
     char text[INET6_ADDRSTRLEN] = {};
-    if (IN6_IS_ADDR_V4MAPPED(&address)) ::inet_ntop(AF_INET, &address.s6_addr[12], text, sizeof(text));
-    else ::inet_ntop(AF_INET6, &address, text, sizeof(text));
-    return text;
+    if (IN6_IS_ADDR_V4MAPPED(&address)) return ::inet_ntop(AF_INET, &address.s6_addr[12], text, sizeof(text));
+    return "[" + std::string(::inet_ntop(AF_INET6, &address, text, sizeof(text))) + "]";
 }
 
-// A mapping asked of the router through libpcpnatpmp, which speaks PCP and falls back to NAT-PMP by itself and renews while it is pumped.
+// Not one that only a home or a provider knows, as a router names when it is behind another.
+bool is_public(const std::string& address) {
+    in_addr v4{};
+    if (::inet_pton(AF_INET, address.c_str(), &v4) != 1) return address.starts_with("[2") || address.starts_with("[3");
+    const std::uint32_t bits = ntohl(v4.s_addr);
+    return bits >> 24 != 10 && bits >> 20 != 0xAC1 && bits >> 16 != 0xC0A8 && bits >> 22 != 0x191;
+}
+
+// A router, and this machine's address and port that it is to let others in at.
+struct Way {
+    sockaddr_storage router{}, own{};
+};
+
+std::optional<Way> ipv4_way(const std::string& gateway, std::uint16_t gateway_port, std::uint16_t local_port) {
+    Way way;
+    if (!parse_address(gateway + ":" + std::to_string(gateway_port), way.router) || !source_for(way.router, way.own)) return std::nullopt;
+    set_port(way.own, local_port);
+    return way;
+}
+
+sockaddr_storage ipv6_address(const std::string& hex, std::uint16_t port, unsigned network) {
+    sockaddr_storage out{};
+    auto& address = reinterpret_cast<sockaddr_in6&>(out);
+    address.sin6_family = AF_INET6;
+    address.sin6_port = htons(port);
+    address.sin6_scope_id = network;
+    for (std::size_t i = 0; i < 16; ++i) address.sin6_addr.s6_addr[i] = static_cast<std::uint8_t>(std::stoul(hex.substr(2 * i, 2), nullptr, 16));
+    return out;
+}
+
+// The default route's router, and this machine's own global address on that network, which lasts.
+std::optional<Way> ipv6_way(std::uint16_t gateway_port, std::uint16_t local_port) {
+    std::string line, skipped, router, network;
+    for (std::ifstream routes("/proc/net/ipv6_route"); network.empty() && std::getline(routes, line);) {
+        std::istringstream fields(line);
+        std::string bits, name;
+        fields >> skipped >> bits >> skipped >> skipped >> router >> skipped >> skipped >> skipped >> skipped >> name;
+        if (bits == "00" && router.find_first_not_of('0') != std::string::npos) network = name;
+    }
+    for (std::ifstream addresses("/proc/net/if_inet6"); !network.empty() && std::getline(addresses, line);) {
+        std::istringstream fields(line);
+        std::string own, flags, name;
+        fields >> own >> skipped >> skipped >> skipped >> flags >> name;
+        const bool global = own.starts_with('2') || own.starts_with('3');
+        if (name != network || !global || (std::stoul(flags, nullptr, 16) & kPassingAddress)) continue;
+        return Way{ipv6_address(router, gateway_port, ::if_nametoindex(network.c_str())), ipv6_address(own, local_port, 0)};
+    }
+    return std::nullopt;
+}
+
+// A mapping, or over IPv6 an opening, asked of the router through libpcpnatpmp, which speaks PCP and falls back to NAT-PMP by itself and renews while it is pumped.
 class PcpSession {
 public:
-    static std::unique_ptr<PcpSession> open(const std::string& gateway_text, std::uint16_t gateway_port, std::uint16_t local_port, std::uint32_t lifetime) {
-        sockaddr_storage gateway{};
-        sockaddr_storage source{};
-        if (!parse_address(gateway_text + ":" + std::to_string(gateway_port), gateway) || !source_for(gateway, source)) return nullptr;
-        set_port(source, local_port);
+    static std::unique_ptr<PcpSession> open(Way way, std::uint32_t lifetime) {
         std::unique_ptr<PcpSession> session(new PcpSession());
         session->ctx_ = pcp_init(DISABLE_AUTODISCOVERY, nullptr);
         if (session->ctx_ == nullptr) return nullptr;
         pcp_set_response_timeout(session->ctx_, kPcpResponseMs);
-        if (pcp_add_server(session->ctx_, reinterpret_cast<sockaddr*>(&gateway), kPcpVersion) < 0) return nullptr;
-        sockaddr_in same_port{};
-        same_port.sin_family = AF_INET;
-        same_port.sin_port = htons(local_port);
+        if (pcp_add_server(session->ctx_, reinterpret_cast<sockaddr*>(&way.router), kPcpVersion) < 0) return nullptr;
+        // Outside the same port, at whichever IPv4 address the router has.
+        sockaddr_storage wished = way.own;
+        if (wished.ss_family == AF_INET) reinterpret_cast<sockaddr_in&>(wished).sin_addr.s_addr = 0;
         session->flow_ =
-            pcp_new_flow(session->ctx_, reinterpret_cast<sockaddr*>(&source), nullptr, reinterpret_cast<sockaddr*>(&same_port), IPPROTO_UDP, lifetime, nullptr);
+            pcp_new_flow(session->ctx_, reinterpret_cast<sockaddr*>(&way.own), nullptr, reinterpret_cast<sockaddr*>(&wished), IPPROTO_UDP, lifetime, nullptr);
         if (session->flow_ == nullptr) return nullptr;
         return session;
     }
@@ -104,39 +153,64 @@ private:
     pcp_flow_t* flow_ = nullptr;
 };
 
-// A mapping asked of an Internet Gateway Device through miniupnpc, found by discovery or from its description's address.
+// A mapping, or over IPv6 an opening, asked of an Internet Gateway Device through miniupnpc, found by discovery or from its description's address.
 class UpnpSession {
 public:
-    static std::unique_ptr<UpnpSession> open(const PortMappingConfig& config, std::uint16_t local_port) {
+    static std::unique_ptr<UpnpSession> open(const PortMappingConfig& config, std::uint16_t local_port, bool ipv6) {
         std::unique_ptr<UpnpSession> session(new UpnpSession());
+        session->ipv6_ = ipv6;
         session->port_ = std::to_string(local_port);
         session->lifetime_ = config.lifetime_seconds;
         char lan[64] = {};
-        bool found = false;
+        int found = UPNP_NO_IGD;
         if (!config.upnp_root_url.empty()) {
-            found = UPNP_GetIGDFromUrl(config.upnp_root_url.c_str(), &session->urls_, &session->data_, lan, sizeof(lan)) == 1;
+            if (UPNP_GetIGDFromUrl(config.upnp_root_url.c_str(), &session->urls_, &session->data_, lan, sizeof(lan)) == 1) found = UPNP_CONNECTED_IGD;
         } else {
+            // All at once, as each look on its own takes this long when nothing answers, and a stop waits for it. Over IPv6 it looks twice.
+            const int wait_ms = ipv6 ? 1000 : 1500;
+            constexpr const char* kRouters[] = {"urn:schemas-upnp-org:device:InternetGatewayDevice:1", "urn:schemas-upnp-org:service:WANIPConnection:1",
+                                                "urn:schemas-upnp-org:service:WANPPPConnection:1", nullptr};
             int error = 0;
-            UPNPDev* devices = upnpDiscover(1500, nullptr, nullptr, UPNP_LOCAL_PORT_ANY, 0, 2, &error);
+            UPNPDev* devices = upnpDiscoverDevices(kRouters, wait_ms, nullptr, nullptr, UPNP_LOCAL_PORT_ANY, ipv6, 2, &error, 1);
             if (devices != nullptr) {
                 char wan[64] = {};
-                found = UPNP_GetValidIGD(devices, &session->urls_, &session->data_, lan, sizeof(lan), wan, sizeof(wan)) == UPNP_CONNECTED_IGD;
+                found = UPNP_GetValidIGD(devices, &session->urls_, &session->data_, lan, sizeof(lan), wan, sizeof(wan));
                 freeUPNPDevlist(devices);
             }
         }
-        session->have_urls_ = found;
-        if (!found) return nullptr;
+        session->have_urls_ = found > UPNP_NO_IGD;
+        // Over IPv6 the router's own address outside doesn't matter.
+        if (found != UPNP_CONNECTED_IGD && !(ipv6 && session->have_urls_)) return nullptr;
         session->lan_ = lan;
         return session;
     }
 
     ~UpnpSession() {
-        if (mapped_) UPNP_DeletePortMapping(urls_.controlURL, data_.first.servicetype, port_.c_str(), "UDP", nullptr);
+        if (mapped_ && ipv6_) UPNP_DeletePinhole(urls_.controlURL_6FC, data_.IPv6FC.servicetype, opening_);
+        else if (mapped_) UPNP_DeletePortMapping(urls_.controlURL, data_.first.servicetype, port_.c_str(), "UDP", nullptr);
         if (have_urls_) FreeUPNPUrls(&urls_);
     }
 
-    // Asks for the mapping, or renews it; the router's own address is what the outside reaches.
-    bool map(MappedAddress& out) {
+    // Asks, or asks again to renew.
+    bool map(MappedAddress& out) { return ipv6_ ? open_ipv6(out) : map_ipv4(out); }
+
+private:
+    UpnpSession() = default;
+
+    // The router lets others in at this machine's own address.
+    bool open_ipv6(MappedAddress& out) {
+        const std::string lease = std::to_string(lifetime_), udp = std::to_string(IPPROTO_UDP);
+        const int result = UPNP_AddPinhole(urls_.controlURL_6FC, data_.IPv6FC.servicetype, "", "0", lan_.c_str(), port_.c_str(), udp.c_str(), lease.c_str(), opening_);
+        if (result != UPNPCOMMAND_SUCCESS) return false;
+        mapped_ = true;
+        out.address = "[" + lan_ + "]";
+        out.port = static_cast<std::uint16_t>(std::stoul(port_));
+        out.lifetime_seconds = lifetime_;
+        return true;
+    }
+
+    // The router's own address is what the outside reaches.
+    bool map_ipv4(MappedAddress& out) {
         char external[64] = {};
         if (UPNP_GetExternalIPAddress(urls_.controlURL, data_.first.servicetype, external) != UPNPCOMMAND_SUCCESS || external[0] == '\0') return false;
         const std::string lease = std::to_string(lifetime_);
@@ -152,13 +226,12 @@ public:
         return true;
     }
 
-private:
-    UpnpSession() = default;
-
     UPNPUrls urls_{};
     IGDdatas data_{};
+    bool ipv6_ = false;
     bool have_urls_ = false;
     bool mapped_ = false;
+    char opening_[8] = {}; // The router's name for what it opened over IPv6.
     std::string lan_;
     std::string port_;
     std::uint32_t lifetime_ = 0;
@@ -188,12 +261,15 @@ std::string PortMapper::default_gateway() {
 
 PortMapper::PortMapper(const PortMappingConfig& config, std::uint16_t local_port) : config_(config), local_port_(local_port) {
     std::call_once(library_quiet, [] { pcp_log_level = PCP_LOGLVL_NONE; });
-    thread_ = std::thread([this] { run(); });
+    over_ipv4_ = std::thread([this] { run(false); });
+    // A router that is named by its address is asked only there.
+    if (config.gateway.empty()) over_ipv6_ = std::thread([this] { run(true); });
 }
 
 PortMapper::~PortMapper() {
     stopping_ = true;
-    if (thread_.joinable()) thread_.join();
+    over_ipv4_.join();
+    if (over_ipv6_.joinable()) over_ipv6_.join();
 }
 
 std::optional<MappedAddress> PortMapper::mapped() const {
@@ -201,16 +277,25 @@ std::optional<MappedAddress> PortMapper::mapped() const {
     return mapped_;
 }
 
-void PortMapper::publish(std::optional<MappedAddress> value) {
+std::optional<MappedAddress> PortMapper::opened() const {
     std::lock_guard<std::mutex> lock(mutex_);
-    mapped_ = std::move(value);
+    return opened_;
+}
+
+// Nobody outside reaches an address that isn't public.
+void PortMapper::publish(bool ipv6, std::optional<MappedAddress> value) {
+    if (value && !is_public(value->address)) value.reset();
+    std::lock_guard<std::mutex> lock(mutex_);
+    (ipv6 ? opened_ : mapped_) = std::move(value);
 }
 
 void PortMapper::rest(std::uint32_t milliseconds) const {
     for (std::uint32_t slept = 0; slept < milliseconds && !stopping_; slept += 20) std::this_thread::sleep_for(std::chrono::milliseconds(20));
 }
 
-void PortMapper::run() {
+void PortMapper::run(bool ipv6) {
+    PortMappingConfig config = config_;
+    if (ipv6) config.upnp_root_url.clear(); // It names the router over IPv4.
     std::unique_ptr<PcpSession> pcp;
     std::unique_ptr<UpnpSession> upnp;
     auto renew_at = std::chrono::steady_clock::time_point::max();
@@ -219,10 +304,10 @@ void PortMapper::run() {
             const pcp_fstate_e state = pcp->pump(200);
             MappedAddress current;
             if (state == pcp_state_succeeded && pcp->result(current)) {
-                publish(current);
+                publish(ipv6, current);
             } else if (state == pcp_state_failed) {
                 pcp.reset();
-                publish(std::nullopt);
+                publish(ipv6, std::nullopt);
             }
             continue;
         }
@@ -231,41 +316,42 @@ void PortMapper::run() {
             if (std::chrono::steady_clock::now() < renew_at) continue;
             MappedAddress current;
             if (upnp->map(current)) {
-                publish(current);
+                publish(ipv6, current);
                 renew_at = std::chrono::steady_clock::now() + std::chrono::seconds(std::max<std::uint32_t>(1, current.lifetime_seconds / 2));
             } else {
                 upnp.reset();
-                publish(std::nullopt);
+                publish(ipv6, std::nullopt);
             }
             continue;
         }
-        const std::string gateway = config_.gateway.empty() ? default_gateway() : config_.gateway;
-        if (!gateway.empty() && config_.upnp_root_url.empty()) {
-            pcp = PcpSession::open(gateway, config_.gateway_port, local_port_, config_.lifetime_seconds);
+        const std::optional<Way> way =
+            ipv6 ? ipv6_way(config.gateway_port, local_port_) : ipv4_way(config.gateway.empty() ? default_gateway() : config.gateway, config.gateway_port, local_port_);
+        if (way && config.upnp_root_url.empty()) {
+            pcp = PcpSession::open(*way, config.lifetime_seconds);
             if (pcp != nullptr) {
                 MappedAddress current;
                 const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(kOpenWaitMs);
                 pcp_fstate_e state = pcp_state_processing;
                 while (!stopping_ && state == pcp_state_processing && std::chrono::steady_clock::now() < deadline) state = pcp->pump(100);
                 if (state == pcp_state_succeeded && pcp->result(current)) {
-                    publish(current);
+                    publish(ipv6, current);
                     continue;
                 }
                 pcp.reset();
             }
         }
-        if (config_.upnp && !stopping_) {
-            upnp = UpnpSession::open(config_, local_port_);
+        if (config.upnp && !stopping_ && (way || !ipv6)) {
+            upnp = UpnpSession::open(config, local_port_, ipv6);
             MappedAddress current;
             if (upnp != nullptr && upnp->map(current)) {
-                publish(current);
+                publish(ipv6, current);
                 renew_at = std::chrono::steady_clock::now() + std::chrono::seconds(std::max<std::uint32_t>(1, current.lifetime_seconds / 2));
                 continue;
             }
             upnp.reset();
         }
-        if (!config_.upnp_root_url.empty()) {
-            config_.upnp_root_url.clear(); // Another router by now, or the same one started again.
+        if (!config.upnp_root_url.empty()) {
+            config.upnp_root_url.clear(); // Another router by now, or the same one started again.
             continue;
         }
         rest(kRetryMs);

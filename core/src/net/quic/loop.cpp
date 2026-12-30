@@ -127,6 +127,7 @@ void QuicStack::Impl::start() {
         return;
     }
     if (!open_sockets()) return;
+    resolver = std::make_unique<quic::Resolver>(config.resolve);
 
     std::call_once(algorithms_registered, [] { picoquic_register_all_congestion_control_algorithms(); });
     const std::uint16_t port = listening.empty() ? 0 : sockets[static_cast<std::size_t>(listening.front())]->port();
@@ -231,6 +232,9 @@ void QuicStack::Impl::pause() {
         if (link.cnx != nullptr) on_connection_end(link, link.cnx);
         if (link.connection_ended) end_connection(link, now);
         link.answered = false;
+        // The machine may be somewhere else by then, so it asks again where its addresses lead, and probes them quickly.
+        link.punches = 0;
+        link.punch_at_us = 0;
     }
     stalled = {};
     path_sockets.clear();

@@ -287,11 +287,7 @@ bool QuicStack::Impl::resolve_peer(Link& link, std::uint64_t now_us) {
     if (link.resolution == Resolution::Idle) {
         link.resolution = Resolution::Pending;
         link.resolve_ticket = ++resolve_tickets;
-        if (!resolver)
-            resolver = std::make_unique<quic::Resolver>(config.resolve, [this](std::uint64_t id, std::uint64_t ticket, std::vector<std::string> addresses) {
-                on_resolved(id, ticket, std::move(addresses));
-            });
-        resolver->submit(link.id, link.resolve_ticket, link.host);
+        resolver->submit(link.host, [this, id = link.id, ticket = link.resolve_ticket](std::vector<std::string> addresses) { on_resolved(id, ticket, std::move(addresses)); });
     }
     if (link.resolution == Resolution::Pending) {
         link.dial_at_us = now_us + 50000;
@@ -374,7 +370,18 @@ void QuicStack::Impl::choose_endpoint(Link& link) {
 
 // Probes every address the peer may be at from this stack's own port, so the routers on the way let its connection through; quick at first, then once a second.
 void QuicStack::Impl::punch(Link& link, std::uint64_t now_us) {
-    for (const sockaddr_storage& to : link.punch_to) send_punch(to, false);
+    // Where an IPv4 address leads over IPv6 is probed from the next round on.
+    const auto also_probe = [this, id = link.id](const sockaddr_storage& over_ipv6) {
+        Lock lock(mutex);
+        const auto found = links.find(id);
+        if (found == links.end()) return;
+        std::vector<sockaddr_storage>& all = found->second->punch_to;
+        if (std::none_of(all.begin(), all.end(), [&](const sockaddr_storage& to) { return quic::same_address(to, over_ipv6); })) all.push_back(over_ipv6);
+    };
+    for (const sockaddr_storage& to : link.punch_to) {
+        send_punch(to, false);
+        if (link.punches == 0 && !link.inbound && to.ss_family == AF_INET) resolver->translate(to, also_probe);
+    }
     const bool heard_elsewhere = std::none_of(link.punch_to.begin(), link.punch_to.end(), [&](const sockaddr_storage& to) { return quic::same_address(to, link.heard); });
     if (link.heard.ss_family != AF_UNSPEC && heard_elsewhere) send_punch(link.heard, false);
     ++link.punches;
@@ -387,8 +394,9 @@ void QuicStack::Impl::send_punch(const sockaddr_storage& to, bool answer) {
     std::memcpy(packet + 8, own_tag.data(), own_tag.size());
     quic::UdpSocket* socket = dial_socket(to.ss_family);
     if (socket == nullptr) return;
+    // A refusal of an earlier packet, to another address, fails the next send once.
     std::size_t offset = 0;
-    socket->send(packet, sizeof(packet), 0, to, sockaddr_storage{}, 0, offset);
+    for (int tries = 0; tries < 2 && socket->send(packet, sizeof(packet), 0, to, sockaddr_storage{}, 0, offset) == quic::UdpSend::Failed; ++tries) {}
 }
 
 // A probe: a request is answered at once, and where a peer this stack reaches sent it from is where that peer can be dialed. A stack that listens answers any machine, whose dial it would answer too, and keeps nothing of one it does not reach.

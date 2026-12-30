@@ -6,6 +6,8 @@
 
 #include <algorithm>
 
+#include "davinci/net/quic/udp.hpp"
+
 namespace dv::net::quic {
 
 std::vector<std::string> resolve_with_system(const std::string& host) {
@@ -28,9 +30,7 @@ std::vector<std::string> resolve_with_system(const std::string& host) {
     return out;
 }
 
-Resolver::Resolver(HostResolver resolve, Done done) : resolve_(resolve ? std::move(resolve) : HostResolver(resolve_with_system)), done_(std::move(done)) {
-    thread_ = std::thread([this] { run(); });
-}
+Resolver::Resolver(HostResolver resolve) : resolve_(resolve ? std::move(resolve) : HostResolver(resolve_with_system)) {}
 
 Resolver::~Resolver() {
     {
@@ -41,12 +41,23 @@ Resolver::~Resolver() {
     if (thread_.joinable()) thread_.join();
 }
 
-void Resolver::submit(std::uint64_t link, std::uint64_t ticket, std::string host) {
+void Resolver::submit(std::string host, Done done) {
     {
         std::lock_guard<std::mutex> lock(mutex_);
-        queue_.push_back(Request{link, ticket, std::move(host)});
+        queue_.push_back(Request{std::move(host), std::move(done)});
+        if (!thread_.joinable()) thread_ = std::thread([this] { run(); });
     }
     wake_.notify_one();
+}
+
+void Resolver::translate(const sockaddr_storage& address, std::function<void(const sockaddr_storage&)> found) {
+    const std::string text = format_address(address);
+    const std::size_t colon = text.rfind(':');
+    submit(text.substr(0, colon), [port = text.substr(colon), found = std::move(found)](const std::vector<std::string>& known_as) {
+        sockaddr_storage over_ipv6{};
+        for (const std::string& host : known_as)
+            if (parse_address("[" + host + "]" + port, over_ipv6)) found(over_ipv6);
+    });
 }
 
 void Resolver::run() {
@@ -59,7 +70,7 @@ void Resolver::run() {
             request = std::move(queue_.front());
             queue_.pop_front();
         }
-        done_(request.link, request.ticket, resolve_(request.host));
+        request.done(resolve_(request.host));
     }
 }
 
