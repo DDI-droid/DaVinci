@@ -239,6 +239,8 @@ bool bounds(World& w, Id id, Bounds& out) {
     return true;
 }
 
+double position(World& w, Id id, double) { return position(w, id); }
+
 double position(World& w, Id id) {
     const Video* v = w.get<Video>(id);
     if (!v) return 0;

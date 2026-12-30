@@ -32,6 +32,7 @@ add_executable(dv_tests
   render_scene_test.cpp
   ranges_test.cpp
   render_shader_test.cpp
+  render_video_test.cpp
   render_view_test.cpp
   render_colour_test.cpp
   render_hbgpu_test.cpp
@@ -60,7 +61,7 @@ add_test(NAME dv_tests COMMAND dv_tests)
 # Each test directory is added when the targets it uses were built.
 
 # Device and scene tests on every backend; gpu/exchange.cpp hands lavapipe's shaders and images to the Metal run.
-set(DV_GPU_SHARED gpu/main.cpp gpu/device_test.cpp gpu/scenes_test.cpp gpu/models_test.cpp gpu/one_pass_test.cpp gpu/node_picture_test.cpp gpu/exchange.cpp)
+set(DV_GPU_SHARED gpu/main.cpp gpu/device_test.cpp gpu/scenes_test.cpp gpu/models_test.cpp gpu/one_pass_test.cpp gpu/node_picture_test.cpp gpu/video_test.cpp gpu/exchange.cpp)
 
 # HarfBuzz's CPU rasteriser (hb-raster), the reference the GPU scene's glyph coverage is checked against.
 add_library(dv_hb_raster STATIC ${PROJECT_SOURCE_DIR}/third_party/harfbuzz/src/hb-raster-draw.cc ${PROJECT_SOURCE_DIR}/third_party/harfbuzz/src/hb-raster-image.cc)
@@ -75,7 +76,8 @@ if(TARGET dv_render_node)
   target_include_directories(dv_gpu_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
   target_include_directories(dv_gpu_tests SYSTEM PRIVATE ${PROJECT_SOURCE_DIR}/third_party/stb)
   target_compile_definitions(dv_gpu_tests PRIVATE DV_SHADERS_DIR="${PROJECT_SOURCE_DIR}/shaders"
-    DV_HARFBUZZ_DIR="${PROJECT_SOURCE_DIR}/third_party/harfbuzz/src" DV_ASSETS_DIR="${PROJECT_SOURCE_DIR}/assets")
+    DV_HARFBUZZ_DIR="${PROJECT_SOURCE_DIR}/third_party/harfbuzz/src" DV_ASSETS_DIR="${PROJECT_SOURCE_DIR}/assets"
+    DV_TESTS_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
   add_test(NAME dv_gpu_tests COMMAND dv_gpu_tests)
 endif()
 
@@ -110,7 +112,7 @@ if(TARGET dv_render_metal)
   target_link_libraries(dv_metal_tests PRIVATE dv_render_metal dv_hb_raster dv_doctest dv_warnings)
   target_include_directories(dv_metal_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
   target_include_directories(dv_metal_tests SYSTEM PRIVATE ${PROJECT_SOURCE_DIR}/third_party/stb)
-  target_compile_definitions(dv_metal_tests PRIVATE DV_ASSETS_DIR="${PROJECT_SOURCE_DIR}/assets")
+  target_compile_definitions(dv_metal_tests PRIVATE DV_ASSETS_DIR="${PROJECT_SOURCE_DIR}/assets" DV_TESTS_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
   add_test(NAME dv_metal_tests COMMAND dv_metal_tests)
 endif()
 

@@ -272,9 +272,11 @@ Part read_part(const std::optional<Reader>& edits, uint32_t movie_ticks) {
 }
 
 void put_in_time(File& f) {
-    f.in_time.resize(f.pictures.size());
-    std::iota(f.in_time.begin(), f.in_time.end(), 0u);
-    std::ranges::stable_sort(f.in_time, {}, [&](uint32_t p) { return f.pictures[p].from; });
+    std::vector<uint32_t>& all = f.in_time;
+    const auto from = [&](uint32_t p) { return f.pictures[p].from; };
+    all.resize(f.pictures.size());
+    std::iota(all.begin(), all.end(), 0u);
+    std::ranges::stable_sort(all, {}, from);
 }
 
 } // namespace
@@ -315,9 +317,9 @@ std::optional<File> read(std::span<const std::byte> bytes, std::string& problem)
     return f;
 }
 
-size_t File::shown_at(double seconds) const {
+size_t File::place_at(double seconds) const {
     const auto after = std::ranges::upper_bound(in_time, seconds + kSame, {}, [&](uint32_t p) { return pictures[p].from; });
-    return after == in_time.begin() ? in_time.front() : *std::prev(after);
+    return after == in_time.begin() ? 0 : size_t(after - in_time.begin()) - 1;
 }
 
 size_t File::start_for(size_t picture) const {

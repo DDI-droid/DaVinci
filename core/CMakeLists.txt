@@ -97,6 +97,7 @@ add_library(dv_core STATIC
   src/render/ready_made.cpp
   src/render/renderer.cpp
   src/render/smoothing.cpp
+  src/render/video_player.cpp
   src/render/world_data.cpp
 )
 target_include_directories(dv_core PUBLIC include)

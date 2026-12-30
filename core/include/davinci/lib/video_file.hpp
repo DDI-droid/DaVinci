@@ -31,11 +31,12 @@ struct File {
     std::vector<std::vector<std::byte>> sets;
     uint32_t length_bytes = 0;
     std::vector<Picture> pictures;
-    // The pictures' numbers in the order they are shown.
+    // The numbers of the pictures that are shown, at least one, in that order.
     std::vector<uint32_t> in_time;
 
-    // The picture on show at that many seconds.
-    size_t shown_at(double seconds) const;
+    // Which of those is on show at that many seconds, and its picture.
+    size_t place_at(double seconds) const;
+    size_t shown_at(double seconds) const { return in_time[place_at(seconds)]; }
     // The key picture a new decoder begins with to come to this one.
     size_t start_for(size_t picture) const;
 };

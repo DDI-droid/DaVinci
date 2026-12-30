@@ -120,6 +120,8 @@ public:
     const WorldPlacement* drawn_at(Id id) const;
     // The board step that is drawn, for the input made on what it shows.
     uint64_t shown_step() const;
+    // The same with the part of the next step that has passed, for what plays.
+    double shown_time() const;
 
     // Has the entity's items made again before all else that waits for time.
     void make_next(Id id) { next_.push_back(id); }
