@@ -55,12 +55,13 @@ namespace dv::video {
 // Playback runs from `anchor_position` seconds at `anchor_step`, at `rate`, with the board stepping `anchor_hz` times a second.
 struct Video {
     Hash128 source;
-    // As it is shown, upright; these and `duration`, in seconds, are 0 for a file that can't be read.
+    // As it is shown, upright; these and `duration`, in seconds, are 0 for a file that can't be read. Code that puts another file in `source` writes them too.
     uint32_t width = 0;
     uint32_t height = 0;
     double duration = 0;
     double anchor_position = 0;
     uint64_t anchor_step = 0;
+    // Changed with rate(), play() and loop(), as all three count from the anchor.
     float rate = 1;
     uint32_t playing = 0;
     uint32_t loop = 0;

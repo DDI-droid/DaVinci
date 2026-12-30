@@ -104,7 +104,7 @@ uint32_t ticks_of(const std::optional<Reader>& head) {
     return u32(in);
 }
 
-// The quarter turns that a track's matrix makes; one that mirrors or slants makes none.
+// The quarter turns that a track's matrix makes; that it mirrors too is left out.
 uint32_t turns_of(const std::optional<Reader>& head) {
     if (!head) return 0;
     Reader in = *head;
@@ -113,10 +113,8 @@ uint32_t turns_of(const std::optional<Reader>& head) {
     const int32_t a = int32_t(u32(in)), b = int32_t(u32(in));
     u32(in);
     const int32_t c = int32_t(u32(in)), d = int32_t(u32(in));
-    if (a == 0 && d == 0 && b > 0 && c < 0) return 1;
-    if (b == 0 && c == 0 && a < 0 && d < 0) return 2;
-    if (a == 0 && d == 0 && b < 0 && c > 0) return 3;
-    return 0;
+    if (a == 0 && d == 0 && b) return b > 0 ? 1 : 3;
+    return b == 0 && c == 0 && d < 0 ? 2 : 0;
 }
 
 void add_sets(Reader& in, uint32_t count, bool wanted, File& f) {
@@ -173,12 +171,12 @@ std::string read_codec(const std::optional<Reader>& descriptions, File& f) {
     return whole ? "" : "is damaged";
 }
 
-bool read_sizes(const std::optional<Reader>& sizes, File& f) {
+bool read_sizes(const std::optional<Reader>& sizes, uint64_t file_bytes, File& f) {
     if (!sizes) return false;
     Reader in = *sizes;
     u32(in);
     const uint32_t each = u32(in), count = u32(in);
-    if (in.failed() || count > kMostPictures || (!each && uint64_t(count) * 4 > in.left())) return false;
+    if (in.failed() || count > kMostPictures || (each ? uint64_t(count) * each > file_bytes : uint64_t(count) * 4 > in.left())) return false;
     f.pictures.resize(count);
     for (Picture& p : f.pictures) p.bytes = each ? each : u32(in);
     return true;
@@ -290,7 +288,7 @@ std::optional<File> read(std::span<const std::byte> bytes, std::string& problem)
     const std::optional<Reader> movie = inside(whole, {name("moov")});
     if (!movie) {
         if (looks_like_matroska(whole)) return refuse(std::string("is WebM or Matroska, and an iPad plays MP4 and MOV") + kConvert);
-        return refuse(looks_like_a_movie(whole) ? "is cut short or damaged" : "is no video");
+        return refuse(looks_like_a_movie(whole) ? "is cut short or damaged" : std::string("is no MP4 or MOV file") + kConvert);
     }
     if (inside(*movie, {name("mvex")})) return refuse(std::string("is in fragments, and an iPad plays files that are in one piece") + kConvert);
     const std::optional<Reader> track = picture_track(*movie);
@@ -299,7 +297,7 @@ std::optional<File> read(std::span<const std::byte> bytes, std::string& problem)
 
     File f;
     if (std::string wrong = read_codec(in_track(name("stsd")), f); !wrong.empty()) return refuse(std::move(wrong));
-    if (!read_sizes(in_track(name("stsz")), f)) return refuse("is damaged");
+    if (!read_sizes(in_track(name("stsz")), bytes.size(), f)) return refuse("is damaged");
     if (f.pictures.empty()) return refuse("holds no pictures");
     const std::optional<Reader> places = in_track(name("stco")), wide = in_track(name("co64"));
     if (!read_places(in_track(name("stsc")), places ? places : wide, !places, bytes.size(), f)) return refuse("is cut short or damaged");

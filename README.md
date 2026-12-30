@@ -101,6 +101,17 @@ w.write<dv::Placement>(arm)->pos.x += 10;
 if (const auto at = dv::board::world_placement_now(w, hand)) w.write<dv::Placement>(label)->pos = at->pos;
 ```
 
+A video comes from an MP4 or MOV file with H.264 or HEVC; a file that can't play says why in the entity's `RenderFailure`. What it does next is changed by
+these calls and not in its `Video`, as they go on from where it is:
+
+```cpp
+const dv::Id film = dv::video::create(w, file.data(), file.size(), {}, board);
+dv::video::loop(w, film, true);
+dv::video::play(w, film, true);
+dv::video::seek(w, film, 12.5);                               // seconds
+dv::video::rate(w, film, 0.5f);                               // half as fast
+```
+
 In WSL the iPad reaches the node over Tailscale running inside WSL, or with mirrored networking: `networkingMode=mirrored` under `[wsl2]`
 in `%UserProfile%\.wslconfig`, then `wsl --shutdown`, and once, in an administrator PowerShell:
 
