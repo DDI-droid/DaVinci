@@ -11,7 +11,7 @@ namespace dv::compositor {
 class Cursor {
 public:
     bool start(Server& server);
-    // Once the node listens.
+    // Behind the first frame, as there is nothing to point at before it.
     void send_arrow();
     void stop();
 
