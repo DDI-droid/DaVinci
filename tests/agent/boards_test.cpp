@@ -12,6 +12,7 @@
 #include <optional>
 #include <string>
 #include <thread>
+#include <unordered_set>
 #include <vector>
 
 #include "davinci/lib/ink.hpp"
@@ -118,7 +119,7 @@ dv::code_process::once([](dv::World& w) {
 });
 )cpp";
 
-// Agent code that puts a thousand lines of ink on the one iPad's board.
+// Agent code that puts a thousand lines of ink on the one iPad's board, none like another, as on a board drawn by hand.
 constexpr const char* kThousandStrokes = R"cpp(
 #include <vector>
 #include "agent/api.hpp"
@@ -127,9 +128,11 @@ constexpr const char* kThousandStrokes = R"cpp(
 dv::code_process::once([](dv::World& w) {
     dv::Id board;
     w.query<const dv::machines::Board>().each([&](dv::Id id, const dv::machines::Board&) { board = id; });
-    for (int n = 0; n < 1000; ++n) {
+    int made = 0;
+    w.query<const dv::ink::Stroke>().each([&](dv::Id, const dv::ink::Stroke&) { ++made; });
+    for (int n = made; n < made + 1000; ++n) {
         std::vector<dv::ink::Sample> line;
-        for (int i = 0; i <= 30; ++i) line.push_back({float(i) * 3, float((i * n) % 17), 0.5f, float(i) * 4});
+        for (int i = 0; i <= 30; ++i) line.push_back({float(i) * 3, float((i * n) % 17) + float((i * n) % 997) / 100, 0.5f, float(i) * 4});
         dv::Placement at;
         at.pos.x = n % 40 * 100;
         at.pos.y = n / 40 * 40;
@@ -587,6 +590,9 @@ TEST_CASE("boards: from the ask to the first picture of a board with ten thousan
                 REQUIRE_MESSAGE(run.code == 0, run.output);
             }
             REQUIRE(maker.until([&] { return strokes(maker) == kStrokes; }));
+            std::unordered_set<dv::Hash128, dv::Hash128Hash> outlines;
+            maker.w().query<const ink::Stroke>().each([&](dv::Id, const ink::Stroke& stroke) { outlines.insert(stroke.outline); });
+            CHECK(outlines.size() == kStrokes);
             endpoint = maker.cluster.open_last();
         }
 
