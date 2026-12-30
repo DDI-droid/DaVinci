@@ -67,6 +67,8 @@ Access access_of(ParamKind k) {
 constexpr uint32_t bit(Access a) { return 1u << uint32_t(a); }
 constexpr uint32_t kWrites = bit(Access::StorageWrite) | bit(Access::StorageTextureWrite) | bit(Access::Color) | bit(Access::Depth);
 
+std::string cant_be_drawn(const std::string& why) { return model::kItsFile + ("can't be drawn here: " + why); }
+
 bool is_world(const Resource& r, Source s) { return r.origin == Origin::World && r.world.source == s; }
 
 std::string hex(Hash128 h) {
@@ -561,8 +563,12 @@ DeviceHandle Renderer::placeholder_texture() {
     return kept(constants_, "placeholder texture", [&] { return zeroed_texture({1, 1, kWorkingFormat, kUseSampled}); });
 }
 
-// The payload that the resource's component field names on the entity; false when that is none.
+// The payload that the resource's component field names on the entity; false when that is none, or one of a kind this device has no view for.
 bool Renderer::payload_of(Id entity, const Resource& r, Hash128& h, std::string& error) const {
+    if (!views_.find(r.world.view)) {
+        error = "this device has no payload view " + r.world.view;
+        return false;
+    }
     const Store& s = w_.store();
     TypeId t = s.find_type(r.world.type);
     const void* v = t == kNoType ? nullptr : s.get(entity, t);
@@ -811,40 +817,38 @@ void Renderer::let_go(const PayloadKey& key) {
 }
 
 // Whether the payload that the entity names for it is on the device, of a picture any size; asked for if it isn't.
-OnDevice Renderer::payload_here(Id entity, const Resource& r, uint32_t usage, bool in_scene, bool first) {
+OnDevice Renderer::payload_here(Id entity, const Resource& r, uint32_t usage, bool in_scene, bool first, std::string& error) {
     Hash128 h;
-    std::string error;
     if (!is_world(r, Source::Payload)) return OnDevice::All;
-    if (!views_.find(r.world.view) || !payload_of(entity, r, h, error)) return OnDevice::Never;
+    if (!payload_of(entity, r, h, error)) return OnDevice::Never;
     const PayloadKey key = asked(entity, r, h, usage, in_scene);
     const OnDevice now = on_device(entity, r, key, first, error);
     return there(key) ? OnDevice::All : now;
 }
 
+// The same for an image's pixels; why they never come is said on the entity.
 OnDevice Renderer::image_here(Id entity, bool first) {
     std::string error;
     const std::shared_ptr<const Description> d = description(scene_description_, error);
+    if (!d) return OnDevice::All;
     OnDevice out = OnDevice::All;
-    if (d)
-        for (const Resource& r : d->resources) out = std::max(out, payload_here(entity, r, kUseSampled, true, first));
+    for (const Resource& r : d->resources) out = std::max(out, payload_here(entity, r, kUseSampled, true, first, error));
+    if (out != OnDevice::Coming && !scene_->has_own_look(entity)) model::tell_of_file(w_, entity, out == OnDevice::All ? std::string() : cant_be_drawn(error));
     return out;
 }
 
 // Whether all the payloads that one component names are on the device; each that isn't is asked for at once.
 bool Renderer::component_here(const Prepared& p, const std::string& type) {
     const bool first = scene_->changed_here(p.id, type);
+    std::string error;
     bool all = true;
     for (size_t i = 0; i < p.d->resources.size(); ++i)
-        if (const Resource& r = p.d->resources[i]; r.world.type == type) all &= payload_here(p.id, r, p.usage[i], false, first) != OnDevice::Coming;
+        if (const Resource& r = p.d->resources[i]; r.world.type == type) all &= payload_here(p.id, r, p.usage[i], false, first, error) != OnDevice::Coming;
     return all;
 }
 
 // The payload a component field of the entity names, through a view, on the device once per payload, view and usage; until it and those that change with it can be, another size of the picture or the one drawn before.
 bool Renderer::bind_payload(Id entity, const Resource& r, bool all_here, uint32_t usage, bool in_scene, Bound& b, std::string& error) {
-    if (!views_.find(r.world.view)) {
-        error = "this device has no payload view " + r.world.view;
-        return false;
-    }
     Hash128& shown = shown_[entity.v].payloads[r.name];
     Hash128 h;
     if (!payload_of(entity, r, h, error)) {
@@ -1287,7 +1291,7 @@ void Renderer::tell_failure(Id id, const std::string& why) {
     const RenderDescription* own = w_.get<RenderDescription>(id);
     RenderFailure failure{own ? own->description.lo : 0, {}};
     if (const RenderFailure* told = w_.get<RenderFailure>(id); told && told->description == failure.description) return;
-    const std::string said = own ? why : model::kItsFile + ("can't be drawn here: " + why);
+    const std::string said = own ? why : cant_be_drawn(why);
     std::strncpy(failure.why, said.c_str(), sizeof(failure.why) - 1);
     w_.set(id, failure);
 }
