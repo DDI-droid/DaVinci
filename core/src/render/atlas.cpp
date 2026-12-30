@@ -8,6 +8,7 @@
 #include <cmath>
 #include <cstring>
 #include <deque>
+#include <limits>
 #include <map>
 #include <unordered_map>
 #include <utility>
@@ -28,6 +29,10 @@ constexpr float kShapeHalf = 8000;
 constexpr int kShapeEm = int(2 * kShapeHalf);
 constexpr hb_tag_t kWeightAxis = HB_TAG('w', 'g', 'h', 't');
 constexpr const char* kNoEncoder = "HarfBuzz's GPU encoder did not start";
+// Of the room there is, the last one in so many is kept for outlines that are needed at once; with one in so many left, it is nearly full.
+constexpr uint64_t kKept = 16, kNearlyFull = 4;
+// More than what the loader's threads get done between two frames only grows old there.
+constexpr size_t kMostBeside = 1000;
 
 uint64_t glyph_detail(float weight, uint32_t glyph) { return (uint64_t(std::bit_cast<uint32_t>(weight)) << 32) | glyph; }
 
@@ -128,6 +133,10 @@ struct Atlas::Impl {
     std::unordered_map<AtlasKey, Entry, AtlasKeyHash> entries;
     std::unordered_map<Hash128, std::unique_ptr<Font>, Hash128Hash> fonts;
     Ranges ranges;
+    // How many texels have room, how many are in use, and whether an outline has found none since some were given back.
+    uint64_t room = std::numeric_limits<uint32_t>::max(), used = 0;
+    bool crowded = false;
+    uint64_t turned_away = 0;
     std::vector<Written> written;
     // Which blobs nothing held at a rendering and since when, the longest first; some are held again by now.
     std::deque<std::pair<AtlasKey, uint64_t>> idle;
@@ -166,10 +175,20 @@ struct Atlas::Impl {
         idle.push_back({k, rendering});
     }
 
-    Lookup store(const AtlasKey& k, Encoded made) {
+    uint64_t room_for(bool at_once) const { return at_once ? room : room - room / kKept; }
+    bool full() const { return crowded || used > room_for(false); }
+
+    Lookup store(const AtlasKey& k, Encoded made, bool at_once) {
         if (!made.refused.empty()) return {Found::Refused, nullptr, k, made.refused};
         if (!made.texels.empty()) {
-            const uint32_t first = ranges.take(uint32_t(made.texels.size()));
+            const uint32_t size = uint32_t(made.texels.size()), first = ranges.take(size);
+            if (uint64_t(first) + size > room_for(at_once)) {
+                ranges.give(first, size);
+                crowded = true;
+                ++turned_away;
+                return {Found::Waiting, nullptr, k, "there is no room for it"};
+            }
+            used += size;
             made.blob.at = first + kCoverTexels;
             write(first, std::move(made.texels));
         }
@@ -195,13 +214,13 @@ Lookup Atlas::glyph(World& w, Hash128 font, float weight, uint32_t glyph) {
     blob.scale = float(hb_face_get_upem(f->face));
     // A glyph without an outline draws nothing, as one with an empty outline does.
     if (!hb_gpu_draw_glyph_or_fail(impl_->draw, f->at(weight), glyph)) hb_gpu_draw_clear(impl_->draw);
-    return impl_->store(k, encode(impl_->draw, blob));
+    return impl_->store(k, encode(impl_->draw, blob), true);
 }
 
-Lookup Atlas::outline(Hash128 version, std::span<const Vec2> points) {
+Lookup Atlas::outline(Hash128 version, std::span<const Vec2> points, bool at_once) {
     AtlasKey k{version, 0};
     if (auto it = impl_->entries.find(k); it != impl_->entries.end()) return impl_->found(k, it->second);
-    return impl_->store(k, encode_outline(impl_->draw, points));
+    return impl_->store(k, encode_outline(impl_->draw, points), at_once);
 }
 
 Lookup Atlas::outline_beside(Loader& loader, Hash128 version, std::vector<Vec2> points, Id entity) {
@@ -209,9 +228,11 @@ Lookup Atlas::outline_beside(Loader& loader, Hash128 version, std::vector<Vec2> 
     if (auto it = impl_->entries.find(k); it != impl_->entries.end()) return impl_->found(k, it->second);
     const Lookup waits{Found::Waiting, nullptr, k, "its outline is being encoded"};
     if (const auto known = impl_->beside.find(entity.v); known != impl_->beside.end()) {
-        const auto& [key, made] = known->second;
-        if (key != k) return outline(version, points);
-        return made ? impl_->store(k, std::move(*made)) : waits;
+        if (known->second.key != k) return outline(version, points, false);
+        const std::shared_ptr<Encoded> made = known->second.made;
+        if (!made) return waits;
+        impl_->beside.erase(known);
+        return impl_->store(k, std::move(*made), false);
     }
     impl_->beside.emplace(entity.v, Impl::Beside{k, nullptr});
     auto work = [this, k, entity, points = std::move(points), atlas = std::weak_ptr(impl_)] {
@@ -252,16 +273,33 @@ void Atlas::release(const AtlasKey& k) {
 
 void Atlas::sweep(uint64_t rendering) {
     impl_->rendering = rendering;
-    for (; !impl_->idle.empty() && rendering - impl_->idle.front().second > kKeepRenderings; impl_->idle.pop_front()) {
+    for (; !impl_->idle.empty() && (rendering - impl_->idle.front().second > kKeepRenderings || impl_->full()); impl_->idle.pop_front()) {
         const auto [key, since] = impl_->idle.front();
         const auto it = impl_->entries.find(key);
         if (it == impl_->entries.end() || it->second.holders || it->second.idle_since != since) continue;
-        if (const Blob& b = it->second.blob; b.texels) impl_->ranges.give(b.at - kCoverTexels, kCoverTexels + b.texels);
+        if (const Blob& b = it->second.blob; b.texels) {
+            impl_->ranges.give(b.at - kCoverTexels, kCoverTexels + b.texels);
+            impl_->used -= kCoverTexels + b.texels;
+            impl_->crowded = false;
+        }
         impl_->entries.erase(it);
     }
 }
 
-void Atlas::at_most(uint64_t) {}
+void Atlas::at_most(uint64_t bytes) { impl_->room = bytes / 4 * 3 / sizeof(Texel); }
+
+uint64_t Atlas::last_buffer() const { return impl_->room == std::numeric_limits<uint32_t>::max() ? 0 : impl_->room * sizeof(Texel); }
+
+bool Atlas::full() const { return impl_->full(); }
+
+bool Atlas::nearly_full() const { return impl_->used + impl_->room / kNearlyFull > impl_->room; }
+
+uint64_t Atlas::turned_away() const { return impl_->turned_away; }
+
+bool Atlas::takes_more() const {
+    const uint64_t coming = impl_->beside.size(), each = impl_->used / std::max<size_t>(impl_->entries.size(), 1);
+    return !impl_->full() && coming < kMostBeside && impl_->used + coming * each <= impl_->room_for(false);
+}
 
 uint32_t Atlas::end() const { return impl_->ranges.end(); }
 

@@ -63,8 +63,8 @@ public:
 
     // A glyph of the font payload at a weight on its wght axis (0 keeps the default); Waiting while the font is not here.
     Lookup glyph(World& w, Hash128 font, float weight, uint32_t glyph);
-    // A closed outline, keyed by its version; its points are scaled so the box fills hb-gpu's 16-bit range.
-    Lookup outline(Hash128 version, std::span<const Vec2> points);
+    // A closed outline, keyed by its version; its points are scaled so the box fills hb-gpu's 16-bit range. Waiting when there is no room; a little is kept for what is needed at once.
+    Lookup outline(Hash128 version, std::span<const Vec2> points, bool at_once = true);
     // The same for an entity, encoded on the loader's threads: Waiting until `encoded` names it. At once if the entity gets another outline meanwhile.
     Lookup outline_beside(Loader& loader, Hash128 version, std::vector<Vec2> points, Id entity);
     // Nothing waits any more for what is encoded beside for the entity.
@@ -76,6 +76,15 @@ public:
     void sweep(uint64_t rendering);
     // The most GPU memory the outlines take, also while a larger buffer takes over from a smaller one; as much as they need until this is said.
     void at_most(uint64_t bytes);
+    // The bytes of the last of those buffers, three quarters of that; 0 without a limit.
+    uint64_t last_buffer() const;
+    // Whether an outline that isn't needed at once finds no room, and whether there will soon be none.
+    bool full() const;
+    bool nearly_full() const;
+    // How many outlines and glyphs have found no room so far.
+    uint64_t turned_away() const;
+    // Whether one more is worth encoding beside: there is room for it after those that are being encoded, and they aren't too many already.
+    bool takes_more() const;
 
     // One past the last texel in use.
     uint32_t end() const;

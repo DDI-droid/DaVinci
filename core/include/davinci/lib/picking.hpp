@@ -79,6 +79,8 @@ public:
     const std::vector<Hit>& at(Vec2d p, uint64_t step, Source source, double radius, Absent absent = Absent::Skip);
     // Every element whose HitShape at step lies within radius of the segment from a to b.
     const std::vector<Handle>& touching(Vec2d a, Vec2d b, uint64_t step, double radius);
+    // f(Handle) for each entity that may have a part in the box, now or a few steps ago.
+    template <class F> void within(const Box2& box, F&& f) const { index_.query(box, std::forward<F>(f)); }
 
 private:
     struct Past {
