@@ -122,7 +122,9 @@ def gate(args, certs: dict, out: pathlib.Path) -> tuple[list[dict], dict]:
         if row.scope != args.case:
             continue
         if row.aggregate == "ranges":
-            verdicts.append(budgets.judge_against(row, [entry.get(row.metric) for entry in ours], [entry.get(row.metric) for entry in raw]))
+            verdict = budgets.judge_against(row, [entry.get(row.metric) for entry in ours], [entry.get(row.metric) for entry in raw])
+            verdict["recorded"] = [entry.get(row.metric) for entry in rounds.get("recorded", [])[:args.repeats]]
+            verdicts.append(verdict)
         elif row.aggregate == "baseline":
             key = row.metric.replace("_ratio", "_us_per_kib")
             if args.recorded:
@@ -191,17 +193,19 @@ def gate_profile(args, certs: dict, out: pathlib.Path) -> tuple[list[dict], dict
 
 
 def gate_table(verdicts: list[dict]) -> str:
-    def span(values: list) -> str:
+    """Each check against plain picoquic, with the recorded commit's rounds beside ours, which tell a slower stack of ours from a comparison that failed by chance."""
+    def span(values: list, none: str = "missing") -> str:
         present = [value for value in values if value is not None]
-        return f"{budgets.median(present):g} [{min(present):g}–{max(present):g}]" if present else "missing"
+        return f"{budgets.median(present):g} [{min(present):g}–{max(present):g}]" if present else none
 
-    lines = ["| Gate | Ours, median [min–max] | Plain picoquic, median [min–max] | Ranges | Result |", "|---|---|---|---|---|"]
+    lines = ["| Gate | Ours, median [min–max] | The recorded commit | Plain picoquic, median [min–max] | Ranges | Result |", "|---|---|---|---|---|---|"]
     for verdict in verdicts:
         row = budgets.by_id(verdict["id"])
         if row.aggregate != "ranges":
             continue
         result = "printed only" if row.tier == "tracked" else "pass" if verdict["holds"] else "FAIL"
-        lines.append(f"| `{row.id}` ({row.op}) | {span(verdict['values'])} | {span(verdict.get('against', []))} | {verdict.get('comparison', verdict.get('why', ''))} | {result} |")
+        lines.append(f"| `{row.id}` ({row.op}) | {span(verdict['values'])} | {span(verdict['recorded'], 'not measured')} | {span(verdict.get('against', []))} | "
+                     f"{verdict.get('comparison', verdict.get('why', ''))} | {result} |")
     return "\n".join(lines)
 
 
