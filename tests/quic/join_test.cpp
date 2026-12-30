@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "davinci/lib/board.hpp"
+#include "davinci/lib/lasso.hpp"
 #include "davinci/lib/loader.hpp"
 #include "davinci/net/limits.hpp"
 #include "scratch_dir.hpp"
@@ -54,6 +55,7 @@ struct FullBoard {
     Id xe;
     // By their places along the row.
     std::vector<dv::Hash128> outlines = std::vector<dv::Hash128>(size_t(shapes));
+    std::vector<Id> ids = std::vector<Id>(size_t(shapes));
 
     explicit FullBoard(std::optional<double> looks_at = {}, int count = kShapes, Start start = {}, size_t outline_bytes = 400) : shapes(count), tune(start.tune), main(main_with_types(std::move(start))) {
         line.limit(1000000, std::chrono::milliseconds(5));
@@ -75,7 +77,8 @@ struct FullBoard {
             const int at = int(int64_t(i) * 7919 % shapes);
             dv::Placement place;
             place.pos.x = at * kApart;
-            const Id shape = w.create(xe, place);
+            const Id shape = ids[size_t(at)] = w.create(xe, place);
+            if (!outline_bytes) continue;
             const std::vector<std::byte> outline = outline_of(at, outline_bytes);
             outlines[size_t(at)] = w.payloads().put(outline.data(), outline.size(), w.step_number());
             w.set(shape, Shape{outlines[size_t(at)]});
@@ -897,6 +900,249 @@ TEST_CASE("sync: an iPad that opens a full board gets first what is nearest to w
     const int from = looks_at ? kShapes - 100 : 0;
     CHECK(b.until([&] { return b.here(from, from + 100) == 100; }));
     CHECK(b.all_here() < kShapes / 4);
+}
+
+// A board of 10,000 things that show without bytes of their own, over a line that brings a tenth of them in some 130 ms.
+struct PlainBoard : FullBoard {
+    static constexpr int kThings = 10000;
+    explicit PlainBoard(std::optional<double> looks_at = {}, Start start = {}) : FullBoard(looks_at, kThings, std::move(start), 0) {}
+    bool there(int at) { return xw().alive(ids[size_t(at)]); }
+    int all_there() {
+        return int(std::count_if(ids.begin(), ids.end(), [&](Id id) { return xw().alive(id); }));
+    }
+    bool everywhere(Id id, int32_t value) { return note_of(*main.world, id) == value && note_of(xw(), id) == value; }
+    uint64_t sent() { return main.stack->link_stats(link_to_x())->bytes_sent; }
+};
+
+TEST_CASE("sync: a full board comes in pieces, the nearest first, and the iPad works from the first one on") {
+    std::optional<double> looks_at;
+    SUBCASE("it looked at the far end") { looks_at = (PlainBoard::kThings - 1) * kApart; }
+    SUBCASE("it never looked anywhere") {}
+    PlainBoard b(looks_at);
+    int whole = 0, had = 0, most = 0, at_first = 0, farthest = -1;
+    bool in_order = true;
+    std::vector<bool> here(PlainBoard::kThings);
+    b.open();
+    b.xw().on<dv::BoardJoined>([&](World&, Id, const dv::BoardJoined&) { whole = b.all_there(); });
+    CHECK(b.until([&] {
+        int came = 0, nearest = PlainBoard::kThings, last = farthest;
+        for (int i = 0; i < PlainBoard::kThings; ++i) {
+            if (here[size_t(i)] || !b.there(looks_at ? PlainBoard::kThings - 1 - i : i)) continue;
+            here[size_t(i)] = true;
+            nearest = std::min(nearest, i);
+            farthest = i;
+            ++came;
+        }
+        in_order = in_order && nearest > last;
+        most = std::max(most, came);
+        had += came;
+        if (!at_first && b.x.sync->joined()) at_first = had;
+        return whole > 0;
+    }));
+    CHECK(most < 2500);
+    CHECK(at_first > 0);
+    CHECK(at_first < 2500);
+    CHECK(in_order);
+    CHECK(whole == PlainBoard::kThings);
+    CHECK(had == PlainBoard::kThings);
+}
+
+TEST_CASE("sync: what is drawn, erased, moved and picked on an iPad while a full board still comes stays as it was made there") {
+    PlainBoard b;
+    World& w = *b.main.world;
+    w.type<dv::input::Selected>();
+    b.joined();
+    REQUIRE(b.all_there() < b.shapes / 2);
+    World& xw = b.xw();
+    const Id drawn = make(xw, b.xe, 7), inside = make(xw, b.ids[0], 8);
+    xw.destroy(b.ids[1]);
+    dv::Placement aside;
+    aside.pos.y = 5;
+    xw.set(b.ids[2], aside);
+    xw.set(b.ids[3], dv::input::Selected{b.xe});
+    // What the main node changes meanwhile, none of it there yet.
+    const auto far_off = [&](int n) { return b.ids[size_t(b.shapes - 1 - n)]; };
+    w.set(far_off(0), Note{9});
+    w.destroy(far_off(1));
+    REQUIRE(w.set_parent(far_off(2), b.ids[4]));
+    REQUIRE(w.set_parent(far_off(3), far_off(500)));
+    CHECK(b.until([&] { return note_of(w, inside) == 8 && w.has<dv::input::Selected>(b.ids[3]); }));
+    CHECK(b.all_there() < b.shapes - 1000);
+    CHECK(b.until([&] { return b.all_there() == b.shapes - 2; }));
+    b.pass(100);
+    CHECK(b.everywhere(drawn, 7));
+    CHECK(b.everywhere(inside, 8));
+    CHECK(b.everywhere(far_off(0), 9));
+    for (World* world : {&w, &xw}) {
+        CHECK_FALSE(world->alive(b.ids[1]));
+        CHECK_FALSE(world->alive(far_off(1)));
+        CHECK(world->get<dv::Placement>(b.ids[2])->pos.y == 5);
+        CHECK(world->has<dv::input::Selected>(b.ids[3]));
+        CHECK(world->parent(far_off(2)) == b.ids[4]);
+        CHECK(world->parent(far_off(3)) == far_off(500));
+    }
+    CHECK(b.x.sync->repairs() == 0);
+    CHECK(b.x.sync->hidden() == 0);
+}
+
+TEST_CASE("sync: what is made in something far away while a full board comes shows with what it is in, ahead of the rest") {
+    PlainBoard b;
+    b.joined();
+    const Id group = b.ids[size_t(b.shapes - 1000)];
+    REQUIRE_FALSE(b.xw().alive(group));
+    const Id made = make(*b.main.world, group, 5);
+    CHECK(b.until([&] { return note_of(b.xw(), made) == 5; }));
+    CHECK(b.xw().parent(made) == group);
+    CHECK(b.all_there() < b.shapes - 3000);
+}
+
+TEST_CASE("sync: a connection that breaks while a full board comes in pieces goes on where it was") {
+    uint64_t unbroken = 0;
+    {
+        PlainBoard whole;
+        whole.joined();
+        REQUIRE(whole.until([&] { return whole.all_there() == whole.shapes; }));
+        unbroken = whole.sent();
+    }
+    PlainBoard b;
+    b.joined();
+    REQUIRE(b.all_there() < b.shapes / 2);
+    const LinkId link = b.link_to_x();
+    const uint64_t connections = b.main.stack->link_stats(link)->connections;
+    REQUIRE(QuicStackTesting::break_connection(*b.main.stack, link));
+    CHECK(b.until([&] { return b.all_there() == b.shapes; }));
+    CHECK(b.main.stack->link_stats(link)->connections == connections + 1);
+    CHECK(b.sent() < unbroken * 5 / 4);
+}
+
+TEST_CASE("sync: the hash check waits for the whole board, and then runs also while the board changes in every step") {
+    PlainBoard b({}, WholeBoard::shipped());
+    int32_t changes = 0;
+    b.main.world->system("test.busy", [&](World& w) { w.set(b.ids[1], Note{++changes}); });
+    b.joined();
+    REQUIRE(b.there(0));
+    write_unsent(b.xw(), {dv::kNodeDevice, dv::sync::kSyncAgent}, b.ids[0], 50);
+    REQUIRE(b.until([&] {
+        CHECK((b.x.sync->repairs() == 0 || b.all_there() == b.shapes));
+        return b.all_there() == b.shapes;
+    }));
+    CHECK(b.until([&] { return note_of(b.xw(), b.ids[0]) == kNone; }));
+    CHECK(b.x.sync->repairs() == 1);
+    CHECK(note_of(b.xw(), b.ids[1]) > 0);
+}
+
+// Things one iPad has on its board, and opens over a slow line.
+std::vector<Id> many_notes(World& w, Id under, int count) {
+    std::vector<Id> out;
+    for (int i = 0; i < count; ++i) out.push_back(make(w, under, i));
+    return out;
+}
+
+int count_of(World& w, const std::vector<Id>& ids) {
+    return int(std::count_if(ids.begin(), ids.end(), [&](Id id) { return w.alive(id); }));
+}
+
+TEST_CASE("sync: an app that saved half of a board has all of it once it opens again") {
+    ScratchDir dir;
+    Machine main = main_with_types();
+    UdpRelay line(address_of(*main.stack));
+    App app("n4-x", dir.path + "/x");
+    app.endpoint = line.address() + "#" + main.stack->key();
+    app.open();
+    Forest forest{main, {&app.m}};
+    const Id xe = join(forest, app.m);
+    const auto away = [&] {
+        const LinkId link = main.network->link_of(dv::machines::end_to(*main.world, dv::kMainMachine, xe));
+        forest.machines.clear();
+        app.close();
+        REQUIRE(forest.until([&] { return main.network->epoch(link) == 0; }));
+    };
+    const auto back = [&] {
+        app.open();
+        forest.machines.push_back(&app.m);
+    };
+    away();
+    const std::vector<Id> things = many_notes(*main.world, xe, 10000);
+    line.limit(1000000, std::chrono::milliseconds(5));
+    back();
+    REQUIRE(forest.until([&] { return count_of(*app.m.world, things) > 0; }));
+    forest.run(5);
+    away();
+    back();
+    const int saved = count_of(*app.m.world, things);
+    CHECK(saved > 0);
+    CHECK(saved < 8000);
+    CHECK(forest.until([&] { return count_of(*app.m.world, things) == 10000; }));
+}
+
+TEST_CASE("sync: an iPad that had half of a board when the main node went away has all of it once that is back, without what was deleted meanwhile") {
+    ScratchDir dir;
+    std::string address;
+    std::unique_ptr<UdpRelay> line;
+    Machine x;
+    Id xe;
+    std::vector<Id> things;
+    {
+        Machine main = main_with_types();
+        World& w = *main.world;
+        dv::save::Saver saver(w, dir.path, 9);
+        address = address_of(*main.stack);
+        line = std::make_unique<UdpRelay>(address);
+        const auto open = [&] {
+            Start start;
+            start.tune = [](QuicConfig& config) { config.idle_timeout_ms = std::uint32_t(2000 * kSlowdown); };
+            start.main_address = line->address();
+            x = joining("n4-x", dv::MachineKind::IPad, main, std::move(start));
+        };
+        open();
+        Forest forest{main, {&x}};
+        xe = join(forest, x);
+        const LinkId link = main.network->link_of(dv::machines::end_to(w, dv::kMainMachine, xe));
+        forest.machines.clear();
+        x.stop();
+        REQUIRE(forest.until([&] { return main.network->epoch(link) == 0; }));
+        things = many_notes(w, xe, 10000);
+        line->limit(1000000, std::chrono::milliseconds(5));
+        open();
+        forest.machines.push_back(&x);
+        REQUIRE(forest.until([&] { return count_of(*x.world, things) > 0; }));
+        line->block(true);
+        w.destroy(things[0]);
+        forest.run(10);
+        saver.flush();
+        CHECK(count_of(*x.world, things) < 8000);
+        CHECK(x.world->alive(things[0]));
+    }
+    dv::save::Loaded loaded = dv::save::load(dir.path);
+    REQUIRE(loaded.world);
+    Start restart;
+    restart.listen = address;
+    restart.world = std::move(loaded.world);
+    Machine main = main_node("n4-main", std::move(restart));
+    Forest forest{main, {&x}};
+    line->block(false);
+    CHECK(forest.until([&] { return count_of(*x.world, things) == 9999 && !x.world->alive(things[0]); }, 4 * kJoinMs));
+}
+
+TEST_CASE("sync: a step of an iPad costs the same however many things wait for their payloads") {
+    const auto cost = [](int count) {
+        FastLine b(count);
+        b.open();
+        REQUIRE(b.until([&] { return b.x.sync->held() + size_t(b.all_here()) >= size_t(count); }));
+        std::vector<double> took;
+        for (int i = 0; i < 21; ++i) {
+            b.main.world->step();
+            const auto start = std::chrono::steady_clock::now();
+            b.xw().step();
+            took.push_back(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count());
+        }
+        CHECK(b.x.sync->held() > size_t(count) / 4);
+        std::nth_element(took.begin(), took.begin() + 10, took.end());
+        return took[10];
+    };
+    const double few = cost(4000), many = cost(40000);
+    MESSAGE("a step of the iPad: " << few << " ms with 4,000 things on their way, " << many << " ms with 40,000");
+    CHECK(many < 3 * few);
 }
 
 TEST_CASE("sync: a payload asked for as the main node went away is asked for again once it is back") {

@@ -54,7 +54,7 @@ namespace ink = dv::ink;
 namespace input = dv::input;
 namespace share = dv::share;
 
-constexpr std::array<const char*, 3> kNames = {"share-a", "share-b", "share-c"};
+constexpr std::array<const char*, 4> kNames = {"share-a", "share-b", "share-c", "share-d"};
 constexpr float kBox = 100;
 constexpr uint16_t kAgent = 3;
 const Tune kDropsSoon = [](QuicConfig& config) { config.idle_timeout_ms = std::uint32_t(2000 * kSlowdown); };
@@ -818,6 +818,69 @@ TEST_CASE("sync: sharing: an entity moved under another moves on every iPad, and
     CHECK(s.w().parent(left) != s.w().parent(s.at(a, right)));
 }
 
+TEST_CASE("sync: sharing: a full board is copied for a second iPad in pieces, and what changes on it meanwhile is the same on both") {
+    const int32_t many = 6000;
+    Start small;
+    small.sync.piece = 200;
+    Shared s(1, std::move(small));
+    Pad& a = s.pad(0);
+    std::vector<Id> made;
+    for (int32_t i = 0; i < many; ++i) {
+        made.push_back(s.w().create(i % 10 ? made[size_t(i - i % 10)] : a.board));
+        s.w().set(made.back(), Paint{i, 1, 1});
+    }
+    const auto count = [](World& w) {
+        size_t n = 0;
+        w.query<const Paint>().each([&](Id, const Paint&) { ++n; });
+        return n;
+    };
+    REQUIRE(s.forest.until([&] { return count(a.w()) == size_t(many); }, 4 * kJoinMs));
+
+    size_t had = count(s.w()), most = 0;
+    const auto grown = [&] {
+        const size_t now = count(s.w());
+        most = std::max(most, now - std::min(now, had));
+        return had = now;
+    };
+    // Its copies come 100 a step.
+    s.pads.push_back(std::make_unique<Pad>(kNames[1], s.main, Start{}));
+    Pad& b = s.pad(1);
+    s.forest.machines.push_back(&b.m);
+    REQUIRE(s.forest.until([&] { return grown() > size_t(many) + 1000; }, 4 * kJoinMs));
+    REQUIRE(had < size_t(many) + 1500);
+
+    // Mostly of what is copied last.
+    const auto last = [&](int n) { return made[made.size() - 1 - size_t(n) * 10]; };
+    World &w = s.w(), &aw = a.w();
+    aw.write<Paint>(last(0))->green = 7;
+    aw.destroy(last(1));
+    aw.destroy(made[made.size() - 30]);
+    REQUIRE(aw.set_parent(last(3), made[0]));
+    REQUIRE(aw.set_parent(made[1], made[made.size() - 50]));
+    aw.set(made[2], Link{last(5)});
+    const Id drawn = aw.create(made[made.size() - 70]);
+    aw.set(drawn, Paint{1, 2, 3});
+    w.set(last(8), Paint{4, 5, 6});
+    share::keep_own(w, last(9));
+    REQUIRE(s.forest.until([&] {
+        grown();
+        return w.alive(drawn) && !w.alive(last(1));
+    }));
+    REQUIRE(had < size_t(many) * 2 - 1000);
+    b.machine = s.forest.element(b.m);
+    REQUIRE(b.machine);
+    REQUIRE(s.forest.until([&] {
+        grown();
+        return (b.board = machines::own_board(b.w())) && s.painted(last(0), {many - 1, 7, 1}) && s.painted(last(6), {many - 61, 1, 1});
+    }));
+    CHECK(most <= 150);
+    CHECK_FALSE(s.at(b, last(9)));
+    REQUIRE(aw.alive(last(9)));
+    w.destroy(last(9));
+    s.settle(4 * kJoinMs);
+    CHECK(count(w) == count(aw) * 2);
+}
+
 TEST_CASE("sync: sharing: a component that names another entity of the board names each iPad's own copy of it") {
     Shared s(3);
     Pad& b = s.pad(1);
@@ -1093,17 +1156,15 @@ TEST_CASE("sync: sharing: after the main node starts again from its save the iPa
 // Three iPads and now and then the main node change the board at random, each iPad behind the others by its own time or away for a while.
 class Play {
 public:
-    explicit Play(uint64_t seed) : rng_(seed) {
-        shared_ = std::make_unique<Shared>(0, unaided());
-        for (const char* name : kNames) {
-            relays_.push_back(std::make_unique<UdpRelay>(address_of(*shared_->main.stack)));
-            Start start = unaided();
-            start.main_address = relays_.back()->address();
-            shared_->add(name, std::move(start));
-        }
+    // With small pieces a fourth iPad joins in the middle of it, and gets the board a few entities a step.
+    explicit Play(uint64_t seed, bool small_pieces = false) : rng_(seed), small_pieces_(small_pieces) {
+        Start start = unaided();
+        if (small_pieces) start.sync.piece = 6;
+        shared_ = std::make_unique<Shared>(0, std::move(start));
+        for (int i = 0; i < 3; ++i) add();
         shared_->w().system("test.play", [this](World& w) {
             if (playing_) roll(w);
-            for (; due_; --due_) change(w, shared_->pad(below(3)).board);
+            for (; due_; --due_) change(w, any_pad().board);
         });
         // Only what the main node made or moved somewhere keeps an iPad's delete from being taken.
         shared_->main.sync->on_judged = [this](const dv::sync::Judged& j) {
@@ -1114,18 +1175,19 @@ public:
     }
     void run(int rounds) {
         for (int round = 0; round < rounds; ++round) {
+            if (small_pieces_ && round == rounds / 2) add();
             for (const auto& p : shared_->pads)
                 if (one_in(3)) change(p->w(), p->board);
             if (one_in(20)) ++due_;
             if (one_in(25)) {
                 blocked_ = !blocked_;
-                relays_[below(3)]->block(blocked_);
+                relays_[below(relays_.size())]->block(blocked_);
                 if (!blocked_)
                     for (const auto& relay : relays_) relay->block(false);
             }
             if (one_in(60)) {
                 if (away_) away_->unpause();
-                away_ = away_ ? nullptr : shared_->pad(below(3)).m.stack.get();
+                away_ = away_ ? nullptr : any_pad().m.stack.get();
                 if (away_) away_->pause();
             }
             if (one_in(2)) shared_->w().step();
@@ -1151,13 +1213,20 @@ private:
         start.sync.timing.summary_every = 1000000;
         return start;
     }
+    void add() {
+        relays_.push_back(std::make_unique<UdpRelay>(address_of(*shared_->main.stack)));
+        Start start = unaided();
+        start.main_address = relays_.back()->address();
+        shared_->add(kNames[shared_->pads.size()], std::move(start));
+    }
+    Pad& any_pad() { return shared_->pad(below(shared_->pads.size())); }
     size_t below(size_t n) { return size_t(rng_() % n); }
     bool one_in(size_t n) { return below(n) == 0; }
 
     // The main node changes one entity in every step, so whoever erases it has not heard of the last change.
     void roll(World& w) {
         if (!w.alive(ball_)) {
-            ball_ = w.create(shared_->pad(below(3)).board);
+            ball_ = w.create(any_pad().board);
             put(w, ball_);
             ++balls_;
         }
@@ -1208,6 +1277,7 @@ private:
     int32_t value() { return int32_t(below(1000)); }
 
     std::mt19937_64 rng_;
+    bool small_pieces_ = false;
     std::unique_ptr<Shared> shared_;
     std::vector<std::unique_ptr<UdpRelay>> relays_;
     int due_ = 0, made_ = 0, balls_ = 0, refused_wrongly_ = 0, never_erased_ = 0;
@@ -1227,12 +1297,15 @@ uint64_t number_of(const char* name, uint64_t fallback) {
 }
 
 TEST_CASE("sync: sharing: random changes on three iPads and the main node, each late by its own time, end the same everywhere") {
+    bool small_pieces = false;
+    SUBCASE("three from the start") {}
+    SUBCASE("a fourth joins meanwhile, and gets the board in small pieces") { small_pieces = true; }
     const uint64_t first = number_of("DV_SHARE_SEED", 1), last = first + (kSlowdown > 1 ? 3 : 19);
     const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(number_of("DV_SHARE_SECONDS", 0));
     int games = 0, balls = 0;
     for (uint64_t seed = first; seed <= last || std::chrono::steady_clock::now() < end; ++seed) {
         CAPTURE(seed);
-        Play play(seed);
+        Play play(seed, small_pieces);
         play.run(600);
         ++games;
         balls += play.balls();
