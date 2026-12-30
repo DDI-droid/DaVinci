@@ -525,7 +525,7 @@ Renderer::OnDevice Renderer::on_device(Id entity, const Resource& r, const Paylo
     }
     if (!c->no_memory) c->used = rendering_;
     c->first |= first;
-    if (c->state == State::Asked) make_ahead(key, c);
+    if (c->state == State::Asked && (c->first || Clock::now() < making_.until)) make_ahead(key, c);
     // What is small waits for nothing larger, and for no time either when it was changed here.
     const bool in_time = Clock::now() < making_.until && (c->small() || !sending_);
     if (c->state == State::Made && (in_time || (c->small() && c->first)) && send(key, c, making_.until)) return OnDevice::All;
@@ -552,7 +552,7 @@ void Renderer::tell(const Coming& c) {
     for (uint64_t v : c.waiting) scene_->make_next(Id(v));
 }
 
-// Sends what is made until the time is up, and has more made while there is room, each in its turn.
+// Sends what is made until the time is up, and has more made while there is room and time, at least one of each, in their turn.
 void Renderer::bring_payloads(Clock::time_point until) {
     std::vector<std::pair<Coming::Turn, const PayloadKey*>> made, asked;
     ahead_ = 0;
@@ -580,7 +580,7 @@ void Renderer::bring_payloads(Clock::time_point until) {
         send(key, c, until);
         return Clock::now() < until;
     });
-    in_turn(asked, [&](const PayloadKey& key, const std::shared_ptr<Coming>& c) { return make_ahead(key, c); });
+    in_turn(asked, [&](const PayloadKey& key, const std::shared_ptr<Coming>& c) { return make_ahead(key, c) && Clock::now() < until; });
 }
 
 // Has a view make it, beside the steps where the world loads there; false while a display's pictures made ahead leave no room for it.
