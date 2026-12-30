@@ -62,9 +62,11 @@ inline WorldPlacement compose(const WorldPlacement& parent, const Placement& loc
 
 namespace board {
 
+// The WorldPlacement an entity has once this step ends, or none without a Placement; only the bounds of a shape changed in this step, and the order key of an entity made in it, aren't known yet.
 inline std::optional<WorldPlacement> world_placement_now(World& w, Id id) {
-    const WorldPlacement* last = w.get<WorldPlacement>(id);
-    return last ? std::optional<WorldPlacement>(*last) : std::nullopt;
+    const Placement* own = w.get<Placement>(id);
+    if (!own) return std::nullopt;
+    return compose(world_placement_now(w, w.parent(id)).value_or(WorldPlacement{}), *own, w.get<Bounds>(id));
 }
 
 } // namespace board
