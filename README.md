@@ -4,7 +4,8 @@ The node side of DaVinci: the cluster that holds each board's world, runs agent 
 heavy content and streams it to the iPad. The iPad app is in [DaVinci-iOS](https://github.com/DDI-droid/DaVinci-iOS),
 which compiles this repo's `core/` into the app.
 
-The design lives in the doc "DaVinci & DaVinci iOS — Design v1"; what is built is in [`docs/status.md`](docs/status.md).
+The design lives in the doc "DaVinci & DaVinci iOS — Design v1"; what is built is in [`docs/status.md`](docs/status.md), and what
+agents' code can do in [`docs/agents-code.md`](docs/agents-code.md).
 
 ## Layout
 
@@ -13,7 +14,7 @@ The design lives in the doc "DaVinci & DaVinci iOS — Design v1"; what is built
 | `core/` | Shared C++20 compiled into the node and the iPad: the world store, ids, types, queries, systems, observers, bulk column operations |
 | `tests/` | Unit and scenario tests (doctest) |
 | `bench/` | Store workloads, the step-handoff measurement, the GPU measurement suite |
-| `docs/` | What is built, and reports |
+| `docs/` | What is built, the guide for agents' code, and reports |
 
 ## Build (Linux)
 

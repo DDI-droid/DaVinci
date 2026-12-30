@@ -1,6 +1,6 @@
 # DaVinci: where the build is
 
-This page describes `main` as of 29 December 2026. The design doc and its newest dated decisions say how DaVinci works; where this page differs, they count.
+This page describes `main` as of 30 December 2026. The design doc and its newest dated decisions say how DaVinci works; where this page differs, they count.
 
 ## The order
 
@@ -29,18 +29,22 @@ This page describes `main` as of 29 December 2026. The design doc and its newest
 | Saving | Every step and snapshots; loading and decoding beside the steps |
 | Network | Pairing by QR code, sync, events and streams over QUIC |
 | Several iPads | Sharing on one board; smooth movement at each display's own rate |
-| Programs | Started, stopped and watched as entities; controllers, keyboards and mice on the node |
-| Drawing | Ink, text and pictures on the iPad and on the node |
+| Boards | The main node keeps a list; a paired iPad opens, makes and names boards. Each open board is a process of its own |
+| Agents' code on an iPad | Compiled to WebAssembly, in that iPad's list of systems |
+| Programs | Started, stopped and watched as entities; their window on the board, with touch, trackpad and Pencil; which iPad controls one; controllers, keyboards and mice on the node |
+| Drawing | Ink, text, pictures and 3D models on the iPad and on the node; the lasso; what the main node draws, shown on an iPad through a stream that agents' code wired |
 
 ## Being built
 
-- A list in each machine's tree of the systems it runs, and agents' own systems on an iPad.
-- The lasso.
-- What a node draws, shown on the iPad through a stream that agents' code wired.
-- How large a board can be.
+- Full boards arriving in pieces, what is in view first.
+- Photos in less memory, and models drawn together.
+- Reaching the main node from outside the house.
+- The picture of a video.
 
 ## Not built
 
-- 3D models, the picture of a video, a program's window on the board, touches into it.
-- DaVinci's program on a second node; a list of boards; connecting from anywhere; which iPad controls a game.
+- Loading heavy data only near the view, for boards with a million things.
+- Something simple in place of what is still on its way.
+- DaVinci's program on a second node.
+- Sound.
 - The agents themselves, voice, and the app's own interface.
