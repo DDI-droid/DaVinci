@@ -38,6 +38,8 @@ public:
     void discard(void* p, size_t n);
     // Pages written sparsely stay small, so a few writes never commit a whole huge page.
     void no_huge_pages(void* p, size_t n);
+    // Whether there is anything to ask: in shared memory, until the kernel refuses.
+    bool asks_huge_pages() const { return false; }
     static size_t page_bytes();
     // Bytes given back through decommit and discard, and counted in again through recommit, since the arena began.
     size_t given_back() const { return given_back_; }

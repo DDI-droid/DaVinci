@@ -1,5 +1,6 @@
 // Memory after a peak: lowest-first runs of slots, and pages that held nothing for the idle steps going back within the budget.
 #include <sys/mman.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -770,5 +771,133 @@ TEST_CASE("memory: on a shared arena the pages that go back are gone for every p
     }
     Arena::destroy(a);
     close(fd);
+}
+
+namespace {
+
+// A board as a main node has it, in an arena shared with a code process.
+struct SharedBoard {
+    static constexpr size_t kReserve = size_t(1) << 36;
+    int fd = -1;
+    Arena* arena;
+    std::unique_ptr<World> world;
+
+    explicit SharedBoard(bool refuse = false) : arena(Arena::create_shared(kReserve, reinterpret_cast<void*>(uintptr_t(0x7c0000000000)), &fd)) {
+        // Where huge pages are ruled out, the kernel refuses them as an old one does.
+        if (refuse) arena->no_huge_pages(arena, kReserve);
+        Store* store = Store::create(arena, 0);
+        arena->root = store;
+        if (test_slots() == Slots::Recycled) recycle(*store);
+        world = std::make_unique<World>(store);
+    }
+    ~SharedBoard() {
+        world.reset();
+        Arena::destroy(arena);
+        close(fd);
+    }
+    // Bytes of the shared memory that the system holds.
+    size_t held() const {
+        struct stat s {};
+        REQUIRE(fstat(fd, &s) == 0);
+        return size_t(s.st_blocks) * 512;
+    }
+    // Bytes that stand in huge pages here, from /proc/self/smaps.
+    size_t huge() const {
+        std::ifstream f("/proc/self/smaps");
+        std::string line;
+        bool inside = false;
+        size_t kb = 0;
+        while (std::getline(f, line)) {
+            uintptr_t lo = 0, hi = 0;
+            char dash = 0;
+            std::string key;
+            size_t n = 0;
+            std::istringstream head(line), field(line);
+            if (head >> std::hex >> lo >> dash >> hi && dash == '-') inside = lo >= uintptr_t(arena) && hi <= uintptr_t(arena) + kReserve;
+            else if (inside && field >> key >> n && key == "ShmemPmdMapped:") kb += n;
+        }
+        return kb << 10;
+    }
+    // Few in a step, so that its log and its lists hold little.
+    void add(std::vector<Id>& ids, uint32_t n) {
+        for (uint32_t i = 0; i < n; ++i) {
+            ids.push_back(world->create({}, t::Link{}));
+            if (i % 1000 == 999) world->step();
+        }
+    }
+};
+
+// The most entities whose Links fit in 2 MB: 87,381.
+constexpr uint32_t kSmallBoard = uint32_t(Arena::kHuge / sizeof(t::Link));
+
+} // namespace
+
+TEST_CASE("memory: an array in shared memory that has outgrown 2 MB grows on in huge pages") {
+    SharedBoard board;
+    std::vector<Id> ids;
+    board.add(ids, 300000);
+    const size_t whole = (ids.size() * sizeof(t::Link)) / Arena::kHuge - 1;
+    CHECK(board.huge() >= whole * Arena::kHuge);
+    CHECK(board.arena->asks_huge_pages());
+    for (Id id : ids) REQUIRE(board.world->get<t::Link>(id)->target == Id{});
+}
+
+TEST_CASE("memory: a board in shared memory with few entities holds as much as with small pages") {
+    std::vector<size_t> held;
+    for (const bool refuse : {false, true}) {
+        SharedBoard board(refuse);
+        std::vector<Id> ids;
+        board.add(ids, kSmallBoard);
+        CHECK(board.huge() == 0);
+        held.push_back(board.held());
+    }
+    CHECK(held[0] < held[1] + Arena::kHuge / 8);
+}
+
+TEST_CASE("memory: huge pages waste less than 2 MB for each array that holds more than 2 MB") {
+    std::vector<size_t> held;
+    for (const bool refuse : {false, true}) {
+        SharedBoard board(refuse);
+        std::vector<Id> ids;
+        for (const uint32_t n : {100000u, 400000u}) {
+            board.add(ids, n - uint32_t(ids.size()));
+            held.push_back(board.held());
+        }
+    }
+    // Of the arrays only the Links hold more than 2 MB at 100,000; at 400,000 the ids and what leads to parents do too.
+    CHECK(held[0] < held[2] + Arena::kHuge);
+    CHECK(held[1] < held[3] + 3 * Arena::kHuge);
+}
+
+TEST_CASE("memory: a kernel that refuses huge pages is asked once, and small pages serve") {
+    SharedBoard board(true);
+    REQUIRE(board.arena->asks_huge_pages());
+    std::vector<Id> ids;
+    board.add(ids, 300000);
+    CHECK(!board.arena->asks_huge_pages());
+    CHECK(board.huge() == 0);
+    for (size_t i = 0; i < ids.size(); ++i) board.world->write<t::Link>(ids[i])->target = ids[ids.size() - 1 - i];
+    for (size_t i = 0; i < ids.size(); ++i) REQUIRE(board.world->get<t::Link>(ids[i])->target == ids[ids.size() - 1 - i]);
+}
+
+TEST_CASE("memory: huge pages of a shared arena go back in full, within the step's budget, and come again") {
+    SharedBoard board;
+    std::vector<Id> ids;
+    board.add(ids, 300000);
+    const size_t grown = board.huge(), full = board.held();
+    REQUIRE(grown > 0);
+    for (size_t i = 0; i < ids.size(); ++i) {
+        board.world->destroy(ids[i]);
+        if (i % 1000 == 999) board.world->step();
+    }
+    ids.clear();
+    for (uint64_t i = 0; i < settle_steps(full); ++i) {
+        const size_t before = board.held();
+        board.world->step();
+        REQUIRE(before <= board.held() + Store::kGiveBackBytes);
+    }
+    CHECK(board.huge() == 0);
+    board.add(ids, 300000);
+    CHECK(board.huge() == grown);
 }
 #endif
