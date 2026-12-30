@@ -1,7 +1,9 @@
 #include "davinci/lib/media.hpp"
 #include "davinci/lib/loader.hpp"
 #include "davinci/lib/machines.hpp"
+#include "davinci/lib/video_file.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <cstring>
 #include <memory>
@@ -153,6 +155,28 @@ namespace {
 
 double step_rate(World& w) { return dv::steps_per_second(w); }
 
+// Seconds inside the video: past the end one that loops goes on from its start, any other stays there.
+double within(const Video& v, double seconds) {
+    if (v.duration <= 0) return seconds;
+    return v.loop ? seconds - v.duration * std::floor(seconds / v.duration) : std::clamp(seconds, 0.0, v.duration);
+}
+
+bool ended(const Video& v, double seconds) { return v.duration > 0 && !v.loop && seconds >= v.duration; }
+
+void anchor(World& w, Video& v, double seconds) {
+    v.anchor_position = seconds;
+    v.anchor_step = w.board_step();
+    v.anchor_hz = float(step_rate(w));
+}
+
+RenderFailure told(World& w, Hash128 file, const std::string& problem) {
+    const std::string why = model::kItsFile + problem;
+    w.report("video: file %016llx%016llx can't be played: %s", (unsigned long long)file.hi, (unsigned long long)file.lo, why.c_str());
+    RenderFailure out;
+    std::strncpy(out.why, why.c_str(), sizeof(out.why) - 1);
+    return out;
+}
+
 } // namespace
 
 void register_types(World& w) { w.component<Video>(Storage::Table); }
@@ -160,22 +184,18 @@ void register_types(World& w) { w.component<Video>(Storage::Table); }
 void install(World& w) {
     if (w.in_library("dv.video.clock")) return;
     w.system("dv.video.clock", [](World& w) {
-        double hz = step_rate(w);
+        const float hz = float(step_rate(w));
         std::vector<Id> due;
         w.query<const Video>().each([&](Id id, const Video& v) {
-            if (!v.playing || !machines::in_own_tree(w, id)) return;
-            if (v.anchor_hz != float(hz) || (v.duration > 0 && position(w, id) >= v.duration)) due.push_back(id);
+            if (v.playing && machines::in_own_tree(w, id) && (v.anchor_hz != hz || ended(v, position(w, id)))) due.push_back(id);
         });
         for (Id id : due) {
             Video v = *w.get<Video>(id);
-            double pos = position(w, id);
-            v.anchor_step = w.board_step();
-            v.anchor_hz = float(hz);
-            v.anchor_position = pos;
-            if (v.duration > 0 && pos >= v.duration) {
-                v.anchor_position = v.loop ? std::fmod(pos - v.duration, v.duration) : v.duration;
-                v.playing = v.loop;
-            }
+            const double at = position(w, id);
+            // The same on every iPad that shows it, whichever step it ends at there.
+            if (ended(v, at)) v.anchor_position = v.duration;
+            else anchor(w, v, at);
+            v.playing = !ended(v, at);
             w.set(id, v);
         }
     });
@@ -184,9 +204,23 @@ void install(World& w) {
 Id create(World& w, const void* data, size_t n, const Placement& at, Id parent) {
     Video v;
     v.source = w.payloads().put(data, n, w.step_number());
-    v.anchor_step = w.board_step();
-    v.anchor_hz = float(step_rate(w));
+    anchor(w, v, 0);
+    std::string problem;
+    const std::optional<File> file = read({static_cast<const std::byte*>(data), n}, problem);
+    if (!file) return w.create(parent, at, v, told(w, v.source, problem));
+    v.width = file->width;
+    v.height = file->height;
+    if (file->turns % 2) std::swap(v.width, v.height);
+    v.duration = file->duration;
     return w.create(parent, at, v);
+}
+
+bool bounds(World& w, Id id, Bounds& out) {
+    const Video* v = w.get<Video>(id);
+    if (!v) return false;
+    const Vec2 size = v->width && v->height ? Vec2{float(v->width), float(v->height)} : kUnknownSize;
+    out = Bounds{{0, 0, 0}, {size.x, size.y, 0}};
+    return true;
 }
 
 double position(World& w, Id id) {
@@ -194,16 +228,15 @@ double position(World& w, Id id) {
     if (!v) return 0;
     if (!v->playing) return v->anchor_position;
     double hz = v->anchor_hz > 0 ? v->anchor_hz : step_rate(w);
-    return v->anchor_position + double(int64_t(w.board_step() - v->anchor_step)) * v->rate / hz;
+    return within(*v, v->anchor_position + double(int64_t(w.board_step() - v->anchor_step)) * v->rate / hz);
 }
 
 void play(World& w, Id id, bool on) {
     const Video* cur = w.get<Video>(id);
     if (!cur || bool(cur->playing) == on) return;
     Video v = *cur;
-    v.anchor_position = position(w, id);
-    v.anchor_step = w.board_step();
-    v.anchor_hz = float(step_rate(w));
+    const double at = position(w, id);
+    anchor(w, v, on && ended(v, at) ? 0 : at);
     v.playing = on;
     w.set(id, v);
 }
@@ -212,9 +245,7 @@ void seek(World& w, Id id, double seconds) {
     const Video* cur = w.get<Video>(id);
     if (!cur) return;
     Video v = *cur;
-    v.anchor_position = seconds;
-    v.anchor_step = w.board_step();
-    v.anchor_hz = float(step_rate(w));
+    anchor(w, v, within(v, seconds));
     w.set(id, v);
 }
 
