@@ -172,6 +172,52 @@ bool points_at(IPad& pad, Vec2 at) {
 }
 bool drawn(IPad& pad) { return pad.w().has<dv::image::Image>(cursor(pad)); }
 
+// The window on that iPad as dv.share made it there, once a finger on it can reach the program.
+Id shared_with(Rig& r, Id window, IPad& pad) {
+    const auto there = [&] { return dv::share::in_tree(r.w, window, pad.here); };
+    REQUIRE(r.until([&] {
+        const Id on = there();
+        return on && pad.w().has<dv::Bounds>(on) && pad.w().has<dv::SendTo<Input>>(on) && pad.w().has<input::HandlesGestures>(on);
+    }, kSoonMs));
+    return there();
+}
+
+// The iPad that the entity says controls the program; null while it says nothing.
+Id said_on(World& w, Id on) {
+    const auto* by = w.get<process::ControlledBy>(on);
+    return by ? by->iPad : Id{};
+}
+
+// A program whose window is on two iPads.
+struct Both {
+    Rig r{2};
+    Touched t;
+    IPad &one, &other;
+    Id theirs;
+    Hands first, second;
+
+    explicit Both(const std::string& client) : t(r, client), one(t.pad), other(r.pad(1)), theirs(shared_with(r, t.window, other)), first(one), second(other) {}
+    void trackpads() {
+        as_trackpad(r, one, t.window);
+        REQUIRE(t.soon([&] { return other.w().has<process::WindowCursor>(theirs); }));
+    }
+    void control(const process::ControlledBy& by) { r.w.set(t.program, by); }
+    // Whether the program and both windows come to say that this one controls it.
+    bool controls(const IPad& iPad) {
+        return t.soon([&] { return said_on(r.w, t.program) == iPad.here && said_on(one.w(), t.window) == iPad.here && said_on(other.w(), theirs) == iPad.here; });
+    }
+    // As long as what shouldn't arrive would take.
+    void settle() { r.run_for(200ms); }
+};
+
+// What the programs draw in two seconds, once what changed last has reached them.
+double frames_in_two_seconds(Rig& r) {
+    r.run_for(300ms);
+    const uint64_t before = r.pictures.came();
+    r.run_for(2s);
+    return double(r.pictures.came() - before);
+}
+
 // An event on the main node, as a keyboard there or agents' code raises it.
 Input key(Id source, uint32_t usage, Phase phase) {
     Input in;
@@ -449,7 +495,7 @@ TEST_CASE("program touch: an iPad whose app ends without a goodbye and is back b
     CHECK_MESSAGE(t.soon([&] { return t.count("button") == 4; }), slurp(t.log));
 }
 
-TEST_CASE("program touch: two iPads hold a finger down in one window, and when one of them is gone the other's doesn't stay down") {
+TEST_CASE("program touch: two iPads whose touches code merges hold a finger down in one window, and when one of them is gone the other's doesn't stay down") {
     std::string client = "show 336699", down = "touch-down", up = "touch-up", leaves_behind = "touch-cancel";
     size_t lifted = 1;
     SUBCASE("touches") {}
@@ -462,6 +508,7 @@ TEST_CASE("program touch: two iPads hold a finger down in one window, and when o
     Rig r(2);
     Touched t(r, client);
     touchable(r, r.pad(1), r.show(r.pad(1), t.stream));
+    r.w.set(t.program, process::ControlledBy{.how = process::Control::Merge});
     const Id gone = r.pad(0).here;
     const Vec2d at = t.at({40, 50});
     auto leaves = std::make_unique<Hands>(r.pad(0));
@@ -537,19 +584,13 @@ TEST_CASE("program touch: a program draws as often as the display of the iPad th
     Rig r;
     const Id program = r.start(r.window(kAnimate)), window = r.show(r.pad(), r.stream_of(program));
     REQUIRE_MESSAGE(r.until([&] { return r.pad().shown() > 0; }), r.why(window));
-    const auto in_two_seconds = [&] {
-        r.run_for(300ms);
-        const uint64_t before = r.pictures.came();
-        r.run_for(2s);
-        return double(r.pictures.came() - before);
-    };
-    const double at_60 = in_two_seconds();
+    const double at_60 = frames_in_two_seconds(r);
     r.pad().show_at(120);
-    const double at_120 = in_two_seconds();
+    const double at_120 = frames_in_two_seconds(r);
     r.w.set(window, dv::PictureStream{.video_rate = 30});
-    const double at_30 = in_two_seconds();
+    const double at_30 = frames_in_two_seconds(r);
     r.w.remove<dv::StreamSink>(window);
-    const double unseen = in_two_seconds();
+    const double unseen = frames_in_two_seconds(r);
     MESSAGE("frames in two seconds: " << at_60 << " at 60 a second, " << at_120 << " at 120, " << at_30 << " with a video_rate of 30, " << unseen << " unseen");
     CHECK(at_120 > 1.6 * at_60);
     CHECK(at_30 < 0.7 * at_60);
@@ -810,6 +851,244 @@ TEST_CASE("program touch: only the iPad whose finger is on a trackpad window has
     r.run_for(200ms);
     CHECK(cursors(t.pad).empty());
     CHECK(t.count("motion") == 1);
+}
+
+TEST_CASE("program touch: one iPad controls a program at a time: nothing of another arrives while it holds something down, and after that the next one that touches takes over") {
+    Both b("mouse 336699");
+    b.first.touch(1, Phase::Down, b.t.at({40, 50}));
+    REQUIRE(b.t.says(kButton + " 1"));
+    CHECK(b.controls(b.one));
+    b.second.touch(1, Phase::Down, b.t.at({100, 60}));
+    b.second.touch(1, Phase::Move, b.t.at({110, 60}));
+    b.settle();
+    b.first.touch(1, Phase::Move, b.t.at({45, 50}));
+    CHECK(b.t.says("motion " + pixel(45, 50)));
+    CHECK(b.t.count("motion") == 1);
+    CHECK(b.t.count("button") == 1);
+    CHECK(b.controls(b.one));
+
+    b.first.touch(1, Phase::Up, b.t.at({45, 50}));
+    CHECK(b.t.says(kButton + " 0"));
+    // Its finger has to come down again.
+    b.second.touch(1, Phase::Move, b.t.at({120, 60}));
+    b.second.touch(1, Phase::Up, b.t.at({120, 60}));
+    b.settle();
+    CHECK(b.t.count("button") == 2);
+    b.second.touch(2, Phase::Down, b.t.at({100, 60}));
+    CHECK(b.t.soon([&] { return b.t.count("button") == 3; }));
+    CHECK(said(b.t.log, "motion").back() == pixel(100, 60));
+    CHECK(b.controls(b.other));
+}
+
+TEST_CASE("program touch: code hands a program over in a drag, which lifts the button, and the pointer is the other iPad's") {
+    process::Control how = process::Control::TakeOver;
+    SUBCASE("until another one touches") {}
+    SUBCASE("until code names another") { how = process::Control::Exclusive; }
+    Both b("mouse 336699");
+    b.trackpads();
+    b.first.touch_after(0ms, 1, Phase::Down, b.t.at({10, 10}));
+    b.first.touch_after(30ms, 1, Phase::Up, b.t.at({10, 10}));
+    b.first.touch_after(100ms, 2, Phase::Down, b.t.at({10, 10}));
+    REQUIRE(b.t.soon([&] { return b.t.count("button") == 3; }));
+    b.first.touch_after(500ms, 2, Phase::Move, b.t.at({20, 10}));
+    REQUIRE(b.t.says("motion " + pixel(170, 100)));
+
+    b.control({b.other.here, how});
+    CHECK(b.t.soon([&] { return b.t.count("button") == 4; }));
+    b.first.touch_after(20ms, 2, Phase::Move, b.t.at({30, 10}));
+    b.settle();
+    CHECK(said(b.t.log, "motion").back() == pixel(170, 100));
+    b.second.touch(1, Phase::Down, b.t.at({50, 50}));
+    b.second.touch(1, Phase::Move, b.t.at({70, 50}));
+    CHECK(b.t.says("motion " + pixel(180, 100)));
+    CHECK(b.controls(b.other));
+
+    b.second.touch(1, Phase::Up, b.t.at({70, 50}));
+    b.first.touch_after(20ms, 2, Phase::Up, b.t.at({30, 10}));
+    b.settle();
+    b.first.touch_after(1000ms, 3, Phase::Down, b.t.at({10, 10}));
+    b.first.touch_after(20ms, 3, Phase::Move, b.t.at({40, 10}));
+    b.settle();
+    const bool stays = how == process::Control::Exclusive;
+    CHECK(b.controls(stays ? b.other : b.one));
+    CHECK(said(b.t.log, "motion").back() == (stays ? pixel(180, 100) : pixel(210, 100)));
+    CHECK(b.t.count("button") == 4);
+}
+
+TEST_CASE("program touch: a program that code gave to one iPad hears no other") {
+    Both b("show 336699");
+    b.control({b.other.here, process::Control::Exclusive});
+    CHECK(b.controls(b.other));
+    const auto touches = [&](Hands& hands, uint64_t number, Vec2 at) {
+        hands.touch(number, Phase::Down, b.t.at(at));
+        hands.touch(number, Phase::Up, b.t.at(at));
+        b.settle();
+    };
+    touches(b.first, 1, {40, 50});
+    CHECK(b.t.count("touch-down") == 0);
+    touches(b.second, 1, {100, 60});
+    touches(b.first, 2, {40, 50});
+    REQUIRE(b.t.soon([&] { return b.t.count("touch-down") > 0; }));
+    CHECK(b.t.count("touch-down") == 1);
+    CHECK(place(said(b.t.log, "touch-down").back()) == pixel(100, 60));
+
+    b.control({b.one.here, process::Control::Exclusive});
+    CHECK(b.controls(b.one));
+    touches(b.first, 3, {40, 50});
+    CHECK(b.t.soon([&] { return b.t.count("touch-down") == 2; }));
+}
+
+TEST_CASE("program touch: the iPad in control goes offline with a finger down, which is lifted, and the next one that touches has control") {
+    Rig r(2);
+    Touched t(r, "show 336699");
+    const Id next = r.pad(1).here;
+    shared_with(r, t.window, r.pad(1));
+    auto leaves = std::make_unique<Hands>(r.pad(0));
+    Hands stays(r.pad(1));
+    leaves->touch(1, Phase::Down, t.at({40, 50}));
+    REQUIRE(t.soon([&] { return t.count("touch-down") == 1; }));
+    const Id gone = r.pad(0).here;
+    CHECK(t.soon([&] { return said_on(r.w, t.program) == gone; }));
+    leaves.reset();
+    r.forest.machines.erase(r.forest.machines.begin());
+    r.pads.erase(r.pads.begin());
+    REQUIRE(r.until([&] { return !quic_test::up(r.w, dv::kMainMachine, gone); }));
+    t.says("touch-cancel");
+    stays.touch(1, Phase::Down, t.at({100, 60}));
+    CHECK(t.soon([&] { return t.count("touch-down") == 2; }));
+    CHECK(t.soon([&] { return said_on(r.w, t.program) == next; }));
+}
+
+TEST_CASE("program touch: a program draws as often as the display of the iPad that controls it, and before any does as the fastest that shows it") {
+    Both b("animate 336600");
+    b.other.show_at(120);
+    const auto taps = [&](Hands& hands, const IPad& iPad) {
+        hands.touch(1, Phase::Down, b.t.at({40, 50}));
+        hands.touch(1, Phase::Up, b.t.at({40, 50}));
+        CHECK(b.controls(iPad));
+        return frames_in_two_seconds(b.r);
+    };
+    const double before = frames_in_two_seconds(b.r), at_60 = taps(b.first, b.one), at_120 = taps(b.second, b.other);
+    MESSAGE("frames in two seconds: " << before << " before a touch, " << at_60 << " with the iPad of 60 a second in control, " << at_120 << " with that of 120");
+    CHECK(before > 1.6 * at_60);
+    CHECK(at_120 > 1.6 * at_60);
+}
+
+TEST_CASE("program touch: every window of a program says who controls it, also on an iPad that joins later, and only while it shows that program") {
+    Both b("show 336699");
+    b.control({b.one.here, process::Control::Exclusive});
+    CHECK(b.controls(b.one));
+    b.r.join(std::make_unique<IPad>("programs-pad-late", b.r.main));
+    IPad& late = b.r.pad(2);
+    const Id there = shared_with(b.r, b.t.window, late);
+    CHECK(b.t.soon([&] { return said_on(late.w(), there) == b.one.here; }));
+    b.control({late.here, process::Control::Exclusive});
+    CHECK(b.controls(late));
+    CHECK(b.t.soon([&] { return said_on(late.w(), there) == late.here; }));
+
+    const auto silent = [&] { return !said_on(b.one.w(), b.t.window) && !said_on(b.other.w(), b.theirs) && !said_on(late.w(), there); };
+    b.r.w.remove<process::ControlledBy>(b.t.program);
+    CHECK(b.t.soon(silent));
+    b.control({b.one.here, process::Control::Exclusive});
+    CHECK(b.controls(b.one));
+    b.r.w.remove<dv::StreamSink>(b.t.window);
+    CHECK(b.t.soon(silent));
+    CHECK(said_on(b.r.w, b.t.program) == b.one.here);
+}
+
+TEST_CASE("program touch: an iPad whose window has no wire for input never gets control") {
+    Both b("show 336699");
+    const dv::TypeId wire[] = {b.r.w.type<dv::SendTo<Input>>()};
+    dv::share::keep_own(b.r.w, b.theirs, wire);
+    b.r.w.remove<dv::SendTo<Input>>(b.theirs);
+    REQUIRE(b.t.soon([&] { return !b.other.w().has<dv::SendTo<Input>>(b.theirs); }));
+    b.second.touch(1, Phase::Down, b.t.at({100, 60}));
+    b.settle();
+    CHECK_FALSE(b.r.w.has<process::ControlledBy>(b.t.program));
+    CHECK(b.t.count("touch-down") == 0);
+    b.first.touch(1, Phase::Down, b.t.at({40, 50}));
+    CHECK(b.t.soon([&] { return b.t.count("touch-down") == 1; }));
+    CHECK(b.controls(b.one));
+}
+
+TEST_CASE("program touch: on a trackpad window only the iPad in control has its cursor drawn") {
+    Both b("mouse 336699");
+    b.trackpads();
+    b.first.touch_after(0ms, 1, Phase::Down, b.t.at({10, 10}));
+    CHECK(b.controls(b.one));
+    CHECK(drawn(b.one));
+    b.second.touch_after(0ms, 1, Phase::Down, b.t.at({10, 10}));
+    b.settle();
+    CHECK(drawn(b.one));
+    CHECK_FALSE(drawn(b.other));
+    b.first.touch_after(400ms, 1, Phase::Up, b.t.at({10, 10}));
+    b.second.touch_after(400ms, 1, Phase::Up, b.t.at({10, 10}));
+    b.settle();
+    b.second.touch_after(400ms, 2, Phase::Down, b.t.at({10, 10}));
+    CHECK(b.t.soon([&] { return drawn(b.other) && !drawn(b.one); }));
+    CHECK(b.t.count("button") == 0);
+}
+
+TEST_CASE("program touch: with a single iPad no cursor waits for the main node, which says once who controls the program") {
+    constexpr int kTouches = 5;
+    Rig r;
+    Touched t(r, "mouse 336699");
+    Hands hands(t.pad);
+    as_trackpad(r, t.pad, t.window);
+    int times = 0;
+    t.pad.w().on_set<process::ControlledBy>("test.said", [&](World&, Id, const process::ControlledBy&) { ++times; });
+    for (int i = 1; i <= kTouches; ++i) {
+        const Vec2 before{160 + 20 * float(i - 1), 100};
+        hands.touch_after(1000ms, uint64_t(i), Phase::Down, t.at({10, 10}));
+        t.pad.w().step();
+        CHECK(drawn(t.pad));
+        CHECK(points_at(t.pad, before));
+        if (i == 1) CHECK_FALSE(t.pad.w().has<process::ControlledBy>(t.window));
+        hands.touch_after(20ms, uint64_t(i), Phase::Move, t.at({30, 10}));
+        hands.touch_after(20ms, uint64_t(i), Phase::Up, t.at({30, 10}));
+        CHECK(t.says("motion " + pixel(double(before.x) + 20, 100)));
+        CHECK(t.soon([&] { return said_on(t.pad.w(), t.window) == t.pad.here; }));
+        CHECK(drawn(t.pad));
+    }
+    CHECK(times == 1);
+}
+
+TEST_CASE("program touch: whatever ends a scroll on a trackpad window early ends it in the program") {
+    Both b("mouse 336699");
+    b.trackpads();
+    b.first.touch(1, Phase::Down, b.t.at({50, 90}));
+    b.first.touch(2, Phase::Down, b.t.at({90, 90}));
+    b.first.touch(1, Phase::Move, b.t.at({50, 40}));
+    REQUIRE(b.t.says("axis 0 25.0"));
+    CHECK(b.t.count("axis-stop") == 0);
+    SUBCASE("the wire is taken away") { b.r.w.remove<dv::SendTo<Input>>(b.t.window); }
+    SUBCASE("the mode is taken away") { b.r.w.remove<process::TouchMode>(b.t.window); }
+    SUBCASE("another iPad gets control") { b.control({b.other.here}); }
+    CHECK(b.t.says("axis-stop 0"));
+    b.settle();
+    const std::vector<std::string> stops = said(b.t.log, "axis-stop");
+    CHECK(std::count(stops.begin(), stops.end(), "0") == 1);
+}
+
+TEST_CASE("program touch: a Pencil that only hovers neither takes control nor keeps it") {
+    Both b("pen 336699");
+    const auto pencil = [&](Hands& hands, uint64_t contact, Phase phase, Vec2 at) { hands.feed(hands.sample(hands.pencil, contact, phase, b.t.at(at))); };
+    pencil(b.first, 1, Phase::Hover, {20, 30});
+    REQUIRE(b.t.says("pen-motion " + pixel(20, 30)));
+    CHECK_FALSE(b.r.w.has<process::ControlledBy>(b.t.program));
+    pencil(b.second, 2, Phase::Down, {60, 70});
+    CHECK(b.t.says("pen-out"));
+    CHECK(b.t.says("pen-down"));
+    CHECK(b.controls(b.other));
+    pencil(b.first, 1, Phase::Hover, {25, 30});
+    pencil(b.second, 2, Phase::Up, {60, 70});
+    b.settle();
+    pencil(b.first, 1, Phase::Hover, {30, 30});
+    b.settle();
+    CHECK(said(b.t.log, "pen-motion").back() == pixel(60, 70));
+    pencil(b.first, 3, Phase::Down, {40, 30});
+    CHECK(b.t.says("pen-motion " + pixel(40, 30)));
+    CHECK(b.controls(b.one));
 }
 
 TEST_CASE("program touch: how long a touch takes to the program, and to the picture it drew because of it") {

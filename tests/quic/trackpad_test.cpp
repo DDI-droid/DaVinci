@@ -28,6 +28,8 @@ using dv::image::Image;
 using dv::input::CursorPlace;
 using dv::input::Input;
 using dv::input::Phase;
+using dv::process::Control;
+using dv::process::ControlledBy;
 using dv::process::TouchAs;
 using dv::process::TouchMode;
 using dv::process::WindowCursor;
@@ -323,6 +325,34 @@ TEST_CASE("sync: an iPad shows only the cursor of the trackpad window it touched
     d.forest.run(kSettle);
     d.touch(3, Phase::Down, d.at({20, 10}));
     shows_only(d.window, {140, 70});
+}
+
+TEST_CASE("sync: a trackpad window's cursor is drawn unless its program hears only another iPad, which needn't be in this one's tree") {
+    Desk d;
+    d.touch(1, Phase::Down, d.at({20, 10}));
+    d.pw().step();
+    REQUIRE(d.drawn());
+    const auto says = [&](const ControlledBy& by) {
+        d.w().set(d.window, by);
+        REQUIRE(d.forest.until([&] {
+            const ControlledBy* here = d.pw().get<ControlledBy>(d.window);
+            return here && *here == by;
+        }));
+    };
+    const Id another(7, 1);
+    REQUIRE_FALSE(d.pw().alive(another));
+    says({another});
+    CHECK_FALSE(d.drawn());
+    says({another, Control::Merge});
+    CHECK(d.drawn());
+    says({another, Control::Exclusive});
+    CHECK_FALSE(d.drawn());
+    says({d.machine, Control::Exclusive});
+    CHECK(d.drawn());
+    says({another});
+    d.w().remove<ControlledBy>(d.window);
+    REQUIRE(d.forest.until([&] { return !d.pw().has<ControlledBy>(d.window); }));
+    CHECK(d.drawn());
 }
 
 TEST_CASE("sync: nothing of a trackpad window's cursor reaches the main node, whose comparison of the trees doesn't see it and whose full state leaves it") {

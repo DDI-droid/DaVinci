@@ -101,6 +101,23 @@ struct TouchMode {
     bool operator==(const TouchMode&) const = default;
 };
 
+// Whether an iPad's touch takes a program over while the one in control holds nothing down, only the iPad that code names is heard, or all are.
+enum class Control : uint8_t { TakeOver, Exclusive, Merge };
+
+// On a program: the iPad whose fingers and Pencil it hears. Code writes it, and under TakeOver, as without it, the main node does. On the entities that show its window the main node says the same.
+struct ControlledBy {
+    Id iPad;
+    Control how = Control::TakeOver;
+    uint8_t pad[7] = {};
+    bool operator==(const ControlledBy&) const = default;
+};
+
+// The only iPad that the program, or the one this entity shows, hears; null while every one is heard.
+inline Id in_control(World& w, Id on) {
+    const ControlledBy* by = w.get<ControlledBy>(on);
+    return by && by->how != Control::Merge ? by->iPad : Id{};
+}
+
 // On the entity that shows a program's window as a trackpad: the cursor that the program set, and where it put it by itself, in the entity's own units. The main node writes it.
 struct WindowCursor {
     // Nothing while the program shows none.
@@ -128,6 +145,8 @@ DV_FIELDS(dv::process::ProcessState, doing, pad, exit_code, signal, why)
 DV_SPARSE(dv::process::ProcessState)
 DV_FIELDS(dv::process::TouchMode, as, pad, speed)
 DV_SPARSE(dv::process::TouchMode)
+DV_FIELDS(dv::process::ControlledBy, iPad, how, pad)
+DV_SPARSE(dv::process::ControlledBy)
 DV_FIELDS(dv::process::WindowCursor, picture, width, height, pixel, hot_spot, moved_to, moves, locked)
 DV_DELIVERY(dv::process::WindowCursor, ::dv::Delivery::Pushed, picture)
 DV_SPARSE(dv::process::WindowCursor)
