@@ -71,6 +71,32 @@ TEST_CASE("quic reach: a stack that listens answers the probe of a machine it do
     CHECK(listener.poll_status(std::span<LinkStatus>(&status, 1)) == 0);
 }
 
+TEST_CASE("quic reach: a dialer comes up at once though the listener has just answered a machine that is gone") {
+    Pair pair([](QuicConfig& config) { config.own_thread = false; });
+    const std::string at = address_of(*pair.server);
+    sockaddr_storage to{};
+    REQUIRE(quic::parse_address(at, to));
+    const int gone = ::socket(AF_INET, SOCK_DGRAM, 0);
+    REQUIRE(gone >= 0);
+    const std::array<std::uint8_t, 20> probe{0x00, 0x01, 0x00, 0x00, 0x21, 0x12, 0xA4, 0x42};
+    REQUIRE(::sendto(gone, probe.data(), probe.size(), 0, reinterpret_cast<const sockaddr*>(&to), sizeof(sockaddr_in)) == ssize_t(probe.size()));
+    ::close(gone);
+    const std::vector<std::byte> endpoint = bytes_of(at);
+    REQUIRE(pair.client->apply(LinkIntent{LinkIntentKind::Open, Pair::kLink, std::span<const std::byte>(endpoint)}) == IntentResult::Accepted);
+    REQUIRE(wait_until([&] { return pair.client->totals().segments_sent > 0; }, int(10000 * kSlowdown)));
+    // Now the listener reads both in one go, and its answer to the first is refused before it answers the second.
+    const auto began = Clock::now();
+    REQUIRE(pair.wait(
+        [&] {
+            pair.server->step(std::chrono::microseconds(0));
+            return pair.client_side->ups >= 1;
+        },
+        int(10000 * kSlowdown)));
+    const double ms = std::chrono::duration<double, std::milli>(Clock::now() - began).count();
+    MESSAGE("up after " << ms << " ms");
+    CHECK(ms < 200 * kSlowdown);
+}
+
 TEST_CASE("quic reach: a peer far away that answers at two addresses is dialed at the first it is heard from until that attempt ends, so it comes up") {
     for (const bool paired : {true, false}) {
         CAPTURE(paired);

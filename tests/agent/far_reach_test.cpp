@@ -158,11 +158,14 @@ struct OpenBoard {
     }
     dv::net::QuicLinkStats stats() const { return pad.stack->link_stats(pad.network->main_link()).value_or(dv::net::QuicLinkStats{}); }
     bool up() const { return quic_test::up(*pad.world, pad.network->machine(), dv::kMainMachine); }
-    // Whether the board's own tree says that it is reached there.
-    bool knows(const std::string& host) const {
+    // Where the board's own tree says that it is reached, in the order they are dialed.
+    std::vector<std::string> named() const {
         const dv::Id end = dv::machines::end_to(*pad.world, pad.network->machine(), dv::kMainMachine);
         const auto* to_board = end ? pad.world->get<dv::Connection>(end) : nullptr;
-        const std::vector<std::string> all = to_board ? dv::machines::endpoints(*to_board) : std::vector<std::string>{};
+        return to_board ? dv::machines::endpoints(*to_board) : std::vector<std::string>{};
+    }
+    bool knows(const std::string& host) const {
+        const std::vector<std::string> all = named();
         return std::any_of(all.begin(), all.end(), [&](const std::string& endpoint) { return endpoint.starts_with(host); });
     }
 };
@@ -330,6 +333,29 @@ TEST_CASE("far reach: an iPad that leaves the house with the app open goes on fr
         CHECK(took < 3000);
         CHECK(cluster.boards().size() == 1);
     }
+}
+
+TEST_CASE("far reach: a main node whose first card leads to another node only names its address in the home first, so an iPad that comes home is inside again" * kNeedsRouter) {
+    Home home("CABLE=yes");
+    home.start();
+    Asking cluster = home.pair();
+    OpenBoard one{cluster, cluster.make("First")};
+    REQUIRE(one.joined());
+    REQUIRE_MESSAGE(knows_outside(cluster), text_of(home.log));
+    REQUIRE(one.until([&] { return one.knows(kOutside); }));
+    REQUIRE(one.knows("10.9.0.1:"));
+    const std::vector<std::string> named = one.named();
+    CHECK(named.front() == kInside + "7701");
+    const auto over_ipv6 = std::find_if(named.begin(), named.end(), [](const std::string& endpoint) { return endpoint.starts_with('['); });
+    REQUIRE(over_ipv6 != named.end());
+    CHECK(*over_ipv6 == kInside6 + "7701");
+
+    const Run detour = router("detour");
+    REQUIRE_MESSAGE(detour.code == 0, detour.output);
+    REQUIRE(router("leave").code == 0);
+    REQUIRE(one.until([&] { return one.up() && one.stats().peer_path.starts_with(kOutside); }));
+    REQUIRE(router("return").code == 0);
+    CHECK_MESSAGE(one.until([&] { return one.up() && one.stats().peer_path == kInside + "7701"; }), one.stats().path_history);
 }
 
 TEST_CASE("far reach: an iPad that gets another address at home keeps its connection and its way, though the router answers first" * kNeedsRouter) {
