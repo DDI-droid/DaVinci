@@ -261,6 +261,13 @@ std::vector<uint64_t> times_of(const std::vector<StreamRecord>& records) {
     return times;
 }
 
+// The same as text, which a failed check prints.
+std::string times_taken(Consumer& consumer, size_t count) {
+    std::string times;
+    for (const uint64_t time : times_of(take(consumer, count))) times += std::to_string(time) + " ";
+    return times;
+}
+
 std::vector<uint64_t> counting(uint64_t first, uint64_t last) {
     std::vector<uint64_t> values;
     for (uint64_t i = first; i <= last; ++i) values.push_back(i);
@@ -919,7 +926,8 @@ TEST_CASE("stream: a consumer whose machine's streams are gone waits as long as 
 }
 
 TEST_CASE("stream: a record that later ones need is not dropped, one that nothing needs is, and one that begins replaces all before it") {
-    Rig r(1, true);
+    // One that begins also replaces what has arrived and isn't taken yet; on this link a large one takes 300 ms.
+    Rig r(1, true, kSlowBytesPerSecond);
     const Id stream = r.stream(kNewest);
     const Id sink = r.shown(0, stream);
     Consumer consumer = r.pads[0]->streams.consumer(sink);
@@ -931,7 +939,7 @@ TEST_CASE("stream: a record that later ones need is not dropped, one that nothin
                                     record(5, kBytes, false), record(6, kBytes, false)})
         CHECK(producer.put(one));
     r.relay->block(false);
-    CHECK(times_of(take(consumer, 4)) == std::vector<uint64_t>{1, 2, 4, 6});
+    CHECK(times_taken(consumer, 4) == "1 2 4 6 ");
 
     r.relay->block(true);
     CHECK(producer.put(record(7, kBytes, false, true)));
@@ -940,7 +948,7 @@ TEST_CASE("stream: a record that later ones need is not dropped, one that nothin
         CHECK(producer.put(one));
     CHECK(!producer.ready());
     r.relay->block(false);
-    CHECK(times_of(take(consumer, 3)) == std::vector<uint64_t>{7, 10, 11});
+    CHECK(times_taken(consumer, 3) == "7 10 11 ");
 
     // A small one that needs the large one before it stays behind it, and goes with it.
     r.relay->block(true);
@@ -948,7 +956,7 @@ TEST_CASE("stream: a record that later ones need is not dropped, one that nothin
     std::this_thread::sleep_for(milliseconds(50));
     CHECK(producer.put(record(15, kBytes, true, true)));
     r.relay->block(false);
-    CHECK(times_of(take(consumer, 2)) == std::vector<uint64_t>{12, 15});
+    CHECK(times_taken(consumer, 2) == "12 15 ");
 }
 
 TEST_CASE("stream: a consumer that comes later, or lost its way, is given nothing until a record that begins") {
