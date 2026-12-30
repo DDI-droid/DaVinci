@@ -60,9 +60,9 @@ private:
     struct Tree {
         Id machine, board;
         std::vector<Id> at;
-        // While it is being filled: what of the others' comes next, each before what is in it, and by number what the iPad has since kept for itself.
+        // While it is being filled: what of the others' comes next, each before what is in it, and the originals of what the iPad has since kept for itself.
         std::deque<Id> fill;
-        std::unordered_set<uint32_t> kept;
+        std::unordered_set<uint64_t> kept;
     };
     struct Spot {
         uint32_t number = 0;

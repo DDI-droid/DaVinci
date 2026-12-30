@@ -477,7 +477,7 @@ private:
     std::unordered_map<uint64_t, Hidden> hidden_;
     std::unordered_map<Hash128, uint32_t, Hash128Hash> pins_;
     std::unordered_map<uint64_t, Waiting> waiting_;
-    // Those whose payloads are here.
+    // Those of which some changes can go.
     std::unordered_set<uint64_t> ready_;
     // On a machine, the step of each one's first change; one that is gone by now stays until it is looked at.
     mutable Lowest<std::pair<uint64_t, uint64_t>> first_held_;
