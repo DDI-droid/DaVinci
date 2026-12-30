@@ -1,10 +1,12 @@
 #include <doctest/doctest.h>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <fstream>
 #include <iterator>
+#include <memory>
 #include <set>
 #include <string>
 #include <thread>
@@ -16,6 +18,7 @@
 #include "davinci/lib/board.hpp"
 #include "davinci/lib/ink.hpp"
 #include "davinci/lib/lasso.hpp"
+#include "davinci/lib/loader.hpp"
 #include "davinci/lib/media.hpp"
 #include "davinci/lib/text.hpp"
 #include "davinci/lib/tree_sync.hpp"
@@ -212,10 +215,17 @@ struct AllocationDevice : Device {
 // What the main node does, as it comes here.
 template <class F> void by_the_main_node(World& w, F&& run) {
     const Author own = w.author(), main_node{kNodeDevice, sync::kSyncAgent};
+    w.collect(own);
     w.set_author(main_node);
     run();
     w.collect(main_node);
     w.set_author(own);
+}
+
+// Has the loader's threads finish what the last frame gave them.
+void all_encoded(World& w) {
+    Loader& loader = *w.payloads().loader;
+    for (loader.step(); !loader.idle(); loader.step()) std::this_thread::sleep_for(std::chrono::microseconds(200));
 }
 
 // More strokes in a row than one frame has time for, and an iPad's display at the far end of the row.
@@ -485,7 +495,10 @@ TEST_CASE("renderer: a display's frame makes what came only until its time is up
     }
     std::vector<int> frame_of(d->row.size());
     size_t shown = 0;
+    // The first frame has the nearest ones' outlines encoded, and so has every other for the next.
+    d->frame();
     while (shown < d->row.size() && d->frames < kRow) {
+        all_encoded(*b.w);
         d->frame();
         const auto drawn = d->drawn();
         CHECK(drawn.size() > shown);
@@ -507,8 +520,11 @@ TEST_CASE("renderer: what is drawn, changed or moved here is in the very next fr
     d.frame();
     CHECK(d.drawn().contains(drawn_here.v));
     CHECK(d.drawn().size() < d.row.size());
+    all_encoded(*b.w);
+    d.frame();
 
     const Id farthest = d.row[0], moved = d.row.back();
+    REQUIRE(d.drawn().contains(moved.v));
     b.w->write<ink::Stroke>(farthest)->brush.color = {0, 1, 0, 1};
     Placement at = *b.w->get<Placement>(moved);
     at.pos.y = 7;
@@ -573,10 +589,12 @@ TEST_CASE("render scene: with time for one thing in each frame, what waited long
         busy = stroke_at(20);
     });
     std::set<uint64_t> drawn;
-    for (int frame = 0; frame < 6; ++frame) {
-        by_the_main_node(*b.w, [&] { b.w->write<ink::Stroke>(busy)->brush.color = {0, float(frame) / 8, 0, 1}; });
+    // Each of the three has its outline encoded and is made then.
+    for (int frame = 0; frame < 12; ++frame) {
+        by_the_main_node(*b.w, [&] { b.w->write<ink::Stroke>(busy)->brush.color = {0, float(frame) / 16, 0, 1}; });
         b.w->step();
         s.update(~0u, {std::chrono::steady_clock::time_point::min(), {}});
+        all_encoded(*b.w);
         for (uint32_t item : s.order()) drawn.insert(element_of(s, item).v);
     }
     CHECK(drawn.contains(busy.v));
@@ -608,11 +626,13 @@ TEST_CASE("render scene: one that comes far away has its turn after those that w
     int waited = 0;
     for (bool shown = false; !shown && waited < 600; ++waited) {
         frame(waited);
+        all_encoded(*b.w);
         const std::vector<uint32_t>& order = s.order();
         shown = std::any_of(order.begin(), order.end(), [&](uint32_t item) { return element_of(s, item) == far; });
     }
     MESSAGE("shown after " << waited << " frames");
-    CHECK(waited <= kBusy + 1);
+    // Its turn, and the frame after it, once its outline is encoded.
+    CHECK(waited <= kBusy + 2);
 }
 
 TEST_CASE("render scene: those whose picture is there now are made before what else waits, and in the frame's time too") {
@@ -636,6 +656,87 @@ TEST_CASE("render scene: those whose picture is there now are made before what e
     // Time for one thing in each, and beside it the one that has waited longest.
     CHECK(made == std::vector<size_t>{2, 1, 1, 1, 1});
     CHECK(all.size() == ready.size() + 1);
+}
+
+TEST_CASE("renderer: what came from elsewhere is encoded beside the frames, and what is drawn here is in the very next one") {
+    constexpr size_t kArrive = 20;
+    Fixture b;
+    Display d(b);
+    d.frame();
+    b.w->stop_system("dv.load");
+    b.w->step();
+    b.w->step();
+    by_the_main_node(*b.w, [&] {
+        for (size_t i = 0; i < kArrive; ++i) b.stroke(float(i % 10));
+    });
+    d.frame();
+    const Id drawn_here = b.stroke(50);
+    for (int i = 0; i < 5; ++i) {
+        d.frame();
+        const auto drawn = d.drawn();
+        CHECK(drawn.size() == 1);
+        CHECK(drawn.contains(drawn_here.v));
+    }
+    {
+        // A scene that goes meanwhile takes nothing with it.
+        Display goes(b);
+        goes.frame();
+    }
+    REQUIRE(b.w->system("dv.load"));
+    while (d.drawn().size() <= kArrive && d.frames < 5000) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        d.frame();
+    }
+    CHECK(d.drawn().size() == kArrive + 1);
+}
+
+TEST_CASE("renderer: outlines that come from elsewhere wait for no picture that is being decoded") {
+    // More than there are threads that decode.
+    constexpr int kPictures = 8;
+    constexpr size_t kArrive = 500;
+    Fixture b;
+    Display d(b);
+    d.frame();
+    const auto held = std::make_shared<std::atomic<bool>>(true);
+    for (uint64_t i = 1; i <= kPictures; ++i)
+        b.w->payloads().loader->compute({i, i}, {}, [held]() -> Loader::Done {
+            while (*held) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            return {[](World&) {}, 0};
+        });
+    b.w->step();
+    by_the_main_node(*b.w, [&] {
+        for (size_t i = 0; i < kArrive; ++i) b.stroke(float(i));
+    });
+    while (d.drawn().size() < kArrive && d.frames < 2000) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        d.frame();
+    }
+    CHECK(d.drawn().size() == kArrive);
+    *held = false;
+}
+
+TEST_CASE("renderer: a stroke that another machine changes in every step is shown at once, and always as it is by then") {
+    constexpr int kChanges = 30;
+    Fixture b;
+    Display d(b);
+    d.frame();
+    std::vector<Id> looks;
+    for (int i = 0; i < kChanges; ++i) looks.push_back(ink::create(*b.w, line({0, 0}, {40.f + float(i), 0}), red_brush()));
+    Id changes;
+    by_the_main_node(*b.w, [&] { changes = b.stroke(0); });
+    d.frame();
+    const auto rect = [&](Id id) {
+        const GpuScene& s = d.renderer.scene();
+        for (uint32_t item : s.order())
+            if (element_of(s, item) == id) return s.items()[item].rect;
+        return Vec4{};
+    };
+    for (Id look : looks) {
+        by_the_main_node(*b.w, [&] { b.w->set(changes, *b.w->get<ink::Stroke>(look)); });
+        d.frame();
+        REQUIRE(rect(look).z > 0);
+        CHECK(rect(changes).z == rect(look).z);
+    }
 }
 
 TEST_CASE("renderer: a scene buffer that grows takes over what it held on the device, some of it in each frame, and none is written again") {
