@@ -34,17 +34,9 @@ constexpr std::chrono::seconds kKeepDecoder{3};
 constexpr std::chrono::seconds kAskAgain{1};
 // A video that its decoder is too slow for still moves: after this long a picture is shown though it comes late.
 constexpr std::chrono::milliseconds kStill{50};
-// The board's clock goes back by less than this many pictures when a step came late, and what is shown then stays.
-constexpr size_t kBack = 3;
 // The most that the last pictures of videos out of view take together.
 constexpr uint64_t kUnseenBytes = 128u << 20;
 const std::string kTooMany = std::string(model::kItsFile) + "waits, as this iPad decodes no more videos at once, and is shown as soon as another stops";
-
-// Whether a place is only just before the one that is shown, also where a loop begins again.
-bool a_little_back(size_t place, size_t shown, size_t count, bool loops) {
-    if (loops && shown < place) shown += count;
-    return count > 2 * kBack && shown > place && shown - place < kBack;
-}
 
 } // namespace
 
@@ -77,6 +69,11 @@ public:
         const std::lock_guard lock(mutex_);
         file = file_;
         problem = problem_;
+    }
+    // Whether this picture was tried and can't be decoded.
+    bool gave_up(size_t place) const {
+        const std::lock_guard lock(mutex_);
+        return spoilt_.contains(place);
     }
 
     struct Ready {
@@ -138,11 +135,13 @@ private:
             place = Clock::now() < watched_until_ ? missing() : std::nullopt;
             return ending_ || place;
         };
-        if (changed_.wait_for(lock, kKeepDecoder, needed) && !ending_) return place;
-        // One that waits for a decoder says so only while it is in view.
-        if (!ending_) problem_.clear();
-        ending_ = true;
-        return std::nullopt;
+        while (!changed_.wait_for(lock, kKeepDecoder, needed)) {
+            if (plays_ && Clock::now() < watched_until_) continue;
+            // One that waits for a decoder says so only while it is in view.
+            problem_.clear();
+            ending_ = true;
+        }
+        return ending_ ? std::nullopt : place;
     }
 
     std::optional<size_t> missing() const {
@@ -171,8 +170,11 @@ private:
         next_ = now + 1;
         const bool wanted = place_of_[now] != kNone && (!goes_on || is_wanted(place_of_[now]));
         std::shared_ptr<const DecodedPicture> decoded = decoder_->decode(now, wanted);
+        if (wanted && now == needed) {
+            if (!decoded) return begin_again(place);
+            failed_ = 0;
+        }
         if (decoded) take(place_of_[now], std::move(decoded));
-        else if (wanted && now == needed) begin_again(place);
     }
 
     bool is_wanted(size_t place) const {
@@ -192,7 +194,6 @@ private:
     }
 
     void take(size_t place, std::shared_ptr<const DecodedPicture> picture) {
-        failed_ = 0;
         worked_ = true;
         taken_ = place;
         taken_at_ = Clock::now();
@@ -217,7 +218,7 @@ private:
     const std::shared_ptr<const PayloadBytes> bytes_;
     std::unique_ptr<PictureDecoder> decoder_;
 
-    // The thread's own: each picture's place among those shown, the one that the decoder goes on with, how many failed in a row, and the last that came.
+    // The thread's own: each picture's place among those shown, the one that the decoder goes on with, how often the one that is needed failed, and the last that came.
     std::vector<size_t> place_of_;
     size_t next_ = kNone, failed_ = 0, taken_ = 0;
     Clock::time_point taken_at_;
@@ -304,20 +305,21 @@ void VideoPlayer::read_another(Shown& s, Hash128 source) {
     s.source = source;
     s.file.reset();
     s.problem.clear();
-    s.place = kNone;
+    s.place = s.gave_up = kNone;
 }
 
 void VideoPlayer::follow(Id id, const Video& v, Shown& s) {
     if (!s.feed && !s.problem.empty()) return;
-    size_t due = s.file ? s.file->place_at(video::position(w_, id, scene_.shown_time())) : 0;
+    const size_t due = s.file ? s.file->place_at(video::position(w_, id, scene_.shown_time())) : 0;
     const bool plays = v.playing && v.rate > 0;
-    if (plays && s.file && a_little_back(due, s.place, s.file->in_time.size(), v.loop)) due = s.place;
+    if (s.gave_up != due) s.gave_up = kNone;
     if (!s.feed) {
-        if (s.file && s.place == due && !plays) return;
+        if (s.file && (s.place == due || s.gave_up == due) && !plays) return;
         s.feed = open_feed(id, s);
     }
     if (!s.feed || !s.file) return;
     if (auto ready = s.feed->newest(due, plays, v.loop, s.place)) show(id, s, ready->place, std::move(ready->picture));
+    if (s.feed->gave_up(due)) s.gave_up = due;
 }
 
 std::unique_ptr<VideoPlayer::Feed> VideoPlayer::open_feed(Id id, const Shown& s) {
@@ -346,9 +348,11 @@ void VideoPlayer::take_away(Id id, Shown& s) {
     if (shows(id, s)) scene_.drop_picture(id);
     device_.destroy(std::exchange(s.texture, kNoHandle));
     s.picture.reset();
-    s.place = kNone;
+    s.place = s.gave_up = kNone;
     end(std::move(s.feed));
-    if (w_.alive(id) && s.problem == kTooMany) tell(id, {});
+    if (s.problem != kTooMany) return;
+    s.problem.clear();
+    if (w_.alive(id)) model::tell_of_file(w_, id, {});
 }
 
 void VideoPlayer::end(std::unique_ptr<Feed> feed) {
