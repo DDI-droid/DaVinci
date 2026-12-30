@@ -170,6 +170,7 @@ private:
     OnDevice on_device(Id entity, const Resource& r, const PayloadKey& key, bool first, std::string& error);
     bool wanted(const PayloadKey& key, const Coming& c) const;
     void tell(const Coming& c);
+    void give_turn();
     void bring_payloads(std::chrono::steady_clock::time_point until);
     bool make_ahead(const PayloadKey& key, const std::shared_ptr<Coming>& c);
     bool send(const PayloadKey& key, const std::shared_ptr<Coming>& c, std::chrono::steady_clock::time_point until);
@@ -221,6 +222,9 @@ private:
     uint64_t ahead_ = 0;
     // Until when this rendering prepares what comes, and the place whose surroundings come first.
     MakingTime making_;
+    // The rendering in which an entity first found no time for a small payload, and the one whose turn it is now, whatever the time.
+    std::unordered_map<uint64_t, uint64_t> late_;
+    Id turn_;
     std::unordered_map<uint64_t, Shown> shown_;
     // The library's description for models, as this frame found it.
     Hash128 models_look_;
