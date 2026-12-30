@@ -82,6 +82,12 @@ std::vector<Id> by_rank(World& w, const order::Index& index) {
     return out;
 }
 
+// Whether each entity's rank is above that of the one before it in a walk through the whole tree.
+bool ranks_rise(World& w, const order::Index& index) {
+    const std::vector<Id> all = whole_tree(w);
+    return std::adjacent_find(all.begin(), all.end(), [&](Id a, Id b) { return index.rank(a) >= index.rank(b); }) == all.end();
+}
+
 // Counts Placement writes, to see how many keys a move rewrites.
 struct Writes {
     World& w;
@@ -447,7 +453,7 @@ TEST_CASE("order: an entity that comes, goes or moves gives no other a new rank,
     CHECK(by_rank(w, b.lib.order()) == whole_tree(w));
 }
 
-TEST_CASE("order: a full board that arrives in any order, as it does by sync, gives few that are there a new rank") {
+TEST_CASE("order: a full board that arrives in any order, as it does by sync, gives none that is there a new rank") {
     constexpr size_t kArrive = 100000, kAtOnce = 250;
     std::vector<uint32_t> places(kArrive);
     std::iota(places.begin(), places.end(), 1u);
@@ -480,9 +486,75 @@ TEST_CASE("order: a full board that arrives in any order, as it does by sync, gi
             REQUIRE(b.lib.order().follow_ranks(seen, [&](Id) { ++ranked; }));
             most = std::max(most, ranked - before);
         }
-        MESSAGE(kArrive << " that arrived " << (another ? "on another machine's board" : "on this machine's board") << " took " << ranked << " ranks, at most " << most << " at once");
+        MESSAGE(kArrive << " that arrived on " << std::string(another ? "another" : "this") << " machine's board took " << ranked << " ranks, at most " << most << " at once");
         CHECK(most <= 2 * kAtOnce);
-        CHECK(by_rank(w, b.lib.order()) == whole_tree(w));
+        CHECK(ranked == kArrive + another);
+        CHECK(ranks_rise(w, b.lib.order()));
+    }
+}
+
+TEST_CASE("order: groups that are made one after another, each with what is in it, give no other a new rank") {
+    constexpr size_t kGroups = 2000, kInEach = 3;
+    for (const bool another : {false, true}) {
+        Board b;
+        World& w = *b.w;
+        const Id board = another ? b.place() : Id{};
+        size_t ranked = 0;
+        uint64_t seen = 0;
+        for (size_t i = 0; i < kGroups; ++i) {
+            const Id group = b.place(0, board);
+            for (size_t n = 0; n < kInEach; ++n) b.place(0, group);
+            w.step();
+            REQUIRE(b.lib.order().follow_ranks(seen, [&](Id) { ++ranked; }));
+        }
+        CHECK(ranked == kGroups * (1 + kInEach) + another);
+        CHECK(ranks_rise(w, b.lib.order()));
+    }
+}
+
+TEST_CASE("order: a stroke that an agent deletes and puts back is between the same two again, and no other gets a new rank") {
+    Board b;
+    World& w = *b.w;
+    const Id board = b.place();
+    std::vector<Id> strokes;
+    for (int i = 0; i < 1000; ++i) strokes.push_back(b.place(0, board));
+    w.step();
+    const std::vector<Id> before = whole_tree(w);
+    REQUIRE(by_rank(w, b.lib.order()) == before);
+    uint64_t seen = 0;
+    b.lib.order().follow_ranks(seen, [](Id) {});
+    w.set_author(Author{0, 7});
+    for (const size_t i : {size_t(0), strokes.size() / 2, strokes.size() - 1}) {
+        const Placement was = *w.get<Placement>(strokes[i]);
+        w.destroy(strokes[i]);
+        w.step();
+        // Back under its own id, as undo does it.
+        REQUIRE(w.create_with_id(strokes[i], board));
+        w.set(strokes[i], was);
+        w.step();
+        std::vector<Id> ranked;
+        REQUIRE(b.lib.order().follow_ranks(seen, [&](Id id) { ranked.push_back(id); }));
+        CHECK(ranked == std::vector<Id>{strokes[i]});
+        CHECK(by_rank(w, b.lib.order()) == before);
+    }
+}
+
+TEST_CASE("order: where there is no rank left above all others, the order stays that of the tree") {
+    Board b;
+    World& w = *b.w;
+    // As far apart as ranks follow keys, until little is left above the last.
+    constexpr Key kFar = Key(1) << 81, kLittleLess = Key(1) << 65;
+    Key key = order::kMiddle;
+    for (int i = 0; i < 65; ++i) {
+        b.set_key(b.place(), key);
+        key += i < 63 ? kFar : kFar - kLittleLess;
+        w.step();
+        b.lib.order().rank({});
+    }
+    for (int i = 0; i < 200; ++i) {
+        b.place();
+        w.step();
+        REQUIRE(ranks_rise(w, b.lib.order()));
     }
 }
 
