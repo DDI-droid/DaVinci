@@ -177,8 +177,10 @@ void ClusterLink::hear_link() {
 void ClusterLink::take(Answer answer) {
     not_paired_ = false;
     std::vector<std::string> named = answer.cluster;
-    if (!answer.cluster_outside.empty()) named.push_back(answer.cluster_outside);
-    if (!named.empty() && named != addresses_) {
+    // The one outside stands last, and is kept while the main node doesn't know of one.
+    const std::string outside = answer.cluster_outside.empty() ? addresses_.back() : answer.cluster_outside;
+    if (std::find(named.begin(), named.end(), outside) == named.end()) named.push_back(outside);
+    if (!answer.cluster.empty() && named != addresses_) {
         addresses_ = std::move(named);
         stack_.reach(key_, addresses_, true);
     }
