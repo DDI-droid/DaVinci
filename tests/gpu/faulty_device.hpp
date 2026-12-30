@@ -7,7 +7,7 @@
 
 #include "davinci/render/device.hpp"
 
-// A device that forwards to a real one but can report smaller limits, fail to make buffers of one size or any pipeline, take long to compile one or be held at it, or fail a submit.
+// A device that forwards to a real one but can report smaller limits, fail to make buffers of one size or any pipeline, take long to compile one or be held at it, or fail a submit, and that counts its render passes.
 namespace gputest {
 
 class FaultyDevice final : public dv::render::Device {
@@ -19,6 +19,7 @@ public:
     dv::render::Limits limits_;
     uint64_t refuse_buffer_bytes = 0;
     bool fail_next_submit = false;
+    int render_passes = 0;
     // Why it makes no pipeline, unless empty, and how often it was asked for one.
     std::string refuse_pipelines;
     std::atomic<int> pipelines_asked = 0;
@@ -67,7 +68,10 @@ public:
     void copy_buffer(dv::render::DeviceHandle from, dv::render::DeviceHandle to, uint64_t offset, uint64_t bytes) override { d_.copy_buffer(from, to, offset, bytes); }
     void write_rows(dv::render::DeviceHandle t, uint32_t first, std::span<const std::byte> pixels) override { d_.write_rows(t, first, pixels); }
 
-    void begin_render_pass(const dv::render::RenderPassInfo& info) override { d_.begin_render_pass(info); }
+    void begin_render_pass(const dv::render::RenderPassInfo& info) override {
+        ++render_passes;
+        d_.begin_render_pass(info);
+    }
     void end_render_pass() override { d_.end_render_pass(); }
     void execute(const dv::render::Call& call) override { d_.execute(call); }
 
