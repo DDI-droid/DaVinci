@@ -564,6 +564,18 @@ template <class T> void count_in(Arena* a, T& obj, uint32_t n) {
     if (t.ready == UINT32_MAX) t.back_to = 0;
 }
 
+// Asks for each huge page before entries up to `n` are the first written there, in every array that has outgrown its first 2 MB.
+template <class T> void ask_huge(Arena* a, T& obj, uint32_t n) {
+    const uint32_t from = std::exchange(obj.tail.asked, UINT32_MAX);
+    each_array(obj, [&](void* base, size_t elem, uint64_t reserved) {
+        if (!reserved || !elem || !a->asks_huge_pages()) return;
+        const size_t start = start_of(base), first = align_up(start + Arena::kHuge, Arena::kHuge);
+        const size_t lo = std::max(first, taken(base, from, elem)), hi = std::max(first, taken(base, n, elem));
+        if (hi > lo) a->ask_huge_pages(static_cast<std::byte*>(base) - start + lo, hi - lo);
+        obj.tail.asked = uint32_t(std::min<uint64_t>(obj.tail.asked, (hi - start) / elem));
+    });
+}
+
 // The table or pool now holds `n` entries after adding one: the marks follow it.
 template <class T> DV_INLINE void grew(Arena* a, T& obj, uint32_t n) {
     Tail& t = obj.tail;
@@ -571,12 +583,14 @@ template <class T> DV_INLINE void grew(Arena* a, T& obj, uint32_t n) {
     t.peak = std::max(t.peak, n);
     t.high = std::max(t.high, n);
     if (n > t.ready) count_in(a, obj, n);
+    if (DV_UNLIKELY(n > t.asked)) ask_huge(a, obj, n);
 }
 
 // Gives back, top down a huge page at a time, the pages above the most entries held since the give-back was queued.
 template <class T> Released release_above_peak(Arena* a, T& obj, size_t& budget) {
     Tail& t = obj.tail;
     t.ready = std::min(t.ready, t.peak);
+    t.asked = std::min(t.asked, t.peak);
     t.back_to = std::max(t.back_to, t.high);
     uint32_t k = 0;
     Released r = Released::Done;
@@ -628,12 +642,15 @@ template <class SP> auto Store::page_in(SP& sp, uint32_t pg) {
     if (pg >= sp.at.n) sp.at.resize(arena, size_t(pg) + 1, nullptr);
     if (g >= sp.bases.n) sp.bases.resize(arena, size_t(g) + 1, nullptr);
     if (u >= sp.units.n) sp.units.resize(arena, size_t(u) + 1, PageUnit{});
-    if (!sp.bases[g]) sp.bases[g] = new_group(SP::kHugePages);
     PageUnit& unit = sp.units[u];
+    const bool fresh = !sp.bases[g] || unit.given_back;
+    if (!sp.bases[g]) sp.bases[g] = new_group(SP::kHugePages);
     if (unit.given_back) {
         arena->recommit(sp.address(u * sp.kUnitPages), sp.kUnitBytes);
         unit.given_back = 0;
     }
+    // As with an array, the first 2 MB stay in small pages.
+    if (SP::kHugePages && g && fresh) arena->ask_huge_pages(sp.bases[g], Arena::kHuge);
     using P = std::remove_pointer_t<decltype(sp.get(0))>;
     return sp.at[pg] = reinterpret_cast<P*>(sp.address(pg));
 }
@@ -730,6 +747,7 @@ void Store::table_reserve(Table& t, uint32_t rows) {
     }
     t.cap = nc;
     t.tail.ranged = any_range(t);
+    t.tail.asked = std::min(t.tail.asked, t.rows);
 }
 
 uint32_t Store::table_push(uint32_t ti, Id id, Link link) {
@@ -1109,6 +1127,7 @@ std::byte* Store::pool_append(Pool& p, Id id, uint32_t s) {
         std::fill(changed + was, changed + now, 0);
         p.cap = nc;
         p.tail.ranged = any_range(p);
+        p.tail.asked = std::min(p.tail.asked, p.count);
     }
     uint32_t i = p.count++;
     grew(arena, p, p.count);

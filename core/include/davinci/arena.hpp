@@ -38,8 +38,10 @@ public:
     void discard(void* p, size_t n);
     // Pages written sparsely stay small, so a few writes never commit a whole huge page.
     void no_huge_pages(void* p, size_t n);
+    // Shared memory has huge pages only where they are asked for, best before anything is written there; small ones serve where the kernel gives none.
+    void ask_huge_pages(void* p, size_t n);
     // Whether there is anything to ask: in shared memory, until the kernel refuses.
-    bool asks_huge_pages() const { return false; }
+    bool asks_huge_pages() const { return asks_huge_; }
     static size_t page_bytes();
     // Bytes given back through decommit and discard, and counted in again through recommit, since the arena began.
     size_t given_back() const { return given_back_; }
@@ -121,6 +123,7 @@ private:
     size_t given_back_ = 0, counted_in_ = 0;
     std::atomic<uint32_t> lock_{0};
     uint32_t shared_ = 0;
+    bool asks_huge_ = false;
     uint64_t fl_bitmap_ = 0;
     uint32_t sl_bitmap_[kFLCount] = {};
     Block* heads_[kFLCount][kSLCount] = {};

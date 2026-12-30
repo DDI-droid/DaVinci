@@ -118,6 +118,7 @@ void Arena::init(size_t reserve, bool shared) {
     magic_ = kMagic;
     reserve_ = reserve;
     shared_ = shared ? 1 : 0;
+    asks_huge_ = shared;
     heap_begin_ = align_up(base_ + sizeof(Arena), 64);
     range_low_ = (base_ + reserve) & ~((uintptr_t(1) << kRangeMinLog2) - 1);
     sentinel_ = reinterpret_cast<Block*>(heap_begin_);
@@ -379,6 +380,18 @@ void Arena::no_huge_pages(void* p, size_t n) {
 #else
     (void)p;
     (void)n;
+#endif
+}
+
+void Arena::ask_huge_pages([[maybe_unused]] void* p, [[maybe_unused]] size_t n) {
+#if defined(__linux__)
+    // MADV_COLLAPSE, from Linux 6.1 on; the C library DaVinci is built with doesn't name it.
+    constexpr int kCollapse = 25;
+    for (auto *at = static_cast<volatile std::byte*>(p), *end = at + n; asks_huge_ && at < end; at += kHuge) {
+        // The kernel wants one page to be there.
+        *at = *at;
+        asks_huge_ = madvise(const_cast<std::byte*>(at), kHuge, kCollapse) == 0;
+    }
 #endif
 }
 

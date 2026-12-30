@@ -98,6 +98,8 @@ struct Tail {
     uint32_t peak = 0;
     // Every page below `ready` entries is counted in; pages below `back_to` entries may have gone back.
     uint32_t ready = UINT32_MAX, back_to = 0;
+    // The next entry past these is the first to reach a huge page to ask for.
+    uint32_t asked = 0;
     // Some array sits in a range; a give-back is queued, since step `since`.
     uint32_t ranged = 0, queued = 0;
     uint64_t since = 0;
