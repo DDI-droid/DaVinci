@@ -687,9 +687,9 @@ TEST_CASE("loading: what was sent in the meantime takes no turn from an entity t
     });
     REQUIRE(b.until([&] { return screen.frame().drawn == kAll; }));
     screen.device.each_megabyte = milliseconds(4);
-    const auto change = [&](uint32_t count, uint32_t to) {
+    const auto change = [&](uint32_t from, uint32_t end, uint32_t to) {
         by_the_main_node(*b.w, [&] {
-            for (uint32_t i = 0; i < count; ++i) charts[i].change(i * kApart + to);
+            for (uint32_t i = from; i < end; ++i) charts[i].change(i * kApart + to);
         });
         b.step();
     };
@@ -701,11 +701,11 @@ TEST_CASE("loading: what was sent in the meantime takes no turn from an entity t
             if (const uint32_t number = screen.device.number.at(h); number % kApart > than) newer.insert(number / kApart);
         return newer.size();
     };
-    change(kAll, 1);
-    REQUIRE(b.until([&] { return frame(0) == kAll; }));
+    change(kAlways, kAll, 1);
+    REQUIRE(b.until([&] { return frame(0) == kAll - kAlways; }));
     newer.clear();
     for (uint32_t i = 1; i <= kFrames; ++i) {
-        change(kAlways, 1 + i);
+        change(0, kAlways, 1 + i);
         frame(1);
     }
     MESSAGE(newer.size() << " of the " << kAlways << " that go on changing have shown something newer after " << kFrames << " frames");
