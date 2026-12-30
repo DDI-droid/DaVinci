@@ -118,10 +118,11 @@ endif()
 
 # The iPad's renderer backend, Metal; on a Mac it runs the Metal tests.
 if(APPLE)
-  add_library(dv_render_metal STATIC apple/metal_device.mm)
+  add_library(dv_render_metal STATIC apple/metal_device.mm apple/surface_gpu.mm apple/surface_textures.mm apple/video_decoder.mm)
   target_include_directories(dv_render_metal PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
   target_compile_options(dv_render_metal PRIVATE -fobjc-arc)
-  target_link_libraries(dv_render_metal PUBLIC dv_core "-framework Metal" "-framework Foundation" PRIVATE dv_warnings)
+  target_link_libraries(dv_render_metal PUBLIC dv_core "-framework Metal" "-framework Foundation" "-framework CoreMedia" "-framework CoreVideo" "-framework VideoToolbox"
+    PRIVATE dv_warnings)
 endif()
 
 # The QUIC transport (picoquic over picotls and OpenSSL), built from the submodules; the iPad builds the same sources.

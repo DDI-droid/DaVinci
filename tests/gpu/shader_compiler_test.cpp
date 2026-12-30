@@ -5,6 +5,7 @@
 #include <sstream>
 
 #include "davinci/payloads.hpp"
+#include "gpu/gpu_device.hpp"
 #include "render/slang_compiler.hpp"
 #include "test_world.hpp"
 
@@ -69,6 +70,8 @@ TEST_CASE("shader compiler: the stored record names the SPIR-V and each entry po
 }
 
 TEST_CASE("shader compiler: the shader for a node's video has the entry points and parameters that an iPad draws it with") {
+    // The Metal run draws videos with the one that is handed on here.
+    gpu::library_shader(*test_world(0, size_t(1) << 26), "video");
     std::string error;
     const std::optional<Compiled> c = compiler().compile("video", read_shader("../video"), &error);
     REQUIRE_MESSAGE(c, error);
