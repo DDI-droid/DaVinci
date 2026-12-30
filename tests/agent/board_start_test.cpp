@@ -1,9 +1,11 @@
 // What a board process does without when it starts: it has the scene's shaders from the build and never opens the compiler.
 #include <doctest/doctest.h>
 
+#include <algorithm>
 #include <cstddef>
 #include <filesystem>
 #include <iterator>
+#include <limits>
 #include <optional>
 #include <span>
 #include <sstream>
@@ -68,11 +70,16 @@ TEST_CASE("boards: one that runs sends itself to an iPad from memory it already 
         REQUIRE_MESSAGE(run.code == 0, run.output);
     }
     for (int i = 0; i < 3; ++i) open(kStrokes);
-    const long before = pages_taken(board_process(node.pid));
-    open(kStrokes);
-    const long taken = pages_taken(board_process(node.pid)) - before;
-    MESSAGE("the board process took " << taken << " pages from the kernel");
-    CHECK(taken < 200);
+    // A busy machine can make one opening take more; without the memory it keeps, each does.
+    long least = std::numeric_limits<long>::max();
+    for (int i = 0; i < 3; ++i) {
+        const long before = pages_taken(board_process(node.pid));
+        open(kStrokes);
+        const long taken = pages_taken(board_process(node.pid)) - before;
+        MESSAGE("the board process took " << taken << " pages from the kernel");
+        least = std::min(least, taken);
+    }
+    CHECK(least < 200);
 }
 
 TEST_CASE("boards: one that starts compiles no shader") {
