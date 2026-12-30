@@ -244,12 +244,13 @@ struct Screened {
     size_t pictures(uint32_t width) const { return size_t(std::count(device.written.begin(), device.written.end(), width)); }
 };
 
-// An entity whose own description draws from a kilobyte, which begins with a number.
+// An entity whose own description draws from a payload, a kilobyte unless said, which begins with a number.
 struct Chart {
     World& w;
     Id id;
+    size_t bytes_each;
 
-    Chart(World& world, Id root) : w(world), id(world.create(root)) {
+    Chart(World& world, Id root, size_t size = 1 << 10) : w(world), id(world.create(root)), bytes_each(size) {
         w.set(id, Placement{});
         change(0);
         const render::WorldBinding bytes{render::Source::Payload, Reflect<Album>::name, "second", render::kBytesView};
@@ -258,7 +259,7 @@ struct Chart {
         w.set(id, RenderDescription{render::put(w, d)});
     }
     void change(uint32_t number) {
-        const std::vector<uint32_t> bytes(256, number);
+        const std::vector<uint32_t> bytes(bytes_each / sizeof(uint32_t), number);
         w.set(id, Album{w.payloads().put(bytes.data(), bytes.size() * sizeof(uint32_t), w.step_number()), {}});
     }
     static uint32_t drawn(const PictureDevice& device) { return device.number.at(device.drawn_from.at("bytes")); }
@@ -703,6 +704,34 @@ TEST_CASE("loading: a model, photos and strokes of one board each have their tur
     CHECK(model_at > 0);
     CHECK(screen.renderer.scene().order().size() == kStrokes + kPhotos);
     CHECK(most <= 3 * kPiece);
+}
+
+TEST_CASE("loading: small payloads that come all at once are copied as the frames have time for them") {
+    constexpr uint32_t kCharts = 40;
+    constexpr size_t kEach = size_t(1) << 20;
+    Reopened b([](World&, Id) {}, milliseconds(1));
+    Screened screen(b);
+    uint32_t copied = 0;
+    screen.renderer.views().add(render::kBytesView, [&](std::span<const std::byte> payload, render::GpuData& out, std::string&) {
+        ++copied;
+        std::this_thread::sleep_for(milliseconds(1));
+        out.kind = render::Kind::Buffer;
+        out.bytes.assign(payload.begin(), payload.end());
+        return true;
+    });
+    by_the_main_node(*b.w, [&] {
+        for (uint32_t i = 0; i < kCharts; ++i) Chart(*b.w, b.lib->root(), kEach).change(i + 1);
+    });
+    uint32_t drawn = 0, most = 0;
+    CHECK(b.until([&] {
+        const uint32_t before = copied;
+        drawn = screen.frame().drawn;
+        most = std::max(most, copied - before);
+        return drawn == kCharts || screen.frames > 1000;
+    }));
+    MESSAGE("at most " << most << " of " << kCharts << " copied in a frame, all drawn after " << screen.frames << " frames");
+    CHECK(drawn == kCharts);
+    CHECK(most < kCharts / 4);
 }
 
 TEST_CASE("loading: a picture for no display has all its photos once they are decoded, however many bytes that is") {
