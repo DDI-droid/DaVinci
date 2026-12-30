@@ -1,7 +1,10 @@
 // A second machine of the cluster: davinci-node started with a main node's link, beside that main node on this machine, each with a data folder of its own.
 #include <doctest/doctest.h>
+#include <fcntl.h>
+#include <sched.h>
 #include <signal.h>
 #include <sys/wait.h>
+#include <unistd.h>
 
 #include <algorithm>
 #include <chrono>
@@ -17,6 +20,10 @@
 #include "davinci/net/cluster.hpp"
 #include "node_support.hpp"
 #include "pad.hpp"
+#ifdef DV_TEST_CLIENT
+#include "davinci/net/streams.hpp"
+#include "stream/memory_picture.hpp"
+#endif
 
 using namespace node_run;
 using namespace std::chrono_literals;
@@ -83,8 +90,10 @@ struct MainNode : Place {
 };
 
 struct OtherNode : Place {
-    void join(const MainNode& main) {
-        start({"--join", main.link()});
+    void join(const MainNode& main, const std::vector<std::string>& more = {}) {
+        std::vector<std::string> options = {"--join", main.link()};
+        options.insert(options.end(), more.begin(), more.end());
+        start(options);
         said(log, "this machine has joined the main node ");
     }
 };
@@ -174,6 +183,41 @@ std::uint64_t open_new(Asking& pad, const std::string& name) {
     REQUIRE_FALSE(pad.open(board).empty());
     return board;
 }
+
+// The two machines in a home of their own, router.sh's, which needs root: the main node on "node", the other one on "home".
+const auto kNeedsRouter = doctest::skip(std::getenv("DV_FAR_ROUTER") == nullptr);
+
+struct Networks {
+    Networks() { router("up"); }
+    ~Networks() {
+        run(std::string("bash ") + DV_TESTS_DIR + "/agent/router.sh down");
+        enter("/proc/1/ns/net");
+    }
+    static void router(const std::string& command) {
+        const Run done = run(std::string("bash ") + DV_TESTS_DIR + "/agent/router.sh " + command + " 2>&1");
+        REQUIRE_MESSAGE(done.code == 0, done.output);
+    }
+    // What starts from now on is there.
+    static void go(const std::string& place) { enter("/run/netns/far-" + place); }
+    static void enter(const std::string& network) {
+        const int fd = ::open(network.c_str(), O_RDONLY | O_CLOEXEC);
+        REQUIRE(fd >= 0);
+        REQUIRE(::setns(fd, CLONE_NEWNET) == 0);
+        ::close(fd);
+    }
+};
+
+// Where the main node sees the other one, and the addresses that one has.
+constexpr const char* kAddresses = R"cpp(
+    std::string all;
+    w.query<const dv::Node>().each([&](dv::Id node, const dv::Node&) {
+        const dv::Id end = dv::machines::end_to(w, dv::kMainMachine, node);
+        if (const auto* link = end ? w.get<dv::ConnectionState>(end) : nullptr) all += "seen at " + dv::machines::format(link->peer);
+        if (const auto* own = w.get<dv::Addresses>(node))
+            for (int i = 0; i < own->count; ++i) all += ", has " + dv::machines::format(own->list[i]);
+    });
+    dv::code_process::print(all + ".");
+)cpp";
 
 } // namespace
 
@@ -323,3 +367,82 @@ TEST_CASE("other node: unpair ends it within a second, its files stay, and it ne
     other.start({"--join", main.link()});
     CHECK_MESSAGE(main.tells(board, kNodes, kUp), text_of(other.log));
 }
+
+TEST_CASE("far reach: what another node changes while its network is cut arrives once the network is back" * kNeedsRouter) {
+    const Networks networks;
+    Networks::go("node");
+    MainNode main;
+    Asking pad(main.pairing());
+    const std::uint64_t board = open_new(pad, "First");
+    Networks::go("home");
+    OtherNode other;
+    other.join(main, {"--all-interfaces"});
+    REQUIRE_MESSAGE(main.tells(board, kAddresses, "has 10.7.0.3:"), text_of(other.log));
+
+    Networks::router("cut");
+    REQUIRE(run("ip -n far-home link add extra type dummy && ip -n far-home addr add 10.8.0.3/24 dev extra && ip -n far-home link set extra up").code == 0);
+    std::this_thread::sleep_for(3s);
+    CHECK(main.told(board, kAddresses).find("10.8.0.3") == std::string::npos);
+    CHECK(other.boards().size() == 1);
+    Networks::router("mend");
+    CHECK_MESSAGE(main.tells(board, kAddresses, "has 10.8.0.3:"), text_of(other.log));
+}
+
+TEST_CASE("far reach: another node uses the faster of two networks it shares with the main node, the other one while that is unplugged, and then the faster one again" * kNeedsRouter) {
+    const Networks networks;
+    Networks::router("plug");
+    Networks::go("node");
+    MainNode main;
+    Asking pad(main.pairing());
+    const std::uint64_t board = open_new(pad, "First");
+    Networks::go("home");
+    OtherNode other;
+    other.join(main);
+    CHECK_MESSAGE(main.tells(board, kAddresses, "seen at 10.9.0.2:"), text_of(other.log));
+    Networks::router("unplug");
+    CHECK_MESSAGE(main.tells(board, kAddresses, "seen at 10.7.0.3:"), text_of(other.log));
+    Networks::router("plug");
+    CHECK_MESSAGE(main.tells(board, kAddresses, "seen at 10.9.0.2:"), text_of(other.log));
+}
+
+#ifdef DV_TEST_CLIENT
+TEST_CASE("other node: the window of a program in its tree shows on an iPad that agents' code has wired to it by hand") {
+    MainNode main;
+    Asking pad(main.pairing());
+    const std::uint64_t board = open_new(pad, "First");
+    OtherNode other;
+    other.join(main);
+    REQUIRE_MESSAGE(main.tells(board, kNodes, kUp), text_of(other.log));
+    if (!programs_run(main, board)) return;
+
+    Pad shows(main.pairing(), {}, 0, "other-node-pad", nullptr, board);
+    dv::streams::Streams streams(shows.w(), *shows.machine.network);
+    REQUIRE(shows.until([&] { return shows.board() != dv::Id{}; }));
+    const std::string made = main.told(board, R"cpp(
+    dv::Id node;
+    w.query<const dv::Node>().each([&](dv::Id id, const dv::Node&) { node = id; });
+    dv::process::LaunchSpec spec;
+    spec.argv = {")cpp" DV_TEST_CLIENT R"cpp(", "show", "336699"};
+    spec.display = {320, 200};
+    const dv::Id program = w.create(node), stream = w.create(program), window = w.create(dv::Id()cpp" + std::to_string(shows.board().v) + R"cpp(ull));
+    w.set(program, dv::process::DaVinciProcess{dv::process::store(w, spec), dv::process::Wanted::Running});
+    w.set(stream, dv::StreamSource{});
+    w.set(window, dv::Placement{});
+    w.set(window, dv::StreamSink{stream});
+    w.set(window, dv::RenderOn{dv::RenderMethod::Process});
+)cpp");
+    REQUIRE_MESSAGE(shows.until([&] { return !shows.on_board<dv::StreamSink>().empty(); }), made);
+    dv::streams::Consumer records = streams.consumer(shows.on_board<dv::StreamSink>().front());
+    streamtest::MemoryPicture pixels;
+    dv::surface::Follower follower(pixels);
+    CHECK_MESSAGE(shows.until([&] {
+        while (const auto record = records.next())
+            if (!follower.take(record->bytes->bytes())) records.begin_again();
+        return !pixels.shown.empty();
+    }), main.told(board, kPrograms) << text_of(other.log));
+    REQUIRE_FALSE(pixels.shown.empty());
+    const streamtest::MemoryPicture::Shown& window = pixels.shown.back();
+    CHECK((window.head.surface.width == 320 && window.head.surface.height == 200));
+    CHECK((window.rgba[0] == 0x33 && window.rgba[1] == 0x66 && window.rgba[2] == 0x99));
+}
+#endif

@@ -149,6 +149,28 @@ detour() {
     $tc filter add dev net parent 1: protocol ip prio 2 u32 match ip dst 10.7.0.0/24 flowid 1:3
 }
 
+# A cable of their own between the main node's machine and the iPad's, two links in one, so twice as fast as their cards at home.
+fast_cable() {
+    local at n
+    for at in node:1 home:2; do
+        ip -n "far-${at%:*}" link add fast type bond mode balance-rr miimon 50
+        ip -n "far-${at%:*}" addr add "10.9.0.${at#*:}/24" dev fast
+    done
+    for n in 1 2; do
+        ip link add "fast$n" netns far-node type veth peer name "fast$n" netns far-home
+        ip -n far-node link set "fast$n" master fast
+        ip -n far-home link set "fast$n" master fast
+    done
+    ip -n far-node link set fast up
+    ip -n far-home link set fast up
+}
+
+# Its links at the main node's end, up or down.
+cable_is() {
+    ip -n far-node link set fast1 "$1"
+    ip -n far-node link set fast2 "$1"
+}
+
 down() {
     stop
     for ns in "${NAMESPACES[@]}"; do ip netns del "$ns" 2>/dev/null || true; done
@@ -167,5 +189,10 @@ case "${1:-}" in
     # At home it gets another address.
     renew) carry lan 10.7.0.4 10.7.0.1 ;;
     detour) detour ;;
-    *) echo "usage: $0 up|down|restart|silence|leave|return|renew|detour" >&2; exit 2 ;;
+    plug) if ip -n far-node link show fast > /dev/null 2>&1; then cable_is up; else fast_cable; fi ;;
+    unplug) cable_is down ;;
+    # The iPad's machine loses its network at home and has it back.
+    cut) ip -n far-router link set home down ;;
+    mend) ip -n far-router link set home up ;;
+    *) echo "usage: $0 up|down|restart|silence|leave|return|renew|detour|plug|unplug|cut|mend" >&2; exit 2 ;;
 esac
