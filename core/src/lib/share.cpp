@@ -379,9 +379,23 @@ void Share::follow(std::span<const LoggedOp> ops, std::span<const Change> change
     }
     std::reverse(moves.begin(), moves.end());
     // A move that would make a loop now is tried again after the others.
-    for (size_t before = moves.size() + 1; moves.size() < before;) {
-        before = moves.size();
-        std::erase_if(moves, [&](const auto& m) { return move(m.first, m.second); });
+    const auto move_all = [&] {
+        for (size_t before = moves.size() + 1; moves.size() < before;) {
+            before = moves.size();
+            std::erase_if(moves, [&](const auto& m) { return move(m.first, m.second); });
+        }
+    };
+    move_all();
+    // What is left was moved into each other on several iPads: the last move counts, so all of it goes where it stands in that tree.
+    if (!moves.empty()) {
+        const auto [last, by] = moves.back();
+        const std::vector<Id>& there = trees_[spot_of(last)->tree].at;
+        for (auto& [id, mover] : moves)
+            if (const Id same = there[*numbers_.find(id.v)]) {
+                id = same;
+                mover = by;
+            }
+        move_all();
     }
     // The rest of what was deleted goes too, but for what moved out of it.
     write_as(kFilling);
