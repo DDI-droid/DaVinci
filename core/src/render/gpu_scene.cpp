@@ -237,6 +237,8 @@ bool GpuScene::drawn_here(Id id) const {
     return !w_.has<Root>(id) && draws(id, methods_);
 }
 
+bool GpuScene::has_own_look(Id id) const { return w_.has<RenderDescription>(id) || w_.has<model::Model>(id) || w_.has<video::Video>(id); }
+
 bool GpuScene::belongs_here(Id id, uint32_t methods) const { return (methods & (1u << uint32_t(method_of(id)))) != 0; }
 
 bool GpuScene::draws(Id id, uint32_t methods) const {
@@ -350,7 +352,7 @@ bool GpuScene::make(Id id, bool first, ItemBuilder& out) {
     if (shown != pictures_.end() && here && (maker ? !out.waiting() : shown->second.leaving)) pictures_.erase(shown);
     const NodePicture* from_node = picture(id);
     if (!from_node) {
-        const bool lacks_look = maker ? image != OnDevice::All : here && (w_.has<RenderDescription>(id) || w_.has<model::Model>(id) || w_.has<video::Video>(id));
+        const bool lacks_look = maker ? image != OnDevice::All : here && has_own_look(id);
         if (const Bounds* box = lacks_look && on_ipad(methods_) ? w_.get<Bounds>(id) : nullptr) out.area(*box);
         return maker || out.has_area;
     }

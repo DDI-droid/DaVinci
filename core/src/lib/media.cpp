@@ -75,16 +75,10 @@ void tell(World& w, Hash128 file, const std::string& problem) {
     for (const Id id : ids) w.set(id, failure);
 }
 
-// Takes away the reason that an earlier file gave, and none of another kind.
-void forget_reason(World& w, Id id) {
-    const RenderFailure* told = w.get<RenderFailure>(id);
-    if (told && std::string_view(told->why).starts_with(kItsFile)) w.remove<RenderFailure>(id);
-}
-
 void show(World& w, Hash128 file, const Model& made) {
     for (const Id id : waiting_for(w, file)) {
         w.set(id, made);
-        forget_reason(w, id);
+        tell_of_file(w, id, {});
     }
 }
 
@@ -129,6 +123,18 @@ void read(World& w, Id id, Hash128 file) {
 
 } // namespace
 
+void tell_of_file(World& w, Id id, const std::string& why) {
+    const RenderFailure* told = w.get<RenderFailure>(id);
+    if (told && (told->description || !std::string_view(told->why).starts_with(kItsFile))) return;
+    if (why.empty()) {
+        if (told) w.remove<RenderFailure>(id);
+        return;
+    }
+    RenderFailure now;
+    std::strncpy(now.why, why.c_str(), sizeof(now.why) - 1);
+    if (!told || std::strcmp(told->why, now.why) != 0) w.set(id, now);
+}
+
 Id create(World& w, const void* data, size_t n, const Placement& at, Id parent) {
     if (!begins_like_gltf({static_cast<const char*>(data), n})) return Id{};
     Model m;
@@ -141,7 +147,7 @@ bool bounds(World& w, Id id, Bounds& out) {
     if (!m) return false;
     if (id.device() == w.device()) {
         if (m->made_of != m->file) read(w, id, m->file);
-        else forget_reason(w, id);
+        else tell_of_file(w, id, {});
     }
     out = Bounds{m->bmin, m->bmax};
     return bool(m->mesh);
