@@ -249,6 +249,22 @@ void seek(World& w, Id id, double seconds) {
     w.set(id, v);
 }
 
+void loop(World& w, Id id, bool on) {
+    if (const Video* cur = w.get<Video>(id)) {
+        Video v = *cur;
+        v.loop = on;
+        w.set(id, v);
+    }
+}
+
+void rate(World& w, Id id, float to) {
+    if (const Video* cur = w.get<Video>(id)) {
+        Video v = *cur;
+        v.rate = to;
+        w.set(id, v);
+    }
+}
+
 } // namespace dv::video
 
 namespace dv::life {

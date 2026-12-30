@@ -77,6 +77,23 @@ uint32_t number_at(const Bytes& file, size_t at) {
     return out;
 }
 
+void put_number(Bytes& file, size_t at, uint32_t number) {
+    for (size_t i = 0; i < 4; ++i) file[at + i] = std::byte(number >> (24 - 8 * i));
+}
+
+// The quarter turns read from a track with this matrix: x goes to ax + cy, y to bx + dy.
+uint32_t turns_with(int a, int b, int c, int d) {
+    Bytes file = media("colours.mp4");
+    const size_t matrix = inside(file, "tkhd") + 40;
+    const std::pair<size_t, int> cells[] = {{0, a}, {4, b}, {12, c}, {16, d}};
+    for (const auto& [at, value] : cells) put_number(file, matrix + at, uint32_t(value) << 16);
+    std::string problem;
+    const std::optional<File> read = video::read(file, problem);
+    INFO(problem);
+    REQUIRE(read);
+    return read->turns;
+}
+
 // The file as cameras write it that give each place in 8 bytes; its index has to be last.
 Bytes with_wide_places(Bytes file) {
     const size_t places = inside(file, "stco");
@@ -85,8 +102,7 @@ Bytes with_wide_places(Bytes file) {
     std::ranges::copy(bytes_of("co64"), file.begin() + std::ptrdiff_t(places - 4));
     for (const char* box : {"co64", "stbl", "minf", "mdia", "trak", "moov"}) {
         const size_t size = inside(file, box) - 8;
-        const uint32_t grown = number_at(file, size) + 4 * count;
-        for (size_t i = 0; i < 4; ++i) file[size + i] = std::byte(grown >> (24 - 8 * i));
+        put_number(file, size, number_at(file, size) + 4 * count);
     }
     return file;
 }
@@ -180,6 +196,27 @@ TEST_CASE("video: a file says its codec, what a decoder starts with, and which w
     for (const File& f : {h264, hevc, phone}) CHECK(f.length_bytes == 4);
 }
 
+TEST_CASE("video: a file that is turned any way is put upright, and one that is mirrored too is turned as far") {
+    CHECK(turns_with(1, 0, 0, 1) == 0);
+    CHECK(turns_with(0, 1, -1, 0) == 1);
+    CHECK(turns_with(-1, 0, 0, -1) == 2);
+    CHECK(turns_with(0, -1, 1, 0) == 3);
+    CHECK(turns_with(0, 1, 1, 0) == 1);
+    CHECK(turns_with(0, -1, -1, 0) == 3);
+    CHECK(turns_with(-1, 0, 0, 1) == 0);
+    CHECK(turns_with(1, 0, 0, -1) == 2);
+}
+
+TEST_CASE("video: one that shows a part of its track is as long as that part") {
+    Bytes file = media("colours.mp4");
+    const size_t ticks = inside(file, "elst") + 8;
+    put_number(file, ticks, number_at(file, ticks) / 2);
+    std::string problem;
+    const std::optional<File> half = video::read(file, problem);
+    REQUIRE(half);
+    CHECK(half->duration == doctest::Approx(0.5));
+}
+
 TEST_CASE("video: at 60 and at 120 steps a second, each step has the picture whose time it is") {
     for (const char* name : kFiles) {
         const File file = read_whole(name);
@@ -239,9 +276,10 @@ TEST_CASE("video: whatever byte of a file is damaged, what is read of it lies in
     }
 }
 
-TEST_CASE("video: a small file that says it holds four billion pictures is refused before memory is taken for them") {
-    // One byte for each picture, and as many pictures as the number can say.
+TEST_CASE("video: a small file that says it holds more pictures than it has bytes is refused before memory is taken for them") {
+    // One byte for each picture: four billion of them, and four million.
     CHECK(problem_of(with(media("colours.mp4"), "stsz", 4, {"\0\0\0\1\xFF\xFF\xFF\xFF", 8})) == "is damaged");
+    CHECK(problem_of(with(media("colours.mp4"), "stsz", 4, {"\0\0\0\1\0\x3F\xFF\xFF", 8})) == "is damaged");
 }
 
 TEST_CASE("video: a file that can't be played says why") {
@@ -250,8 +288,8 @@ TEST_CASE("video: a file that can't be played says why") {
         CAPTURE(problem);
         CHECK(problem.find(part) != std::string::npos);
     };
-    says({}, "is no video");
-    says(bytes_of("not a video at all"), "is no video");
+    says({}, "is no MP4 or MOV file");
+    says(bytes_of("RIFF then AVI"), "is no MP4 or MOV file: ffmpeg");
     says(bytes_of("\x1A\x45\xDF\xA3 and so on"), "is WebM or Matroska");
     says(media("fragments.mp4"), "is in fragments");
     says(with(media("colours.mp4"), "stsd", 12, "av01"), "holds av01 video");
@@ -285,9 +323,9 @@ TEST_CASE("video: bytes that are no video make an entity that says so, with a si
     const Id v = b.create(bytes_of("nope"));
     b.w->step();
     REQUIRE(b.w->get<RenderFailure>(v));
-    CHECK(std::string_view(b.w->get<RenderFailure>(v)->why) == "its file is no video");
+    CHECK(std::string_view(b.w->get<RenderFailure>(v)->why).starts_with("its file is no MP4 or MOV file"));
     REQUIRE(said.size() == 1);
-    CHECK(said[0].find("its file is no video") != std::string::npos);
+    CHECK(said[0].find("its file is no MP4 or MOV file") != std::string::npos);
     CHECK(b.video(v).duration == 0);
     REQUIRE(b.w->get<Bounds>(v));
     CHECK(b.w->get<Bounds>(v)->max.x == 320);
@@ -305,6 +343,28 @@ TEST_CASE("video: one that loops begins again on time, and nothing is written fo
         CHECK(video::position(*b.w, v) == doctest::Approx(double(step % 60) / 60));
         CHECK(same(b.video(v), playing));
     }
+}
+
+TEST_CASE("video: one that stops looping, or goes on at another rate, goes on from where it is") {
+    Board b;
+    const Id v = b.create_a_second(true);
+    video::play(*b.w, v, true);
+    for (int i = 0; i < 150; ++i) b.w->step();
+    video::loop(*b.w, v, false);
+    b.w->step();
+    CHECK(b.video(v).playing);
+    CHECK(video::position(*b.w, v) == doctest::Approx(31.0 / 60));
+    for (int i = 0; i < 30; ++i) b.w->step();
+    CHECK_FALSE(b.video(v).playing);
+    CHECK(video::position(*b.w, v) == doctest::Approx(1));
+
+    const Id fast = b.create_a_second(true);
+    video::play(*b.w, fast, true);
+    for (int i = 0; i < 150; ++i) b.w->step();
+    video::rate(*b.w, fast, 2);
+    CHECK(video::position(*b.w, fast) == doctest::Approx(0.5));
+    for (int i = 0; i < 9; ++i) b.w->step();
+    CHECK(video::position(*b.w, fast) == doctest::Approx(0.8));
 }
 
 TEST_CASE("video: one that ends is written alike on every iPad that shows it, whichever step brings the end there") {

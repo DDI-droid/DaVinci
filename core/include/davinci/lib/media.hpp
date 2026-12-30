@@ -82,6 +82,9 @@ double position(World& w, Id id);
 // One that has ended plays from its start.
 void play(World& w, Id id, bool on);
 void seek(World& w, Id id, double seconds);
+// These two go on from where the video is.
+void loop(World& w, Id id, bool on);
+void rate(World& w, Id id, float to);
 
 } // namespace dv::video
 
