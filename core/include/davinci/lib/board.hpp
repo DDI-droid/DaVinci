@@ -4,30 +4,13 @@
 #include "davinci/lib/media.hpp"
 #include "davinci/lib/order.hpp"
 #include "davinci/lib/text.hpp"
+#include "davinci/lib/world_placement.hpp"
 
 namespace dv {
 
 namespace input {
 class Picking;
 }
-
-// An element's placement in board space, computed on each device from the Placement chain. Never synced or saved.
-struct WorldPlacement {
-    Vec3d pos;
-    Quat rot;
-    Vec3 scale{1, 1, 1};
-    int32_t layer = 0;
-    // The Placement's order key, so draw order and hit order read it from the world placement.
-    uint8_t order[16] = {};
-    Vec3d bmin, bmax;
-};
-
-Vec3 rotate(const Quat& q, const Vec3& v);
-// In double, for positions on the board, which keep their precision far from the origin.
-Vec3d rotate_double(const Quat& q, const Vec3d& v);
-Quat multiply(const Quat& a, const Quat& b);
-// Without bounds, an element's world bounds are its world position.
-WorldPlacement compose(const WorldPlacement& parent, const Placement& local, const Bounds* bounds = nullptr);
 
 namespace board {
 
@@ -95,7 +78,6 @@ private:
 } // namespace board
 } // namespace dv
 
-DV_FIELDS(dv::WorldPlacement, pos, rot, scale, layer, order, bmin, bmax)
 DV_TAG(dv::board::Presence)
 DV_SPARSE(dv::board::Presence)
 DV_FIELDS(dv::board::Background, color)
