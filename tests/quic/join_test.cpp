@@ -648,6 +648,45 @@ TEST_CASE("sync: an iPad whose connection breaks while a full board comes gets t
     CHECK(b.x.sync->payload_records() <= unbroken + b.x.sync->asks());
 }
 
+TEST_CASE("sync: a line that is silent for a while as a full board comes brings no questions, and nothing comes twice") {
+    int silent_ms = 300;
+    SUBCASE("for 300 ms") {}
+    SUBCASE("for a second") { silent_ms = 1000; }
+    const auto records = [](int silent) {
+        FullBoard b({}, kShapes, WholeBoard::shipped());
+        b.joined();
+        REQUIRE(b.until([&] { return b.all_here() > 500; }));
+        REQUIRE(b.all_here() < kShapes / 2);
+        if (silent) {
+            b.line.block(true);
+            b.pass(silent / 8);
+            b.line.block(false);
+        }
+        CHECK(b.until([&] { return b.all_here() == kShapes; }));
+        CHECK(b.x.sync->asks() < 10);
+        return b.x.sync->payload_records() - std::min(b.x.sync->payload_records(), b.x.sync->asks());
+    };
+    CHECK(records(silent_ms) <= records(0));
+}
+
+TEST_CASE("sync: a payload that is missing is asked for soon after a silent line is back, and not before") {
+    FullBoard b({}, 1, WholeBoard::shipped());
+    b.joined();
+    REQUIRE(b.until([&] { return b.all_here() == 1; }));
+    const std::vector<std::byte> late = outline_of(1);
+    World& w = *b.main.world;
+    w.set(w.create(b.xe), Shape{dv::content_hash(late.data(), late.size())});
+    REQUIRE(b.until([&] { return b.x.sync->held() == 1; }));
+    const uint64_t asks = b.x.sync->asks();
+    b.line.block(true);
+    b.pass(125);
+    CHECK(b.x.sync->asks() == asks);
+    b.line.block(false);
+    int steps = 0;
+    CHECK(b.until([&] { return ++steps, b.x.sync->asks() > asks; }));
+    CHECK(steps < 60);
+}
+
 TEST_CASE("sync: a payload that came with others sends only its new bytes when it grows") {
     Two t;
     World& w = t.w();
