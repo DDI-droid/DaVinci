@@ -429,6 +429,47 @@ TEST_CASE("loading: what is nearest to a view comes first") {
     CHECK(farthest >= kPictures - 2 * kFirst);
 }
 
+TEST_CASE("loading: what code asks for and is read already is there at once, ahead of its turn, and a step still takes in no more than 500") {
+    constexpr int kFiles = 2000, kAStep = 500;
+    const auto w = test_world(0, size_t(1) << 30);
+    board::Library library(*w);
+    library.open();
+    std::unordered_map<Hash128, std::vector<std::byte>, Hash128Hash> kept;
+    std::vector<Hash128> asked;
+    for (int i = 0; i < kFiles; ++i) {
+        std::vector<std::byte> file(100, std::byte{7});
+        std::memcpy(file.data(), &i, sizeof(i));
+        asked.push_back(content_hash(file.data(), file.size()));
+        kept.emplace(asked.back(), std::move(file));
+    }
+    SlowFiles files(
+        [&kept](Hash128 h, std::vector<std::byte>& out) {
+            const auto found = kept.find(h);
+            if (found != kept.end()) out = found->second;
+            return found != kept.end();
+        },
+        milliseconds(0));
+    Payloads& p = w->payloads();
+    p.backing = files.reader();
+    for (const Hash128 h : asked) p.held(h, w->step_number());
+    w->step();
+    const auto end = std::chrono::steady_clock::now() + kPatience;
+    while (files.read().size() < asked.size() && std::chrono::steady_clock::now() < end) std::this_thread::sleep_for(milliseconds(1));
+    REQUIRE(files.read().size() == asked.size());
+
+    const auto there = [&] { return std::count_if(asked.begin(), asked.end(), [&](Hash128 h) { return p.has(h); }); };
+    const auto in_turn = there();
+    for (auto h = asked.rbegin(); h != asked.rend(); ++h) p.held(*h, w->step_number());
+    CHECK(there() == in_turn + kAStep);
+    CHECK(p.has(asked[size_t(kFiles - 100)]));
+    CHECK_FALSE(p.has(asked[size_t(kFiles - 2 * kAStep)]));
+    w->step();
+    CHECK(there() == in_turn + kAStep);
+    w->step();
+    CHECK(there() == in_turn + 2 * kAStep);
+    CHECK(files.by_the_steps == 0);
+}
+
 TEST_CASE("loading: what comes for an entity that is gone by then is dropped") {
     Id shown;
     Reopened b([&](World& w, Id root) { shown = image::create(w, kRedPng, sizeof(kRedPng), Placement{}, root); }, milliseconds(50));
