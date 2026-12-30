@@ -169,6 +169,7 @@ private:
     std::shared_ptr<Coming> ask_for(Id entity, const Resource& r, const PayloadKey& key);
     OnDevice on_device(Id entity, const Resource& r, const PayloadKey& key, bool first, std::string& error);
     bool wanted(const PayloadKey& key, const Coming& c) const;
+    void tell(const Coming& c);
     void bring_payloads(std::chrono::steady_clock::time_point until);
     bool make_ahead(const PayloadKey& key, const std::shared_ptr<Coming>& c);
     bool send(const PayloadKey& key, const std::shared_ptr<Coming>& c, std::chrono::steady_clock::time_point until);
