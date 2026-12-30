@@ -90,6 +90,16 @@ In another terminal, send agent code to the board:
 ./davinci-node-linux-x64/davinci-clang --board ~/board hello.cpp
 ```
 
+An entity's `WorldPlacement` says where it is on the board, as the last step left it. Code that has just moved something asks for the place it has now, on an iPad too.
+What the same turn makes, deletes or puts under another parent counts once the turn has ended.
+
+```cpp
+#include "davinci/lib/board.hpp"
+
+w.write<dv::Placement>(arm)->pos.x += 10;
+if (const auto at = dv::board::world_placement_now(w, hand)) w.write<dv::Placement>(label)->pos = at->pos;
+```
+
 In WSL the iPad reaches the node over Tailscale running inside WSL, or with mirrored networking: `networkingMode=mirrored` under `[wsl2]`
 in `%UserProfile%\.wslconfig`, then `wsl --shutdown`, and once, in an administrator PowerShell:
 
