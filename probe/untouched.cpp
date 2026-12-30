@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <initializer_list>
 
 int main() {
     constexpr size_t kHuge = size_t(2) << 20;
