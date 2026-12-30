@@ -41,12 +41,12 @@ bool image_view(std::span<const std::byte> payload, GpuData& out, std::string& e
     size_t values = size_t(width) * size_t(height) * kRgba;
     if (stbi_is_16_bit_from_memory(data, len)) {
         stbi_us* px = stbi_load_16_from_memory(data, len, &width, &height, &channels, kRgba);
-        if (px) out.bytes = srgb16_to_working(std::span<const uint16_t>(px, values), primaries);
+        if (px) out.bytes = srgb16_to_working(std::span<const uint16_t>(px, values), uint32_t(width), out.halvings, primaries);
         stbi_image_free(px);
         if (!px) error = "the image does not decode";
     } else {
         stbi_uc* px = stbi_load_from_memory(data, len, &width, &height, &channels, kRgba);
-        if (px) out.bytes = srgb8_to_working(std::span<const uint8_t>(px, values), primaries);
+        if (px) out.bytes = srgb8_to_working(std::span<const uint8_t>(px, values), uint32_t(width), out.halvings, primaries);
         stbi_image_free(px);
         if (!px) error = "the image does not decode";
     }

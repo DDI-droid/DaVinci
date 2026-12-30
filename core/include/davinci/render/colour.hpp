@@ -37,9 +37,9 @@ uint16_t to_half(float f);
 float from_half(uint16_t h);
 
 // Straight-alpha 8-bit RGBA, sRGB-encoded in `primaries`, to premultiplied linear Display P3 in half floats.
-std::vector<std::byte> srgb8_to_working(std::span<const uint8_t> rgba, const Primaries& primaries = kSrgb);
+std::vector<std::byte> srgb8_to_working(std::span<const uint8_t> rgba, uint32_t width, uint32_t halvings = 0, const Primaries& primaries = kSrgb);
 // The same from 16 bits a channel.
-std::vector<std::byte> srgb16_to_working(std::span<const uint16_t> rgba, const Primaries& primaries = kSrgb);
+std::vector<std::byte> srgb16_to_working(std::span<const uint16_t> rgba, uint32_t width, uint32_t halvings = 0, const Primaries& primaries = kSrgb);
 // A component's colour in the working space, from straight-alpha sRGB as CSS gives it: 0 to 1, or extended past both for a colour outside sRGB.
 Vec4 working_colour(Vec4 srgb);
 

@@ -154,13 +154,13 @@ template <class T, class Linear> std::vector<std::byte> to_working(std::span<con
 
 } // namespace
 
-std::vector<std::byte> srgb8_to_working(std::span<const uint8_t> rgba, const Primaries& primaries) {
+std::vector<std::byte> srgb8_to_working(std::span<const uint8_t> rgba, uint32_t, uint32_t, const Primaries& primaries) {
     std::array<float, kBytes> linear;
     for (int i = 0; i < kBytes; ++i) linear[size_t(i)] = srgb_to_linear(float(i) / kByteMax);
     return to_working(rgba, primaries, kByteMax, [&](uint8_t v) { return linear[v]; });
 }
 
-std::vector<std::byte> srgb16_to_working(std::span<const uint16_t> rgba, const Primaries& primaries) {
+std::vector<std::byte> srgb16_to_working(std::span<const uint16_t> rgba, uint32_t, uint32_t, const Primaries& primaries) {
     return to_working(rgba, primaries, kWordMax, [](uint16_t v) { return srgb_to_linear(float(v) / kWordMax); });
 }
 

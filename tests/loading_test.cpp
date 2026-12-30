@@ -273,6 +273,7 @@ struct Screened {
     render::DeviceHandle target = device.create_texture({64, 64, render::kWorkingFormat, render::kUseAttachment});
     Longest drawing;
     int frames = 0;
+    render::ViewParams view{{0, 0, 0}, 1, {64, 64}, 1};
 
     explicit Screened(Reopened& b) : renderer(*b.w, device, b.lib->order()) { show(*b.w, {picture_from("picture", Reflect<image::Image>::name, "encoded")}); }
     void show(World& w, std::vector<render::Resource> resources) {
@@ -283,9 +284,16 @@ struct Screened {
         REQUIRE(render::validate(scene) == "");
         renderer.set_scene(render::put(w, scene));
     }
+    // With a scene that draws each image, the device sees which picture that is done with.
+    void draw_images(World& w) {
+        render::Description scene = draws_from(w, render::Scope::Instances, {picture_from("picture", Reflect<image::Image>::name, "encoded")});
+        scene.query = renderer.scene().kinds();
+        REQUIRE(render::validate(scene) == "");
+        renderer.set_scene(render::put(w, scene));
+    }
     render::RenderResult draw(const render::RenderOptions& options = {}) {
         render::RenderResult out;
-        drawing.of([&] { out = renderer.render({{0, 0, 0}, 1, {64, 64}, 1}, target, 64, 64, options); });
+        drawing.of([&] { out = renderer.render(view, target, 64, 64, options); });
         return out;
     }
     // A frame of a display, which has only so much time.
@@ -293,6 +301,15 @@ struct Screened {
         render::RenderOptions options;
         options.shown_at = double(++frames) / 120;
         return draw(options);
+    }
+    // The picture that was drawn last.
+    render::DeviceHandle drawn() const { return device.drawn_from.at("picture"); }
+    uint32_t width() const { return device.widths.at(drawn()); }
+    // The width of each picture that was sent; what has none is drawn with one pixel.
+    std::vector<uint32_t> sent() const {
+        std::vector<uint32_t> out = device.written;
+        std::erase(out, 1u);
+        return out;
     }
     size_t pictures(uint32_t width) const { return size_t(std::count(device.written.begin(), device.written.end(), width)); }
 };
@@ -379,6 +396,12 @@ template <class F> void by_the_main_node(World& w, F&& run) {
     run();
     w.collect(main_node);
     w.set_author(own);
+}
+
+Placement scaled(float scale) {
+    Placement at;
+    at.scale = {scale, scale, 1};
+    return at;
 }
 
 Placement at_x(double x) {
@@ -588,8 +611,8 @@ TEST_CASE("loading: an image that changes twice while its pictures load keeps th
 }
 
 TEST_CASE("loading: a big picture goes to the device in what time a display's frames have for it, and the one before is shown until all of it is there") {
-    constexpr int kWidth = 2000, kHeight = 1500;
-    constexpr size_t kPixels = size_t(kWidth) * kHeight * 8;
+    constexpr int kWidth = 2000, kHeight = 3000;
+    constexpr size_t kPixels = size_t(kWidth) * kHeight * 4;
     Id shown;
     Reopened b([&](World& w, Id root) {
         const auto small = picture_of_width(5), big = picture_of_width(kWidth, kHeight);
@@ -629,7 +652,7 @@ TEST_CASE("loading: a big picture goes to the device in what time a display's fr
 }
 
 TEST_CASE("loading: while a texture and a buffer of a description change, every frame is drawn from whole ones, the old until the new are") {
-    constexpr int kWidth = 2000, kHeight = 1500;
+    constexpr int kWidth = 2000, kHeight = 3000;
     constexpr size_t kBytes = size_t(10) << 20;
     Id shown;
     Album next;
@@ -672,7 +695,7 @@ TEST_CASE("loading: while a texture and a buffer of a description change, every 
 
 TEST_CASE("loading: pictures that wait long for their turn all get it, each is sent once, and one at a time has room on the device") {
     constexpr int kPictures = 8, kSide = 2000;
-    constexpr size_t kPixels = size_t(kSide) * kSide * 8;
+    constexpr size_t kPixels = size_t(kSide) * kSide * 4;
     Reopened b([](World&, Id) {}, milliseconds(1));
     Screened screen(b);
     std::vector<unsigned char> png = picture_of_width(kSide, kSide);
@@ -701,8 +724,8 @@ TEST_CASE("loading: pictures that wait long for their turn all get it, each is s
 }
 
 TEST_CASE("loading: only so many pictures are decoded as wait for their turn, however many there are") {
-    constexpr int kPictures = 5, kWidth = 4000, kHeight = 3000;
-    constexpr size_t kPixels = size_t(kWidth) * kHeight * 8;
+    constexpr int kPictures = 5, kWidth = 4000, kHeight = 6000;
+    constexpr size_t kPixels = size_t(kWidth) * kHeight * 4;
     Reopened b([&](World& w, Id root) {
         std::vector<unsigned char> png = picture_of_width(kWidth, kHeight);
         for (int i = 0; i < kPictures; ++i) {
@@ -726,7 +749,7 @@ TEST_CASE("loading: only so many pictures are decoded as wait for their turn, ho
 }
 
 TEST_CASE("loading: what fits in one piece doesn't wait for a big picture that is there in part, and is in the very next frame when it changes here") {
-    constexpr int kWidth = 2000, kHeight = 1500, kFrames = 15;
+    constexpr int kWidth = 2000, kHeight = 3000, kFrames = 15;
     bool here = false;
     SUBCASE("changed here") { here = true; }
     SUBCASE("changed elsewhere") {}
@@ -751,7 +774,7 @@ TEST_CASE("loading: what fits in one piece doesn't wait for a big picture that i
         newest += Chart::drawn(screen.device) == number;
     }
     REQUIRE(screen.pictures(kWidth) == 1);
-    CHECK(screen.device.bytes_written < size_t(kWidth) * kHeight * 8);
+    CHECK(screen.device.bytes_written < size_t(kWidth) * kHeight * 4);
     MESSAGE("the newest in " << newest << " of " << kFrames << " frames");
     CHECK(newest >= (here ? kFrames : kFrames / 4));
 }
@@ -823,7 +846,7 @@ TEST_CASE("loading: a big picture gets a piece in every frame, however much come
     constexpr size_t kEach = size_t(1) << 20;
     Reopened b([](World&, Id) {}, milliseconds(1));
     Screened screen(b);
-    const std::vector<unsigned char> png = picture_of_width(2000, 1500);
+    const std::vector<unsigned char> png = picture_of_width(2000, 3000);
     by_the_main_node(*b.w, [&] { image::create(*b.w, png.data(), png.size(), Placement{}, b.lib->root()); });
     b.step();
     screen.frame();
@@ -937,7 +960,7 @@ TEST_CASE("loading: small payloads that come all at once are copied as the frame
 }
 
 TEST_CASE("loading: a picture for no display has all its photos once they are decoded, however many bytes that is") {
-    constexpr int kPictures = 5, kWidth = 4000, kHeight = 3000;
+    constexpr int kPictures = 5, kWidth = 4000, kHeight = 6000;
     Reopened b([](World&, Id) {}, milliseconds(1));
     Screened screen(b);
     std::vector<unsigned char> png = picture_of_width(kWidth, kHeight);
@@ -1020,11 +1043,11 @@ TEST_CASE("loading: a picture that an entity shows through another component com
     REQUIRE(b.until([&] { return screen.frame().scene_items == 1; }));
     // While the big one is being sent, the next has to wait.
     screen.device.each_megabyte = milliseconds(2);
-    add(2000, 1500);
+    add(2000, 3000);
     decoded();
     screen.frame();
     REQUIRE(screen.pictures(2000) == 1);
-    const Id first = add(400, 400);
+    const Id first = add(400, 800);
     decoded();
     by_the_main_node(*b.w, [&] {
         const Id both = b.w->create(b.lib->root());
@@ -1055,23 +1078,23 @@ TEST_CASE("loading: a picture that is added here is sent first, then the nearest
     };
     // While the first is being sent, the others wait, as each is more than a piece.
     screen.device.each_megabyte = milliseconds(2);
-    by_the_main_node(*b.w, [&] { add(2000, 1500, 0); });
+    by_the_main_node(*b.w, [&] { add(2000, 3000, 0); });
     decoded();
     screen.frame();
     REQUIRE(screen.device.written == std::vector<uint32_t>{2000});
     Id deleted;
     by_the_main_node(*b.w, [&] {
-        add(301, 500, 3000);
-        deleted = add(302, 500, 4000);
-        add(303, 500, 5000);
+        add(301, 1000, 3000);
+        deleted = add(302, 1000, 4000);
+        add(303, 1000, 5000);
     });
     decoded();
     by_the_main_node(*b.w, [&] {
-        add(202, 700, 2000);
-        add(201, 700, 1000);
+        add(202, 1400, 2000);
+        add(201, 1400, 1000);
     });
     decoded();
-    add(100, 1400, 9000);
+    add(100, 2800, 9000);
     decoded();
     by_the_main_node(*b.w, [&] { b.w->destroy(deleted); });
     REQUIRE(screen.device.written.size() == 1);
@@ -1081,6 +1104,152 @@ TEST_CASE("loading: a picture that is added here is sent first, then the nearest
     for (uint32_t width : screen.device.written)
         if (width > 1) sent += std::to_string(width) + " ";
     CHECK(sent == "2000 100 201 202 301 303 ");
+}
+
+TEST_CASE("loading: a photo has as many pixels on the device as it shows, and when the view comes closer the sharper one takes over once all of it is there") {
+    constexpr int kWidth = 4000, kHeight = 3000;
+    Reopened b([&](World& w, Id root) {
+        const auto photo = picture_of_width(kWidth, kHeight);
+        image::create(w, photo.data(), photo.size(), scaled(0.125f), root);
+    }, milliseconds(1));
+    Screened screen(b);
+    screen.draw_images(*b.w);
+    REQUIRE(b.until([&] { return screen.frame().scene_items == 1; }));
+    REQUIRE(screen.width() == kWidth / 8);
+    CHECK(screen.device.filled.at(screen.drawn()).room == size_t(kWidth / 8) * (kHeight / 8) * 4);
+
+    screen.view.zoom = 8;
+    screen.device.each_megabyte = milliseconds(1);
+    size_t most = 0;
+    int less_sharp = 0;
+    CHECK(b.until([&] {
+        const size_t before = screen.device.bytes_written;
+        const render::RenderResult drawn = screen.frame();
+        REQUIRE(drawn.scene_items == 1);
+        REQUIRE(drawn.refused.empty());
+        REQUIRE(screen.device.filled.at(screen.drawn()).whole());
+        most = std::max(most, screen.device.bytes_written - before);
+        less_sharp += screen.width() == kWidth / 8;
+        return screen.width() == kWidth;
+    }));
+    MESSAGE("less sharp for " << less_sharp << " frames, at most " << most << " bytes in a frame");
+    CHECK(less_sharp > 3);
+    CHECK(most < size_t(kWidth) * kHeight * 4 / 4);
+    CHECK(screen.sent() == std::vector<uint32_t>{kWidth / 8, kWidth});
+}
+
+TEST_CASE("loading: at the border between two sizes a photo doesn't change back and forth, and far away it gives its memory back") {
+    Reopened b([&](World& w, Id root) {
+        const auto photo = picture_of_width(1024, 512);
+        image::create(w, photo.data(), photo.size(), Placement{}, root);
+    }, milliseconds(1));
+    Screened screen(b);
+    screen.draw_images(*b.w);
+    const auto show = [&](float zoom) {
+        screen.view.zoom = zoom;
+        b.step();
+        CHECK(screen.frame().scene_items == 1);
+    };
+    screen.view.zoom = 0.26f;
+    REQUIRE(b.until([&] { return screen.frame().scene_items == 1; }));
+    REQUIRE(screen.width() == 512);
+    for (int i = 0; i < 40; ++i) {
+        show(i % 2 ? 0.26f : 0.24f);
+        b.until([&] { return nothing_loads(*b.w); });
+        CHECK(screen.width() == 512);
+    }
+    CHECK(screen.sent() == std::vector<uint32_t>{512});
+
+    const render::DeviceHandle larger = screen.drawn();
+    CHECK(b.until([&] {
+        show(0.06f);
+        return screen.width() == 64;
+    }));
+    for (uint64_t i = 0; i <= render::kKeepRenderings; ++i) show(0.06f);
+    CHECK_FALSE(screen.device.filled.contains(larger));
+    CHECK(screen.width() == 64);
+}
+
+TEST_CASE("loading: only the photos in view get sharper when the view comes closer, the others once it comes to them") {
+    constexpr double kFar = 100000;
+    Reopened b([&](World& w, Id root) {
+        for (const int width : {2048, 2400}) {
+            const auto photo = picture_of_width(width, 512);
+            image::create(w, photo.data(), photo.size(), at_x(width == 2048 ? 0 : kFar), root);
+        }
+    }, milliseconds(1));
+    Screened screen(b);
+    screen.view.zoom = 0.125f;
+    REQUIRE(b.until([&] { return screen.frame().scene_items == 2; }));
+    REQUIRE(screen.pictures(2048 / 8) == 1);
+    REQUIRE(screen.pictures(2400 / 8) == 1);
+    const auto look = [&] {
+        for (int i = 0; i < 20; ++i) {
+            b.step();
+            CHECK(screen.frame().scene_items == 2);
+            b.until([&] { return nothing_loads(*b.w); });
+        }
+    };
+    screen.view.zoom = 1;
+    look();
+    CHECK(screen.pictures(2048) == 1);
+    CHECK(screen.pictures(2400) == 0);
+    screen.view.camera.x = kFar;
+    look();
+    CHECK(screen.pictures(2400) == 1);
+}
+
+TEST_CASE("loading: a photo stays as it is while the device has no memory for the sharper one") {
+    Reopened b([&](World& w, Id root) {
+        const auto photo = picture_of_width(1024, 512);
+        image::create(w, photo.data(), photo.size(), scaled(0.125f), root);
+    }, milliseconds(1));
+    Screened screen(b);
+    screen.draw_images(*b.w);
+    REQUIRE(b.until([&] { return screen.frame().scene_items == 1; }));
+    REQUIRE(screen.width() == 128);
+    screen.device.no_memory_for = 1;
+    screen.view.zoom = 8;
+    CHECK(b.until([&] {
+        const render::RenderResult drawn = screen.frame();
+        REQUIRE(drawn.scene_items == 1);
+        REQUIRE(drawn.refused.empty());
+        return screen.width() == 1024 || screen.frames > 1000;
+    }));
+    CHECK(screen.device.no_memory_for == 0);
+    CHECK(screen.width() == 1024);
+}
+
+TEST_CASE("loading: a sharper photo that nobody needs any more isn't sent") {
+    Reopened b([&](World& w, Id root) {
+        const auto photo = picture_of_width(1024, 512);
+        image::create(w, photo.data(), photo.size(), scaled(0.125f), root);
+    }, milliseconds(1));
+    Screened screen(b);
+    screen.draw_images(*b.w);
+    REQUIRE(b.until([&] { return screen.frame().scene_items == 1; }));
+    REQUIRE(screen.width() == 128);
+    screen.view.zoom = 8;
+    screen.frame();
+    screen.view.zoom = 1;
+    REQUIRE(b.until([&] { return nothing_loads(*b.w); }));
+    for (int i = 0; i < 5; ++i) screen.frame();
+    CHECK(screen.sent() == std::vector<uint32_t>{128});
+}
+
+TEST_CASE("loading: a description of an entity's own gets all pixels of a photo, however small it is") {
+    Reopened b([&](World& w, Id root) {
+        const auto photo = picture_of_width(1024, 512);
+        const Id shown = w.create(root);
+        w.set(shown, scaled(0.125f));
+        w.set(shown, Album{w.payloads().put(photo.data(), photo.size(), w.step_number()), {}});
+        const render::Description d = draws_from(w, render::Scope::Element, {picture_from("picture", Reflect<Album>::name, "second")});
+        REQUIRE(render::validate(d) == "");
+        w.set(shown, RenderDescription{render::put(w, d)});
+    }, milliseconds(1));
+    Screened screen(b);
+    REQUIRE(b.until([&] { return screen.frame().drawn == 1; }));
+    CHECK(screen.width() == 1024);
 }
 
 TEST_CASE("loading: a text keeps its glyphs until the font of its new layout is there") {
