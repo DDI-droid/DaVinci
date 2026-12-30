@@ -837,6 +837,26 @@ TEST_CASE("sync: sharing: an entity moved under another moves on every iPad, and
     CHECK(s.w().parent(left) != s.w().parent(s.at(a, right)));
 }
 
+TEST_CASE("sync: sharing: of things that are moved into each other on two iPads in one step, the last move counts on both") {
+    Shared s(2);
+    Pad& a = s.pad(0);
+    Pad& b = s.pad(1);
+    const Id around = s.make(a, Paint{1, 0, 0}), left = s.make(a, Paint{2, 0, 0}, around), right = s.make(a, Paint{3, 0, 0});
+    const Id left_there = s.at(b, left), right_there = s.at(b, right);
+    bool three = false;
+    SUBCASE("one on each") {}
+    SUBCASE("on the first also what held one of them") { three = true; }
+    Shared::in_a_step(s.w(), [&](World& w) {
+        CHECK(w.set_parent(left, right));
+        if (three) CHECK(w.set_parent(around, left));
+        CHECK(w.set_parent(right_there, left_there));
+    });
+    s.settle();
+    CHECK(s.w().parent(right) == left);
+    CHECK(s.w().parent(left) == around);
+    CHECK(s.w().parent(around) == a.board);
+}
+
 TEST_CASE("sync: sharing: a full board is copied for a second iPad in pieces, and what changes on it meanwhile is the same on both") {
     const int32_t many = 6000;
     Start small;
