@@ -689,6 +689,21 @@ TEST_CASE("sync: a payload that is missing is asked for soon after a silent line
     CHECK(steps < 60);
 }
 
+TEST_CASE("sync: long steps of an iPad are no silent line: what is missing is asked for after as many steps as ever") {
+    Start x_start;
+    x_start.sync.timing.pull_wait = 5;
+    Two t({}, std::move(x_start));
+    const std::vector<std::byte> late = outline_of(1);
+    t.w().set(make(t.w(), t.xe, 1), Shape{dv::content_hash(late.data(), late.size())});
+    REQUIRE(t.forest.until([&] { return t.x.sync->held() == 1; }));
+    const uint64_t asks = t.x.sync->asks();
+    for (int step = 0; step < 20; ++step) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(60));
+        t.forest.step();
+    }
+    CHECK(t.x.sync->asks() > asks + 1);
+}
+
 TEST_CASE("sync: a payload that came with others sends only its new bytes when it grows") {
     Two t;
     World& w = t.w();
