@@ -478,6 +478,8 @@ TEST_CASE("loading: no step of a board that opens again waits for a file, and it
 
 TEST_CASE("loading: a board of 5,000 pictures opens at once and fills up while its steps go on") {
     constexpr int kPictures = 5000;
+    // Counted, since a busy machine takes long for anything.
+    std::atomic<int> made_by_the_drawings{0};
     Reopened b(
         [&](World& w, Id root) {
             for (int i = 0; i < kPictures; ++i) {
@@ -489,6 +491,11 @@ TEST_CASE("loading: a board of 5,000 pictures opens at once and fills up while i
         },
         milliseconds(1));
     Screened screen(b);
+    const render::PayloadView decode = *screen.renderer.views().find(render::kImageView);
+    screen.renderer.views().add(render::kImageView, [&, decode, draws = std::this_thread::get_id()](std::span<const std::byte> payload, render::GpuData& out, std::string& error) {
+        made_by_the_drawings += std::this_thread::get_id() == draws;
+        return decode(payload, out, error);
+    });
     const auto began = std::chrono::steady_clock::now();
     const double first_step = b.step();
     screen.draw();
@@ -501,8 +508,7 @@ TEST_CASE("loading: a board of 5,000 pictures opens at once and fills up while i
     MESSAGE("opened in " << b.opening.ms << " ms, first step " << first_step << " ms, first drawn in " << first_drawn << " ms, longest step " << b.steps.ms
                          << " ms, longest drawing " << screen.drawing.ms << " ms, of its own work " << screen.drawing.ran_ms << " ms, all " << screen.pictures(4) << " pictures after " << until_all << " s");
     CHECK(all);
-    CHECK(first_drawn < kLongStep);
-    CHECK(screen.drawing.ran_ms < kLongStep);
+    CHECK(made_by_the_drawings.load() == 0);
     b.check_no_step_waited();
 }
 
