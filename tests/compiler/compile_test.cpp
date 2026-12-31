@@ -1,6 +1,9 @@
 #include <doctest/doctest.h>
 
 #include <algorithm>
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
 #include <fstream>
 #include <iterator>
 
@@ -63,18 +66,50 @@ DV_FIELDS(host_probe::Probe, f, d3, live, tag, big, name, raw, who, shape, at, u
 
 TEST_CASE("compile: the requested other processor is in the library") {
     Settings s = settings();
+    if (const char* targets = std::getenv("DV_TEST_TARGETS")) s.target_root = targets;
 #if defined(__aarch64__)
     s.processor = TargetProcessor::X64;
     constexpr unsigned expected = 62;
+    constexpr const char* arch = "x64";
 #else
     s.processor = TargetProcessor::Arm64;
     constexpr unsigned expected = 183;
+    constexpr const char* arch = "arm64";
 #endif
-    const Compiled c = open_compiler(s)->compile("extern \"C\" long dv_value() { return 42; }\n");
+    const std::string root = (s.target_root.empty() ? s.resource_dir + "/../targets" : s.target_root) + "/" + arch;
+    s.exports = {root + "/lib/libstdc++.so.6", root + "/lib/libgcc_s.so.1", root + "/sysroot/lib64/libc.so.6"};
+    const auto begin = std::chrono::steady_clock::now();
+    auto compiler = open_compiler(s);
+    const Compiled c = compiler->compile("#include <features.h>\n#include <string>\n#include \"davinci/base.hpp\"\n"
+                                                "static_assert(__GLIBC__ == 2 && __GLIBC_MINOR__ == 28, \"wrong target C headers\");\n"
+                                                "static_assert(sizeof(dv::Id) == 8 && alignof(dv::Id) == 8);\n"
+                                                "static_assert(sizeof(dv::Hash128) == 16 && alignof(dv::Hash128) == 8);\n"
+                                                "static_assert(sizeof(dv::Vec3) == 12 && alignof(dv::Vec3) == 4);\n"
+                                                PROBE_TEXT(PROBE_TYPES) "\n"
+                                                "extern \"C\" long dv_value(const char* s) { return std::string(s).size(); }\n");
+    const auto first = std::chrono::steady_clock::now();
     REQUIRE_MESSAGE(c.ok, c.diagnostics);
+    REQUIRE(compiler->started(true).empty());
+    const Compiled second = compiler->compile("extern \"C\" long dv_second() { return 42; }\n");
+    const auto end = std::chrono::steady_clock::now();
+    REQUIRE_MESSAGE(second.ok, second.diagnostics);
+    std::printf("RESULT other_first_ms=%.1f other_second_ms=%.1f\n", std::chrono::duration<double, std::milli>(first - begin).count(),
+                std::chrono::duration<double, std::milli>(end - first).count());
     REQUIRE(c.code.library.size() > 19);
     CHECK(std::to_integer<unsigned>(c.code.library[18]) == expected);
     CHECK(std::to_integer<unsigned>(c.code.library[19]) == 0);
+    const TypeDesc* got = record(c.code, "Probe");
+    REQUIRE(got);
+    const TypeDesc want = describe<host_probe::Probe>();
+    CHECK(got->size == want.size);
+    CHECK(got->align == want.align);
+    REQUIRE(got->fields.size() == want.fields.size());
+    for (size_t i = 0; i < want.fields.size(); ++i) {
+        CAPTURE(want.fields[i].name);
+        CHECK(got->fields[i].offset == want.fields[i].offset);
+        CHECK(got->fields[i].size == want.fields[i].size);
+        CHECK(got->fields[i].count == want.fields[i].count);
+    }
 }
 
 TEST_CASE("compile: a snippet is compiled at -O2 and runs natively in the other process") {
