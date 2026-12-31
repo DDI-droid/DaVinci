@@ -194,6 +194,31 @@ struct Full : Pad {
 
 } // namespace
 
+TEST_CASE("near view: a small board stays whole while panning, then uses distances after it grows") {
+    Pad pad;
+    pad.scene().atlas().at_most(6 << 20);
+    pad.fill(-30, 30);
+    int makes = 0;
+    pad.scene().image_here = [&](Id, bool) { ++makes; return OnDevice::All; };
+    const Id picture = pad.w->create(Id{});
+    pad.w->set(picture, at_x(3000));
+    pad.w->set(picture, image::Image{Hash128{3, 4}, 40, 30, 4, 0});
+    REQUIRE(pad.until([&] { return pad.drawn().size() == 62; }));
+    const auto original = pad.drawn();
+    const int before = makes;
+    for (int i = 0; i < 400; ++i) {
+        pad.look_at(i % 2 ? 3000 : -3000);
+        pad.frame();
+        CHECK(pad.drawn() == original);
+    }
+    CHECK(makes == before);
+    pad.look_at(0);
+    pad.fill(-400, 400);
+    REQUIRE(pad.until([&] { return pad.drawn().contains(pad.row[0].v) && !pad.drawn().contains(pad.row[400].v); }));
+    pad.look_at(40000);
+    CHECK(pad.until([&] { return pad.drawn().contains(pad.row[400].v) && !pad.drawn().contains(pad.row[-400].v); }));
+}
+
 TEST_CASE("near view: a scene holds what is within a screen of the view, and lets it go beyond two") {
     Pad pad;
     pad.fill(-30, 30);
