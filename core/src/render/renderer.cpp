@@ -1354,7 +1354,11 @@ void Renderer::warm_near(const ViewParams& view, const RenderOptions& options) {
         Warmed& warm = warmed_[id.v];
         warm.used = rendering_;
         warm.look.description = look;
+        const auto photo_file = [&](const Resource& r) {
+            return scene_->uses_distances() && is_world(r, Source::Payload) && r.world.type == Reflect<image::Image>::name && r.world.field == "encoded";
+        };
         for (const Resource& r : p.d->resources) {
+            if (photo_file(r)) continue;
             Hash128 h;
             if (is_world(r, Source::Payload) && payload_of(id, r, h, error)) {
                 warm.look.payloads[r.name] = h;
@@ -1364,7 +1368,7 @@ void Renderer::warm_near(const ViewParams& view, const RenderOptions& options) {
         if (!find_shaders(p, error)) continue;
         resource_usage(p);
         for (size_t i = 0; i < p.d->resources.size(); ++i)
-            payload_here(id, p.d->resources[i], p.usage[i], false, false, error);
+            if (!photo_file(p.d->resources[i])) payload_here(id, p.d->resources[i], p.usage[i], false, false, error);
         make_pipelines(p, error);
         warm.look.pipelines = std::move(p.compiled);
     }
