@@ -259,12 +259,16 @@ void GpuScene::make_in_time(Id id) {
     else to_make_.insert(id.v);
 }
 
-// Finds what came near the view since the last time; after a jump, first what is in view.
-void GpuScene::follow(const Box2& shown) {
+GpuScene::Near GpuScene::near_boxes(const Box2& shown) const {
     const Id board = machines::own_board(w_);
     const NearView* set = board ? w_.get<NearView>(machines::machine_of(w_, board)) : nullptr;
     const NearView n = set ? *set : NearView{};
-    const Near now{wider(shown, n.comes), wider(shown, std::max(n.comes, n.goes))};
+    return {wider(shown, n.comes), wider(shown, std::max(n.comes, n.goes))};
+}
+
+// Finds what came near the view since the last time; after a jump, first what is in view.
+void GpuScene::follow(const Box2& shown) {
+    const Near now = near_boxes(shown);
     if (near_ == now) return;
     const std::optional<Near> before = std::exchange(near_, now);
     to_look_at_ = elements_.size();
