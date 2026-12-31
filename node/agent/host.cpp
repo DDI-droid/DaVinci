@@ -620,7 +620,7 @@ void Host::rest(KeptSnippet& s) {
 
 // A code process that starts leaves out what has finished or was replaced and nothing uses, unless something is compiled that could use it.
 void Host::rest_finished() {
-    if (agent_.at_work()) return;
+    if (!settings_.with_agent || agent_.at_work()) return;
     const std::vector<KeptSnippet*> needed = to_load(false);
     const std::set<const KeptSnippet*> stay(needed.begin(), needed.end());
     bool any = false;

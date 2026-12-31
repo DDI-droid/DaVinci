@@ -139,8 +139,15 @@ TEST_CASE("code process: a host without an agent attaches and takes turns") {
     HostSettings settings = test_settings();
     settings.with_agent = false;
     Board b(settings);
+    SessionState session;
+    KeptSnippet snippet;
+    snippet.id = 1;
+    snippet.code = {std::byte{1}};
+    session.snippets.push_back(snippet);
+    b.host->set_session(std::move(session));
     b.host->start();
     REQUIRE(b.attach());
+    CHECK(b.host->session().snippets.front().code == snippet.code);
     CHECK(b.host->pid() > 0);
     CHECK(b.host->agent_process().pid() == 0);
     CHECK(b.write(7) == Waited::Answered);
