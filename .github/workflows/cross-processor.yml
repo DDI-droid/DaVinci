@@ -1,0 +1,72 @@
+name: cross-processor
+on:
+  push: {}
+  workflow_dispatch: {}
+
+jobs:
+  compile:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {runner: ubuntu-24.04, target: arm64}
+          - {runner: ubuntu-24.04-arm, target: x64}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: Toolchain and target inputs
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
+          sudo apt-get update -qq -o Acquire::Retries=3
+          sudo apt-get install -y -qq ninja-build libssl-dev llvm-18-dev libclang-18-dev libclang-cpp18-dev libclang-common-18-dev liblld-18-dev zlib1g-dev libzstd-dev libc++-18-dev-wasm32 libclang-rt-18-dev-wasm32 wasi-libc
+          bash .github/any-linux/target-base.sh ${{ matrix.target }} "$RUNNER_TEMP/targets/${{ matrix.target }}"
+      - name: Configure and build
+        run: |
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DDV_WERROR=ON -DDV_BUILD_BENCH=OFF
+          cmake --build build --target dv_cross_compile -- -k 0
+      - name: Compile a system and compare diagnostics
+        run: ./build/tests/compiler/dv_cross_compile ${{ matrix.target }} "$RUNNER_TEMP/targets" "$RUNNER_TEMP/cross.bin"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cross-${{ matrix.target }}
+          path: ${{ runner.temp }}/cross.bin
+          if-no-files-found: error
+
+  run:
+    needs: compile
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {runner: ubuntu-24.04, arch: x64}
+          - {runner: ubuntu-24.04-arm, arch: arm64}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    env:
+      DV_TEST_TARGETS: /home/runner/targets
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: Toolchain
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
+          sudo apt-get update -qq -o Acquire::Retries=3
+          sudo apt-get install -y -qq ninja-build libssl-dev llvm-18-dev libclang-18-dev libclang-cpp18-dev libclang-common-18-dev liblld-18-dev zlib1g-dev libzstd-dev libc++-18-dev-wasm32 libclang-rt-18-dev-wasm32 wasi-libc
+          for arch in x64 arm64; do bash .github/any-linux/target-base.sh "$arch" "$DV_TEST_TARGETS/$arch"; done
+          sudo ln -s "$DV_TEST_TARGETS" "$(llvm-config-18 --libdir)/clang/targets"
+      - uses: actions/download-artifact@v4
+        with:
+          name: cross-${{ matrix.arch }}
+          path: ${{ runner.temp }}/cross
+      - name: Configure and build
+        run: |
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DDV_WERROR=ON -DDV_BUILD_BENCH=OFF -DDV_BUILD_QUIC=ON
+          cmake --build build --target dv_cross_run -- -k 0
+      - name: Load and run the system in the real code process
+        env:
+          DV_CROSS_CODE: ${{ runner.temp }}/cross/cross.bin
+        run: timeout 1200 stdbuf -oL ./build/tests/agent/dv_cross_run --duration=true
