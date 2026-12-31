@@ -2,6 +2,7 @@
 
 #include <unistd.h>
 
+#include <array>
 #include <chrono>
 #include <climits>
 #include <cstdlib>
@@ -38,6 +39,7 @@ std::string beside_program(const char* name) {
 
 compiler::Settings settings_for(const OpenRequest& request) {
     compiler::Settings s;
+    s.processor = static_cast<compiler::TargetProcessor>(request.processor);
     const std::string clang = beside_program(kClangHeaders), davinci = beside_program(kHeaders), shaders = beside_program(kShaders);
     s.resource_dir = access(clang.c_str(), R_OK) == 0 ? clang : DV_CLANG_RESOURCE_DIR;
     s.include_dirs = access(davinci.c_str(), R_OK) == 0 ? std::vector{davinci} : std::vector<std::string>{DV_CORE_INCLUDE_DIR, DV_NODE_INCLUDE_DIR};
@@ -52,11 +54,15 @@ compiler::Settings settings_for(const OpenRequest& request) {
 class Session {
 public:
     void open(const OpenRequest& request) {
+        exports_ = request.exports;
+        deadline_ = request.deadline_ms;
         std::string error;
         compiler_ = compiler::Compiler::open(settings_for(request), &error);
         if (!compiler_) quit("no compiler: %s", error.c_str());
         compiler_->on_compile = [] { send_frame(kAgentSocketFd, uint32_t(Msg::Compiling), {}); };
     }
+
+    bool matches(const OpenRequest& request) const { return compiler_ && exports_ == request.exports && deadline_ == request.deadline_ms; }
 
     void know(std::span<const std::byte> bytes) {
         compiler::Code code;
@@ -121,6 +127,32 @@ private:
 
     std::unique_ptr<compiler::Compiler> compiler_;
     std::string problem_;
+    std::vector<std::string> exports_;
+    uint32_t deadline_ = 0;
+};
+
+class Sessions {
+public:
+    void open(const OpenRequest& request) {
+        size_t target = request.processor;
+#if defined(__aarch64__)
+        if (!target) target = 2;
+#else
+        if (!target) target = 1;
+#endif
+        auto& slot = sessions_[target];
+        if (!request.reuse || !slot || !slot->matches(request)) {
+            slot = std::make_unique<Session>();
+            slot->open(request);
+        }
+        current_ = slot.get();
+    }
+    Session& current() { return current_ ? *current_ : empty_; }
+
+private:
+    std::array<std::unique_ptr<Session>, 3> sessions_;
+    Session empty_;
+    Session* current_ = nullptr;
 };
 
 // Each on a thread and a copy of its own, beside the compiler; how it ended is said beside the copy.
@@ -128,13 +160,14 @@ void run(const RunRequest& what, const Systems& systems) {
     std::thread([what, &systems] { run_agent_copy(what.place, [&] { return systems.at(what.system); }); }).detach();
 }
 
-void answer(Session& session, const Systems& systems, const Frame& f) {
+void answer(Sessions& sessions, const Systems& systems, const Frame& f) {
+    Session& session = sessions.current();
     const std::span<const std::byte> body = f.body;
     OpenRequest open;
     CompileRequest compile;
     AgainRequest again;
     RunRequest what;
-    if (f.kind == uint32_t(Msg::Open) && decode(body, open)) session.open(open);
+    if (f.kind == uint32_t(Msg::Open) && decode(body, open)) sessions.open(open);
     else if (f.kind == uint32_t(Msg::Know)) session.know(body);
     else if (f.kind == uint32_t(Msg::Started) && body.size() == 1) session.started(body[0] != std::byte(0));
     else if (f.kind == uint32_t(Msg::Compile) && decode(body, compile)) send_frame(kAgentSocketFd, uint32_t(Msg::Code), encode(session.compile(compile)));
@@ -155,8 +188,8 @@ void run_agent_process(int argc, char** argv, const Systems& systems) {
         close(kCopiesFd);
     }
     begin_program(args);
-    Session session;
-    for (Frame f; recv_frame(kAgentSocketFd, f);) answer(session, systems, f);
+    Sessions sessions;
+    for (Frame f; recv_frame(kAgentSocketFd, f);) answer(sessions, systems, f);
     std::_Exit(0);
 }
 

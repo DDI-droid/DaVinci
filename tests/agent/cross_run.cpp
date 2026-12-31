@@ -1,4 +1,7 @@
 #include <signal.h>
+#include <sys/socket.h>
+#include <sys/wait.h>
+#include <unistd.h>
 
 #include <cstdlib>
 #include <fstream>
@@ -6,9 +9,93 @@
 #include <string>
 
 #include "agent_board.hpp"
+#include "agent/wire.hpp"
 #include "cross_source.hpp"
 
 using namespace agent_board;
+
+namespace {
+
+class AgentChild {
+public:
+    AgentChild() {
+        int ends[2];
+        REQUIRE(socketpair(AF_UNIX, SOCK_STREAM, 0, ends) == 0);
+        const std::string parent = std::to_string(getpid());
+        pid_ = fork();
+        REQUIRE(pid_ >= 0);
+        if (!pid_) {
+            if (ends[0] != kAgentSocketFd) close(ends[0]);
+            if (ends[1] != kAgentSocketFd) {
+                if (dup2(ends[1], kAgentSocketFd) < 0) _exit(126);
+                close(ends[1]);
+            }
+            execl(DV_AGENT_PROCESS_BIN, DV_AGENT_PROCESS_BIN, "--parent", parent.c_str(), nullptr);
+            _exit(127);
+        }
+        close(ends[1]);
+        socket_ = ends[0];
+        timeval wait{30, 0};
+        REQUIRE(setsockopt(socket_, SOL_SOCKET, SO_RCVTIMEO, &wait, sizeof(wait)) == 0);
+    }
+    ~AgentChild() {
+        if (socket_ >= 0) close(socket_);
+        if (pid_ > 0) { kill(pid_, SIGKILL); waitpid(pid_, nullptr, 0); }
+    }
+    void select(uint8_t processor) {
+        OpenRequest request;
+        request.processor = processor;
+        request.deadline_ms = 30000;
+        request.first_number = 1;
+        request.reuse = true;
+        REQUIRE(send_frame(socket_, uint32_t(Msg::Open), encode(request)));
+    }
+    CompiledCode compile(uint64_t id, const std::string& source) {
+        REQUIRE(send_frame(socket_, uint32_t(Msg::Compile), encode(CompileRequest{id, 0, source})));
+        Frame frame;
+        do { REQUIRE(recv_frame(socket_, frame)); } while (frame.kind == uint32_t(Msg::Compiling));
+        REQUIRE(frame.kind == uint32_t(Msg::Code));
+        CompiledCode result;
+        REQUIRE(decode(frame.body, result));
+        return result;
+    }
+    void started() {
+        const std::byte yes[]{std::byte{1}};
+        REQUIRE(send_frame(socket_, uint32_t(Msg::Started), yes));
+    }
+private:
+    pid_t pid_ = 0;
+    int socket_ = -1;
+};
+
+} // namespace
+
+TEST_CASE("cross processor sessions stay warm and keep names apart") {
+    AgentChild process;
+#if defined(__aarch64__)
+    constexpr uint8_t foreign = 1;
+#else
+    constexpr uint8_t foreign = 2;
+#endif
+    process.select(0);
+    CompiledCode own = process.compile(1, "int own_only = 40;\n");
+    REQUIRE_MESSAGE(own.ok, own.diagnostics);
+    process.started();
+    process.select(foreign);
+    CompiledCode other = process.compile(2, "int foreign_only = 2;\n");
+    REQUIRE_MESSAGE(other.ok, other.diagnostics);
+    process.started();
+    process.select(0);
+    own = process.compile(3, "extern \"C\" long value() { return own_only; }\n");
+    REQUIRE_MESSAGE(own.ok, own.diagnostics);
+    process.started();
+    own = process.compile(4, "int invalid = foreign_only;\n");
+    CHECK_FALSE(own.ok);
+    CHECK(own.diagnostics.find("foreign_only") != std::string::npos);
+    process.select(foreign);
+    other = process.compile(5, "extern \"C\" long foreign_value() { return foreign_only; }\n");
+    REQUIRE_MESSAGE(other.ok, other.diagnostics);
+}
 
 TEST_CASE("cross processor session selection survives the wire") {
     OpenRequest sent;

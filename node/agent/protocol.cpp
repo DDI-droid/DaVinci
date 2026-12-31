@@ -246,6 +246,8 @@ std::vector<std::byte> encode(const OpenRequest& m) {
     put_strings(w, m.exports);
     w.u32(m.deadline_ms);
     w.u32(m.first_number);
+    w.u8(m.processor);
+    w.u8(m.reuse);
     return std::move(w.buf());
 }
 
@@ -254,7 +256,10 @@ bool decode(std::span<const std::byte> b, OpenRequest& m) {
     m.exports = get_strings(r);
     m.deadline_ms = r.u32();
     m.first_number = r.u32();
-    return finished(r);
+    m.processor = r.u8();
+    const uint8_t reuse = r.u8();
+    m.reuse = reuse != 0;
+    return m.processor <= 2 && reuse <= 1 && finished(r);
 }
 
 std::vector<std::byte> encode(const CompiledCode& m) {
