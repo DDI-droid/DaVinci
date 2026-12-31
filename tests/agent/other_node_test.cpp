@@ -308,6 +308,133 @@ TEST_CASE("other node: two independent node processes share a board while one go
     CHECK(main.tells(board, count, "2 strokes"));
 }
 
+TEST_CASE("other node code: a different processor leaves its reason on the system list") {
+    MainNode main;
+    Asking pad(main.pairing());
+    const std::uint64_t board = open_new(pad, "First");
+    OtherNode other;
+    other.join(main);
+    REQUIRE_MESSAGE(main.tells(board, kNodes, kUp), text_of(other.log));
+    const Run put = clang(main.board(board), "", R"cpp(
+#include "agent/api.hpp"
+#include "davinci/framework.hpp"
+#include "davinci/lib/tree_systems.hpp"
+static void other_processor(dv::World&) {}
+dv::code_process::once([](dv::World& w) {
+    w.query<const dv::Node>().each([&](dv::Id id, const dv::Node&) {
+#if defined(__aarch64__)
+        w.set(id, dv::Processor{dv::ProcessorType::X64});
+#else
+        w.set(id, dv::Processor{dv::ProcessorType::Arm64});
+#endif
+        w.system(dv::Machine{id}, "other processor", other_processor);
+    });
+});
+)cpp");
+    REQUIRE_MESSAGE(put.code == 0, put.output);
+    const std::string look = R"cpp(
+    w.query<const dv::Node>().each([&](dv::Id id, const dv::Node&) {
+        for (const auto& s : dv::tree_systems::list(w, id).value_or(std::vector<dv::tree_systems::Listed>{}))
+            if (s.name == "other processor" && s.why.find("processor") != std::string::npos) dv::code_process::print("processor reason arrived");
+    });
+)cpp";
+    CHECK_MESSAGE(main.tells(board, look, "processor reason arrived"), (put.output + text_of(other.log)));
+}
+
+TEST_CASE("other node code: its system names a native library payload") {
+    MainNode main;
+    Asking pad(main.pairing());
+    const std::uint64_t board = open_new(pad, "First");
+    OtherNode other;
+    other.join(main);
+    REQUIRE_MESSAGE(main.tells(board, kNodes, kUp), text_of(other.log));
+    const Run put = clang(main.board(board), "", R"cpp(
+#include "agent/api.hpp"
+#include "davinci/framework.hpp"
+#include "davinci/lib/tree_systems.hpp"
+#include "davinci/payloads.hpp"
+static void native_mark(dv::World&) {}
+ dv::code_process::once([](dv::World& w) {
+    w.query<const dv::Node>().each([&](dv::Id id, const dv::Node&) {
+        w.system(dv::Machine{id}, "native mark", native_mark);
+    });
+});
+)cpp");
+    REQUIRE_MESSAGE(put.code == 0, put.output);
+    const std::string look = R"cpp(
+    w.query<const dv::Node>().each([&](dv::Id id, const dv::Node&) {
+        for (const auto& s : dv::tree_systems::list(w, id).value_or(std::vector<dv::tree_systems::Listed>{})) {
+            if (s.name != "native mark" || !s.code) continue;
+            const auto* bytes = w.payloads().fetch(s.code, w.step_number());
+            if (!bytes || bytes->size() < 4) continue;
+            const auto* p = reinterpret_cast<const unsigned char*>(bytes->data());
+            if (p[0] == 0x7f && p[1] == 'E' && p[2] == 'L' && p[3] == 'F') dv::code_process::print("native library arrived");
+        }
+    });
+)cpp";
+    CHECK_MESSAGE(main.tells(board, look, "native library arrived"), (put.output + text_of(other.log)));
+}
+
+TEST_CASE("other node code: its board starts a code process but no agent process") {
+    MainNode main;
+    Asking pad(main.pairing());
+    const std::uint64_t board = open_new(pad, "First");
+    OtherNode other;
+    other.join(main);
+    REQUIRE_MESSAGE(main.tells(board, kNodes, kUp), text_of(other.log));
+    const Run put = clang(main.board(board), "", R"cpp(
+#include "agent/api.hpp"
+#include "davinci/framework.hpp"
+static void idle_remote(dv::World&) {}
+dv::code_process::once([](dv::World& w) {
+    w.query<const dv::Node>().each([&](dv::Id id, const dv::Node&) {
+        w.system(dv::Machine{id}, "remote idle", idle_remote);
+    });
+});
+)cpp");
+    REQUIRE_MESSAGE(put.code == 0, put.output);
+    const pid_t board_pid = board_process(other.node->pid);
+    REQUIRE(board_pid != 0);
+    const auto code_process = [&] {
+        for (pid_t child : children_of(board_pid))
+            if (text_of("/proc/" + std::to_string(child) + "/comm") == "davinci-code-pr\n") return child;
+        return pid_t(0);
+    };
+    CHECK_MESSAGE(within(10s, [&] { return code_process() != 0; }), text_of(other.log));
+    CHECK(agent_process(board_pid) == 0);
+}
+
+TEST_CASE("other node code: an agent puts a system in the other node's tree and its result reaches the main node") {
+    MainNode main;
+    Asking pad(main.pairing());
+    const std::uint64_t board = open_new(pad, "First");
+    OtherNode other;
+    other.join(main);
+    REQUIRE_MESSAGE(main.tells(board, kNodes, kUp), text_of(other.log));
+
+    const Run put = clang(main.board(board), "", R"cpp(
+#include "agent/api.hpp"
+#include "davinci/framework.hpp"
+struct RemoteMark { int value = 0; };
+static void mark_remote(dv::World& w) {
+    w.query<RemoteMark>().each([](dv::Id, RemoteMark& mark) { mark.value = 17; });
+}
+dv::code_process::once([](dv::World& w) {
+    w.query<const dv::Node>().each([&](dv::Id id, const dv::Node&) {
+        w.set(w.create(id), RemoteMark{});
+        w.system(dv::Machine{id}, "remote mark", mark_remote);
+    });
+});
+)cpp");
+    REQUIRE_MESSAGE(put.code == 0, put.output);
+    const std::string look = R"cpp(
+    w.query<const RemoteMark>().each([](dv::Id, const RemoteMark& mark) {
+        if (mark.value == 17) dv::code_process::print("remote mark arrived");
+    });
+)cpp";
+    CHECK_MESSAGE(main.tells(board, look, "remote mark arrived"), (put.output + text_of(other.log)));
+}
+
 TEST_CASE("other node: a program in its tree runs there, and how it ended is on the main node") {
     MainNode main;
     Asking pad(main.pairing());
