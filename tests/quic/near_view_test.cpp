@@ -18,6 +18,21 @@ constexpr int kStrokes = 20;
 constexpr double kApart = 300;
 constexpr dv::Box2 kShown{{-200, -150}, {200, 150}};
 
+void use_distances(dv::render::GpuScene& scene, Forest& forest, World& w, World& pw, Id board) {
+    std::vector<dv::ink::Sample> line;
+    for (int i = 0; i <= 40; ++i) line.push_back({float(i), 0, 0.5f, float(i) * 8});
+    const Id stroke = dv::ink::create(w, line, {}, {}, {}, board);
+    REQUIRE(forest.until([&] { return pw.alive(stroke) && pw.has<dv::Bounds>(stroke); }));
+    dv::render::MakingTime view;
+    view.shown = kShown;
+    scene.update(~0u, view);
+    REQUIRE(scene.atlas().end() > 0);
+    scene.atlas().at_most(uint64_t(scene.atlas().end()) * sizeof(dv::render::Texel) * 3 / 2);
+    view.shown = dv::Box2{{10000, -150}, {10400, 150}};
+    scene.update(~0u, view);
+    scene.atlas().at_most(uint64_t(3) << 29);
+}
+
 TEST_CASE("sync: the distances that code on the main node sets on an iPad's machine entity are those of that iPad's scene") {
     Machine main = main_node("near-view-main");
     dv::board::Library library{*main.world};
@@ -83,6 +98,7 @@ TEST_CASE("sync: a far photo can leave an iPad and returns after the main node i
     World& w = *main.world;
     World& pw = *pad.world;
     const Id machine = join(forest, pad), board = dv::machines::board_of(w, machine);
+    use_distances(scene, forest, w, pw, board);
     const Id photo = dv::image::create(w, kRedPng, sizeof(kRedPng), {}, board);
     const dv::Hash128 file = w.get<dv::image::Image>(photo)->encoded;
     REQUIRE(forest.until([&] { return pw.alive(photo) && pw.has<dv::Bounds>(photo); }));
@@ -118,8 +134,9 @@ TEST_CASE("sync: an unsaved photo made on an iPad stays until the main node has 
     dv::render::GpuScene scene{*pad.world, pad_library.order(), &pad_library.picking()};
     dv::render::add_ready_made_makers(scene);
     Forest forest{main, {&pad}};
-    join(forest, pad);
+    const Id machine = join(forest, pad);
     World& pw = *pad.world;
+    use_distances(scene, forest, *main.world, pw, dv::machines::board_of(*main.world, machine));
     dv::render::MakingTime view;
     view.shown = dv::Box2{{10000, -150}, {10400, 150}};
     scene.update(~0u, view);
