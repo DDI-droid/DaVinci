@@ -170,6 +170,8 @@ public:
     void pin(Hash128 h, bool on);
     // Only an iPad's sync may confirm that a photo file can be fetched again.
     std::function<bool(Hash128)> may_discard_image;
+    void image_scene(const void* scene, bool whole);
+    void remove_image_scene(const void* scene);
     uint32_t refs(Hash128 h) const;
     // The step the payload was first stored here.
     uint64_t born(Hash128 h) const;
@@ -222,6 +224,7 @@ private:
     std::deque<std::pair<Hash128, uint64_t>> unreferenced_;
     std::deque<std::pair<Hash128, uint64_t>> images_;
     uint64_t image_ticket_ = 0;
+    std::unordered_set<const void*> image_scenes_, whole_image_scenes_;
     // The last sweep frees those touched no later than step `due_`, among the first `to_visit_` listed.
     uint64_t due_ = 0;
     size_t to_visit_ = 0;

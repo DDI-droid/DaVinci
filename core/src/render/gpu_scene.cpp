@@ -188,7 +188,10 @@ void ItemBuilder::area(const Bounds& box) {
 
 GpuScene::GpuScene(World& w, const order::Index& order, const input::Picking* places)
     : w_(w), order_index_(order), places_(places), pools_(std::make_unique<Pools>()) {
-    if (places_) atlas_.at_most(kMostOutlines);
+    if (places_) {
+        atlas_.at_most(kMostOutlines);
+        w_.payloads().image_scene(this, true);
+    }
     atlas_.encoded = [this](Id id) { make_next(id); };
     auto follow = [this, missed = MissedSteps(w_)](World& w) mutable {
         if (missed(w)) started_ = false;
@@ -201,7 +204,10 @@ GpuScene::GpuScene(World& w, const order::Index& order, const input::Picking* pl
     else w_.system(World::Phase::Publish, system_, follow);
 }
 
-GpuScene::~GpuScene() { w_.remove_system(system_); }
+GpuScene::~GpuScene() {
+    w_.payloads().remove_image_scene(this);
+    w_.remove_system(system_);
+}
 
 void GpuScene::add_maker(std::string type, ItemMaker maker, std::vector<std::string> also) {
     makers_[std::move(type)] = {std::move(maker), std::move(also)};
@@ -268,7 +274,7 @@ GpuScene::Near GpuScene::near_boxes(const Box2& shown) const {
 }
 
 void GpuScene::file_view(const Box2& shown) {
-    if (!places_) return;
+    if (!places_ || !near_) return;
     const Near boxes = near_boxes(shown);
     const bool changed = !file_near_ || !(*file_near_ == boxes);
     file_near_ = boxes;
@@ -299,6 +305,7 @@ void GpuScene::follow(const Box2& shown) {
     const Near now = near_boxes(shown);
     if (near_ == now) return;
     const std::optional<Near> before = std::exchange(near_, now);
+    if (!before) w_.payloads().image_scene(this, false);
     to_look_at_ = elements_.size();
     if (!before || !started_) return;
     const Vec2d size{(shown.max.x - shown.min.x) / 8, (shown.max.y - shown.min.y) / 8};
@@ -472,6 +479,7 @@ void GpuScene::update(uint32_t methods, const MakingTime& time) {
             view_dirty_ = true;
         }
         follow(*time.shown);
+        file_view(*time.shown);
     }
     const bool wake = room_seen_ != atlas_.room_revision() || view_dirty_ || pools_->later.something_new() || !to_make_.empty() || !to_refresh_.empty() || !moved_.empty() || !next_.empty();
     room_seen_ = atlas_.room_revision();
