@@ -5,6 +5,7 @@ add_executable(dv_quic_tests
   after_cut_test.cpp
   app_test.cpp
   basic_test.cpp
+  board_door_test.cpp
   board_id_test.cpp
   create_test.cpp
   drawing_size_test.cpp
