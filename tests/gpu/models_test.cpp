@@ -314,6 +314,19 @@ TEST_CASE("model scene: an agent's payload stays ready outside the view within t
     CHECK(colour_at(b.read(), 32, 32) == 'b');
 }
 
+TEST_CASE("model scene: a model beyond the wider distance releases its device payloads") {
+    Device* d = scene_device();
+    if (!d) return;
+    Board b(*d);
+    b.show(card(-12, kRedTexel, 8));
+    REQUIRE(colour_at(b.draw(), 32, 32) == 'r');
+    REQUIRE(b.renderer->stats().payloads > 0);
+    ViewParams far = b.view;
+    far.camera.x += 1000;
+    for (int i = 0; i < 360; ++i) b.renderer->render(far, b.target, kSide, kSide);
+    CHECK(b.renderer->stats().payloads == 0);
+}
+
 TEST_CASE("model scene: nearer parts cover farther ones, also after a turn") {
     Device* d = scene_device();
     if (!d) return;
