@@ -14,6 +14,7 @@
 
 #include "davinci/lib/board.hpp"
 #include "davinci/lib/ink.hpp"
+#include "davinci/lib/interact.hpp"
 #include "davinci/lib/loader.hpp"
 #include "davinci/lib/machines.hpp"
 #include "davinci/lib/media.hpp"
@@ -231,6 +232,23 @@ TEST_CASE("near view: a small board stays whole while panning, then uses distanc
     REQUIRE(pad.until([&] { return pad.drawn().contains(pad.row[0].v) && !pad.drawn().contains(pad.row[30].v); }));
     pad.look_at(40000);
     CHECK(pad.until([&] { return pad.drawn().contains(pad.row[400].v) && !pad.drawn().contains(pad.row[-30].v); }));
+}
+
+TEST_CASE("near view: a board stays whole past half the limit while there is room") {
+    Pad pad;
+    pad.scene().atlas().at_most(6 << 20);
+    pad.look_at(0, 0.02f);
+    int n = 0;
+    while (n < 1000 && !pad.scene().atlas().half_full()) {
+        pad.stroke(n++);
+        pad.frame();
+    }
+    REQUIRE(pad.scene().atlas().half_full());
+    REQUIRE_FALSE(pad.scene().atlas().full());
+    REQUIRE(pad.until([&] { return pad.drawn().size() == size_t(n); }));
+    pad.look_at(0);
+    for (int i = 0; i < 200; ++i) pad.frame();
+    for (int i = 0; i < n; ++i) CHECK(pad.drawn().contains(pad.row[i].v));
 }
 
 TEST_CASE("near view: a scene holds what is within a screen of the view, and lets it go beyond two") {
@@ -535,6 +553,74 @@ TEST_CASE("near view: visible outlines keep their place when the view is full") 
         CHECK_FALSE(after.contains(drawn.v));
         for (uint64_t id : before) if (full.w->has<ink::Stroke>(Id(id))) CHECK(after.contains(id));
     }
+}
+
+TEST_CASE("near view: local drawing keeps appearing even when all holders are in view") {
+    Full full;
+    REQUIRE(full.scene().atlas().full());
+    int missing = 0;
+    for (int i = 0; i < 80; ++i) {
+        const Id drawn = ink::create(*full.w, scribble(30000 + i), {}, {}, at_x(i));
+        full.frame();
+        missing += !full.drawn().contains(drawn.v);
+    }
+    CHECK_MESSAGE(missing == 0, "local strokes missing in " << missing << " frames");
+}
+
+TEST_CASE("near view: a stroke inside a held group stays while local work needs the reserve") {
+    Full full;
+    const Id group = full.w->create(full.board, at_x(20000));
+    full.w->set(group, input::Held{});
+    const Id dragged = ink::create(*full.w, scribble(7), {}, {}, at_x(0), group);
+    full.frame();
+    REQUIRE(full.drawn().contains(dragged.v));
+    int missing = 0;
+    for (int i = 0; i < 80; ++i) {
+        full.w->set(group, at_x(20000 + i % 2));
+        ink::create(*full.w, scribble(31000 + i), {}, {}, at_x(i));
+        full.frame();
+        missing += !full.drawn().contains(dragged.v);
+    }
+    CHECK_MESSAGE(missing == 0, "held group's stroke missing in " << missing << " frames");
+}
+
+TEST_CASE("near view: a waiting stroke moved into a still view is shown") {
+    for (bool group : {false, true}) {
+        Pad pad;
+        pad.scene().atlas().at_most(1 << 20);
+        const Id machine = machines::machine_of(*pad.w, machines::own_board(*pad.w));
+        pad.w->set(machine, NearView{1000, 1000});
+        pad.look_at(256, 0.5f);
+        pad.by_the_main_node([&] {
+            for (int i = 0; i < 500; ++i) ink::create(*pad.w, scribble(i), {}, {}, at_x(250 + i % 200));
+        });
+        REQUIRE(pad.until([&] { return pad.scene().atlas().full(); }));
+        pad.look_at(25, 20);
+        pad.frame();
+        Id parent, stroke;
+        pad.by_the_main_node([&] {
+            if (group) parent = pad.w->create(pad.board, at_x(250));
+            stroke = ink::create(*pad.w, scribble(7), {}, {}, at_x(group ? 0 : 250), parent);
+        });
+        REQUIRE(pad.until([&] { const auto* at = pad.w->get<WorldPlacement>(stroke); return at && at->pos.x > 200; }));
+        CHECK_FALSE(pad.drawn().contains(stroke.v));
+        pad.by_the_main_node([&] { pad.w->set(group ? parent : stroke, at_x(25)); });
+        CHECK(pad.until([&] { return pad.drawn().contains(stroke.v); }));
+    }
+}
+
+TEST_CASE("near view: a full settled view does not scan waiting queues at rest") {
+    Full full;
+    REQUIRE(full.scene().atlas().full());
+    for (int i = 0; i < 100 && !full.scene().atlas().reserve_used(); ++i) {
+        ink::create(*full.w, scribble(30000 + i), {}, {}, at_x(i));
+        full.frame();
+    }
+    REQUIRE(full.scene().atlas().reserve_used());
+    REQUIRE(full.until([&] { return full.w->payloads().loader->idle(); }));
+    const uint64_t before = full.scene().queue_scans();
+    for (int i = 0; i < 100; ++i) full.frame();
+    CHECK(full.scene().queue_scans() == before);
 }
 
 TEST_CASE("near view: what is drawn here is there at once, also when there is no room for more from elsewhere") {
