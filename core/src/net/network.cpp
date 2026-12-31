@@ -224,6 +224,7 @@ void Network::find_machine(World& w) {
     if (!found) return;
     machine_ = found;
     w.store().device = found.device();
+    if (config_.kind == MachineKind::IPad && !w.has<IPad>(found)) w.set(found, IPad{});
 }
 
 void Network::poll() {

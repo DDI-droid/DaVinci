@@ -346,8 +346,10 @@ TreeSync::TreeSync(World& w, net::Links& links, SyncConfig config) : w_(w), s_(w
     }
     each_element(s_, [&](Id id) { index_.add(id); });
     w_.payloads().ask_peers = [this](Hash128 h) { want(h); };
+    w_.payloads().ask_near_peers = [this](Hash128 h) { near_wants_.emplace_back(h, true); };
+    w_.payloads().cancel_near_peers = [this](Hash128 h) { near_wants_.emplace_back(h, false); };
     if (!config_.main) w_.payloads().may_discard_image = [this](Hash128 h) {
-        if (!main_ || !main_->joined || !w_.has<machines::Board>(machines::own_board(w_)) || !outbox_.empty()) return false;
+        if (!main_ || !main_->joined || !w_.has<IPad>(links_.machine()) || !outbox_.empty()) return false;
         const auto* found = main_->has.find(h);
         return found && found->expired();
     };
@@ -363,6 +365,7 @@ TreeSync::~TreeSync() {
     for (const char* name : {"dv.sync", "dv.sync.stamp", "dv.share", "dv.sync.send"}) w_.remove_system(name);
     links_.handle(net::TrafficKind::State, {});
     w_.payloads().ask_peers = nullptr;
+    w_.payloads().ask_near_peers = w_.payloads().cancel_near_peers = nullptr;
     w_.payloads().may_discard_image = nullptr;
     flush_storage();
 }
@@ -571,7 +574,16 @@ void TreeSync::step() {
         for (Peer* p : peers) p->heard = clock_;
     release_waiting();
     if (systems_) systems_->follow(main_->machine);
-    for (Hash128 h : std::exchange(wants_, {})) wanted(h, 0).read = true;
+    for (const auto& [h, on] : std::exchange(near_wants_, {})) {
+        const auto found = wanted_.find(h);
+        if (on && found == wanted_.end()) wanted(h, 0).near = true;
+        else if (found != wanted_.end() && found->second.near) found->second.near_cancelled = !on;
+    }
+    for (Hash128 h : std::exchange(wants_, {})) {
+        Want& w = wanted(h, 0);
+        w.read = true;
+        w.near = false;
+    }
     ask_for_late();
 }
 
@@ -614,6 +626,7 @@ void TreeSync::ask_for_late() {
             return !want.at || now - since >= want.wait;
         };
         if (w_.payloads().get(h)) return came(h);
+        if (want.near && want.near_cancelled && !want.read && want.holds.empty()) return (void)wanted_.erase(found);
         if (w_.payloads().being_read(h) || std::none_of(peers.begin(), peers.end(), late)) return;
         // The world counts what a value names only once this step is over.
         if (want.at && !want.read && !needed(h, want)) return (void)wanted_.erase(found);

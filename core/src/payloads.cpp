@@ -69,7 +69,7 @@ struct Payloads::Entry {
     // This machine's files turned out not to have it.
     bool not_in_files = false;
     // Whether peers are asked for it then.
-    bool ask = false;
+    bool ask = false, near_ask = false;
     // Looked for without an entity, so it's kept whoever is gone.
     bool for_code = false;
 };
@@ -240,6 +240,7 @@ template <class Make> bool Payloads::keep(Hash128 h, uint64_t step, Make&& make)
 void Payloads::store(Table& t, Hash128 h, const PayloadBytes* bytes, uint64_t step) {
     Entry& e = t.at(h);
     e.bytes = bytes;
+    e.ask = e.near_ask = false;
     e.born = e.touched = step;
     t.bytes += bytes->size();
     ++t.arrivals;
@@ -288,12 +289,19 @@ const PayloadBytes* Payloads::bring(Hash128 h, uint64_t step, bool ask) {
     }
     Entry& e = own_table().at(h);
     e.touched = step;
-    e.ask |= ask;
+    const bool near = asks_ && asks_->near_;
+    if (ask) {
+        e.near_ask = e.ask ? e.near_ask && near : near;
+        e.ask = true;
+    }
     e.for_code |= !asks_;
     if (!e.refs) list(h, e);
     const bool newly = asks_ && waits_.insert({h, asks_->id_.v}).second;
     if (e.not_in_files || !loader || !backing) {
-        if (ask && ask_peers) ask_peers(h);
+        if (ask) {
+            if (near && ask_near_peers) ask_near_peers(h);
+            else if (ask_peers) ask_peers(h);
+        }
         return nullptr;
     }
     if (newly || !loader->reads(h)) loader->read(h, asks_ ? asks_->id_ : Id{});
@@ -335,7 +343,10 @@ void Payloads::arrive(Hash128 h, const std::shared_ptr<const PayloadBytes>& byte
     e.not_in_files = !bytes;
     if (e.bytes) return;
     if (!bytes) {
-        if (e.ask && ask_peers) ask_peers(h);
+        if (e.ask) {
+            if (e.near_ask && ask_near_peers) ask_near_peers(h);
+            else if (ask_peers) ask_peers(h);
+        }
         return;
     }
     if (!e.refs && !e.for_code && !waited) return;
@@ -400,8 +411,31 @@ void Payloads::image_scene(const void* scene, bool whole) {
 }
 
 void Payloads::remove_image_scene(const void* scene) {
+    near_images(scene, {}, false, 0);
     image_scenes_.erase(scene);
     whole_image_scenes_.erase(scene);
+}
+
+void Payloads::near_images(const void* scene, std::span<const std::pair<Id, Hash128>> images, bool allow, uint64_t step) {
+    for (auto it = near_images_.begin(); it != near_images_.end();) {
+        const Hash128 h = it->first;
+        const bool still = !has(h) && std::any_of(images.begin(), images.end(), [&](const auto& p) { return p.second == h; });
+        if (!still) it->second.erase(scene);
+        if (!it->second.empty()) { ++it; continue; }
+        if (Entry* e = find(h); e && e->near_ask) e->ask = e->near_ask = false;
+        if (cancel_near_peers) cancel_near_peers(h);
+        it = near_images_.erase(it);
+    }
+    if (!allow) return;
+    for (const auto& [id, h] : images) {
+        if (has(h)) continue;
+        const auto existing = near_images_.find(h);
+        if (existing != near_images_.end()) { existing->second.insert(scene); continue; }
+        if (near_images_.size() >= 8) break;
+        near_images_[h].insert(scene);
+        const For for_entity(*this, id, true);
+        fetch(h, step);
+    }
 }
 
 size_t Payloads::sweep(uint64_t step, uint64_t grace) {
