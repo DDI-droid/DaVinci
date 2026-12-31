@@ -1,5 +1,6 @@
 #pragma once
 #include <cmath>
+#include <type_traits>
 #include <vector>
 
 #include "davinci/store.hpp"
@@ -105,7 +106,10 @@ template <class F> size_t SpatialIndex::query(const Box2& box, F&& f) const {
         ++looked_at;
         if (!touches(node.box, q)) continue;
         if (node.meta & kLeaf) {
-            f(Handle(Id(node.link)));
+            const Handle h{Id(node.link)};
+            if constexpr (std::is_same_v<std::invoke_result_t<F&, Handle>, bool>) {
+                if (!f(h)) break;
+            } else f(h);
             continue;
         }
         DV_CHECK(depth + 2 <= kMaxStack, "spatial index deeper than its query stack");
