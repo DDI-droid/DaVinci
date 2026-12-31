@@ -180,13 +180,13 @@ private:
         return place + round >= due_ && place + round - due_ <= kAhead + kReordered;
     }
 
-    // One picture: the next if the way there leads on from it, or else the key picture that is nearest before the one that is needed. A decoder refuses what follows a damaged one, so those given up are left out.
+    // One picture: the next if the way there leads on from it, or else the key picture that is nearest before the one that is needed. A decoder refuses what follows a damaged one, so those given up are left out, but never a key picture.
     void decode_towards(size_t place) {
         if (!open_ && !open()) return;
         const size_t needed = file_->in_time[place], start = file_->start_for(needed);
         const bool goes_on = next_ <= needed && start <= next_;
         size_t now = goes_on ? next_ : start;
-        while (now < needed && spoilt_.contains(place_of_[now])) ++now;
+        while (now < needed && !file_->pictures[now].key && spoilt_.contains(place_of_[now])) ++now;
         next_ = now + 1;
         const std::optional<uint32_t> halvings = size_of(place_of_[now], !goes_on);
         std::shared_ptr<const DecodedPicture> decoded = decoder_->decode(now, halvings);
