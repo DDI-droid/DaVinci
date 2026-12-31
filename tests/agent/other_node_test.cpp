@@ -488,6 +488,40 @@ dv::code_process::once([](dv::World& w) {
     CHECK_MESSAGE(main.tells(board, look, "restart runs"), text_of(other.log));
 }
 
+TEST_CASE("other node code: an observer's error reaches its list") {
+    MainNode main;
+    Asking pad(main.pairing());
+    const std::uint64_t board = open_new(pad, "First");
+    OtherNode other;
+    other.join(main);
+    REQUIRE_MESSAGE(main.tells(board, kNodes, kUp), text_of(other.log));
+    const Run put = clang(main.board(board), "", R"cpp(
+#include <stdexcept>
+#include "agent/api.hpp"
+#include "davinci/framework.hpp"
+#include "davinci/lib/routing.hpp"
+#include "davinci/lib/tree_systems.hpp"
+struct RemoteEvent { int unused = 0; };
+static void emit_event(dv::World& w) { w.query<const RemoteEvent>().each([&](dv::Id id, const RemoteEvent&) { w.emit(id, dv::input::Tap{}); }); }
+static void fail_observer(dv::World&, dv::Id, const dv::input::Tap&) { throw std::runtime_error("observer deliberate error"); }
+dv::code_process::once([](dv::World& w) {
+    w.query<const dv::Node>().each([&](dv::Id id, const dv::Node&) {
+        w.set(w.create(id), RemoteEvent{});
+        w.on<dv::input::Tap>(dv::Machine{id}, "remote observer error", fail_observer);
+        w.system(dv::Machine{id}, "remote event", emit_event);
+    });
+});
+)cpp");
+    REQUIRE_MESSAGE(put.code == 0, put.output);
+    const std::string reason = R"cpp(
+    w.query<const dv::Node>().each([&](dv::Id id, const dv::Node&) {
+        for (const auto& s : dv::tree_systems::list(w, id).value_or(std::vector<dv::tree_systems::Listed>{}))
+            if (s.name == "remote observer error" && s.why.find("observer deliberate error") != std::string::npos) dv::code_process::print("observer error arrived");
+    });
+)cpp";
+    CHECK_MESSAGE(main.tells(board, reason, "observer error arrived"), (put.output + text_of(other.log)));
+}
+
 TEST_CASE("other node code: an observer hears events in its tree") {
     MainNode main;
     Asking pad(main.pairing());
