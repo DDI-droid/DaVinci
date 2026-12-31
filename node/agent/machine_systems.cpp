@@ -83,9 +83,9 @@ void MachineSystems::change(const Registered& asked, uint16_t agent) {
 }
 
 void MachineSystems::put(const SystemEntry& s, uint16_t agent) {
-    const std::string why = s.asynchronous     ? kNoProcess
-                            : s.how_often.once ? kGoesOn
-                                               : put(New{s.machine, s.name, s.behavior, s.how_often, s.ask == SystemEntry::Ask::Replace}, agent);
+    const std::string why = s.asynchronous && !w_.has<Node>(s.machine) ? kNoProcess
+                            : s.how_often.once                         ? kGoesOn
+                            : put(New{s.machine, s.name, s.behavior, s.how_often, s.ask == SystemEntry::Ask::Replace, false, s.asynchronous}, agent);
     if (why.empty()) return;
     const std::string all = not_put("system " + s.name, s.machine, why);
     if (!s.awaited() || !host_.once_ran(s.behavior, all + "\n")) w_.report("%s", all.c_str());
@@ -143,6 +143,7 @@ std::string MachineSystems::put(const New& n, uint16_t agent) {
         s->behavior = n.behavior;
     }
     s->snippet = code->first;
+    s->asynchronous = n.asynchronous;
     s->since = w_.step_number();
     s->author.agent = agent;
     s->author_on = w_.author_enabled(agent);

@@ -57,6 +57,7 @@ public:
             k.agent = s.author.agent;
             k.how_often = s.how_often;
             k.on = s.on;
+            k.asynchronous = s.asynchronous;
             session.systems.push_back(std::move(k));
             if (s.name == name) wanted = &s;
         }
@@ -70,6 +71,7 @@ public:
         entry.name = name;
         entry.behavior = wanted->behavior;
         entry.how_often = wanted->how_often;
+        entry.asynchronous = wanted->asynchronous;
         entry.ask = w_.in_library(name) ? SystemEntry::Ask::Replace : SystemEntry::Ask::Add;
         systems_.add({entry}, author.agent);
         ended_[name] = std::move(ended);
