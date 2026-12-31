@@ -1,0 +1,91 @@
+#pragma once
+#include <algorithm>
+#include <functional>
+#include <map>
+#include <string>
+#include <vector>
+
+#include "agent/host.hpp"
+#include "agent/system_turns.hpp"
+#include "agent/telling.hpp"
+#include "davinci/lib/tree_systems.hpp"
+#include "davinci/payloads.hpp"
+
+namespace dv::code_process {
+
+// A joined board runs the code in its list in its own code process.
+class RemoteSystems {
+public:
+    RemoteSystems(SharedWorld& shared, World& world, HostSettings settings)
+        : w_(world), host_(shared, without_agent(std::move(settings))), telling_(world, host_), systems_(world, host_, telling_) {
+        host_.on_loaded = [this](const LoadResult& loaded) { systems_.loaded(loaded.registered); };
+        host_.on_asked = [this](const Registered&, uint16_t agent) { host_.tell(agent, "this node cannot compile new code"); };
+    }
+
+    std::string add(Id machine, const std::string& name, Author author, std::function<void(const std::string&)> ended) {
+        const auto list = tree_systems::list(w_, machine);
+        if (!list) return "the machine's system list is not here";
+        SessionState session;
+        const tree_systems::Listed* wanted = nullptr;
+        for (const auto& s : *list) {
+            if (!s.code || !s.runs() || s.native.empty()) continue;
+            compiler::Code code;
+            const PayloadBytes* library = w_.payloads().fetch(s.code, w_.step_number());
+            if (!library || !compiler::decode(s.native, code)) continue;
+            code.library.assign(library->data(), library->data() + library->size());
+            if (std::none_of(session.snippets.begin(), session.snippets.end(), [&](const KeptSnippet& k) { return k.id == code.id; })) {
+                KeptSnippet k;
+                k.id = code.id;
+                k.needs = code.needs;
+                k.code = compiler::encode(code);
+                session.snippets.push_back(std::move(k));
+            }
+            KeptSystem k;
+            k.name = s.name;
+            k.behavior = s.behavior;
+            k.agent = s.author.agent;
+            k.how_often = s.how_often;
+            k.on = s.on;
+            session.systems.push_back(std::move(k));
+            if (s.name == name) wanted = &s;
+        }
+        if (!wanted || !wanted->behavior) return "its native code cannot be read";
+        host_.set_session(std::move(session));
+        if (!started_) {
+            started_ = true;
+            host_.start();
+        } else host_.retire();
+        SystemEntry entry;
+        entry.name = name;
+        entry.behavior = wanted->behavior;
+        entry.how_often = wanted->how_often;
+        entry.ask = w_.in_library(name) ? SystemEntry::Ask::Replace : SystemEntry::Ask::Add;
+        systems_.add({entry}, author.agent);
+        ended_[name] = std::move(ended);
+        return {};
+    }
+
+    void poll() {
+        if (!started_) return;
+        host_.wake();
+        host_.poll();
+        for (const auto& s : w_.systems()) {
+            const auto found = ended_.find(s.name);
+            if (found == ended_.end() || !s.crashed) continue;
+            const auto notices = host_.look(s.author.agent).notices;
+            found->second(notices.empty() ? "its code process ended" : notices.back());
+            ended_.erase(found);
+        }
+    }
+
+private:
+    static HostSettings without_agent(HostSettings settings) { settings.with_agent = false; return settings; }
+    World& w_;
+    Host host_;
+    Telling telling_;
+    SystemTurns systems_;
+    std::map<std::string, std::function<void(const std::string&)>> ended_;
+    bool started_ = false;
+};
+
+} // namespace dv::code_process
