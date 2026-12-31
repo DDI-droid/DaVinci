@@ -22,6 +22,7 @@ add_executable(dv_tests
   memory_test.cpp
   model_test.cpp
   near_view_test.cpp
+  near_pan_probe.cpp
   net_contract_test.cpp
   net_reassembly_test.cpp
   net_test.cpp
