@@ -831,6 +831,8 @@ OnDevice Renderer::payload_here(Id entity, const Resource& r, uint32_t usage, bo
 
 // The same for an image's pixels; why they never come is said on the entity.
 OnDevice Renderer::image_here(Id entity, bool first) {
+    const WorldPlacement* at = view_ ? scene_->drawn_at(entity) : nullptr;
+    if (scene_->uses_distances() && at && !in_view(*view_, *at, w_.has<Bounds>(entity))) return OnDevice::Coming;
     std::string error;
     const std::shared_ptr<const Description> d = description(scene_description_, error);
     if (!d) return OnDevice::All;
@@ -1103,6 +1105,9 @@ void Renderer::bind_segment_payloads(Prepared& p, std::vector<Refusal>& refused)
             if (!is_world(d.resources[i], Source::Payload)) continue;
             Bound& b = p.segment_bound[s * n + i];
             b = p.bound[i];
+            const Id id = segments_[s].image;
+            const WorldPlacement* at = view_ && id ? scene_->drawn_at(id) : nullptr;
+            if (scene_->uses_distances() && at && !in_view(*view_, *at, w_.has<Bounds>(id))) continue;
             std::string error;
             loading_ = false;
             if (const NodePicture* picture = scene_->picture(segments_[s].image)) {
@@ -1481,7 +1486,6 @@ RenderResult Renderer::render(const ViewParams& view, DeviceHandle target, uint3
     if (view_) {
         const double x = view.screen.x / 2.0 / view.zoom, y = view.screen.y / 2.0 / view.zoom;
         making_.shown = Box2{{view.camera.x - x, view.camera.y - y}, {view.camera.x + x, view.camera.y + y}};
-        scene_->file_view(*making_.shown);
     }
     if (options.shown_at) scene_->show_at(*options.shown_at);
     give_turn();
@@ -1593,6 +1597,7 @@ RenderResult Renderer::render(const ViewParams& view, DeviceHandle target, uint3
             }
         }
     }
+    if (making_.shown && rendering_ % 30 == 0) scene_->file_view(*making_.shown);
     warm_near(view, options);
     if (!flush_uploads()) {
         result.failed = "the device could not make the upload buffer";
