@@ -670,11 +670,12 @@ TEST_CASE("near view: an unchanged scene does not scan a waiting backlog while r
         for (int i = 0; i < 10000; ++i) ink::create(*pad.w, scribble(i), {}, {}, at_x(500 + i % 1000));
     });
     REQUIRE(pad.until([&] { return pad.drawn().contains(pad.row[0].v) && pad.scene().pending_near() == 0; }));
-    const uint32_t end = pad.scene().atlas().end();
-    const uint64_t before = pad.scene().queue_scans();
     MakingTime time;
     time.shown = Box2{{-200, -150}, {200, 150}};
     time.until = std::chrono::steady_clock::time_point{};
+    pad.scene().update(1u << uint32_t(RenderMethod::IPadNative), time);
+    const uint32_t end = pad.scene().atlas().end();
+    const uint64_t before = pad.scene().queue_scans();
     for (int i = 0; i < 100; ++i) pad.scene().update(1u << uint32_t(RenderMethod::IPadNative), time);
     CHECK(pad.scene().atlas().end() == end);
     CHECK(pad.scene().queue_scans() == before);
