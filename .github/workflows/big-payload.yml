@@ -1,0 +1,14 @@
+name: big-payload probe
+on: [push, workflow_dispatch]
+jobs:
+  probe:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DDV_BUILD_NODE=OFF -DDV_BUILD_TESTS=OFF -DDV_BUILD_BENCH=ON -DDV_BUILD_CODE_PROCESS=OFF
+      - run: cmake --build build --target big_payload_probe -j 4
+      - run: |
+          for size in 25 250 900; do ./build/bench/big_payload_probe "$size"; done

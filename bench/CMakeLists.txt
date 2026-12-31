@@ -1,5 +1,8 @@
 set(DV_BENCH_FLAGS -O3 -march=native -DNDEBUG)
 
+add_executable(big_payload_probe bulk/big_payload_probe.cpp)
+target_link_libraries(big_payload_probe PRIVATE dv_core)
+
 # The core's measured files are compiled into each benchmark at the same flags as the code it is compared with; dv_core brings the rest.
 add_executable(bench_store ecs/bench_store.cpp ${PROJECT_SOURCE_DIR}/core/src/arena.cpp ${PROJECT_SOURCE_DIR}/core/src/store.cpp
                            ${PROJECT_SOURCE_DIR}/core/src/kept.cpp ${PROJECT_SOURCE_DIR}/core/src/world.cpp
