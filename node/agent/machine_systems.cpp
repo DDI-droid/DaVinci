@@ -162,6 +162,8 @@ std::optional<std::pair<uint32_t, compiler::Code>> MachineSystems::compiled(cons
     if (!n.behavior) return std::nullopt;
     auto from = newest(n.behavior, [](const KeptSnippet&) { return true; });
     if (from == all.rend()) from = newest(0, [&](const KeptSnippet& s) { return contains(s.functions, n.behavior); });
+    if (from == all.rend() && w_.has<Node>(n.machine))
+        from = std::find_if(all.rbegin(), all.rend(), [&](const KeptSnippet& s) { return !s.rests && !s.code.empty() && contains(s.functions, n.behavior); });
     compiler::Code code;
     if (from == all.rend() || !compiler::decode(from->code, code)) return std::nullopt;
     return std::pair(from->id, std::move(code));
