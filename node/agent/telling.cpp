@@ -10,6 +10,7 @@ constexpr size_t kMostText = 4096;
 } // namespace
 
 void Telling::say(uint16_t agent, const std::string& who, const std::string& text) {
+    if (on_say) on_say(who, text);
     Waiting& next = waiting_[{agent, who}];
     ++next.said;
     if (!next.text.empty() && next.text.size() + text.size() > kMostText) ++next.left_out;
