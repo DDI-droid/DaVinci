@@ -25,6 +25,7 @@
 #include "davinci/render/gpu_scene.hpp"
 #include "davinci/render/payload_view.hpp"
 #include "davinci/render/renderer.hpp"
+#include "agent/red_png.hpp"
 #include "draws_from.hpp"
 #include "null_device.hpp"
 #include "test_world.hpp"
@@ -241,6 +242,78 @@ struct Full : Pad {
 };
 
 } // namespace
+
+TEST_CASE("near view files: a far photo gives up its file and asks for it again when near") {
+    Pad pad;
+    pad.use_distances();
+    Id picture;
+    pad.by_the_main_node([&] { picture = image::create(*pad.w, kRedPng, sizeof(kRedPng), at_x(3000), pad.board); });
+    const Hash128 file = pad.w->get<image::Image>(picture)->encoded;
+    REQUIRE(file);
+    int asked = 0;
+    pad.w->payloads().ask_peers = [&](Hash128 h) { if (h == file) ++asked; };
+    for (int i = 0; i < 1202; ++i) {
+        pad.frame();
+        pad.w->payloads().sweep(pad.w->step_number(), 600);
+    }
+    CHECK_FALSE(pad.w->payloads().has(file));
+    CHECK(asked == 0);
+    pad.look_at(3000);
+    REQUIRE(pad.until([&] { return asked > 0; }));
+    for (int i = 0; i < 30; ++i) {
+        pad.frame();
+        CHECK_FALSE(pad.w->payloads().has(file));
+    }
+    pad.w->payloads().put(kRedPng, sizeof(kRedPng), pad.w->step_number());
+    CHECK(pad.until([&] { return pad.w->payloads().has(file) && pad.drawn().contains(picture.v); }));
+}
+
+TEST_CASE("near view files: a shared file stays while either photo is near") {
+    Pad pad;
+    pad.use_distances();
+    Id near, far;
+    pad.by_the_main_node([&] {
+        near = image::create(*pad.w, kRedPng, sizeof(kRedPng), at_x(0), pad.board);
+        far = pad.w->create(pad.board);
+        pad.w->set(far, at_x(3000));
+        pad.w->set(far, *pad.w->get<image::Image>(near));
+    });
+    const Hash128 file = pad.w->get<image::Image>(near)->encoded;
+    REQUIRE(pad.until([&] { return pad.drawn().contains(near.v); }));
+    for (int i = 0; i < 1202; ++i) {
+        pad.frame();
+        pad.w->payloads().sweep(pad.w->step_number(), 600);
+    }
+    CHECK(pad.w->payloads().has(file));
+    CHECK_FALSE(pad.drawn().contains(far.v));
+}
+
+TEST_CASE("near view files: a photo made here stays until the main node confirms it") {
+    Pad pad;
+    pad.use_distances();
+    const Id picture = image::create(*pad.w, kRedPng, sizeof(kRedPng), at_x(3000), pad.board);
+    const Hash128 file = pad.w->get<image::Image>(picture)->encoded;
+    for (int i = 0; i < 1202; ++i) {
+        pad.frame();
+        pad.w->payloads().sweep(pad.w->step_number(), 600);
+    }
+    CHECK(pad.w->payloads().has(file));
+}
+
+TEST_CASE("near view files: a photo in view keeps its file through a sweep") {
+    Pad pad;
+    pad.use_distances();
+    Id picture;
+    pad.by_the_main_node([&] { picture = image::create(*pad.w, kRedPng, sizeof(kRedPng), at_x(0), pad.board); });
+    const Hash128 file = pad.w->get<image::Image>(picture)->encoded;
+    REQUIRE(pad.until([&] { return pad.drawn().contains(picture.v); }));
+    for (int i = 0; i < 1202; ++i) {
+        pad.frame();
+        pad.w->payloads().sweep(pad.w->step_number(), 600);
+    }
+    CHECK(pad.w->payloads().has(file));
+    CHECK(pad.drawn().contains(picture.v));
+}
 
 TEST_CASE("near view: a small board stays whole while panning, then uses distances after it grows") {
     Pad pad;
