@@ -31,6 +31,6 @@ jobs:
             timeout 120 stdbuf -oL "$test" --duration=true --test-case="renderer: a display's frame makes*,renderer: what is drawn*,renderer: what is shown keeps*,render scene: with time for one thing*"
             echo "BOUNDED_EXIT $?"
             echo "VERSION $version: order case"
-            timeout 120 stdbuf -oL "$test" --duration=true --test-case="renderer: a stroke that comes, goes or moves in the order*"
+            timeout 120 stdbuf -oL "$test" --duration=true --test-case="renderer: a stroke that comes*"
             echo "ORDER_EXIT $?"
           done
