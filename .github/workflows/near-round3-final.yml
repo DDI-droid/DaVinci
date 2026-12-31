@@ -1,0 +1,28 @@
+name: near-round3-final
+on: [push]
+jobs:
+  tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: Dependencies
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
+          sudo apt-get update -qq -o Acquire::Retries=3
+          sudo apt-get install -y -qq ninja-build libssl-dev
+      - name: Configure and build
+        run: |
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DDV_WERROR=ON -DDV_BUILD_BENCH=OFF -DDV_BUILD_NODE=OFF -DDV_BUILD_CODE_PROCESS=OFF -DDV_BUILD_QUIC=ON
+          cmake --build build --target dv_tests dv_quic_tests
+      - name: Restart proofs
+        run: |
+          ./build/tests/quic/dv_quic_tests --test-case="sync: a maker keeps an unsaved far photo*,sync: an unsaved far photo survives*"
+      - name: Core tests
+        if: success() || failure()
+        run: ./build/tests/dv_tests
+      - name: Network tests
+        if: success() || failure()
+        run: ./build/tests/quic/dv_quic_tests
