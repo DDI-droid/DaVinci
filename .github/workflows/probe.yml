@@ -1,7 +1,7 @@
-name: near-round2-arm
+name: near-round6-final-arm
 on:
   push:
-    branches: ['probe/near-round2-arm']
+    branches: ['probe/near-round6-final-arm']
 permissions:
   contents: read
 jobs:
@@ -20,5 +20,5 @@ jobs:
           lscpu | grep -E 'Model name|^CPU.s.'
           cmake -S . -B plain -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DDV_WERROR=ON -DDV_BUILD_BENCH=OFF -DDV_BUILD_NODE=OFF -DDV_BUILD_CODE_PROCESS=OFF -DDV_BUILD_QUIC=ON
           cmake --build plain --target dv_tests dv_quic_tests -j 4
-          ./plain/tests/dv_tests -tc='near view:*,scene:*,render*,atlas*' --duration=true
+          ./plain/tests/dv_tests -tc='near view:*' --duration=true
           ./plain/tests/quic/dv_quic_tests -tc='*the distances that code on the main node*'
