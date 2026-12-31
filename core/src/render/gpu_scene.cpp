@@ -443,7 +443,6 @@ void GpuScene::update(uint32_t methods, const MakingTime& time) {
         follow(*time.shown);
     }
     const bool wake = room_seen_ != atlas_.room_revision() || view_dirty_ || pools_->later.something_new() || !to_make_.empty() || !to_refresh_.empty() || !moved_.empty() || !next_.empty();
-    if (!near_) view_dirty_ = false;
     room_seen_ = atlas_.room_revision();
     const bool all_now = time.until == std::chrono::steady_clock::time_point::max();
     if (all_now) line_up(time.until);
