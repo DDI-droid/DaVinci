@@ -18,6 +18,9 @@
 #include <vector>
 
 #include "davinci/net/cluster.hpp"
+#include "davinci/lib/routing.hpp"
+#include "davinci/lib/wires.hpp"
+#include "davinci/payloads.hpp"
 #include "node_support.hpp"
 #include "pad.hpp"
 
@@ -306,6 +309,56 @@ TEST_CASE("other node: two independent node processes share a board while one go
     CHECK(within(kPatience, [&] { return std::filesystem::exists(second.dir.path + "/runs"); }));
     pad.draw();
     CHECK(main.tells(board, count, "2 strokes"));
+}
+
+TEST_CASE("other node code: its wired result reaches an iPad without its library") {
+    MainNode main;
+    Asking asking(main.pairing());
+    const std::uint64_t board = open_new(asking, "First");
+    Pad app(main.pairing(), {}, 0, "node-code-pad", nullptr, board);
+    dv::wires::Wires wires(app.w(), *app.machine.network);
+    REQUIRE(app.until([&] { return app.machine.sync->joined() && app.board(); }));
+    int received = 0;
+    app.w().on<dv::input::Tap>([&](dv::World&, dv::Id, const dv::input::Tap&) { ++received; });
+    OtherNode other;
+    other.join(main);
+    REQUIRE_MESSAGE(main.tells(board, kNodes, kUp), text_of(other.log));
+    const Run put = clang(main.board(board), "", R"cpp(
+#include "agent/api.hpp"
+#include "davinci/framework.hpp"
+#include "davinci/lib/routing.hpp"
+#include "davinci/lib/tree_systems.hpp"
+#include "davinci/lib/wires.hpp"
+static void send_remote(dv::World& w) {
+    w.query<const dv::SendTo<dv::input::Tap>>().each([&](dv::Id id, const dv::SendTo<dv::input::Tap>&) { w.emit(id, dv::input::Tap{}); });
+}
+dv::code_process::once([](dv::World& w) {
+    dv::Id ipad;
+    w.query<const dv::IPad>().each([&](dv::Id id, const dv::IPad&) { ipad = id; });
+    w.query<const dv::Node>().each([&](dv::Id id, const dv::Node&) {
+        w.set(w.create(id), dv::SendTo<dv::input::Tap>{ipad});
+        w.system(dv::Machine{id}, "remote sender", send_remote);
+    });
+});
+)cpp");
+    REQUIRE_MESSAGE(put.code == 0, put.output);
+    CHECK_MESSAGE(app.until([&] { return received > 0; }), (put.output + text_of(other.log)));
+    const std::string hash = main.told(board, R"cpp(
+    w.query<const dv::Node>().each([&](dv::Id id, const dv::Node&) {
+        for (const auto& s : dv::tree_systems::list(w, id).value_or(std::vector<dv::tree_systems::Listed>{}))
+            if (s.name == "remote sender") dv::code_process::print("native-hash=" + std::to_string(s.code.lo) + "," + std::to_string(s.code.hi));
+    });
+)cpp");
+    const auto pos = hash.find("native-hash=");
+    REQUIRE_MESSAGE(pos != std::string::npos, hash);
+    const std::string numbers = hash.substr(pos + 12);
+    const auto comma = numbers.find(',');
+    REQUIRE(comma != std::string::npos);
+    const dv::Hash128 library{std::stoull(numbers.substr(0, comma)), std::stoull(numbers.substr(comma + 1))};
+    CHECK(bool(library));
+    CHECK_FALSE(app.w().payloads().has(library));
+    CHECK_FALSE(app.w().payloads().being_read(library));
+    CHECK(app.w().payloads().refs(library) == 0);
 }
 
 TEST_CASE("other node code: the library runs again after either machine restarts") {
