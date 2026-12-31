@@ -20,7 +20,6 @@ CodeProcessController::CodeProcessController(SharedWorld& shared, World& w, Id b
         if (part == SessionPart::Snippets) machines_.all_behind();
     };
     host_.runs_on_ipads = [this](const Registered& asked, uint16_t agent) { return machines_.snippets(asked, agent); };
-    host_.native_only_allowed = [] { return true; };
     host_.on_registered = [this](const Registered& r, uint16_t agent) {
         const ProblemsTo told(w_, [&](const std::string& why) { host_.tell(agent, why); });
         carry_out(r, agent);

@@ -365,7 +365,6 @@ std::vector<std::byte> encode(const CompileRequest& m) {
         w.u64(c.layout);
     }
     put_numbers(w, m.running);
-    w.u8(m.native_only_allowed);
     return std::move(w.buf());
 }
 
@@ -400,7 +399,6 @@ bool decode(std::span<const std::byte> b, CompileRequest& m) {
         c.layout = r.u64();
     }
     get_numbers(r, m.running);
-    m.native_only_allowed = r.u8() != 0;
     return finished(r);
 }
 
