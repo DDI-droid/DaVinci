@@ -232,6 +232,37 @@ struct Full : Pad {
 
 } // namespace
 
+TEST_CASE("near view files: visible photos go first and at most eight near files are requested") {
+    Pad pad;
+    pad.use_distances();
+    const Hash128 visible = content_hash(kRedPng, sizeof(kRedPng));
+    std::vector<Hash128> near;
+    std::vector<Hash128> asked;
+    pad.w->payloads().on_miss = [&](Hash128 h, bool ask) {
+        if (ask && std::find(asked.begin(), asked.end(), h) == asked.end()) asked.push_back(h);
+    };
+    pad.by_the_main_node([&] {
+        const Id shown = pad.w->create(pad.board);
+        pad.w->set(shown, at_x(0));
+        pad.w->set(shown, image::Image{visible, 1, 1, 4, 0});
+        for (int i = 0; i < 12; ++i) {
+            const Id photo = pad.w->create(pad.board);
+            const Hash128 file{uint64_t(1000 + i), 30};
+            near.push_back(file);
+            pad.w->set(photo, at_x(250 + 20 * i));
+            pad.w->set(photo, image::Image{file, 1, 1, 4, 0});
+        }
+    });
+    for (int i = 0; i < 180; ++i) pad.frame();
+    CHECK(std::find(asked.begin(), asked.end(), visible) != asked.end());
+    CHECK(std::none_of(near.begin(), near.end(), [&](Hash128 h) { return std::find(asked.begin(), asked.end(), h) != asked.end(); }));
+    pad.w->payloads().put(kRedPng, sizeof(kRedPng), pad.w->step_number());
+    for (int i = 0; i < 180; ++i) pad.frame();
+    size_t near_asked = 0;
+    for (Hash128 h : near) near_asked += std::find(asked.begin(), asked.end(), h) != asked.end();
+    CHECK(near_asked == 8);
+}
+
 TEST_CASE("near view files: a small board keeps a far photo file") {
     Pad pad;
     Id picture;
