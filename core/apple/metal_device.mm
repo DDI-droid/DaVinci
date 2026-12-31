@@ -27,6 +27,7 @@ constexpr uint32_t kMaxTextureSize = 16384;
 constexpr uint64_t kAppleBindingAlignment = 16;
 constexpr uint64_t kOtherBindingAlignment = 256;
 constexpr uint64_t kMinBufferBytes = 16;
+constexpr uint64_t kStagingBlockBytes = 1 << 20;
 // macOS blits copy between buffers in whole words; iOS copies any bytes.
 constexpr uint64_t kWord = 4;
 // The Metal Shading Language version SPIRV-Cross writes on the node.
@@ -188,6 +189,11 @@ struct MetalDevice::Impl {
     bool held = false;
     std::vector<Object> objects{Object{}};
     std::vector<DeviceHandle> free_handles;
+    struct StagingBlock {
+        id<MTLBuffer> buffer;
+        uint64_t used_in = 0, next = 0;
+    };
+    std::vector<StagingBlock> stages;
     uint32_t errors = 0;
     std::string first_error;
     // What the GPU failed since the last report.
@@ -200,9 +206,10 @@ struct MetalDevice::Impl {
     id<MTLBlitCommandEncoder> blitter();
     id<MTLComputeCommandEncoder> computer();
     void end_copies();
-    void copy_into(id<MTLBuffer> from, id<MTLBuffer> to, uint64_t at, uint64_t size);
+    std::pair<id<MTLBuffer>, uint64_t> stage(std::span<const std::byte> bytes);
+    void copy_into(id<MTLBuffer> from, uint64_t start, id<MTLBuffer> to, uint64_t at, uint64_t size);
 #if TARGET_OS_OSX
-    void copy_bytes(id<MTLBuffer> from, id<MTLBuffer> to, uint64_t at, uint64_t size);
+    void copy_bytes(id<MTLBuffer> from, uint64_t start, id<MTLBuffer> to, uint64_t at, uint64_t size);
 #endif
     id<MTLFunction> function(const StageCode& stage, std::string& error);
     bool make_pipeline(const PipelineInfo& info, Object& o, std::string& error);
@@ -273,19 +280,52 @@ void MetalDevice::Impl::end_copies() {
     compute = nil;
 }
 
-// Copies `size` bytes from the start of `from` into `to` at `at`.
-void MetalDevice::Impl::copy_into(id<MTLBuffer> from, id<MTLBuffer> to, uint64_t at, uint64_t size) {
+std::pair<id<MTLBuffer>, uint64_t> MetalDevice::Impl::stage(std::span<const std::byte> bytes) {
+    constexpr uint64_t alignment = 256;
+    const uint64_t needed = align_up(bytes.size(), alignment);
+    StagingBlock* chosen = nullptr;
+    for (StagingBlock& s : stages) {
+        if (s.used_in == sent + 1 && needed <= kStagingBlockBytes - s.next) {
+            chosen = &s;
+            break;
+        }
+    }
+    if (!chosen) {
+        collect(false);
+        for (StagingBlock& s : stages) {
+            if (done(s.used_in)) {
+                s.next = 0;
+                chosen = &s;
+                break;
+            }
+        }
+    }
+    if (!chosen) {
+        id<MTLBuffer> buffer = [device newBufferWithLength:kStagingBlockBytes options:kShared];
+        DV_CHECK(buffer, "no Metal staging memory");
+        stages.push_back({buffer});
+        chosen = &stages.back();
+    }
+    const uint64_t at = chosen->next;
+    std::memcpy(static_cast<std::byte*>(chosen->buffer.contents) + at, bytes.data(), bytes.size());
+    chosen->next += needed;
+    chosen->used_in = sent + 1;
+    return {chosen->buffer, at};
+}
+
+// Copies `size` bytes from `from` into `to` at `at`.
+void MetalDevice::Impl::copy_into(id<MTLBuffer> from, uint64_t start, id<MTLBuffer> to, uint64_t at, uint64_t size) {
 #if TARGET_OS_OSX
     if (at % kWord || size % kWord) {
-        copy_bytes(from, to, at, size);
+        copy_bytes(from, start, to, at, size);
         return;
     }
 #endif
-    [blitter() copyFromBuffer:from sourceOffset:0 toBuffer:to destinationOffset:at size:size];
+    [blitter() copyFromBuffer:from sourceOffset:start toBuffer:to destinationOffset:at size:size];
 }
 
 #if TARGET_OS_OSX
-void MetalDevice::Impl::copy_bytes(id<MTLBuffer> from, id<MTLBuffer> to, uint64_t at, uint64_t size) {
+void MetalDevice::Impl::copy_bytes(id<MTLBuffer> from, uint64_t start, id<MTLBuffer> to, uint64_t at, uint64_t size) {
     DV_CHECK(size <= UINT32_MAX, "a byte copy of %llu bytes", (unsigned long long)size);
     if (!copier) {
         NSError* error = nil;
@@ -297,7 +337,7 @@ void MetalDevice::Impl::copy_bytes(id<MTLBuffer> from, id<MTLBuffer> to, uint64_
     id<MTLComputeCommandEncoder> c = computer();
     CopyRange range{at, uint32_t(size)};
     [c setComputePipelineState:copier];
-    [c setBuffer:from offset:0 atIndex:0];
+    [c setBuffer:from offset:start atIndex:0];
     [c setBuffer:to offset:0 atIndex:1];
     [c setBytes:&range length:sizeof(range) atIndex:2];
     [c dispatchThreadgroups:MTLSizeMake((size + kCopyBytesGroup - 1) / kCopyBytesGroup, 1, 1)
@@ -474,6 +514,7 @@ void MetalDevice::Impl::commit() {
     under_way.push_back({cmd, Clock::now(), done_at});
     ++sent;
     cmd = nil;
+    std::erase_if(stages, [this](const StagingBlock& s) { return sent - s.used_in >= 120 && done(s.used_in); });
 }
 
 // Takes note of what the GPU is done with, after waiting for all of it if asked to.
@@ -642,8 +683,16 @@ void MetalDevice::write_buffer(DeviceHandle buffer, uint64_t offset, std::span<c
         return;
     }
     @autoreleasepool {
-        id<MTLBuffer> stage = [m.device newBufferWithBytes:bytes.data() length:bytes.size() options:kShared];
-        m.copy_into(stage, m.use(buffer).buffer, offset, bytes.size());
+        id<MTLBuffer> stage = nil;
+        uint64_t start = 0;
+        if (bytes.size() > kStagingBlockBytes) {
+            stage = [m.device newBufferWithBytes:bytes.data() length:bytes.size() options:kShared];
+        } else {
+            auto staged = m.stage(bytes);
+            stage = staged.first;
+            start = staged.second;
+        }
+        m.copy_into(stage, start, m.use(buffer).buffer, offset, bytes.size());
     }
 }
 
