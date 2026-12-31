@@ -2,6 +2,7 @@ add_executable(dv_quic_tests
   main.cpp
   support.cpp
   address_test.cpp
+  after_cut_test.cpp
   app_test.cpp
   basic_test.cpp
   board_id_test.cpp
