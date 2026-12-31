@@ -1223,22 +1223,29 @@ TEST_CASE("sync: no step in which an iPad gets a piece of a full board is long b
 }
 
 TEST_CASE("sync: a step of an iPad costs the same however many things wait for their payloads") {
-    const auto cost = [](int count, size_t still_waiting) {
-        FastLine b(count);
-        b.open();
-        REQUIRE(b.until([&] { return b.x.sync->held() + size_t(b.all_here()) >= size_t(count); }));
-        std::vector<double> took;
-        for (int i = 0; i < 21; ++i) {
-            b.main.world->step();
-            const auto start = std::chrono::steady_clock::now();
-            b.xw().step();
-            took.push_back(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count());
-        }
-        CHECK(b.x.sync->held() > still_waiting);
+    FastLine small(4000), large(40000);
+    small.open();
+    large.open();
+    REQUIRE(small.until([&] { return small.x.sync->held() + size_t(small.all_here()) >= 4000; }));
+    REQUIRE(large.until([&] { return large.x.sync->held() + size_t(large.all_here()) >= 40000; }));
+    std::vector<double> small_steps, large_steps;
+    const auto step = [](FastLine& b, std::vector<double>& took) {
+        b.main.world->step();
+        const auto start = std::chrono::steady_clock::now();
+        b.xw().step();
+        took.push_back(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count());
+    };
+    for (int i = 0; i < 21; ++i) {
+        step(small, small_steps);
+        step(large, large_steps);
+    }
+    CHECK(small.x.sync->held() > 100);
+    CHECK(large.x.sync->held() > 10000);
+    const auto median = [](std::vector<double>& took) {
         std::nth_element(took.begin(), took.begin() + 10, took.end());
         return took[10];
     };
-    const double few = cost(4000, 100), many = cost(40000, 10000);
+    const double few = median(small_steps), many = median(large_steps);
     MESSAGE("a step of the iPad: " << few << " ms with 4,000 things on their way, " << many << " ms with 40,000");
     CHECK(many < 3 * few);
 }
