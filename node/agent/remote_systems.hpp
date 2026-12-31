@@ -54,40 +54,25 @@ public:
                     session.snippets.push_back(std::move(k));
                 }
             }
-            if (!ready || metadata.failed() || !metadata.done()) continue;
-            if (s.phase == World::Phase::Observers) {
-                Reader observer(s.observer);
-                ObserverEntry e;
-                e.name = s.name;
-                e.behavior = s.behavior;
-                e.type = compiler::get_desc(observer);
-                e.hears = World::Hears(observer.u8());
-                e.entity = observer.id();
-                e.existing = Existing(observer.u8());
-                if (observer.failed() || !observer.done()) continue;
-                session.observers.push_back({std::move(e), s.author.agent});
-            } else {
-                KeptSystem k;
-                k.name = s.name;
-                k.behavior = s.behavior;
-                k.agent = s.author.agent;
-                k.how_often = s.how_often;
-                k.on = s.on;
-                k.asynchronous = s.asynchronous;
-                session.systems.push_back(std::move(k));
-            }
-            if (s.name == name) wanted = &s;
+            if (ready && !metadata.failed() && metadata.done() && s.name == name) wanted = &s;
         }
         if (!wanted || !wanted->behavior) return "its native code cannot be read";
-        const std::vector<KeptObserver> observers = session.observers;
         host_.set_session(std::move(session));
         if (!started_) {
             started_ = true;
             host_.start();
         } else host_.retire();
         if (wanted->phase == World::Phase::Observers) {
-            for (const KeptObserver& observer : observers)
-                if (observer.entry.name == name) observers_.add({observer.entry}, author.agent);
+            Reader observer(wanted->observer);
+            ObserverEntry entry;
+            entry.name = name;
+            entry.behavior = wanted->behavior;
+            entry.type = compiler::get_desc(observer);
+            entry.hears = World::Hears(observer.u8());
+            entry.entity = observer.id();
+            entry.existing = Existing(observer.u8());
+            if (observer.failed() || !observer.done()) return "its observer cannot be read";
+            observers_.add({entry}, author.agent);
         } else {
             SystemEntry entry;
             entry.name = name;
