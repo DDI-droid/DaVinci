@@ -255,6 +255,7 @@ TEST_CASE("sync: a far photo can leave an iPad and returns after the main node i
     relay.block(true);
     view.shown = kShown;
     scene.update(~0u, view);
+    scene.file_view(*view.shown);
     forest.run(120);
     CHECK_FALSE(pw.payloads().has(file));
     relay.block(false);
