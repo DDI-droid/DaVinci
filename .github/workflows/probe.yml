@@ -1,7 +1,7 @@
-name: near-fold-mac
+name: near-fold2-final-mac
 on:
   push:
-    branches: ['probe/near-fold-mac']
+    branches: ['probe/near-fold2-final-mac']
 permissions:
   contents: read
 jobs:
