@@ -309,14 +309,25 @@ TEST_CASE("other node: once the main node is back with its boards opened in anot
     other.join(main);
     for (const std::uint64_t board : {first, second}) REQUIRE_MESSAGE(main.tells(board, kNodes, kUp), text_of(other.log));
     const std::vector<pid_t> processes = other.boards();
+    const bool programs = programs_run(main, first) && programs_run(main, second);
     std::string port;
+    int round = 0;
     for (const auto& order : {std::vector{first, second}, std::vector{second, first}}) {
+        ++round;
         main.restart();
         const std::string at = pad.open(order.front());
         if (!port.empty()) CHECK(at == port);
         port = at;
         REQUIRE_FALSE(pad.open(order.back()).empty());
-        for (const std::uint64_t board : order) CHECK_MESSAGE(main.tells(board, kNodes, kUp), text_of(other.log));
+        for (const std::uint64_t board : order) {
+            CHECK_MESSAGE(main.tells(board, kNodes, kUp), text_of(other.log));
+            if (programs) {
+                const std::string marker = other.dir.path + "/moved-" + std::to_string(board) + "-" + std::to_string(round);
+                main.told(board, start_there("touch " + marker + "; exit " + std::to_string(10 + round)));
+                CHECK_MESSAGE(within(kPatience, [&] { return std::filesystem::exists(marker); }), text_of(other.log));
+                CHECK_MESSAGE(main.tells(board, kPrograms, "ended with " + std::to_string(10 + round)), text_of(other.log));
+            }
+        }
     }
     CHECK(other.boards() == processes);
 }
