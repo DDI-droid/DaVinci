@@ -311,6 +311,28 @@ TEST_CASE("other node: two independent node processes share a board while one go
     CHECK(main.tells(board, count, "2 strokes"));
 }
 
+TEST_CASE("other node code: an iPad still refuses code that only compiles natively") {
+    MainNode main;
+    Asking asking(main.pairing());
+    const std::uint64_t board = open_new(asking, "First");
+    Pad app(main.pairing(), {}, 0, "native-refusal-pad", nullptr, board);
+    REQUIRE(app.until([&] { return app.machine.sync->joined() && app.board(); }));
+    OtherNode other;
+    other.join(main);
+    REQUIRE_MESSAGE(main.tells(board, kNodes, kUp), text_of(other.log));
+    const Run put = clang(main.board(board), "", R"cpp(
+#include "agent/api.hpp"
+#include "davinci/framework.hpp"
+static void native_ipad(dv::World& w) { w.remove_system("unused"); }
+dv::code_process::once([](dv::World& w) {
+    w.query<const dv::IPad>().each([&](dv::Id id, const dv::IPad&) { w.system(dv::Machine{id}, "native ipad", native_ipad); });
+});
+)cpp");
+    CHECK_MESSAGE(put.output.find("for an iPad") != std::string::npos, put.output);
+    app.run(10);
+    CHECK_FALSE(app.w().has_system("native ipad"));
+}
+
 TEST_CASE("other node code: native code need not compile for an iPad") {
     MainNode main;
     Asking pad(main.pairing());
