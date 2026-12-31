@@ -702,7 +702,7 @@ TEST_CASE("near view: a full settled view does not scan waiting queues at rest")
 TEST_CASE("near view: a whole loaded board has no waiting-queue scans at rest") {
     Pad pad;
     pad.fill(-30, 30);
-    REQUIRE(pad.until([&] { return pad.drawn().size() == 61 && pad.w->payloads().loader->idle(); }));
+    REQUIRE(pad.until([&] { return pad.drawn().size() == 61 && !pad.scene().pending_work() && pad.w->payloads().loader->idle(); }));
     MakingTime time;
     time.shown = Box2{{-200, -150}, {200, 150}};
     time.until = std::chrono::steady_clock::time_point{};
@@ -711,7 +711,7 @@ TEST_CASE("near view: a whole loaded board has no waiting-queue scans at rest") 
     for (int i = 0; i < 100; ++i) pad.frame();
     CHECK(pad.scene().queue_scans() == before);
     const Id added = pad.stroke(31);
-    REQUIRE(pad.until([&] { return pad.drawn().contains(added.v) && pad.w->payloads().loader->idle(); }));
+    REQUIRE(pad.until([&] { return pad.drawn().contains(added.v) && !pad.scene().pending_work() && pad.w->payloads().loader->idle(); }));
     REQUIRE(pad.settle_inflight(time));
     before = pad.scene().queue_scans();
     for (int i = 0; i < 100; ++i) pad.frame();
