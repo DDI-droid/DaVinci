@@ -10,6 +10,7 @@
 
 #include "board_reader.hpp"
 #include "davinci/lib/loader.hpp"
+#include "davinci/lib/media.hpp"
 #include "davinci/render/shader.hpp"
 
 namespace dv {
@@ -60,9 +61,9 @@ struct Payloads::Entry {
     // Null while the payload is named but not here.
     const PayloadBytes* bytes = nullptr;
     Hash128 previous;
-    uint64_t touched = 0, born = 0;
-    uint32_t refs = 0;
-    bool pinned = false;
+    uint64_t touched = 0, born = 0, image_ticket = 0;
+    uint32_t refs = 0, image_refs = 0;
+    bool pinned = false, image_listed = false;
     // In `unreferenced_`, where it also stays when it is referred to again, until a sweep comes to it.
     bool listed = false;
     // This machine's files turned out not to have it.
@@ -116,11 +117,14 @@ struct Payloads::Table {
         if (Entry* e = find(h)) return *e;
         return core.insert(Buckets{*this}, h).item().second;
     }
-    void erase(Hash128 h, const Entry& e) {
-        if (e.bytes) {
-            bytes -= e.bytes->size();
-            if (e.bytes->was_last()) drop(const_cast<PayloadBytes*>(e.bytes), sizeof(PayloadBytes) + e.bytes->size());
-        }
+    void release_bytes(Entry& e) {
+        if (!e.bytes) return;
+        const PayloadBytes* b = std::exchange(e.bytes, nullptr);
+        bytes -= b->size();
+        if (b->was_last()) drop(const_cast<PayloadBytes*>(b), sizeof(PayloadBytes) + b->size());
+    }
+    void erase(Hash128 h, Entry& e) {
+        release_bytes(e);
         core.erase(Buckets{*this}, h);
     }
     void drop(void* p, size_t n) {
@@ -370,10 +374,17 @@ Hash128 Payloads::previous(Hash128 h) const {
 }
 
 // References to a payload not held yet are counted too, so it is kept once it arrives.
-void Payloads::ref(Hash128 h, int delta, uint64_t step) {
+void Payloads::ref(Hash128 h, int delta, uint64_t step, bool image) {
     if (!h) return;
     Entry& e = own_table().at(h);
     e.refs = uint32_t(int64_t(e.refs) + delta < 0 ? 0 : int64_t(e.refs) + delta);
+    if (image) {
+        e.image_refs = uint32_t(std::max<int64_t>(0, int64_t(e.image_refs) + delta));
+        if (e.image_refs && !std::exchange(e.image_listed, true)) {
+            e.image_ticket = ++image_ticket_;
+            images_.emplace_back(h, e.image_ticket);
+        }
+    }
     e.touched = std::max(e.touched, step);
     if (!e.refs) list(h, e);
 }
@@ -385,6 +396,24 @@ void Payloads::list(Hash128 h, Entry& e) {
 size_t Payloads::sweep(uint64_t step, uint64_t grace) {
     if (step < grace) return 0;
     due_ = step - grace;
+    if (may_discard_image && table_) {
+        const size_t count = std::min<size_t>(images_.size(), 256);
+        for (size_t i = 0; i < count; ++i) {
+            const auto [h, ticket] = images_.front();
+            images_.pop_front();
+            Entry* e = table_->find(h);
+            if (!e || e->image_ticket != ticket) continue;
+            e->image_listed = false;
+            if (!e->image_refs) continue;
+            e->image_listed = true;
+            images_.emplace_back(h, ticket);
+            if (e->bytes && !e->pinned && e->refs == e->image_refs && e->touched <= due_ && e->born <= due_ && may_discard_image(h)) {
+                const std::vector<Hash128> named = render::named_payloads(*e->bytes);
+                table_->release_bytes(*e);
+                for (Hash128 n : named) ref(n, -1, step);
+            }
+        }
+    }
     to_visit_ = unreferenced_.size();
     // While something is left of the sweep before, each step frees its amount already.
     return behind_ ? 0 : free_due();
@@ -445,7 +474,8 @@ void Payloads::track(World& w) {
     Store& s = w.store();
     if (!table_) s.arena->payloads = table_ = Table::make(s.arena);
     held_.clear();
-    table_->core.each([](Table::Bucket& b) { b.item().second.refs = 0; });
+    images_.clear();
+    table_->core.each([](Table::Bucket& b) { b.item().second.refs = b.item().second.image_refs = 0; b.item().second.image_listed = false; });
     each_component(s, [&](Id id, TypeId t) { refresh(s, id, t, w.step_number()); });
     table_->core.each([&](Table::Bucket& b) {
         if (auto& [h, e] = b.item(); !e.refs) list(h, e);
@@ -482,6 +512,7 @@ bool Payloads::names_payloads(const Store& s, TypeId t) {
 // Allocates nothing when the entity's references of type t did not change.
 void Payloads::refresh(Store& s, Id id, TypeId t, uint64_t step) {
     if (!names_payloads(s, t)) return;
+    const bool image = t == s.find_type(Reflect<image::Image>::name);
     constexpr size_t kInline = 16;
     Hash128 inline_now[kInline];
     std::vector<Hash128> many;
@@ -516,14 +547,14 @@ void Payloads::refresh(Store& s, Id id, TypeId t, uint64_t step) {
         }
     for (auto e = held.begin(); e != held.end();) {
         if (e->first == t) {
-            ref(e->second, -1, step);
+            ref(e->second, -1, step, image);
             e = held.erase(e);
         } else {
             ++e;
         }
     }
     for (size_t k = 0; k < n; ++k) {
-        ref(now[k], +1, step);
+        ref(now[k], +1, step, image);
         held.emplace_back(t, now[k]);
     }
     if (held.empty()) held_.erase(id.v);
@@ -537,7 +568,7 @@ void Payloads::observe(World& w, std::span<const Change> changes, std::span<cons
         if (op.op == Op::Destroy) {
             auto* held = held_.find(op.id.v);
             if (!held) continue;
-            for (auto& [t, h] : *held) ref(h, -1, step);
+            for (auto& [t, h] : *held) ref(h, -1, step, t == s.find_type(Reflect<image::Image>::name));
             held_.erase(op.id.v);
         } else if (op.op == Op::Create && op.type < s.tables.n) {
             for (uint32_t i = 0; i < s.tables[op.type].ntypes; ++i) refresh(s, op.id, s.tables[op.type].types[i], step);
