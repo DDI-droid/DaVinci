@@ -308,6 +308,40 @@ TEST_CASE("other node: two independent node processes share a board while one go
     CHECK(main.tells(board, count, "2 strokes"));
 }
 
+TEST_CASE("other node code: the library runs again after either machine restarts") {
+    MainNode main;
+    Asking pad(main.pairing());
+    const std::uint64_t board = open_new(pad, "First");
+    OtherNode other;
+    other.join(main);
+    REQUIRE_MESSAGE(main.tells(board, kNodes, kUp), text_of(other.log));
+    const Run put = clang(main.board(board), "", R"cpp(
+#include "agent/api.hpp"
+#include "davinci/framework.hpp"
+struct RemoteRestart { int value = 0; };
+static void after_restart(dv::World& w) { w.query<RemoteRestart>().each([](dv::Id, RemoteRestart& r) { ++r.value; }); }
+dv::code_process::once([](dv::World& w) {
+    w.query<const dv::Node>().each([&](dv::Id id, const dv::Node&) {
+        w.set(w.create(id), RemoteRestart{});
+        w.system(dv::Machine{id}, "remote restart", after_restart);
+    });
+});
+)cpp");
+    REQUIRE_MESSAGE(put.code == 0, put.output);
+    const std::string look = R"cpp(w.query<const RemoteRestart>().each([](dv::Id, const RemoteRestart& r) { if (r.value > 20) dv::code_process::print("restart runs"); });)cpp";
+    REQUIRE_MESSAGE(main.tells(board, look, "restart runs"), text_of(other.log));
+    main.restart();
+    REQUIRE_FALSE(pad.open(board).empty());
+    REQUIRE_MESSAGE(main.tells(board, kNodes, kUp), text_of(other.log));
+    main.told(board, "w.query<RemoteRestart>().each([](dv::Id, RemoteRestart& r) { r.value = -100; });");
+    REQUIRE_MESSAGE(main.tells(board, look, "restart runs"), text_of(other.log));
+    CHECK(other.node->stop() == 0);
+    other.start({});
+    REQUIRE_MESSAGE(main.tells(board, kNodes, kUp), text_of(other.log));
+    main.told(board, "w.query<RemoteRestart>().each([](dv::Id, RemoteRestart& r) { r.value = -100; });");
+    CHECK_MESSAGE(main.tells(board, look, "restart runs"), text_of(other.log));
+}
+
 TEST_CASE("other node code: a crash is told on the system and another system goes on") {
     MainNode main;
     Asking pad(main.pairing());
@@ -340,6 +374,8 @@ dv::code_process::once([](dv::World& w) {
     });
 )cpp";
     REQUIRE_MESSAGE(main.tells(board, reason, "crash reason arrived"), (put.output + text_of(other.log)));
+    main.told(board, "w.query<RemoteSurvivor>().each([](dv::Id, RemoteSurvivor& v) { v.value = -100; });");
+    REQUIRE(main.tells(board, R"cpp(w.query<const RemoteSurvivor>().each([](dv::Id, const RemoteSurvivor& v) { if (v.value < 0) dv::code_process::print("reset arrived"); });)cpp", "reset arrived"));
     const std::string alive = R"cpp(
     w.query<const RemoteSurvivor>().each([](dv::Id, const RemoteSurvivor& v) { if (v.value > 20) dv::code_process::print("survivor runs"); });
 )cpp";
