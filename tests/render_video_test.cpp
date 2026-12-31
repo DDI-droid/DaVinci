@@ -113,6 +113,7 @@ struct Decoders {
     std::vector<size_t> decoded;
     int open = 0, opened = 0, most = INT_MAX;
     std::atomic<int> in_memory = 0;
+    std::atomic<bool> decoding = false;
     // Pictures that can't be decoded, and how many fail whatever they are.
     std::set<size_t> broken;
     int fail = 0;
@@ -156,6 +157,7 @@ public:
         return Opened::Yes;
     }
     std::shared_ptr<const DecodedPicture> decode(size_t picture, std::optional<uint32_t> halvings) override {
+        all_.decoding = true;
         std::unique_lock lock(all_.m);
         all_.let_go.wait(lock, [&] { return all_.decoded.size() < all_.may; });
         all_.decoded.push_back(picture);
@@ -168,7 +170,9 @@ public:
         const auto takes = all_.takes;
         lock.unlock();
         std::this_thread::sleep_for(takes);
-        return halvings && !fails ? std::make_shared<TimedPicture>(file_->pictures[picture].from, *halvings, all_.in_memory) : nullptr;
+        auto result = halvings && !fails ? std::make_shared<TimedPicture>(file_->pictures[picture].from, *halvings, all_.in_memory) : nullptr;
+        all_.decoding = false;
+        return result;
     }
 
 private:
@@ -813,13 +817,26 @@ TEST_CASE("video player: while the app is away, only the picture on show and the
     p.shows_what_is_due(id);
     REQUIRE(p.until([&] { return p.decoders.in_memory >= 4; }));
     p.decoders.hold(true);
-    p.frames_for(20ms);
-    // The system may suspend the app right after this.
+    p.step(10);
+    REQUIRE(p.until([&] { return p.decoders.decoding.load(); }));
     p.player.rest();
-    CHECK(p.decoders.in_memory <= 2);
     p.decoders.hold(false);
+    const auto deadline = std::chrono::steady_clock::now() + 2s;
+    bool closed = false;
+    while (std::chrono::steady_clock::now() < deadline) {
+        {
+            const std::lock_guard lock(p.decoders.m);
+            closed = p.decoders.open == 0;
+        }
+        if (closed && p.decoders.in_memory <= 2) break;
+        std::this_thread::sleep_for(200us);
+    }
+    CHECK(closed);
+    CHECK(p.decoders.in_memory <= 2);
+    CHECK(p.why(id).empty());
     p.step(10);
     p.shows_what_is_due(id);
+    CHECK(p.why(id).empty());
 }
 
 TEST_CASE("video player: one that lost its decoder while the app was away goes on with another") {
