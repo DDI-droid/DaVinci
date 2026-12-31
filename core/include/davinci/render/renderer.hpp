@@ -154,8 +154,9 @@ private:
     const ShaderEntry* shader(Hash128 h, std::string& error);
     std::vector<StageCode> stages(const ShaderEntry& s, const Pipeline& pl) const;
     bool prepare(Id id, Hash128 with, Prepared& p, uint32_t width, uint32_t height, std::string& error);
-    void touch_shown(Id id);
-    void warm_near(const ViewParams& view, const RenderOptions& options, uint32_t width, uint32_t height);
+    void resource_usage(Prepared& p);
+    void touch_look(const Shown& shown);
+    void warm_near(const ViewParams& view, const RenderOptions& options);
     void tell_failure(Id id, const std::string& why);
     // How the library draws a model whose file has been read; empty for any other entity.
     Hash128 library_look(Id id) const;
@@ -231,7 +232,11 @@ private:
     MakingTime making_;
     // What this rendering shows of the board; none while it draws one entity alone.
     std::optional<ViewParams> view_;
-    std::optional<GpuScene::Near> warmed_;
+    struct Warmed { Shown look; uint64_t used = 0; };
+    std::unordered_map<uint64_t, Warmed> warmed_;
+    std::vector<Id> near_candidates_;
+    size_t near_cursor_ = 0;
+    std::optional<GpuScene::Near> collecting_near_;
     // The rendering in which an entity first found no time for a small payload, and the one whose turn it is now, whatever the time.
     std::unordered_map<uint64_t, uint64_t> late_;
     Id turn_;
