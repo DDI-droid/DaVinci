@@ -243,6 +243,19 @@ struct Full : Pad {
 
 } // namespace
 
+TEST_CASE("near view files: a small board keeps a far photo file") {
+    Pad pad;
+    Id picture;
+    pad.by_the_main_node([&] { picture = image::create(*pad.w, kRedPng, sizeof(kRedPng), at_x(3000), pad.board); });
+    const Hash128 file = pad.w->get<image::Image>(picture)->encoded;
+    pad.w->payloads().may_discard_image = [=](Hash128 h) { return h == file; };
+    for (int i = 0; i < 1202; ++i) {
+        pad.frame();
+        pad.w->payloads().sweep(pad.w->step_number(), 600);
+    }
+    CHECK(pad.w->payloads().has(file));
+}
+
 TEST_CASE("near view files: a far photo gives up its file and asks for it again when near") {
     Pad pad;
     pad.use_distances();
