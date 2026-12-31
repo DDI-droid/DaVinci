@@ -375,6 +375,35 @@ static void native_mark(dv::World&) {}
     CHECK_MESSAGE(main.tells(board, look, "native library arrived"), (put.output + text_of(other.log)));
 }
 
+TEST_CASE("other node code: its board starts a code process but no agent process") {
+    MainNode main;
+    Asking pad(main.pairing());
+    const std::uint64_t board = open_new(pad, "First");
+    OtherNode other;
+    other.join(main);
+    REQUIRE_MESSAGE(main.tells(board, kNodes, kUp), text_of(other.log));
+    const Run put = clang(main.board(board), "", R"cpp(
+#include "agent/api.hpp"
+#include "davinci/framework.hpp"
+static void idle_remote(dv::World&) {}
+dv::code_process::once([](dv::World& w) {
+    w.query<const dv::Node>().each([&](dv::Id id, const dv::Node&) {
+        w.system(dv::Machine{id}, "remote idle", idle_remote);
+    });
+});
+)cpp");
+    REQUIRE_MESSAGE(put.code == 0, put.output);
+    const pid_t board_pid = board_process(other.node->pid);
+    REQUIRE(board_pid != 0);
+    const auto code_process = [&] {
+        for (pid_t child : children_of(board_pid))
+            if (text_of("/proc/" + std::to_string(child) + "/comm") == "davinci-code-pr\n") return child;
+        return pid_t(0);
+    };
+    CHECK_MESSAGE(within(10s, [&] { return code_process() != 0; }), text_of(other.log));
+    CHECK(agent_process(board_pid) == 0);
+}
+
 TEST_CASE("other node code: an agent puts a system in the other node's tree and its result reaches the main node") {
     MainNode main;
     Asking pad(main.pairing());
