@@ -97,8 +97,12 @@ List decoded(std::span<const std::byte> bytes) {
         if (!s.code) {
             s.author.agent = in.u16();
             s.since = in.u64();
+            s.snippet = in.u32();
+            s.behavior = in.u64();
             s.why = in.str();
             s.crashed = in.u8() != 0;
+            const auto [observer, size] = in.bytes();
+            if (size) s.observer.assign(observer, observer + size);
             continue;
         }
         s.snippet = in.u32();
@@ -214,8 +218,11 @@ void set_list(World& w, Id machine, const List& list) {
         if (!s.code) {
             out.u16(s.author.agent);
             out.u64(s.since);
+            out.u32(s.snippet);
+            out.u64(s.behavior);
             out.str(s.why);
             out.u8(s.crashed);
+            out.bytes(s.observer.data(), s.observer.size());
             continue;
         }
         out.u32(s.snippet);
