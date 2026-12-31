@@ -460,7 +460,6 @@ TEST_CASE("program touch: an iPad whose app ends without a goodbye and is back b
     const std::string saved = r.dir.path + "/pad";
     auto saver = std::make_unique<dv::save::Saver>(r.pad().w(), saved, 1);
     const Id iPad = r.pad().here;
-    const auto link = r.main.network->link_of(dv::machines::end_to(r.w, dv::kMainMachine, iPad));
     r.w.on_set<dv::ConnectionState>("test.away", [&](World& w, Id end, const dv::ConnectionState& now) { away += w.parent(end) == dv::kMainMachine && now.status != dv::ConnectionStatus::Up; });
     auto hands = std::make_unique<Hands>(r.pad());
     hands->touch(1, Phase::Down, t.at({40, 50}));
@@ -480,7 +479,8 @@ TEST_CASE("program touch: an iPad whose app ends without a goodbye and is back b
     std::unique_ptr<IPad> back = app(std::move(again));
     REQUIRE(quic_test::wait_until([&] {
         back->w().step();
-        return r.main.stack->link_stats(link)->connections == 2 && quic_test::up(back->w(), iPad, dv::kMainMachine);
+        const auto line = back->machine.stack->link_stats(back->machine.network->main_link());
+        return line && line->connections == 1 && quic_test::up(back->w(), iPad, dv::kMainMachine);
     }, quic_test::kJoinMs));
     std::this_thread::sleep_for(50ms);
     r.join(std::move(back));

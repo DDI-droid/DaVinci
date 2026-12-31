@@ -92,8 +92,22 @@ struct FullBoard {
         x = joining("n4-x", dv::MachineKind::IPad, main, std::move(start));
         forest.machines.push_back(&x);
     }
+    // From the next app on the line is the one way between the two, after a break too: the main node names no other address, and the iPad listens nowhere, as the app does.
+    void only_the_line() {
+        main.world->system(World::Phase::Receive, "test.line", [at = *dv::machines::parse(line.address())](World& w) {
+            const dv::Addresses* named = w.get<dv::Addresses>(dv::kMainMachine);
+            if (named && std::memcmp(named->list, &at, sizeof(at)) != 0) w.set(dv::kMainMachine, dv::Addresses{{at}, 1, {}});
+        });
+        tune = [before = tune](QuicConfig& config) {
+            if (before) before(config);
+            config.listen.clear();
+        };
+        forest.run(1);
+    }
     World& xw() { return *x.world; }
     LinkId link_to_x() { return main.network->link_of(dv::machines::end_to(*main.world, dv::kMainMachine, xe)); }
+    // Counted on the iPad, as the main node also counts a dial that the iPad drops because an address named earlier answers.
+    uint64_t connections() { return x.stack->link_stats(x.network->main_link())->connections; }
     // Steps as often as an iPad does, until it holds.
     template <class Predicate> bool until(Predicate&& done) {
         const auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(kJoinMs);
@@ -680,13 +694,14 @@ TEST_CASE("sync: an iPad whose connection breaks while a full board comes gets t
         unbroken = whole.x.sync->payload_records();
     }
     FullBoard b({}, 1000, WholeBoard::shipped());
+    b.only_the_line();
     b.joined();
     REQUIRE(b.all_here() < b.shapes / 2);
     const LinkId link = b.link_to_x();
-    const uint64_t connections = b.main.stack->link_stats(link)->connections;
+    const uint64_t connections = b.connections();
     REQUIRE(QuicStackTesting::break_connection(*b.main.stack, link));
     CHECK(b.until([&] { return b.all_here() == b.shapes; }));
-    CHECK(b.main.stack->link_stats(link)->connections == connections + 1);
+    CHECK(b.connections() == connections + 1);
     CHECK(b.x.sync->held() == 0);
     // What its own code reads may come by itself.
     CHECK(b.x.sync->payload_records() <= unbroken + b.x.sync->asks());
@@ -1050,18 +1065,20 @@ TEST_CASE("sync: a connection that breaks while a full board comes in pieces goe
     uint64_t unbroken = 0;
     {
         PlainBoard whole;
+        whole.only_the_line();
         whole.joined();
         REQUIRE(whole.until([&] { return whole.all_there() == whole.shapes; }));
         unbroken = whole.sent();
     }
     PlainBoard b;
+    b.only_the_line();
     b.joined();
     REQUIRE(b.all_there() < b.shapes / 2);
     const LinkId link = b.link_to_x();
-    const uint64_t connections = b.main.stack->link_stats(link)->connections;
+    const uint64_t connections = b.connections();
     REQUIRE(QuicStackTesting::break_connection(*b.main.stack, link));
     CHECK(b.until([&] { return b.all_there() == b.shapes; }));
-    CHECK(b.main.stack->link_stats(link)->connections == connections + 1);
+    CHECK(b.connections() == connections + 1);
     CHECK(b.sent() < unbroken * 5 / 4);
 }
 
