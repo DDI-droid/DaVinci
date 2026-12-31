@@ -1285,6 +1285,61 @@ bool Renderer::prepare(Id id, Hash128 with, Prepared& p, uint32_t width, uint32_
     return prepare_described(p, width, height, error);
 }
 
+void Renderer::touch_shown(Id id) {
+    const auto shown = shown_.find(id.v);
+    if (shown == shown_.end()) return;
+    const auto desc = descriptions_.find(shown->second.description);
+    if (desc != descriptions_.end()) {
+        desc->second.used = rendering_;
+        for (const Pipeline& p : desc->second.d->pipelines)
+            if (const auto s = shaders_.find(p.shader); s != shaders_.end()) s->second.used = rendering_;
+        for (const Resource& r : desc->second.d->resources) {
+            if (r.kind == Kind::Sampler) {
+                const auto s = samplers_.find(std::to_string(int(r.filter)) + "/" + std::to_string(int(r.address)));
+                if (s != samplers_.end()) s->second.used = rendering_;
+            } else if (r.origin == Origin::Constant) {
+                const auto c = constants_.find(hex(shown->second.description) + "/" + r.name);
+                if (c != constants_.end()) c->second.used = rendering_;
+            }
+        }
+    }
+    for (const auto& p : shown->second.pipelines) p->used = rendering_;
+    for (const auto& [name, h] : shown->second.payloads) {
+        const PayloadKey first{h, {}, 0, {}};
+        for (auto p = payload_data_.lower_bound(first); p != payload_data_.end() && p->first.payload == h; ++p) p->second.kept.used = rendering_;
+        for (auto p = coming_.lower_bound(first); p != coming_.end() && p->first.payload == h; ++p) p->second->used = rendering_;
+    }
+}
+
+void Renderer::warm_near(const ViewParams& view, const RenderOptions& options, uint32_t width, uint32_t height) {
+    if (!making_.shown || options.only) return;
+    const GpuScene::Near boxes = scene_->near_boxes(*making_.shown);
+    const bool changed = !warmed_ || !(*warmed_ == boxes);
+    warmed_ = boxes;
+    if (!changed && rendering_ % 30) return;
+    const auto warm = [&](Id id, Hash128 look, bool draws_it) {
+        const WorldPlacement* at = scene_->drawn_at(id);
+        if (!at || !look || !scene_->draws(id, options.methods) || in_view(view, *at, w_.has<Bounds>(id))) return;
+        const auto previous = shown_.find(id.v);
+        if (previous == shown_.end() && !draws_it && !scene_->belongs_here(id, options.methods)) return;
+        const Box2 bounds{{at->bmin.x, at->bmin.y}, {at->bmax.x, at->bmax.y}};
+        if (w_.has<Bounds>(id) && !boxes.goes.overlaps(bounds)) return;
+        touch_shown(id);
+        if (w_.has<Bounds>(id) && !boxes.comes.overlaps(bounds)) return;
+        if (Clock::now() >= making_.until) return;
+        const Payloads::For for_entity(w_.payloads(), id);
+        Prepared p;
+        std::string error;
+        to_come_ = loading_ = false;
+        prepare(id, look, p, width, height, error);
+        for (Pooled& pooled : pool_) pooled.busy = false;
+    };
+    w_.query<const RenderDescription>().each([&](Id id, const RenderDescription& d) { warm(id, d.description, false); });
+    w_.query<const model::Model>().without<RenderDescription>().each([&](Id id, const model::Model&) {
+        warm(id, library_look(id), !w_.has<StreamSink>(id) || w_.has<RenderFailure>(id));
+    });
+}
+
 // Once for each description, whichever machine is first.
 void Renderer::tell_failure(Id id, const std::string& why) {
     const RenderDescription* own = w_.get<RenderDescription>(id);
@@ -1474,6 +1529,7 @@ RenderResult Renderer::render(const ViewParams& view, DeviceHandle target, uint3
         for (size_t i = 0; i < pool_.size(); ++i)
             if (std::exchange(pool_[i].busy, false)) lent.insert(i);
     }
+    warm_near(view, options, width, height);
     for (const size_t i : lent) pool_[i].busy = true;
     Prepared scene;
     bool scene_ready = false;
