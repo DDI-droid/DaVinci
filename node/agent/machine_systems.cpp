@@ -17,6 +17,17 @@ constexpr const char* kGoesOn = "a system in an iPad's tree goes on running, so 
 
 template <class All, class T> bool contains(const All& all, const T& value) { return std::find(all.begin(), all.end(), value) != all.end(); }
 
+std::span<const std::byte> library_for(const compiler::Code& code, Processor processor) {
+#if defined(__aarch64__)
+    constexpr auto own = ProcessorType::Arm64;
+#elif defined(__x86_64__)
+    constexpr auto own = ProcessorType::X64;
+#else
+    constexpr auto own = ProcessorType::None;
+#endif
+    return processor.type == own && own != ProcessorType::None ? std::span<const std::byte>(code.library) : std::span<const std::byte>{};
+}
+
 bool is_davincis(const World& w, const std::string& name) {
     const std::vector<World::LibraryInfo> library = w.library();
     return std::any_of(library.begin(), library.end(), [&](const World::LibraryInfo& own) { return own.name == name; });
@@ -62,7 +73,7 @@ void MachineSystems::put(const SystemEntry& s, uint16_t agent) {
 
 // A name there is one system or one observer. An observer that its own agent hands in again is replaced, as on the main node.
 std::string MachineSystems::put(const New& n, uint16_t agent) {
-    if (!w_.alive(n.machine) || !w_.has<IPad>(n.machine)) return "agents' code runs on the main node and on iPads so far, and this is no iPad";
+    if (!w_.alive(n.machine) || (!w_.has<IPad>(n.machine) && !w_.has<Node>(n.machine))) return "this is no iPad or node";
     std::optional<List> list = tree_systems::list(w_, n.machine);
     if (!list) return "the list of its systems is still being read; send this again";
     auto s = std::find_if(list->begin(), list->end(), [&](const Listed& each) { return each.name == n.name; });
@@ -76,7 +87,11 @@ std::string MachineSystems::put(const New& n, uint16_t agent) {
     if (there && !replaces) return "the name is taken there by " + whose(*s, agent) + "; give this one another name, or " + (hears || n.observer ? away : "change that one with replace_system");
     const auto code = compiled(n);
     if (!code) return "it was not compiled for an iPad: its code is a function or a lambda of a snippet, named where the call stands";
-    const Hash128 stored = store(code->second);
+    if (w_.has<Node>(n.machine)) {
+        const Processor* processor = w_.get<Processor>(n.machine);
+        if (!processor || library_for(code->second, *processor).empty()) return "its processor is not supported by this node's compiler";
+    }
+    const Hash128 stored = store(code->second, n.machine);
     if (!stored) return "the board can't have a component that it uses";
     if (!there) {
         s = list->insert(list->end(), Listed{});
@@ -95,7 +110,7 @@ std::string MachineSystems::put(const New& n, uint16_t agent) {
 }
 
 // The newest snippet that has this function by this name; one at rest isn't compiled again for new fields. A lambda has no name of its own, and only the snippet it stands in can have handed it in.
-std::optional<std::pair<uint32_t, compiler::IPadCode>> MachineSystems::compiled(const New& n) const {
+std::optional<std::pair<uint32_t, compiler::Code>> MachineSystems::compiled(const New& n) const {
     const std::vector<KeptSnippet>& all = host_.session().snippets;
     const auto newest = [&](uint64_t behavior, auto&& also) {
         return std::find_if(all.rbegin(), all.rend(), [&](const KeptSnippet& s) { return !s.rests && !s.code.empty() && contains(s.on_ipads, std::pair(n.name, behavior)) && also(s); });
@@ -105,13 +120,24 @@ std::optional<std::pair<uint32_t, compiler::IPadCode>> MachineSystems::compiled(
     if (from == all.rend()) from = newest(0, [&](const KeptSnippet& s) { return contains(s.functions, n.behavior); });
     compiler::Code code;
     if (from == all.rend() || !compiler::decode(from->code, code)) return std::nullopt;
-    return std::pair(from->id, std::move(code.ipad));
+    return std::pair(from->id, std::move(code));
 }
 
-Hash128 MachineSystems::store(const compiler::IPadCode& code) {
-    for (const TypeDesc& d : code.components)
+Hash128 MachineSystems::store(const compiler::Code& code, Id machine) {
+    if (w_.has<Node>(machine)) {
+        const Processor* processor = w_.get<Processor>(machine);
+        if (!processor) return {};
+        const auto library = library_for(code, *processor);
+        if (library.empty()) return {};
+        for (const auto& record : code.records)
+            if (bring_type(w_, record.desc) == kNoType) return {};
+        for (const auto& record : code.used_records)
+            if (bring_type(w_, record.desc) == kNoType) return {};
+        return w_.payloads().put(library.data(), library.size(), w_.step_number());
+    }
+    for (const TypeDesc& d : code.ipad.components)
         if (bring_type(w_, d) == kNoType) return {};
-    return w_.payloads().put(code.module.data(), code.module.size(), w_.step_number());
+    return w_.payloads().put(code.ipad.module.data(), code.ipad.module.size(), w_.step_number());
 }
 
 // What is refused replaces nothing, so a system goes only by replace_system. Until a list is here, all that a snippet puts into trees may be in it.
@@ -158,7 +184,7 @@ bool MachineSystems::follow(Id machine) {
         const auto from = std::find_if(all.begin(), all.end(), [&](const KeptSnippet& each) { return each.id == s.snippet; });
         compiler::Code code;
         if (from == all.end() || !compiler::decode(from->code, code)) continue;
-        if (const Hash128 stored = store(code.ipad)) s.code = stored;
+        if (const Hash128 stored = store(code, machine)) s.code = stored;
     }
     if (now != *had) tree_systems::set_list(w_, machine, now);
     return true;
