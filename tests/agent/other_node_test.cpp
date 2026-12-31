@@ -18,6 +18,9 @@
 #include <vector>
 
 #include "davinci/net/cluster.hpp"
+#include "davinci/lib/routing.hpp"
+#include "davinci/lib/wires.hpp"
+#include "davinci/payloads.hpp"
 #include "node_support.hpp"
 #include "pad.hpp"
 
@@ -308,6 +311,219 @@ TEST_CASE("other node: two independent node processes share a board while one go
     CHECK(main.tells(board, count, "2 strokes"));
 }
 
+TEST_CASE("other node code: native code need not compile for an iPad") {
+    MainNode main;
+    Asking pad(main.pairing());
+    const std::uint64_t board = open_new(pad, "First");
+    OtherNode other;
+    other.join(main);
+    REQUIRE_MESSAGE(main.tells(board, kNodes, kUp), text_of(other.log));
+    const Run put = clang(main.board(board), "", R"cpp(
+#include "agent/api.hpp"
+#include "davinci/framework.hpp"
+struct NativeOnly { int value = 0; };
+static void native_only(dv::World& w) {
+    w.query<NativeOnly>().each([&](dv::Id, NativeOnly& v) {
+        if (v.value < 0) w.remove_system("unused");
+        v.value = 42;
+    });
+}
+dv::code_process::once([](dv::World& w) {
+    w.query<const dv::Node>().each([&](dv::Id id, const dv::Node&) {
+        w.set(w.create(id), NativeOnly{});
+        w.system(dv::Machine{id}, "native only", native_only);
+    });
+});
+)cpp");
+    REQUIRE_MESSAGE(put.code == 0, put.output);
+    const std::string look = R"cpp(w.query<const NativeOnly>().each([](dv::Id, const NativeOnly& v) { if (v.value == 42) dv::code_process::print("native only ran"); });)cpp";
+    CHECK_MESSAGE(main.tells(board, look, "native only ran"), text_of(other.log));
+}
+
+TEST_CASE("other node code: its wired result reaches an iPad without its library") {
+    MainNode main;
+    Asking asking(main.pairing());
+    const std::uint64_t board = open_new(asking, "First");
+    Pad app(main.pairing(), {}, 0, "node-code-pad", nullptr, board);
+    dv::wires::Wires wires(app.w(), *app.machine.network);
+    REQUIRE(app.until([&] { return app.machine.sync->joined() && app.board(); }));
+    int received = 0;
+    app.w().on<dv::input::Tap>([&](dv::World&, dv::Id, const dv::input::Tap&) { ++received; });
+    OtherNode other;
+    other.join(main);
+    REQUIRE_MESSAGE(main.tells(board, kNodes, kUp), text_of(other.log));
+    const Run put = clang(main.board(board), "", R"cpp(
+#include "agent/api.hpp"
+#include "davinci/framework.hpp"
+#include "davinci/lib/tree_systems.hpp"
+struct RemoteSignal { int value = 0; };
+static void send_remote(dv::World& w) {
+    w.query<RemoteSignal>().each([](dv::Id, RemoteSignal& signal) { signal.value = 1; });
+}
+dv::code_process::once([](dv::World& w) {
+    w.query<const dv::Node>().each([&](dv::Id id, const dv::Node&) {
+        w.set(w.create(id), RemoteSignal{});
+        w.system(dv::Machine{id}, "remote sender", send_remote);
+    });
+});
+)cpp");
+    REQUIRE_MESSAGE(put.code == 0, put.output);
+    const Run bridge = clang(main.board(board), "", R"cpp(
+#include "davinci/lib/routing.hpp"
+#include "davinci/lib/wires.hpp"
+dv::code_process::once([](dv::World& w) {
+    w.query<const dv::IPad>().each([&](dv::Id id, const dv::IPad&) {
+        w.set(w.create(dv::kMainMachine), dv::SendTo<dv::input::Tap>{id});
+    });
+});
+dv::code_process::system("relay remote signal", [](dv::World& w) {
+    bool ready = false;
+    w.query<const RemoteSignal>().each([&](dv::Id, const RemoteSignal& signal) { ready |= signal.value == 1; });
+    if (ready) w.query<const dv::SendTo<dv::input::Tap>>().each([&](dv::Id id, const dv::SendTo<dv::input::Tap>&) { w.emit(id, dv::input::Tap{}); });
+});
+)cpp");
+    REQUIRE_MESSAGE(bridge.code == 0, bridge.output);
+    CHECK_MESSAGE(app.until([&] { return received > 0; }), (put.output + bridge.output + text_of(other.log)));
+    const std::string hash = main.told(board, R"cpp(
+    w.query<const dv::Node>().each([&](dv::Id id, const dv::Node&) {
+        for (const auto& s : dv::tree_systems::list(w, id).value_or(std::vector<dv::tree_systems::Listed>{}))
+            if (s.name == "remote sender") dv::code_process::print("native-hash=" + std::to_string(s.code.lo) + "," + std::to_string(s.code.hi));
+    });
+)cpp");
+    const auto pos = hash.find("native-hash=");
+    REQUIRE_MESSAGE(pos != std::string::npos, hash);
+    const std::string numbers = hash.substr(pos + 12);
+    const auto comma = numbers.find(',');
+    REQUIRE(comma != std::string::npos);
+    const dv::Hash128 library{std::stoull(numbers.substr(0, comma)), std::stoull(numbers.substr(comma + 1))};
+    CHECK(bool(library));
+    CHECK_FALSE(app.w().payloads().has(library));
+    CHECK_FALSE(app.w().payloads().being_read(library));
+    CHECK(app.w().payloads().refs(library) == 0);
+}
+
+TEST_CASE("other node code: the library runs again after either machine restarts") {
+    MainNode main;
+    Asking pad(main.pairing());
+    const std::uint64_t board = open_new(pad, "First");
+    OtherNode other;
+    other.join(main);
+    REQUIRE_MESSAGE(main.tells(board, kNodes, kUp), text_of(other.log));
+    const Run put = clang(main.board(board), "", R"cpp(
+#include "agent/api.hpp"
+#include "davinci/framework.hpp"
+struct RemoteRestart { int value = 0; };
+static void after_restart(dv::World& w) { w.query<RemoteRestart>().each([](dv::Id, RemoteRestart& r) { ++r.value; }); }
+dv::code_process::once([](dv::World& w) {
+    w.query<const dv::Node>().each([&](dv::Id id, const dv::Node&) {
+        w.set(w.create(id), RemoteRestart{});
+        w.system(dv::Machine{id}, "remote restart", after_restart);
+    });
+});
+)cpp");
+    REQUIRE_MESSAGE(put.code == 0, put.output);
+    const std::string look = R"cpp(w.query<const RemoteRestart>().each([](dv::Id, const RemoteRestart& r) { if (r.value > 20) dv::code_process::print("restart runs"); });)cpp";
+    REQUIRE_MESSAGE(main.tells(board, look, "restart runs"), text_of(other.log));
+    main.restart();
+    REQUIRE_FALSE(pad.open(board).empty());
+    REQUIRE_MESSAGE(main.tells(board, kNodes, kUp), text_of(other.log));
+    main.told(board, "w.query<RemoteRestart>().each([](dv::Id, RemoteRestart& r) { r.value = -100; });");
+    REQUIRE_MESSAGE(main.tells(board, look, "restart runs"), text_of(other.log));
+    CHECK(other.node->stop() == 0);
+    other.start({});
+    REQUIRE_MESSAGE(main.tells(board, kNodes, kUp), text_of(other.log));
+    main.told(board, "w.query<RemoteRestart>().each([](dv::Id, RemoteRestart& r) { r.value = -100; });");
+    CHECK_MESSAGE(main.tells(board, look, "restart runs"), text_of(other.log));
+}
+
+TEST_CASE("other node code: a crash is told on the system and another system goes on") {
+    MainNode main;
+    Asking pad(main.pairing());
+    const std::uint64_t board = open_new(pad, "First");
+    OtherNode other;
+    other.join(main);
+    REQUIRE_MESSAGE(main.tells(board, kNodes, kUp), text_of(other.log));
+    const pid_t before = board_process(other.node->pid);
+    const Run put = clang(main.board(board), "", R"cpp(
+#include <cstdlib>
+#include "agent/api.hpp"
+#include "davinci/framework.hpp"
+#include "davinci/lib/tree_systems.hpp"
+struct RemoteSurvivor { int value = 0; };
+static void survive(dv::World& w) { w.query<RemoteSurvivor>().each([](dv::Id, RemoteSurvivor& v) { ++v.value; }); }
+static void crash_remote(dv::World&) { std::abort(); }
+dv::code_process::once([](dv::World& w) {
+    w.query<const dv::Node>().each([&](dv::Id id, const dv::Node&) {
+        w.set(w.create(id), RemoteSurvivor{});
+        w.system(dv::Machine{id}, "survivor", survive);
+        w.system(dv::Machine{id}, "remote crash", crash_remote);
+    });
+});
+)cpp");
+    REQUIRE_MESSAGE(put.code == 0, put.output);
+    const std::string reason = R"cpp(
+    w.query<const dv::Node>().each([&](dv::Id id, const dv::Node&) {
+        for (const auto& s : dv::tree_systems::list(w, id).value_or(std::vector<dv::tree_systems::Listed>{}))
+            if (s.name == "remote crash" && !s.why.empty()) dv::code_process::print("crash reason arrived");
+    });
+)cpp";
+    REQUIRE_MESSAGE(main.tells(board, reason, "crash reason arrived"), (put.output + text_of(other.log)));
+    main.told(board, "w.query<RemoteSurvivor>().each([](dv::Id, RemoteSurvivor& v) { v.value = -100; });");
+    REQUIRE(main.tells(board, R"cpp(w.query<const RemoteSurvivor>().each([](dv::Id, const RemoteSurvivor& v) { if (v.value < 0) dv::code_process::print("reset arrived"); });)cpp", "reset arrived"));
+    const std::string alive = R"cpp(
+    w.query<const RemoteSurvivor>().each([](dv::Id, const RemoteSurvivor& v) { if (v.value > 20) dv::code_process::print("survivor runs"); });
+)cpp";
+    CHECK_MESSAGE(main.tells(board, alive, "survivor runs"), text_of(other.log));
+    CHECK(board_process(other.node->pid) == before);
+    CHECK(main.tells(board, kNodes, kUp));
+}
+
+TEST_CASE("other node code: a new version replaces a system and removing it stops its changes") {
+    MainNode main;
+    Asking pad(main.pairing());
+    const std::uint64_t board = open_new(pad, "First");
+    OtherNode other;
+    other.join(main);
+    REQUIRE_MESSAGE(main.tells(board, kNodes, kUp), text_of(other.log));
+    const Run first = clang(main.board(board), "", R"cpp(
+#include "agent/api.hpp"
+#include "davinci/framework.hpp"
+struct RemoteVersion { int value = 0; };
+static void version_one(dv::World& w) {
+    w.query<RemoteVersion>().each([](dv::Id, RemoteVersion& v) { v.value = 1; });
+}
+dv::code_process::once([](dv::World& w) {
+    w.query<const dv::Node>().each([&](dv::Id id, const dv::Node&) {
+        w.set(w.create(id), RemoteVersion{});
+        w.system(dv::Machine{id}, "remote version", version_one);
+    });
+});
+)cpp");
+    REQUIRE_MESSAGE(first.code == 0, first.output);
+    const auto look = [](int value) {
+        return "w.query<const RemoteVersion>().each([](dv::Id, const RemoteVersion& v) { if (v.value == " + std::to_string(value) +
+               ") dv::code_process::print(\"version arrived\"); });";
+    };
+    REQUIRE_MESSAGE(main.tells(board, look(1), "version arrived"), text_of(other.log));
+    const Run second = clang(main.board(board), "", R"cpp(
+static void version_two(dv::World& w) {
+    w.query<RemoteVersion>().each([](dv::Id, RemoteVersion& v) { v.value = 2; });
+}
+dv::code_process::once([](dv::World& w) {
+    w.query<const dv::Node>().each([&](dv::Id id, const dv::Node&) { w.replace_system(dv::Machine{id}, "remote version", version_two); });
+});
+)cpp");
+    REQUIRE_MESSAGE(second.code == 0, second.output);
+    REQUIRE_MESSAGE(main.tells(board, look(2), "version arrived"), (second.output + text_of(other.log)));
+    main.told(board, R"cpp(
+    w.query<const dv::Node>().each([&](dv::Id id, const dv::Node&) { w.remove_system(dv::Machine{id}, "remote version"); });
+    w.query<RemoteVersion>().each([](dv::Id, RemoteVersion& v) { v.value = 3; });
+)cpp");
+    REQUIRE(main.tells(board, look(3), "version arrived"));
+    std::this_thread::sleep_for(1s);
+    CHECK(main.told(board, look(3)).find("version arrived") != std::string::npos);
+}
+
 TEST_CASE("other node code: a different processor leaves its reason on the system list") {
     MainNode main;
     Asking pad(main.pairing());
@@ -368,7 +584,8 @@ static void native_mark(dv::World&) {}
             const auto* bytes = w.payloads().fetch(s.code, w.step_number());
             if (!bytes || bytes->size() < 4) continue;
             const auto* p = reinterpret_cast<const unsigned char*>(bytes->data());
-            if (p[0] == 0x7f && p[1] == 'E' && p[2] == 'L' && p[3] == 'F') dv::code_process::print("native library arrived");
+            if (p[0] == 0x7f && p[1] == 'E' && p[2] == 'L' && p[3] == 'F' && !s.native.empty() && s.behavior)
+                dv::code_process::print("native library arrived");
         }
     });
 )cpp";

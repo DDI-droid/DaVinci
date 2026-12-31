@@ -106,6 +106,10 @@ List decoded(std::span<const std::byte> bytes) {
         s.since = in.u64();
         s.why = in.str();
         s.crashed = !s.why.empty();
+        s.behavior = in.u64();
+        const auto [native, size] = in.bytes();
+        if (size) s.native.assign(native, native + size);
+        for (uint32_t n = in.u32(); n && !in.done(); --n) s.libraries.push_back(in.get<Hash128>());
     }
     return list;
 }
@@ -214,6 +218,10 @@ void set_list(World& w, Id machine, const List& list) {
         out.u8(s.author_on);
         out.u64(s.since);
         out.str(s.why);
+        out.u64(s.behavior);
+        out.bytes(s.native.data(), s.native.size());
+        out.u32(uint32_t(s.libraries.size()));
+        for (Hash128 library : s.libraries) out.put(library);
     }
     w.set(machine, TreeSystems{w.payloads().put(out.buf().data(), out.size(), w.step_number())});
 }
@@ -222,8 +230,10 @@ bool is_list(std::span<const std::byte> start) { return Reader(start).u32() == k
 
 std::vector<Hash128> code_in(std::span<const std::byte> list) {
     std::vector<Hash128> code;
-    for (const Listed& s : decoded(list))
+    for (const Listed& s : decoded(list)) {
         if (s.code) code.push_back(s.code);
+        code.insert(code.end(), s.libraries.begin(), s.libraries.end());
+    }
     return code;
 }
 
@@ -266,7 +276,11 @@ void Follower::follow_davincis(const List& list) {
     }
 }
 
-const PayloadBytes* Follower::code_of(const Listed& s) { return w_.payloads().fetch(s.code, w_.step_number()); }
+const PayloadBytes* Follower::code_of(const Listed& s) {
+    for (Hash128 library : s.libraries)
+        if (!w_.payloads().fetch(library, w_.step_number())) return nullptr;
+    return w_.payloads().fetch(s.code, w_.step_number());
+}
 
 // Those that the list doesn't have any more, and those whose new code is here.
 void Follower::leave_out_agents(const List& list) {
