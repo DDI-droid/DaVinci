@@ -20,10 +20,14 @@ public:
     RemoteSystems(SharedWorld& shared, World& world, HostSettings settings)
         : w_(world), host_(shared, without_agent(std::move(settings))), telling_(world, host_), systems_(world, host_, telling_) {
         host_.on_loaded = [this](const LoadResult& loaded) { systems_.loaded(loaded.registered); };
+        telling_.on_say = [this](const std::string& who, const std::string& text) {
+            if (who.starts_with("system ") && ended_.contains(who.substr(7))) reasons_[who.substr(7)] = text;
+        };
         host_.on_asked = [this](const Registered&, uint16_t agent) { host_.tell(agent, "this node cannot compile new code"); };
     }
 
     std::string add(Id machine, const std::string& name, Author author, std::function<void(const std::string&)> ended) {
+        machine_ = machine;
         const auto list = tree_systems::list(w_, machine);
         if (!list) return "the machine's system list is not here";
         SessionState session;
@@ -76,6 +80,15 @@ public:
         if (!started_) return;
         host_.wake();
         host_.poll();
+        telling_.tell();
+        if (!reasons_.empty()) {
+            if (auto list = tree_systems::list(w_, machine_)) {
+                for (auto& s : *list)
+                    if (const auto reason = reasons_.find(s.name); reason != reasons_.end()) s.why = reason->second;
+                tree_systems::set_list(w_, machine_, *list);
+                reasons_.clear();
+            }
+        }
         for (const auto& s : w_.systems()) {
             const auto found = ended_.find(s.name);
             if (found == ended_.end() || !s.crashed) continue;
@@ -92,6 +105,8 @@ private:
     Telling telling_;
     SystemTurns systems_;
     std::map<std::string, std::function<void(const std::string&)>> ended_;
+    std::map<std::string, std::string> reasons_;
+    Id machine_;
     bool started_ = false;
 };
 

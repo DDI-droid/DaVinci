@@ -97,7 +97,7 @@ List decoded(std::span<const std::byte> bytes) {
             s.author.agent = in.u16();
             s.since = in.u64();
             s.why = in.str();
-            s.crashed = !s.why.empty();
+            s.crashed = in.u8() != 0;
             continue;
         }
         s.snippet = in.u32();
@@ -105,7 +105,7 @@ List decoded(std::span<const std::byte> bytes) {
         s.author_on = in.u8() != 0;
         s.since = in.u64();
         s.why = in.str();
-        s.crashed = !s.why.empty();
+        s.crashed = in.u8() != 0;
         s.behavior = in.u64();
         const auto [native, size] = in.bytes();
         if (size) s.native.assign(native, native + size);
@@ -211,6 +211,7 @@ void set_list(World& w, Id machine, const List& list) {
             out.u16(s.author.agent);
             out.u64(s.since);
             out.str(s.why);
+            out.u8(s.crashed);
             continue;
         }
         out.u32(s.snippet);
@@ -218,6 +219,7 @@ void set_list(World& w, Id machine, const List& list) {
         out.u8(s.author_on);
         out.u64(s.since);
         out.str(s.why);
+        out.u8(s.crashed);
         out.u64(s.behavior);
         out.bytes(s.native.data(), s.native.size());
         out.u32(uint32_t(s.libraries.size()));
@@ -261,7 +263,10 @@ void Follower::follow(Id machine) {
     list_ = follow_agents(*list) ? std::optional(now) : std::nullopt;
     if (!any_ended()) return;
     for (Listed& s : *list)
-        if (const auto here = agents_.find(s.name); here != agents_.end() && here->second.is(s)) s.why = *here->second.ended;
+        if (const auto here = agents_.find(s.name); here != agents_.end() && here->second.is(s) && !here->second.ended->empty()) {
+            s.why = *here->second.ended;
+            s.crashed = !s.why.empty();
+        }
     set_list(w_, machine, *list);
 }
 

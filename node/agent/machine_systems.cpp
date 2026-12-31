@@ -119,6 +119,7 @@ std::string MachineSystems::put(const New& n, uint16_t agent) {
                 failed.author.agent = agent;
                 failed.since = w_.step_number();
                 failed.why = why;
+                failed.crashed = true;
                 list->push_back(std::move(failed));
                 tree_systems::set_list(w_, n.machine, *list);
             }
@@ -146,6 +147,7 @@ std::string MachineSystems::put(const New& n, uint16_t agent) {
     s->author.agent = agent;
     s->author_on = w_.author_enabled(agent);
     s->why.clear();
+    s->crashed = false;
     tree_systems::set_list(w_, n.machine, *list);
     return {};
 }
