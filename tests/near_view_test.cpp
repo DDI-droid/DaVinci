@@ -262,6 +262,13 @@ TEST_CASE("near view files: visible photos go first and at most eight near files
             pad.w->set(photo, at_x(250 + 20 * i));
             pad.w->set(photo, image::Image{file, 1, 1, 4, 0});
         }
+        const Id custom = pad.w->create(pad.board);
+        const Hash128 file{2000, 30};
+        near.push_back(file);
+        pad.w->set(custom, at_x(520));
+        pad.w->set(custom, image::Image{file, 1, 1, 4, 0});
+        const Description look = draws_from(*pad.w, Scope::Element, {from_world("picture", Kind::Texture, {Source::Payload, Reflect<image::Image>::name, "encoded", kImageView})});
+        pad.w->set(custom, RenderDescription{put(*pad.w, look)});
     });
     for (int i = 0; i < 180; ++i) pad.frame();
     CHECK(std::find(asked.begin(), asked.end(), visible) != asked.end());
