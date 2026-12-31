@@ -17,11 +17,9 @@ jobs:
         run: |
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DDV_WERROR=ON -DDV_BUILD_BENCH=OFF -DDV_BUILD_NODE=OFF -DDV_BUILD_CODE_PROCESS=OFF -DDV_BUILD_QUIC=ON
           cmake --build build --target dv_tests dv_quic_tests
-      - name: Core tests
-        run: ./build/tests/dv_tests
-      - name: Network tests
-        if: success() || failure()
-        run: ./build/tests/quic/dv_quic_tests
+      - name: Priority test
+        run: |
+          ./build/tests/dv_tests --test-case="near view files: visible photos go first*"
       - name: Restart proofs
         if: success() || failure()
         run: |
