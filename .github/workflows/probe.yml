@@ -1,7 +1,7 @@
-name: near-round3-red
+name: near-fold2-dirty
 on:
   push:
-    branches: ['probe/near-round3-red']
+    branches: ['probe/near-fold2-dirty']
 permissions:
   contents: read
 jobs:
@@ -19,10 +19,5 @@ jobs:
           sudo sysctl -w vm.mmap_rnd_bits=28
           cmake -S . -B plain -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DDV_WERROR=ON -DDV_BUILD_BENCH=OFF -DDV_BUILD_NODE=OFF -DDV_BUILD_CODE_PROCESS=OFF -DDV_BUILD_QUIC=ON
           cmake --build plain --target dv_tests -j 4
-      - name: Red assertion
-        run: |
-          set +e
-          ./plain/tests/dv_tests -tc='*in view takes room from offscreen outlines*' > result.txt 2>&1
-          status=$?
-          tail -40 result.txt
-          test "$status" -ne 0 && grep -q 'ERROR: CHECK' result.txt
+      - name: Whole-board count with the dirty-flag change
+        run: ./plain/tests/dv_tests -tc='*whole loaded board has no waiting-queue scans*' --duration=true
