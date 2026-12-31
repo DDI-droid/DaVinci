@@ -17,6 +17,7 @@ TEST_CASE("quic: small records flow both ways after seven seconds without networ
     send_both();
     REQUIRE(pair.wait([&] { return !pair.server_side->sink.event_times.empty() && !pair.client_side->sink.event_times.empty(); }, 5000));
     relay.block(true);
+    REQUIRE(relay.refuse(true));
     auto next = std::chrono::steady_clock::now();
     const auto end = next + std::chrono::seconds(7);
     pair.wait([&] {
@@ -27,6 +28,7 @@ TEST_CASE("quic: small records flow both ways after seven seconds without networ
         }
         return now >= end;
     }, 7100);
+    REQUIRE(relay.refuse(false));
     relay.block(false);
     const auto back = now_ns();
     send_both();

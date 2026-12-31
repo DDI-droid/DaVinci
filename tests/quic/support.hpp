@@ -169,6 +169,8 @@ public:
     void pass_up_to(From from, std::size_t bytes) { drops_[static_cast<std::size_t>(from)].passes.store(bytes); }
     // Drops every datagram both ways while on, as a link that went away.
     void block(bool on) { blocked_.store(on); }
+    // Makes the client's port unreachable until it comes back.
+    bool refuse(bool on);
     // Forwards at most that many bytes a second, both ways together, each arriving after the delay, as a slow link; before anything connects.
     void limit(std::size_t bytes_per_second, std::chrono::microseconds delay) {
         rate_.store(bytes_per_second);
@@ -206,6 +208,9 @@ private:
     std::string address_;
     std::atomic<bool> stop_{false};
     std::atomic<bool> blocked_{false};
+    std::atomic<bool> refusing_{false};
+    std::atomic<bool> refused_{false};
+    sockaddr_in front_address_{};
     std::atomic<std::size_t> rate_{0};
     std::atomic<std::int64_t> delay_us_{0};
     std::deque<UnderWay> under_way_;
