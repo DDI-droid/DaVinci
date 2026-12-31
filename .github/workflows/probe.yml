@@ -1,7 +1,7 @@
-name: near-round6-final-x64
+name: near-fold2-x64
 on:
   push:
-    branches: ['probe/near-round6-final-x64']
+    branches: ['probe/near-fold2-x64']
 permissions:
   contents: read
 jobs:
