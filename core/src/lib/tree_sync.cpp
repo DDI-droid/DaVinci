@@ -347,7 +347,7 @@ TreeSync::TreeSync(World& w, net::Links& links, SyncConfig config) : w_(w), s_(w
     each_element(s_, [&](Id id) { index_.add(id); });
     w_.payloads().ask_peers = [this](Hash128 h) { want(h); };
     if (!config_.main) w_.payloads().may_discard_image = [this](Hash128 h) {
-        if (!main_ || !main_->joined || !w_.has<IPad>(Id(w_.device(), 1)) || !outbox_.empty()) return false;
+        if (!main_ || !main_->joined || !w_.has<machines::Board>(machines::own_board(w_)) || !outbox_.empty()) return false;
         const auto* found = main_->has.find(h);
         return found && found->expired();
     };
