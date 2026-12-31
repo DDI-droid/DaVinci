@@ -659,6 +659,27 @@ TEST_CASE("near view: a full settled view does not scan waiting queues at rest")
     CHECK(full.scene().queue_scans() == before);
 }
 
+TEST_CASE("near view: an unchanged scene does not scan a waiting backlog while room stays unchanged") {
+    Pad pad;
+    pad.use_distances();
+    pad.scene().atlas().at_most(uint64_t(3) << 29);
+    const Id machine = machines::machine_of(*pad.w, machines::own_board(*pad.w));
+    pad.w->set(machine, NearView{4, 8});
+    pad.stroke(0);
+    pad.by_the_main_node([&] {
+        for (int i = 0; i < 10000; ++i) ink::create(*pad.w, scribble(i), {}, {}, at_x(500 + i % 1000));
+    });
+    REQUIRE(pad.until([&] { return pad.drawn().contains(pad.row[0].v) && pad.scene().pending_near() == 0; }));
+    const uint32_t end = pad.scene().atlas().end();
+    const uint64_t before = pad.scene().queue_scans();
+    MakingTime time;
+    time.shown = Box2{{-200, -150}, {200, 150}};
+    time.until = std::chrono::steady_clock::time_point{};
+    for (int i = 0; i < 100; ++i) pad.scene().update(1u << uint32_t(RenderMethod::IPadNative), time);
+    CHECK(pad.scene().atlas().end() == end);
+    CHECK(pad.scene().queue_scans() == before);
+}
+
 TEST_CASE("near view: what is drawn here is there at once, also when there is no room for more from elsewhere") {
     Full full;
     int missed = 0;
