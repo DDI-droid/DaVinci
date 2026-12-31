@@ -440,6 +440,8 @@ void GpuScene::update(uint32_t methods, const MakingTime& time) {
         }
         follow(*time.shown);
     }
+    const bool wake = room_seen_ != atlas_.room_revision() || view_dirty_ || pools_->later.something_new() || !to_make_.empty() || !to_refresh_.empty() || !moved_.empty() || !next_.empty();
+    room_seen_ = atlas_.room_revision();
     const bool all_now = time.until == std::chrono::steady_clock::time_point::max();
     if (all_now) line_up(time.until);
     // The other half is for lining up what came near.
@@ -500,7 +502,7 @@ void GpuScene::update(uint32_t methods, const MakingTime& time) {
             break;
         }
     }
-    if (!atlas_.full() && in_view_.empty() && (!near_ || !atlas_.pressure() || pools_->later.something_new())) pools_->later.take(time.around, !atlas_.nearly_full(), more, in_time);
+    if (!atlas_.full() && in_view_.empty() && (wake || room_seen_ != atlas_.room_revision())) pools_->later.take(time.around, !atlas_.nearly_full(), more, in_time);
     else if (pools_->later.something_new()) to_look_at_ = elements_.size();
     if (std::chrono::steady_clock::now() < until) make_told(until);
     changed_here_.clear();
