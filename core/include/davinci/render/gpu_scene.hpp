@@ -261,6 +261,7 @@ private:
     std::deque<NearTiles> came_;
     std::deque<Id> in_view_;
     bool view_dirty_ = false;
+    uint64_t room_seen_ = 0;
     size_t looked_at_ = 0, to_look_at_ = 0;
     // The system that follows the world for this scene; a second scene of the world has one of its own, "dv.scene.2".
     std::string system_ = "dv.scene";

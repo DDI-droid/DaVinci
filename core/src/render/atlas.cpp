@@ -138,7 +138,7 @@ struct Atlas::Impl {
     // How many texels have room, how many are in use, and whether an outline has found none since some were given back.
     uint64_t room = std::numeric_limits<uint32_t>::max(), used = 0;
     bool crowded = false, ordinary_refused = false;
-    uint64_t turned_away = 0, reserved = 0;
+    uint64_t turned_away = 0, reserved = 0, revision = 1;
     std::vector<Written> written;
     // Which blobs nothing held at a rendering and since when, the longest first; some are held again by now.
     std::deque<std::pair<AtlasKey, uint64_t>> idle;
@@ -191,12 +191,14 @@ struct Atlas::Impl {
             const uint32_t size = uint32_t(made.texels.size()), first = ranges.take(size);
             if (uint64_t(first) + size > room_for(at_once)) {
                 ranges.give(first, size);
+                if (!crowded) ++revision;
                 crowded = true;
                 ordinary_refused |= !at_once;
                 ++turned_away;
                 return {Found::Waiting, nullptr, k, "there is no room for it"};
             }
             used += size;
+            ++revision;
             if (at_once && used > room_for(false)) ++reserved;
             made.blob.at = first + kCoverTexels;
             write(first, std::move(made.texels));
@@ -289,13 +291,14 @@ void Atlas::sweep(uint64_t rendering) {
         if (const Blob& b = e->blob; b.texels) {
             impl_->ranges.give(b.at - kCoverTexels, kCoverTexels + b.texels);
             impl_->used -= kCoverTexels + b.texels;
+            ++impl_->revision;
             impl_->crowded = false;
         }
         impl_->entries.erase(key);
     }
 }
 
-void Atlas::at_most(uint64_t bytes) { impl_->room = bytes / 4 * 3 / sizeof(Texel); }
+void Atlas::at_most(uint64_t bytes) { impl_->room = bytes / 4 * 3 / sizeof(Texel); ++impl_->revision; }
 
 uint64_t Atlas::last_buffer() const { return impl_->room == std::numeric_limits<uint32_t>::max() ? 0 : impl_->room * sizeof(Texel); }
 
@@ -312,6 +315,8 @@ bool Atlas::pressure() const { return impl_->used + impl_->room / 8 > impl_->roo
 bool Atlas::reserve_used() const { return impl_->used > impl_->room_for(false); }
 
 uint64_t Atlas::reserve_events() const { return impl_->reserved; }
+
+uint64_t Atlas::room_revision() const { return impl_->revision; }
 
 uint64_t Atlas::turned_away() const { return impl_->turned_away; }
 
