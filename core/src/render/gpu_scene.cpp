@@ -32,12 +32,16 @@ namespace {
 // Entities to be made when there is time, by when they came and by the square of the board they are in.
 class Later {
 public:
-    void add(Id id, const Vec3d& at) {
-        if (!numbers_.try_emplace(id, next_).second) return;
+    bool add(Id id, const Vec3d& at) {
+        if (!numbers_.try_emplace(id, next_).second) return false;
         squares_[square_of(at)].push_back({id, next_});
         by_age_.push_back({id, next_++});
+        return true;
     }
     void remove(Id id) { numbers_.erase(id); }
+    bool contains(Id id) const { return numbers_.contains(id); }
+    bool take(Id id) { return numbers_.erase(id); }
+    bool empty() const { return numbers_.empty(); }
     // Whether any came since all were left over.
     bool something_new() const { return new_from_ != next_; }
     void all_left_over() { new_from_ = next_; }
@@ -261,7 +265,7 @@ void GpuScene::make_in_time(Id id) {
     const bool alive = w_.alive(id);
     if (alive && is_far(id) && !members_.contains(id.v)) return;
     const WorldPlacement* at = alive && drawn_here(id) ? w_.get<WorldPlacement>(id) : nullptr;
-    if (at) pools_->later.add(id, at->pos);
+    if (at) view_dirty_ |= pools_->later.add(id, at->pos);
     else to_make_.insert(id.v);
 }
 
@@ -296,9 +300,17 @@ bool GpuScene::is_far(Id id) const {
     return !near.overlaps({{at->bmin.x, at->bmin.y}, {at->bmax.x, at->bmax.y}});
 }
 
+bool GpuScene::in_shown(Id id) const {
+    const WorldPlacement* at = shown_ ? w_.get<WorldPlacement>(id) : nullptr;
+    return at && shown_->overlaps({{at->bmin.x, at->bmin.y}, {at->bmax.x, at->bmax.y}});
+}
+
 // Goes on round what the scene holds: what is far goes, and without room also an outline that is clearly farther away than the nearest that waits for some.
 void GpuScene::let_go(const MakingTime& time) {
-    if (!near_ || !to_look_at_) return;
+    if (!near_) return;
+    const bool urgent = atlas_.full() && (!in_view_.empty() || atlas_.reserve_used());
+    if (urgent && !to_look_at_) to_look_at_ = elements_.size();
+    if (!to_look_at_) return;
     const bool all = time.until == std::chrono::steady_clock::time_point::max();
     const double waits = atlas_.full() ? pools_->later.nearest(time.around) : std::numeric_limits<double>::infinity();
     size_t looks = all ? to_look_at_ : std::min(to_look_at_, elements_.size() / kLooks + 1), most = all ? looks : kMostGoing;
@@ -310,7 +322,7 @@ void GpuScene::let_go(const MakingTime& time) {
         if (!m) continue;
         const bool far = is_far(id);
         const WorldPlacement* at = far || m->held.empty() || m->area ? nullptr : w_.get<WorldPlacement>(id);
-        if (!far && !(at && Later::distance(at->pos, time.around) > kClearlyFarther * waits)) continue;
+        if (!far && !(at && (urgent ? !in_shown(id) : Later::distance(at->pos, time.around) > kClearlyFarther * waits))) continue;
         remove(id);
         if (!far) make_in_time(id);
         --most;
@@ -390,7 +402,14 @@ double GpuScene::shown_time() const { return smoothing_ ? smoothing_->time() : d
 
 void GpuScene::update(uint32_t methods, const MakingTime& time) {
     std::erase_if(plain_, [&](uint64_t v) { return !w_.alive(Id(v)); });
-    if (places_ && time.shown && (near_ || atlas_.half_full())) follow(*time.shown);
+    if (places_ && time.shown && (near_ || atlas_.half_full())) {
+        if (!shown_ || std::memcmp(&*shown_, &*time.shown, sizeof(Box2)) != 0) {
+            shown_ = time.shown;
+            in_view_.clear();
+            view_dirty_ = true;
+        }
+        follow(*time.shown);
+    }
     const bool all_now = time.until == std::chrono::steady_clock::time_point::max();
     if (all_now) line_up(time.until);
     // The other half is for lining up what came near.
@@ -424,7 +443,33 @@ void GpuScene::update(uint32_t methods, const MakingTime& time) {
     };
     // What was told leaves half of the time to what just came, and takes what that doesn't need.
     make_told(pools_->later.something_new() ? halfway(until) : until);
-    if (!atlas_.full()) pools_->later.take(time.around, !atlas_.nearly_full(), more, in_time);
+    if (shown_ && in_view_.empty() && view_dirty_ && !pools_->later.empty()) {
+        view_dirty_ = false;
+        places_->within(*shown_, [&](Handle h) {
+            if (pools_->later.contains(h.id) && in_shown(h.id)) in_view_.push_back(h.id);
+            if (in_view_.size() < 1024) return true;
+            view_dirty_ = true;
+            return false;
+        });
+        const auto distance = [&](Id id) {
+            const WorldPlacement* at = w_.get<WorldPlacement>(id);
+            if (!at) return std::numeric_limits<double>::infinity();
+            const double x = std::max({at->bmin.x - time.around.x, time.around.x - at->bmax.x, 0.0});
+            const double y = std::max({at->bmin.y - time.around.y, time.around.y - at->bmax.y, 0.0});
+            return x * x + y * y;
+        };
+        std::stable_sort(in_view_.begin(), in_view_.end(), [&](Id a, Id b) { return distance(a) < distance(b); });
+    }
+    while (!in_view_.empty() && (!pools_->later.contains(in_view_.front()) || !in_shown(in_view_.front()))) in_view_.pop_front();
+    while (!atlas_.full() && !in_view_.empty()) {
+        const Id id = in_view_.front();
+        in_view_.pop_front();
+        if (pools_->later.take(id) && !in_time(id, false)) {
+            if (pools_->later.contains(id)) in_view_.push_front(id);
+            break;
+        }
+    }
+    if (!atlas_.full() && in_view_.empty()) pools_->later.take(time.around, !atlas_.nearly_full(), more, in_time);
     else if (pools_->later.something_new()) to_look_at_ = elements_.size();
     if (std::chrono::steady_clock::now() < until) make_told(until);
     changed_here_.clear();

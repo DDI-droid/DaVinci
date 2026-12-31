@@ -83,6 +83,8 @@ public:
     bool nearly_full() const;
     // Whether outlines occupy at least half the total limit.
     bool half_full() const;
+    // Whether some of the space kept for immediate work is in use.
+    bool reserve_used() const;
     // How many outlines and glyphs have found no room so far.
     uint64_t turned_away() const;
     // Whether one more is worth encoding beside: there is room for it after those that are being encoded, and they aren't too many already.
