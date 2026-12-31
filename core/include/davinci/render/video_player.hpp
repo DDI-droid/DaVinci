@@ -84,6 +84,7 @@ private:
     std::unique_ptr<Feed> open_feed(Id id, const Shown& s);
     void show(Id id, Shown& s, size_t place, uint32_t halvings, std::shared_ptr<const DecodedPicture> picture);
     void take_away(Id id, Shown& s);
+    void end(Id id, Shown& s);
     void end(std::unique_ptr<Feed> feed);
     void drop_unseen(std::chrono::steady_clock::time_point now);
 

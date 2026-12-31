@@ -290,7 +290,7 @@ void VideoPlayer::update(const ViewParams& view) {
 }
 
 void VideoPlayer::rest() {
-    for (auto& [v, s] : shown_) end(std::move(s.feed));
+    for (auto& [v, s] : shown_) end(Id(v), s);
 }
 
 uint32_t VideoPlayer::decoding() const {
@@ -369,6 +369,10 @@ void VideoPlayer::take_away(Id id, Shown& s) {
     device_.destroy(std::exchange(s.texture, kNoHandle));
     s.picture.reset();
     s.place = s.gave_up = kNone;
+    end(id, s);
+}
+
+void VideoPlayer::end(Id id, Shown& s) {
     end(std::move(s.feed));
     if (s.problem != kTooMany) return;
     s.problem.clear();
