@@ -228,6 +228,7 @@ private:
     void follow(const Box2& shown);
     void line_up(std::chrono::steady_clock::time_point until);
     bool is_far(Id id) const;
+    bool in_shown(Id id) const;
     void let_go(const MakingTime& time);
     Member* member(Id id) const;
     const ItemMaker* maker_for(Id id) const;
@@ -253,7 +254,9 @@ private:
     const input::Picking* places_;
     // What is near the view since it was given one, what came near and isn't lined up yet, and the entity's record that was looked at last for whether it goes, of so many still to be looked at.
     std::optional<Near> near_;
-    std::deque<Id> came_;
+    std::optional<Box2> shown_;
+    std::deque<Id> came_, in_view_;
+    bool view_dirty_ = false;
     size_t looked_at_ = 0, to_look_at_ = 0;
     // The system that follows the world for this scene; a second scene of the world has one of its own, "dv.scene.2".
     std::string system_ = "dv.scene";
