@@ -308,6 +308,52 @@ TEST_CASE("other node: two independent node processes share a board while one go
     CHECK(main.tells(board, count, "2 strokes"));
 }
 
+TEST_CASE("other node code: a new version replaces a system and removing it stops its changes") {
+    MainNode main;
+    Asking pad(main.pairing());
+    const std::uint64_t board = open_new(pad, "First");
+    OtherNode other;
+    other.join(main);
+    REQUIRE_MESSAGE(main.tells(board, kNodes, kUp), text_of(other.log));
+    const Run first = clang(main.board(board), "", R"cpp(
+#include "agent/api.hpp"
+#include "davinci/framework.hpp"
+struct RemoteVersion { int value = 0; };
+static void version_one(dv::World& w) {
+    w.query<RemoteVersion>().each([](dv::Id, RemoteVersion& v) { v.value = 1; });
+}
+dv::code_process::once([](dv::World& w) {
+    w.query<const dv::Node>().each([&](dv::Id id, const dv::Node&) {
+        w.set(w.create(id), RemoteVersion{});
+        w.system(dv::Machine{id}, "remote version", version_one);
+    });
+});
+)cpp");
+    REQUIRE_MESSAGE(first.code == 0, first.output);
+    const auto look = [](int value) {
+        return "w.query<const RemoteVersion>().each([](dv::Id, const RemoteVersion& v) { if (v.value == " + std::to_string(value) +
+               ") dv::code_process::print(\"version arrived\"); });";
+    };
+    REQUIRE_MESSAGE(main.tells(board, look(1), "version arrived"), text_of(other.log));
+    const Run second = clang(main.board(board), "", R"cpp(
+static void version_two(dv::World& w) {
+    w.query<RemoteVersion>().each([](dv::Id, RemoteVersion& v) { v.value = 2; });
+}
+dv::code_process::once([](dv::World& w) {
+    w.query<const dv::Node>().each([&](dv::Id id, const dv::Node&) { w.replace_system(dv::Machine{id}, "remote version", version_two); });
+});
+)cpp");
+    REQUIRE_MESSAGE(second.code == 0, second.output);
+    REQUIRE_MESSAGE(main.tells(board, look(2), "version arrived"), (second.output + text_of(other.log)));
+    main.told(board, R"cpp(
+    w.query<const dv::Node>().each([&](dv::Id id, const dv::Node&) { w.remove_system(dv::Machine{id}, "remote version"); });
+    w.query<RemoteVersion>().each([](dv::Id, RemoteVersion& v) { v.value = 3; });
+)cpp");
+    REQUIRE(main.tells(board, look(3), "version arrived"));
+    std::this_thread::sleep_for(1s);
+    CHECK(main.told(board, look(3)).find("version arrived") != std::string::npos);
+}
+
 TEST_CASE("other node code: a different processor leaves its reason on the system list") {
     MainNode main;
     Asking pad(main.pairing());
