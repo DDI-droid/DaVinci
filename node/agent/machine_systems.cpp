@@ -309,7 +309,7 @@ void MachineSystems::tell_ended() {
             if (!s.crashed) continue;
             now.ended.emplace(s.name, s.since);
             if (had == seen_.end() || had->second.ended.contains({s.name, s.since})) continue;
-            host_.tell(s.author.agent, s.name + " is off on iPad " + std::to_string(machine.v) + " until corrected code is handed in for it: " + s.why);
+            host_.tell(s.author.agent, s.name + (w_.has<Node>(machine) ? " is off on node " : " is off on iPad ") + std::to_string(machine.v) + " until corrected code is handed in for it: " + s.why);
         }
         seen_[machine.v] = std::move(now);
     });
