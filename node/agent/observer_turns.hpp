@@ -15,7 +15,7 @@ namespace dv::code_process {
 // The board process's side of agent observers: each is one of the board's too, and what an agent's heard in a round goes to them as one turn.
 class ObserverTurns {
 public:
-    ObserverTurns(World& w, Host& host, Telling& telling);
+    ObserverTurns(World& w, Host& host, Telling& telling, bool direct = false);
     ~ObserverTurns();
     ObserverTurns(const ObserverTurns&) = delete;
     ObserverTurns& operator=(const ObserverTurns&) = delete;
@@ -50,6 +50,7 @@ private:
         HeardEvent event;
     };
 
+    std::string board_name(const std::string& name) const { return direct_ ? name : "agent code's observer " + name; }
     bool gone(Id entity) const { return entity && !w_.alive(entity); }
     bool ended(const Observer& o) const;
     void forget_ended();
@@ -69,6 +70,7 @@ private:
     World& w_;
     Host& host_;
     Telling& telling_;
+    bool direct_ = false;
     // Shared with the board's observer of each.
     std::vector<std::shared_ptr<Observer>> observers_;
     // What is still to be told, in order.
