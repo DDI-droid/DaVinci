@@ -4,7 +4,10 @@
 #import <objc/runtime.h>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <thread>
 
@@ -276,6 +279,147 @@ std::vector<std::vector<std::byte>> film(MetalDevice& d, Handing handing) {
 }
 
 } // namespace
+
+TEST_CASE("metal writes: many ranges, overlapping writes, and a large range keep their bytes") {
+    MetalDevice* d = metal_device();
+    if (!d) return;
+    constexpr size_t size = (1 << 20) + 8192;
+    const DeviceHandle many = d->create_buffer({size, kUseStorage}), one = d->create_buffer({size, kUseStorage});
+    std::vector<std::byte> want(size);
+    for (size_t i = 0; i < size; ++i) want[i] = std::byte(i % 251);
+    for (size_t at = 0; at < 4096; at += 16) d->write_buffer(many, at, std::span(want).subspan(at, 16));
+    const std::vector<std::byte> different(16, std::byte{99});
+    d->write_buffer(many, 0, different);
+    d->write_buffer(many, 0, std::span(want).subspan(0, 16));
+    std::fill(want.begin() + 17, want.begin() + 22, std::byte{77});
+    d->write_buffer(many, 17, std::span(want).subspan(17, 5));
+    d->write_buffer(many, 4096, std::span(want).subspan(4096));
+    for (size_t at = 0; at < 4096; at += 16) {
+        d->write_buffer(one, at, std::span(want).subspan(at, 16));
+        CHECK(d->submit(nullptr));
+    }
+    d->write_buffer(one, 4096, std::span(want).subspan(4096));
+    std::vector<std::byte> got;
+    REQUIRE(d->read_buffer(many, 0, size, got));
+    CHECK(got == want);
+    REQUIRE(d->read_buffer(one, 0, size, got));
+    CHECK(got == want);
+    d->destroy(many);
+    d->destroy(one);
+    check_clean();
+}
+
+TEST_CASE("metal writes: three overlapping frames retain their own writes") {
+    MetalDevice* d = metal_device();
+    if (!d) return;
+    Frames frames(*d);
+    const DeviceHandle source = d->create_buffer({kBytes, kUseStorage});
+    std::vector<DeviceHandle> copies;
+    for (Vec4 colour : {kRed, kGreen, kBlue}) {
+        copies.push_back(d->create_buffer({kBytes, kUseStorage}));
+        d->write_buffer(source, 0, filled(colour));
+        frames.copy(source, copies.back());
+        REQUIRE(d->send(nullptr));
+        CHECK(d->busy());
+    }
+    size_t i = 0;
+    for (Vec4 colour : {kRed, kGreen, kBlue}) {
+        std::vector<std::byte> got;
+        REQUIRE(d->read_buffer(copies[i], 0, kBytes, got));
+        CHECK(got == filled(colour));
+        d->destroy(copies[i++]);
+    }
+    d->destroy(source);
+    check_clean();
+}
+
+TEST_CASE("metal writes: staging blocks go after a burst and quiet frames") {
+    if (!gpu::device()) return;
+    std::string error;
+    auto d = MetalDevice::open(&error);
+    REQUIRE_MESSAGE(d, error);
+    constexpr size_t piece = 64 << 10, count = 1024;
+    DeviceHandle target = d->create_buffer({piece * count, kUseStorage});
+    REQUIRE(target);
+    std::vector<std::byte> bytes(piece, std::byte{42});
+    id<MTLDevice> native = (__bridge id<MTLDevice>)d->native_device();
+    d->write_buffer(target, 0, std::span(bytes).first(16));
+    REQUIRE(d->submit(nullptr));
+    const uint64_t before = native.currentAllocatedSize;
+    @autoreleasepool {
+        for (size_t i = 0; i < count; ++i) d->write_buffer(target, i * piece, bytes);
+        REQUIRE(d->submit(nullptr));
+        CHECK(native.currentAllocatedSize >= before + (32 << 20));
+        for (int frame = 0; frame < 130; ++frame) {
+            d->write_buffer(target, 0, std::span(bytes).first(16));
+            REQUIRE(d->submit(nullptr));
+        }
+    }
+    CHECK(native.currentAllocatedSize <= before + (4 << 20));
+    d->destroy(target);
+}
+
+TEST_CASE("metal writes: a large write leaves no staging buffer") {
+    if (!gpu::device()) return;
+    std::string error;
+    auto d = MetalDevice::open(&error);
+    REQUIRE_MESSAGE(d, error);
+    constexpr size_t size = 8 << 20;
+    DeviceHandle target = d->create_buffer({size, kUseStorage});
+    REQUIRE(target);
+    std::vector<std::byte> bytes(size, std::byte{42});
+    id<MTLDevice> native = (__bridge id<MTLDevice>)d->native_device();
+    const uint64_t before = native.currentAllocatedSize;
+    @autoreleasepool {
+        d->write_buffer(target, 0, bytes);
+        REQUIRE(d->submit(nullptr));
+    }
+    const auto until = Clock::now() + std::chrono::seconds(5);
+    while (native.currentAllocatedSize > before + (4 << 20) && Clock::now() < until) {
+        @autoreleasepool {
+            d->write_buffer(target, 0, std::span(bytes).first(16));
+            REQUIRE(d->submit(nullptr));
+        }
+    }
+    CHECK(native.currentAllocatedSize <= before + (4 << 20));
+    d->destroy(target);
+}
+
+TEST_CASE("metal writes: warmed frames make no staging buffers") {
+    MetalDevice* d = metal_device();
+    if (!d) return;
+    id<MTLDevice> gpu = (__bridge id<MTLDevice>)d->native_device();
+    const DeviceHandle target = d->create_buffer({2 << 20, kUseStorage});
+    const std::vector<std::byte> bytes(4096, std::byte{42});
+    const auto frame = [&] {
+        for (int i = 0; i < 400; ++i) d->write_buffer(target, i * 4096, bytes);
+        CHECK(d->submit(nullptr));
+    };
+    frame();
+    Class type = object_getClass(gpu);
+    Method length = class_getInstanceMethod(type, @selector(newBufferWithLength:options:));
+    Method data = class_getInstanceMethod(type, @selector(newBufferWithBytes:length:options:));
+    REQUIRE(length);
+    REQUIRE(data);
+    std::atomic<int> count{0};
+    auto* counted = &count;
+    const auto old_length = reinterpret_cast<id<MTLBuffer> (*)(id, SEL, NSUInteger, MTLResourceOptions)>(method_getImplementation(length));
+    const auto old_data = reinterpret_cast<id<MTLBuffer> (*)(id, SEL, const void*, NSUInteger, MTLResourceOptions)>(method_getImplementation(data));
+    IMP saved_length = method_setImplementation(length, imp_implementationWithBlock(^id<MTLBuffer>(id obj, NSUInteger n, MTLResourceOptions o) {
+        ++*counted;
+        return old_length(obj, @selector(newBufferWithLength:options:), n, o);
+    }));
+    IMP saved_data = method_setImplementation(data, imp_implementationWithBlock(^id<MTLBuffer>(id obj, const void* p, NSUInteger n, MTLResourceOptions o) {
+        ++*counted;
+        return old_data(obj, @selector(newBufferWithBytes:length:options:), p, n, o);
+    }));
+    frame();
+    imp_removeBlock(method_setImplementation(length, saved_length));
+    imp_removeBlock(method_setImplementation(data, saved_data));
+    CHECK(count.load() == 0);
+    d->destroy(target);
+    check_clean();
+}
 
 TEST_CASE("metal frames: the CPU goes on while the GPU draws the frame it was handed, and can tell when it is done") {
     MetalDevice* d = metal_device();
