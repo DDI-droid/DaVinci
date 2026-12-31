@@ -84,7 +84,7 @@ void Host::start() {
     if (state_ != CodeProcessState::Stopped) return;
     restarts_.reset();
     state_ = CodeProcessState::Waiting;
-    agent_.start();
+    if (settings_.with_agent) agent_.start();
     poll();
 }
 
@@ -130,6 +130,7 @@ void Host::read(Process& p) {
 void Host::meet(Process& p, const Hello& hello) {
     p.build = hello.build;
     rest_finished();
+    if (!settings_.with_agent) return load(p);
     if (p.build == session_.build) {
         agent_.open(hello.exports);
         load(p);
@@ -179,7 +180,7 @@ void Host::wake() {
 void Host::poll() {
     std::erase_if(dying_, [](const std::unique_ptr<Process>& p) { return !p->alive(); });
     answer_ran();
-    agent_.poll();
+    if (settings_.with_agent) agent_.poll();
     if (state_ == CodeProcessState::Waiting && restarts_.due()) restart();
     if (now_) pump_running();
     take_over();

@@ -135,6 +135,18 @@ std::string extern_c(const char* name, int value) { return "extern \"C\" int " +
 
 } // namespace
 
+TEST_CASE("code process: a host without an agent attaches and takes turns") {
+    HostSettings settings = test_settings();
+    settings.with_agent = false;
+    Board b(settings);
+    b.host->start();
+    REQUIRE(b.attach());
+    CHECK(b.host->pid() > 0);
+    CHECK(b.host->agent_process().pid() == 0);
+    CHECK(b.write(7) == Waited::Answered);
+    CHECK(b.world().get<agent_test::Counter>(b.element)->value == 7);
+}
+
 TEST_CASE("code process: an unreadable saved agent-code session is never saved over, and the Clang CLI is told") {
     Board b;
     World& w = b.world();
