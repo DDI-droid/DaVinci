@@ -308,6 +308,40 @@ TEST_CASE("other node: two independent node processes share a board while one go
     CHECK(main.tells(board, count, "2 strokes"));
 }
 
+TEST_CASE("other node code: its system names a native library payload") {
+    MainNode main;
+    Asking pad(main.pairing());
+    const std::uint64_t board = open_new(pad, "First");
+    OtherNode other;
+    other.join(main);
+    REQUIRE_MESSAGE(main.tells(board, kNodes, kUp), text_of(other.log));
+    const Run put = clang(main.board(board), "", R"cpp(
+#include "agent/api.hpp"
+#include "davinci/framework.hpp"
+#include "davinci/lib/tree_systems.hpp"
+#include "davinci/payloads.hpp"
+static void native_mark(dv::World&) {}
+ dv::code_process::once([](dv::World& w) {
+    w.query<const dv::Node>().each([&](dv::Id id, const dv::Node&) {
+        w.system(dv::Machine{id}, "native mark", native_mark);
+    });
+});
+)cpp");
+    REQUIRE_MESSAGE(put.code == 0, put.output);
+    const std::string look = R"cpp(
+    w.query<const dv::Node>().each([&](dv::Id id, const dv::Node&) {
+        for (const auto& s : dv::tree_systems::list(w, id).value_or(std::vector<dv::tree_systems::Listed>{})) {
+            if (s.name != "native mark" || !s.code) continue;
+            const auto* bytes = w.payloads().fetch(s.code, w.step_number());
+            if (!bytes || bytes->size() < 4) continue;
+            const auto* p = reinterpret_cast<const unsigned char*>(bytes->data());
+            if (p[0] == 0x7f && p[1] == 'E' && p[2] == 'L' && p[3] == 'F') dv::code_process::print("native library arrived");
+        }
+    });
+)cpp";
+    CHECK_MESSAGE(main.tells(board, look, "native library arrived"), (put.output + text_of(other.log)));
+}
+
 TEST_CASE("other node code: an agent puts a system in the other node's tree and its result reaches the main node") {
     MainNode main;
     Asking pad(main.pairing());
