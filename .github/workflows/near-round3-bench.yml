@@ -1,0 +1,34 @@
+name: near-round3-bench
+on: [push]
+jobs:
+  pan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          fetch-depth: 0
+      - name: Dependencies
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
+          sudo apt-get update -qq -o Acquire::Retries=3
+          sudo apt-get install -y -qq ninja-build
+      - name: Prepare both versions
+        run: |
+          lscpu | grep 'Model name' | head -1
+          git worktree add ../near-base 5d6cd3cd181cd41de6ec84eae9770250e2bb089e
+          git -C ../near-base submodule update --init --recursive
+          git diff HEAD~2 HEAD~1 -- tests/CMakeLists.txt tests/near_pan_probe.cpp | git -C ../near-base apply --3way
+          cmake -S ../near-base -B ../before-build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DDV_BUILD_BENCH=OFF -DDV_BUILD_NODE=OFF
+          cmake --build ../before-build --target dv_tests
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DDV_BUILD_BENCH=OFF -DDV_BUILD_NODE=OFF
+          cmake --build build --target dv_tests
+      - name: Compare in turns
+        run: |
+          for n in 1 2 3; do
+            echo "BEFORE $n"
+            ../before-build/tests/dv_tests --test-case="near pan comparison probe"
+            echo "AFTER $n"
+            ./build/tests/dv_tests --test-case="near pan comparison probe"
+          done
