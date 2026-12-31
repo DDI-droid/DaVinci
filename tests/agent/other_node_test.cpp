@@ -326,23 +326,35 @@ TEST_CASE("other node code: its wired result reaches an iPad without its library
     const Run put = clang(main.board(board), "", R"cpp(
 #include "agent/api.hpp"
 #include "davinci/framework.hpp"
-#include "davinci/lib/routing.hpp"
 #include "davinci/lib/tree_systems.hpp"
-#include "davinci/lib/wires.hpp"
+struct RemoteSignal { int value = 0; };
 static void send_remote(dv::World& w) {
-    w.query<const dv::SendTo<dv::input::Tap>>().each([&](dv::Id id, const dv::SendTo<dv::input::Tap>&) { w.emit(id, dv::input::Tap{}); });
+    w.query<RemoteSignal>().each([](dv::Id, RemoteSignal& signal) { signal.value = 1; });
 }
 dv::code_process::once([](dv::World& w) {
-    dv::Id ipad;
-    w.query<const dv::IPad>().each([&](dv::Id id, const dv::IPad&) { ipad = id; });
     w.query<const dv::Node>().each([&](dv::Id id, const dv::Node&) {
-        w.set(w.create(id), dv::SendTo<dv::input::Tap>{ipad});
+        w.set(w.create(id), RemoteSignal{});
         w.system(dv::Machine{id}, "remote sender", send_remote);
     });
 });
 )cpp");
     REQUIRE_MESSAGE(put.code == 0, put.output);
-    CHECK_MESSAGE(app.until([&] { return received > 0; }), (put.output + text_of(other.log)));
+    const Run bridge = clang(main.board(board), "", R"cpp(
+#include "davinci/lib/routing.hpp"
+#include "davinci/lib/wires.hpp"
+dv::code_process::once([](dv::World& w) {
+    w.query<const dv::IPad>().each([&](dv::Id id, const dv::IPad&) {
+        w.set(w.create(dv::kMainMachine), dv::SendTo<dv::input::Tap>{id});
+    });
+});
+dv::code_process::system("relay remote signal", [](dv::World& w) {
+    bool ready = false;
+    w.query<const RemoteSignal>().each([&](dv::Id, const RemoteSignal& signal) { ready |= signal.value == 1; });
+    if (ready) w.query<const dv::SendTo<dv::input::Tap>>().each([&](dv::Id id, const dv::SendTo<dv::input::Tap>&) { w.emit(id, dv::input::Tap{}); });
+});
+)cpp");
+    REQUIRE_MESSAGE(bridge.code == 0, bridge.output);
+    CHECK_MESSAGE(app.until([&] { return received > 0; }), (put.output + bridge.output + text_of(other.log)));
     const std::string hash = main.told(board, R"cpp(
     w.query<const dv::Node>().each([&](dv::Id id, const dv::Node&) {
         for (const auto& s : dv::tree_systems::list(w, id).value_or(std::vector<dv::tree_systems::Listed>{}))
