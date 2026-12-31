@@ -257,6 +257,32 @@ TEST_CASE("model scene: a model just outside the view is ready before it enters"
     CHECK(colour_at(b.read(), 32, 32) == 'r');
 }
 
+TEST_CASE("model scene: a prewarmed model stays ready between the two distances without being drawn") {
+    Device* d = scene_device();
+    if (!d) return;
+    Board b(*d);
+    b.show(card(-12, kRedTexel, 8), {112, 32, 0});
+    for (int i = 0; i < 360; ++i) {
+        b.w->step();
+        b.frame();
+    }
+    const RenderStats ready = b.renderer->stats();
+    REQUIRE(ready.descriptions > 0);
+    REQUIRE(ready.shaders > 0);
+    ViewParams away = b.view;
+    away.camera.x += 210;
+    for (int i = 0; i < 360; ++i) {
+        b.w->step();
+        b.renderer->render(away, b.target, kSide, kSide);
+    }
+    CHECK(b.renderer->stats().descriptions >= ready.descriptions);
+    CHECK(b.renderer->stats().shaders >= ready.shaders);
+    ViewParams shown = b.view;
+    shown.camera.x += 80;
+    b.renderer->render(shown, b.target, kSide, kSide);
+    CHECK(colour_at(b.read(), 32, 32) == 'r');
+}
+
 TEST_CASE("model scene: an agent's payload stays ready outside the view within the wider distance") {
     Device* d = scene_device();
     if (!d) return;
