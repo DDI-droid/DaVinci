@@ -34,7 +34,7 @@ bool is_davincis(const World& w, const std::string& name) {
 }
 
 std::string whose(const Listed& s, uint16_t agent) {
-    if (!s.code) return "DaVinci's own";
+    if (!s.code && s.why.empty()) return "DaVinci's own";
     return s.author.agent == agent ? "one of yours" : "one of agent " + std::to_string(s.author.agent) + "'s";
 }
 
@@ -78,18 +78,31 @@ std::string MachineSystems::put(const New& n, uint16_t agent) {
     if (!list) return "the list of its systems is still being read; send this again";
     auto s = std::find_if(list->begin(), list->end(), [&](const Listed& each) { return each.name == n.name; });
     const bool there = s != list->end(), hears = there && s->phase == World::Phase::Observers;
-    const bool replaces = n.replaces || (hears && n.observer && s->code && s->author.agent == agent);
+    const bool replaces = n.replaces || (hears && n.observer && (s->code || !s->why.empty()) && s->author.agent == agent);
     if (const char* why = tree_systems::fixed_there(n.name)) return std::string("agents' code can't change it: ") + why;
     if (const std::string why = tree_systems::not_in_tree(n.name); !there && !why.empty() && is_davincis(w_, n.name)) return why;
     if (replaces && !there) return "there is none of that name to replace";
     const std::string away = "take that one away first with w.remove_system(ipad, \"" + n.name + "\")";
-    if (n.replaces && hears) return "there is no system named " + n.name + " there to replace: it is " + (s->code ? "an observer; " + away : "one of DaVinci's observers");
+    if (n.replaces && hears) return "there is no system named " + n.name + " there to replace: it is " + (s->code || !s->why.empty() ? "an observer; " + away : "one of DaVinci's observers");
     if (there && !replaces) return "the name is taken there by " + whose(*s, agent) + "; give this one another name, or " + (hears || n.observer ? away : "change that one with replace_system");
     const auto code = compiled(n);
     if (!code) return "it was not compiled for an iPad: its code is a function or a lambda of a snippet, named where the call stands";
     if (w_.has<Node>(n.machine)) {
         const Processor* processor = w_.get<Processor>(n.machine);
-        if (!processor || library_for(code->second, *processor).empty()) return "its processor is not supported by this node's compiler";
+        if (!processor || library_for(code->second, *processor).empty()) {
+            const std::string why = "its processor is not supported by this node's compiler";
+            if (!there) {
+                Listed failed;
+                failed.name = n.name;
+                failed.phase = n.observer ? World::Phase::Observers : World::Phase::Systems;
+                failed.author.agent = agent;
+                failed.since = w_.step_number();
+                failed.why = why;
+                list->push_back(std::move(failed));
+                tree_systems::set_list(w_, n.machine, *list);
+            }
+            return why;
+        }
     }
     const Hash128 stored = store(code->second, n.machine);
     if (!stored) return "the board can't have a component that it uses";

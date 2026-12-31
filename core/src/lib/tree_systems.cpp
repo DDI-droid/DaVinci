@@ -93,7 +93,13 @@ List decoded(std::span<const std::byte> bytes) {
         s.how_often.seconds = in.get<double>();
         s.phase = Phase(in.u8());
         s.code = in.get<Hash128>();
-        if (!s.code) continue;
+        if (!s.code) {
+            s.author.agent = in.u16();
+            s.since = in.u64();
+            s.why = in.str();
+            s.crashed = !s.why.empty();
+            continue;
+        }
         s.snippet = in.u32();
         s.author.agent = in.u16();
         s.author_on = in.u8() != 0;
@@ -197,7 +203,12 @@ void set_list(World& w, Id machine, const List& list) {
         out.put(s.how_often.seconds);
         out.u8(uint8_t(s.phase));
         out.put(s.code);
-        if (!s.code) continue;
+        if (!s.code) {
+            out.u16(s.author.agent);
+            out.u64(s.since);
+            out.str(s.why);
+            continue;
+        }
         out.u32(s.snippet);
         out.u16(s.author.agent);
         out.u8(s.author_on);
