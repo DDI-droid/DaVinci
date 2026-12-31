@@ -42,11 +42,11 @@ public:
         if (socket_ >= 0) close(socket_);
         if (pid_ > 0) { kill(pid_, SIGKILL); waitpid(pid_, nullptr, 0); }
     }
-    void select(uint8_t processor) {
+    void select(uint8_t processor, uint32_t first_number = 1) {
         OpenRequest request;
         request.processor = processor;
         request.deadline_ms = 30000;
-        request.first_number = 1;
+        request.first_number = first_number;
         request.reuse = true;
         REQUIRE(send_frame(socket_, uint32_t(Msg::Open), encode(request)));
     }
@@ -95,6 +95,18 @@ TEST_CASE("cross processor sessions stay warm and keep names apart") {
     process.select(foreign);
     other = process.compile(5, "extern \"C\" long foreign_value() { return foreign_only; }\n");
     REQUIRE_MESSAGE(other.ok, other.diagnostics);
+}
+
+TEST_CASE("cross processor reused session honors a higher starting number") {
+    AgentChild process;
+    process.select(0);
+    const CompiledCode first = process.compile(1, "int first_number_test = 1;\n");
+    REQUIRE_MESSAGE(first.ok, first.diagnostics);
+    process.started();
+    process.select(0, 500);
+    const CompiledCode later = process.compile(2, "int later_number_test = 2;\n");
+    REQUIRE_MESSAGE(later.ok, later.diagnostics);
+    CHECK(later.next_number > 500);
 }
 
 TEST_CASE("cross processor session selection survives the wire") {
