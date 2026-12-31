@@ -1481,6 +1481,7 @@ RenderResult Renderer::render(const ViewParams& view, DeviceHandle target, uint3
     if (view_) {
         const double x = view.screen.x / 2.0 / view.zoom, y = view.screen.y / 2.0 / view.zoom;
         making_.shown = Box2{{view.camera.x - x, view.camera.y - y}, {view.camera.x + x, view.camera.y + y}};
+        scene_->file_view(*making_.shown);
     }
     if (options.shown_at) scene_->show_at(*options.shown_at);
     give_turn();

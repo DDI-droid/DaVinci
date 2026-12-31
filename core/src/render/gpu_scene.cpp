@@ -195,6 +195,7 @@ GpuScene::GpuScene(World& w, const order::Index& order, const input::Picking* pl
     auto follow = [this, missed = MissedSteps(w_)](World& w) mutable {
         if (missed(w)) started_ = false;
         observe(w.step_changes(), w.step_ops());
+        if (w.step_number() % 30 == 0) touch_files();
     };
     const bool first = !w_.in_library(system_);
     for (int n = 2; w_.in_library(system_); ++n) system_ = "dv.scene." + std::to_string(n);
@@ -266,6 +267,33 @@ GpuScene::Near GpuScene::near_boxes(const Box2& shown) const {
     const NearView* set = board ? w_.get<NearView>(machines::machine_of(w_, board)) : nullptr;
     const NearView n = set ? *set : NearView{};
     return {wider(shown, n.comes), wider(shown, std::max(n.comes, n.goes))};
+}
+
+void GpuScene::file_view(const Box2& shown) {
+    if (!places_) return;
+    const Near boxes = near_boxes(shown);
+    const bool changed = !file_near_ || !(*file_near_ == boxes);
+    file_near_ = boxes;
+    file_shown_ = shown;
+    if (changed) touch_files();
+}
+
+void GpuScene::touch_files() {
+    if (!places_ || !file_near_ || !file_shown_) return;
+    const auto visit = [&](const Box2& box, bool ask) {
+        places_->within(box, [&](Handle h) {
+            const image::Image* image = w_.get<image::Image>(h.id);
+            const WorldPlacement* at = image ? w_.get<WorldPlacement>(h.id) : nullptr;
+            if (!at || !box.overlaps({{at->bmin.x, at->bmin.y}, {at->bmax.x, at->bmax.y}})) return;
+            if (!w_.payloads().touch(image->encoded, w_.step_number()) && ask) {
+                const Payloads::For for_entity(w_.payloads(), h.id);
+                w_.payloads().fetch(image->encoded, w_.step_number());
+            }
+        });
+    };
+    visit(*file_shown_, true);
+    visit(file_near_->comes, true);
+    visit(file_near_->goes, false);
 }
 
 // Finds what came near the view since the last time; after a jump, first what is in view.
@@ -437,6 +465,7 @@ uint64_t GpuScene::shown_step() const { return smoothing_ ? smoothing_->step() :
 double GpuScene::shown_time() const { return smoothing_ ? smoothing_->time() : double(w_.board_step()); }
 
 void GpuScene::update(uint32_t methods, const MakingTime& time) {
+    if (time.shown) file_view(*time.shown);
     std::erase_if(plain_, [&](uint64_t v) { return !w_.alive(Id(v)); });
     if (places_ && time.shown && (near_ || atlas_.ordinary_full())) {
         if (!shown_ || std::memcmp(&*shown_, &*time.shown, sizeof(Box2)) != 0) {
