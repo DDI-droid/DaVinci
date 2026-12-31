@@ -46,11 +46,7 @@ compiler::Settings settings_for(const OpenRequest& request) {
     s.include_dirs = access(davinci.c_str(), R_OK) == 0 ? std::vector{davinci} : std::vector<std::string>{DV_CORE_INCLUDE_DIR, DV_NODE_INCLUDE_DIR};
     s.shader = shader_compiler(access(shaders.c_str(), R_OK) == 0 ? std::vector{shaders} : std::vector<std::string>{DV_SHADERS_DIR, DV_HARFBUZZ_DIR});
     s.exports = request.exports;
-#if defined(__aarch64__)
-    const bool other = s.processor == compiler::TargetProcessor::X64;
-#else
-    const bool other = s.processor == compiler::TargetProcessor::Arm64;
-#endif
+    const bool other = compiler::processor_of(s.processor) != compiler::kHostProcessor;
     if (other) {
         const std::string root = s.resource_dir + "/../targets/" + compiler::target_for(s.processor).directory;
         s.exports = {root + "/exports", root + "/lib/libstdc++.so.6", root + "/lib/libgcc_s.so.1", root + "/sysroot/lib64/libc.so.6",
@@ -148,12 +144,8 @@ private:
 class Sessions {
 public:
     void open(const OpenRequest& request) {
-        size_t target = request.processor;
-#if defined(__aarch64__)
-        if (!target) target = compiler::has_lse() ? 3 : 2;
-#else
-        if (!target) target = 1;
-#endif
+        size_t target = request.processor ? request.processor : compiler::kHostProcessor;
+        if (!request.processor && compiler::kHostProcessor == 2 && compiler::has_lse()) target = 3;
         auto& slot = sessions_[target];
         if (!request.reuse || !slot || !slot->matches(request)) {
             slot = std::make_unique<Session>();

@@ -39,7 +39,9 @@ bool skip_missing_cross_target() {
 #else
     const std::string target = root + "/arm64";
 #endif
-    const bool missing = !std::filesystem::exists(target + "/c++/bits/c++config.h") || !std::filesystem::exists(target + "/lib/libstdc++.so.6");
+    const bool missing = !std::filesystem::exists(target + "/c++/bits/c++config.h") || !std::filesystem::exists(target + "/lib/libstdc++.so.6") ||
+                         !std::filesystem::exists(target + "/lib/libgcc_s.so.1") || !std::filesystem::exists(target + "/sysroot/usr/include/features.h") ||
+                         !std::filesystem::exists(target + "/sysroot/lib64/libc.so.6");
     if (missing && !std::getenv("DV_REQUIRE_CROSS")) std::fprintf(stderr, "Skipping other-processor test: target files missing at %s\n", target.c_str());
     return missing && !std::getenv("DV_REQUIRE_CROSS");
 }
@@ -146,7 +148,7 @@ TEST_CASE("compile: another ARM machine gets baseline atomics") {
     Settings s = settings();
     s.processor = TargetProcessor::Arm64;
     s.exports.clear();
-    const Compiled c = open_compiler(s)->compile("#ifdef __ARM_FEATURE_ATOMICS\n#error LSE is not baseline\n#endif\n"
+    const Compiled c = open_compiler(s)->compile("#if defined(__ARM_FEATURE_ATOMICS) || defined(__ARM_FEATURE_CRC32) || defined(__ARM_FEATURE_CRYPTO)\n#error non-baseline ARM feature\n#endif\n"
         "extern \"C\" int atomic_add(int* p) { return __atomic_fetch_add(p, 1, __ATOMIC_SEQ_CST); }\n");
     REQUIRE_MESSAGE(c.ok, c.diagnostics);
     if (const char* file = std::getenv("DV_REMOTE_ARM_SO")) {
@@ -154,6 +156,17 @@ TEST_CASE("compile: another ARM machine gets baseline atomics") {
         out.write(reinterpret_cast<const char*>(c.code.library.data()), std::streamsize(c.code.library.size()));
         REQUIRE(out.good());
     }
+#endif
+}
+
+TEST_CASE("compile: another x64 machine gets baseline instructions") {
+#if defined(__x86_64__)
+    Settings s = settings();
+    s.processor = TargetProcessor::X64;
+    s.exports.clear();
+    const Compiled c = open_compiler(s)->compile("#if defined(__AVX__) || defined(__SSE4_2__) || defined(__BMI__)\n#error non-baseline x64 feature\n#endif\n"
+        "extern \"C\" int atomic_add(int* p) { return __atomic_fetch_add(p, 1, __ATOMIC_SEQ_CST); }\n");
+    REQUIRE_MESSAGE(c.ok, c.diagnostics);
 #endif
 }
 
@@ -179,9 +192,16 @@ TEST_CASE("compile: processor identity is saved and a wrong library is refused")
     const auto rejected = both.code->start(wrong_elf);
     CHECK_FALSE(rejected.ok);
     CHECK(rejected.what.find("processor") != std::string::npos);
+    Code foreign = wrong_elf;
+    foreign.processor = other;
+    const auto wrong_machine = both.code->start(foreign);
+    CHECK_FALSE(wrong_machine.ok);
+    CHECK(wrong_machine.what.find("processor") != std::string::npos);
     auto fresh = open_compiler();
+    CHECK(fresh->know({&foreign, 1}).find("processor") != std::string::npos);
     CHECK(fresh->know({&wrong_elf, 1}).find("processor") != std::string::npos);
     CHECK(fresh->know({&decoded, 1}).find("processor") != std::string::npos);
+    CHECK(fresh->next_number() == 1);
     const Compiled later = fresh->compile("extern \"C\" long later() { return processor_probe(); }\n");
     CHECK_FALSE(later.ok);
 }
