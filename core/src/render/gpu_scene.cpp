@@ -42,11 +42,13 @@ public:
     bool contains(Id id) const { return numbers_.contains(id); }
     bool take(Id id) { return numbers_.erase(id); }
     bool empty() const { return numbers_.empty(); }
+    uint64_t scans() const { return scans_; }
     // Whether any came since all were left over.
     bool something_new() const { return new_from_ != next_; }
     void all_left_over() { new_from_ = next_; }
     // Takes them out for `make`, first the one that has waited longest, if that has its turn, and then the nearest squares, what is new and while `more` says so also what was left over before, until `make` says it is enough; it hears which were left over.
     template <class F, class G> void take(const Vec2d& around, bool longest, F&& more, G&& make) {
+        if (!numbers_.empty()) ++scans_;
         const auto make_one = [&](const Entry& e) { return make(e.id, e.number < new_from_); };
         for (bool found = !longest; !found && !by_age_.empty();) {
             const Entry oldest = by_age_.front();
@@ -60,6 +62,7 @@ public:
     // How far away the square of a place is, and the nearest that somebody waits in.
     static double distance(const Vec3d& at, const Vec2d& from) { return distance(square_of(at), from); }
     double nearest(const Vec2d& from) {
+        if (!numbers_.empty()) ++scans_;
         double out = std::numeric_limits<double>::infinity();
         for (auto square = squares_.begin(); square != squares_.end();) {
             std::vector<Entry>& entries = square->second;
@@ -109,7 +112,7 @@ private:
     }
 
     // The next one's number, and the first of what isn't left over.
-    uint64_t next_ = 0, new_from_ = 0;
+    uint64_t next_ = 0, new_from_ = 0, scans_ = 0;
     SteadyMap<Id, uint64_t, IdHash> numbers_;
     std::map<Square, std::vector<Entry>> squares_;
     std::deque<Entry> by_age_;
@@ -164,6 +167,8 @@ struct GpuScene::Pools {
     Dirty items_written, elements_written, order_written;
     Later later;
 };
+
+uint64_t GpuScene::queue_scans() const { return pools_->later.scans(); }
 
 void ItemBuilder::outline(Vec4 rect, Vec4 shape, const Lookup& blob, Vec4 color) {
     if (blob.found != Found::Ready || !(rect.z > rect.x) || !(rect.w > rect.y)) return;
