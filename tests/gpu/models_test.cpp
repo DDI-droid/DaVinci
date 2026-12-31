@@ -229,6 +229,19 @@ TEST_CASE("model scene: a small one shows in its box, upright") {
     CHECK(colour_at(p, 32, 52) == '.');
 }
 
+TEST_CASE("model scene: returning after three seconds away shows the model in the first frame") {
+    Device* d = scene_device();
+    if (!d) return;
+    Board b(*d);
+    b.show(card(-12, kRedTexel, 8));
+    REQUIRE(colour_at(b.draw(), 32, 32) == 'r');
+    ViewParams away = b.view;
+    away.camera.x += 80;
+    for (int i = 0; i < 360; ++i) b.renderer->render(away, b.target, kSide, kSide);
+    b.frame();
+    CHECK(colour_at(b.read(), 32, 32) == 'r');
+}
+
 TEST_CASE("model scene: nearer parts cover farther ones, also after a turn") {
     Device* d = scene_device();
     if (!d) return;
