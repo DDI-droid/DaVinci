@@ -14,6 +14,7 @@
 
 #include "davinci/lib/board.hpp"
 #include "davinci/lib/ink.hpp"
+#include "davinci/lib/loader.hpp"
 #include "davinci/lib/machines.hpp"
 #include "davinci/lib/media.hpp"
 #include "davinci/lib/order.hpp"
@@ -382,12 +383,139 @@ TEST_CASE("near view: without room for all, what is in the middle of the view ta
     CHECK(full.device.most <= Full::kMost);
 }
 
+TEST_CASE("near view: in view takes room from offscreen outlines in the same square") {
+    Pad pad;
+    pad.scene().atlas().at_most(1 << 20);
+    const Id machine = machines::machine_of(*pad.w, machines::own_board(*pad.w));
+    pad.w->set(machine, NearView{1000, 1000});
+    pad.look_at(256, 0.5f);
+    pad.by_the_main_node([&] {
+        for (int i = 0; i < 500; ++i) ink::create(*pad.w, scribble(i), {}, {}, at_x(250 + i % 200));
+    });
+    REQUIRE(pad.until([&] { return pad.scene().atlas().full(); }));
+    pad.look_at(25, 20);
+    pad.frame();
+    for (int n : {10000, 10001}) {
+        std::vector<ink::Sample> points = scribble(n);
+        for (auto& point : points) point.y -= float(n) / 100;
+        if (n == 10001) for (int i = 1; i <= 80; ++i) points.push_back({float(40 + i), float(i % 7), 0.5f, float((40 + i) * 8)});
+        Id visible;
+        pad.by_the_main_node([&] { visible = ink::create(*pad.w, points, {}, {}, at_x(25)); });
+        CHECK(pad.until([&] { return pad.drawn().contains(visible.v); }));
+    }
+}
+
+TEST_CASE("near view: a waiting long stroke is found by its bounds, not its place") {
+    Pad pad;
+    pad.scene().atlas().at_most(1 << 20);
+    const Id machine = machines::machine_of(*pad.w, machines::own_board(*pad.w));
+    pad.w->set(machine, NearView{1000, 1000});
+    pad.look_at(256, 0.5f);
+    pad.by_the_main_node([&] {
+        for (int i = 0; i < 500; ++i) ink::create(*pad.w, scribble(i), {}, {}, at_x(250 + i % 200));
+    });
+    REQUIRE(pad.until([&] { return pad.scene().atlas().full(); }));
+    pad.look_at(25, 20);
+    pad.frame();
+    std::vector<ink::Sample> points;
+    for (int i = 0; i <= 80; ++i) points.push_back({float(i * 4), 10 * std::sin(float(i)), 0.5f, float(i * 8)});
+    Id visible;
+    pad.by_the_main_node([&] { visible = ink::create(*pad.w, points, {}, {}, at_x(-200)); });
+    CHECK(pad.until([&] { return pad.drawn().contains(visible.v); }));
+}
+
+TEST_CASE("near view: visible strokes are not made and dropped in turns at rest") {
+    Pad pad;
+    std::map<uint64_t, int> made;
+    pad.scene().add_maker(Reflect<ink::Stroke>::name, [&](World& w, Id id, ItemBuilder& out) {
+        ++made[id.v];
+        const ink::Stroke* stroke = w.get<ink::Stroke>(id);
+        if (!stroke) return;
+        std::vector<Vec2> points = ink::outline(w, id);
+        if (points.size() < 3) { if (stroke->noutline) out.wait(); return; }
+        const Lookup l = out.encoded(std::move(points));
+        if (l.found != Found::Ready) return;
+        const Blob& b = *l.blob;
+        out.outline({b.origin.x + b.box.x / b.scale, b.origin.y + b.box.y / b.scale, b.origin.x + b.box.z / b.scale, b.origin.y + b.box.w / b.scale}, b.box, l, {1, 1, 1, 1});
+    }, {Reflect<ink::Unsettled>::name});
+    pad.scene().atlas().at_most(1 << 20);
+    const Id machine = machines::machine_of(*pad.w, machines::own_board(*pad.w));
+    pad.w->set(machine, NearView{1000, 1000});
+    pad.look_at(256, 0.5f);
+    pad.by_the_main_node([&] {
+        for (int i = 0; i < 500; ++i) ink::create(*pad.w, scribble(i), {}, {}, at_x(250 + i % 200));
+    });
+    REQUIRE(pad.until([&] { return pad.scene().atlas().full(); }));
+    pad.look_at(25, 20);
+    pad.frame();
+    std::vector<Id> visible;
+    pad.by_the_main_node([&] {
+        for (int i = 0; i < 2; ++i) {
+            auto points = scribble(20000 + i);
+            for (auto& point : points) point.y -= float(20000 + i) / 100;
+            visible.push_back(ink::create(*pad.w, points, {}, {}, at_x(25 + i)));
+        }
+    });
+    REQUIRE(pad.until([&] { const auto shown = pad.drawn(); return shown.contains(visible[0].v) && shown.contains(visible[1].v) && pad.w->payloads().loader->idle(); }));
+    const int first = made[visible[0].v], second = made[visible[1].v];
+    for (int i = 0; i < 200; ++i) {
+        pad.frame();
+        const auto shown = pad.drawn();
+        CHECK(shown.contains(visible[0].v));
+        CHECK(shown.contains(visible[1].v));
+    }
+    CHECK(made[visible[0].v] == first);
+    CHECK(made[visible[1].v] == second);
+}
+
+TEST_CASE("near view: the reserve is replenished while local strokes are drawn and dragged") {
+    Pad pad;
+    pad.scene().atlas().at_most(1 << 20);
+    const Id machine = machines::machine_of(*pad.w, machines::own_board(*pad.w));
+    pad.w->set(machine, NearView{1000, 1000});
+    pad.look_at(256, 0.5f);
+    pad.by_the_main_node([&] {
+        for (int i = 0; i < 500; ++i) ink::create(*pad.w, scribble(i), {}, {}, at_x(250 + i % 200));
+    });
+    REQUIRE(pad.until([&] { return pad.scene().atlas().full(); }));
+    pad.look_at(25, 20);
+    pad.frame();
+    Id dragged;
+    int missing = 0;
+    for (int i = 0; i < 24; ++i) {
+        auto points = scribble(30000 + i);
+        for (auto& point : points) point.y -= float(30000 + i) / 100;
+        const Id drawn = ink::create(*pad.w, points, {}, {}, at_x(20 + i % 10));
+        if (!dragged) dragged = drawn;
+        pad.w->set(dragged, at_x(20 + i % 10));
+        pad.frame();
+        missing += !pad.drawn().contains(drawn.v) || !pad.drawn().contains(dragged.v);
+    }
+    CHECK_MESSAGE(missing == 0, "missing local work in " << missing << " frames");
+}
+
 TEST_CASE("near view: without room, what another machine draws in the middle of the view takes the place of what is far from it") {
     Full full;
+    full.look_at(0, 0.04f);
+    full.frame();
     Id drawn;
     full.by_the_main_node([&] { drawn = ink::create(*full.w, scribble(5000), {}, {}, at_x(0)); });
     CHECK(full.until([&] { return full.drawn().contains(drawn.v); }));
     CHECK(full.device.most <= Full::kMost);
+}
+
+TEST_CASE("near view: visible outlines keep their place when the view is full") {
+    Full full;
+    REQUIRE(full.scene().atlas().full());
+    const auto before = full.drawn();
+    Id drawn;
+    full.by_the_main_node([&] { drawn = ink::create(*full.w, scribble(5000), {}, {}, at_x(0)); });
+    for (int i = 0; i < 200; ++i) {
+        full.frame();
+        const auto after = full.drawn();
+        CHECK_FALSE(after.contains(drawn.v));
+        for (uint64_t id : before) if (full.w->has<ink::Stroke>(Id(id))) CHECK(after.contains(id));
+    }
 }
 
 TEST_CASE("near view: what is drawn here is there at once, also when there is no room for more from elsewhere") {
