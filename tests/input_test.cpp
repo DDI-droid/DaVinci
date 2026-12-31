@@ -448,6 +448,17 @@ TEST_CASE("spatial index: queries match a brute force check through inserts, mov
     CHECK(index.height() < 40);
 }
 
+TEST_CASE("spatial index: a query ends when its callback says to stop") {
+    SpatialIndex index;
+    for (uint64_t i = 1; i <= 100; ++i) index.place(Id(i), {{0, 0}, {1, 1}});
+    int n = 0;
+    index.query({{0, 0}, {1, 1}}, [&](Handle) { return ++n < 3; });
+    CHECK(n == 3);
+    n = 0;
+    index.query({{0, 0}, {1, 1}}, [&](Handle) { ++n; });
+    CHECK(n == 100);
+}
+
 TEST_CASE("spatial index: a bulk rebuild of many boxes stays shallow and exact") {
     SpatialIndex index;
     for (uint64_t i = 1; i <= 20000; ++i) {
