@@ -1,0 +1,32 @@
+name: near-round3-san
+on: [push]
+jobs:
+  sanitizers:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: Dependencies
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
+          sudo apt-get update -qq -o Acquire::Retries=3
+          sudo apt-get install -y -qq ninja-build libssl-dev
+          sudo sysctl -w vm.mmap_rnd_bits=28
+      - name: Build and test under the sanitizers
+        run: |
+          set -e
+          for kind in asan tsan; do
+            if [ "$kind" = asan ]; then flags='-fsanitize=address,undefined -fno-sanitize-recover=undefined'; link='-fsanitize=address,undefined'; else flags='-fsanitize=thread'; link='-fsanitize=thread'; fi
+            cmake -S . -B "build-$kind" -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DDV_BUILD_BENCH=OFF -DDV_BUILD_NODE=OFF -DDV_BUILD_CODE_PROCESS=OFF -DDV_BUILD_QUIC=ON "-DCMAKE_CXX_FLAGS=$flags -fno-omit-frame-pointer" "-DCMAKE_C_FLAGS=$flags -fno-omit-frame-pointer" "-DCMAKE_EXE_LINKER_FLAGS=$link" "-DCMAKE_SHARED_LINKER_FLAGS=$link"
+            cmake --build "build-$kind" --target dv_tests dv_quic_tests
+            export ASAN_OPTIONS=detect_leaks=0:abort_on_error=1 UBSAN_OPTIONS=print_stacktrace=1 TSAN_OPTIONS=halt_on_error=1
+            if [ "$kind" = tsan ]; then export DV_TEST_WORLD_ADDRESS=7e8000000000; else unset DV_TEST_WORLD_ADDRESS; fi
+            echo "$kind restart proofs"
+            "./build-$kind/tests/quic/dv_quic_tests" --test-case="sync: a maker keeps an unsaved far photo*,sync: an unsaved far photo survives*"
+            echo "$kind core"
+            "./build-$kind/tests/dv_tests" --test-case="near view*,payloads:*,drawing payloads:*"
+            echo "$kind sync"
+            "./build-$kind/tests/quic/dv_quic_tests" --test-case="sync: a far photo*,sync: an unsaved photo*,sync: the distances*,sync: a missing near photo*,sync: the local machine entity*"
+          done
