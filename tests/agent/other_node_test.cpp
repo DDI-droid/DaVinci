@@ -316,8 +316,9 @@ TEST_CASE("other node: once the main node is back with its boards opened in anot
         ++round;
         main.restart();
         const std::string at = pad.open(order.front());
-        if (!port.empty()) CHECK(at == port);
-        port = at;
+        const std::string address = at.substr(0, at.find('/'));
+        if (!port.empty()) CHECK(address == port);
+        port = address;
         REQUIRE_FALSE(pad.open(order.back()).empty());
         for (const std::uint64_t board : order) {
             CHECK_MESSAGE(main.tells(board, kNodes, kUp), text_of(other.log));
