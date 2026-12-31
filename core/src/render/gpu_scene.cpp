@@ -158,8 +158,6 @@ constexpr uint64_t kMostOutlines = uint64_t(3) << 29;
 // An update looks at one in so many of what the scene holds for whether it goes, and lets at most so many go; without room, those go that are so many times farther away than what waits for some.
 constexpr size_t kLooks = 64, kMostGoing = 256;
 constexpr double kClearlyFarther = 1.25;
-// The clock is read each time so many were lined up.
-constexpr size_t kLinedUp = 64;
 
 struct GpuScene::Pools {
     Ranges items, slots;
@@ -279,16 +277,38 @@ void GpuScene::follow(const Box2& shown) {
     const std::optional<Near> before = std::exchange(near_, now);
     to_look_at_ = elements_.size();
     if (!before || !started_) return;
+    const Vec2d size{(shown.max.x - shown.min.x) / 8, (shown.max.y - shown.min.y) / 8};
+    const Box2 bounds = places_->bounds();
     for (const Box2& box : {shown, now.comes})
-        for (const Box2& part : outside(box, before->comes)) places_->within(part, [&](Handle h) { came_.push_back(h.id); });
+        for (const Box2& part : outside(box, before->comes)) {
+            const Box2 clipped{{std::max(part.min.x, bounds.min.x), std::max(part.min.y, bounds.min.y)}, {std::min(part.max.x, bounds.max.x), std::min(part.max.y, bounds.max.y)}};
+            if (!clipped.empty()) came_.push_back({clipped, size});
+        }
 }
 
-// Has what came near made when there is time for it; zooming out brings a whole board at once.
+// Has what came near made one tile at a time, while there is time for it.
 void GpuScene::line_up(std::chrono::steady_clock::time_point until) {
-    for (size_t n = 1; !came_.empty(); ++n) {
-        if (!members_.contains(came_.front().v)) make_in_time(came_.front());
+    while (!came_.empty()) {
+        NearTiles next = came_.front();
         came_.pop_front();
-        if (n % kLinedUp == 0 && std::chrono::steady_clock::now() >= until) return;
+        if (near_ && next.box.overlaps(near_->comes)) {
+            Box2 tile = next.box;
+            const double x = tile.min.x + next.size.x;
+            if (x > tile.min.x && x < tile.max.x) {
+                next.box.min.x = x;
+                came_.push_front(next);
+                tile.max.x = x;
+            }
+            const double y = tile.min.y + next.size.y;
+            if (y > tile.min.y && y < tile.max.y) {
+                next.box = tile;
+                next.box.min.y = y;
+                came_.push_front(next);
+                tile.max.y = y;
+            }
+            if (tile.overlaps(near_->comes)) places_->within(tile, [&](Handle h) { if (!members_.contains(h.id.v)) make_in_time(h.id); });
+        }
+        if (std::chrono::steady_clock::now() >= until) return;
     }
 }
 

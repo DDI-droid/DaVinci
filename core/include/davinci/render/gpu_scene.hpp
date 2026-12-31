@@ -254,9 +254,11 @@ private:
     const order::Index& order_index_;
     const input::Picking* places_;
     // What is near the view since it was given one, what came near and isn't lined up yet, and the entity's record that was looked at last for whether it goes, of so many still to be looked at.
+    struct NearTiles { Box2 box; Vec2d size; };
     std::optional<Near> near_;
     std::optional<Box2> shown_;
-    std::deque<Id> came_, in_view_;
+    std::deque<NearTiles> came_;
+    std::deque<Id> in_view_;
     bool view_dirty_ = false;
     size_t looked_at_ = 0, to_look_at_ = 0;
     // The system that follows the world for this scene; a second scene of the world has one of its own, "dv.scene.2".
