@@ -280,6 +280,40 @@ std::vector<std::vector<std::byte>> film(MetalDevice& d, Handing handing) {
 
 } // namespace
 
+TEST_CASE("metal write bench") {
+    const char* spec = std::getenv("DV_METAL_WRITES_BENCH");
+    if (!spec) return;
+    int writes = 0;
+    size_t size = 0;
+    REQUIRE(std::sscanf(spec, "%d,%zu", &writes, &size) == 2);
+    REQUIRE(writes > 0);
+    REQUIRE(size >= size_t(writes) * 4);
+    MetalDevice* d = metal_device();
+    REQUIRE(d);
+    size = (size + 3) & ~size_t(3);
+    const DeviceHandle target = d->create_buffer({size, kUseStorage});
+    REQUIRE(target);
+    const std::vector<std::byte> data(size, std::byte{42});
+    std::vector<double> times;
+    for (int frame = 0; frame < 250; ++frame) {
+        const auto start = Clock::now();
+        size_t at = 0;
+        for (int i = 0; i < writes; ++i) {
+            const size_t end = ((size / 4) * (i + 1) / writes) * 4;
+            d->write_buffer(target, at, std::span(data).subspan(at, end - at));
+            at = end;
+        }
+        if (frame >= 30) times.push_back(ms_since(start));
+        REQUIRE(d->send(nullptr));
+        if (frame % 3 == 2) REQUIRE(d->submit(nullptr));
+    }
+    REQUIRE(d->submit(nullptr));
+    std::sort(times.begin(), times.end());
+    std::printf("metal-write-bench writes=%d bytes=%zu ms-p50/p99=%.3f/%.3f samples=%zu\n", writes, size, times[times.size() / 2], times[size_t((times.size() - 1) * 0.99)], times.size());
+    d->destroy(target);
+    check_clean();
+}
+
 TEST_CASE("metal writes: many ranges, overlapping writes, and a large range keep their bytes") {
     MetalDevice* d = metal_device();
     if (!d) return;
