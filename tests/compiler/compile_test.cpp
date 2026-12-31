@@ -61,6 +61,22 @@ PROBE_TYPES
 DV_FIELDS(host_probe::ProbeInner, a, b)
 DV_FIELDS(host_probe::Probe, f, d3, live, tag, big, name, raw, who, shape, at, uv, inner, kind, pair)
 
+TEST_CASE("compile: the requested other processor is in the library") {
+    Settings s = settings();
+#if defined(__aarch64__)
+    s.processor = TargetProcessor::X64;
+    constexpr unsigned expected = 62;
+#else
+    s.processor = TargetProcessor::Arm64;
+    constexpr unsigned expected = 183;
+#endif
+    const Compiled c = open_compiler(s)->compile("extern \"C\" long dv_value() { return 42; }\n");
+    REQUIRE_MESSAGE(c.ok, c.diagnostics);
+    REQUIRE(c.code.library.size() > 19);
+    CHECK(std::to_integer<unsigned>(c.code.library[18]) == expected);
+    CHECK(std::to_integer<unsigned>(c.code.library[19]) == 0);
+}
+
 TEST_CASE("compile: a snippet is compiled at -O2 and runs natively in the other process") {
     TwoProcesses both;
     REQUIRE(both.add("#ifndef __OPTIMIZE__\n#error not optimized\n#endif\n"
