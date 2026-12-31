@@ -7,6 +7,7 @@ on:
 
 env:
   DV_TEST_TARGETS: /home/runner/targets
+  DV_REQUIRE_CROSS: "1"
 
 jobs:
   tests:
@@ -36,7 +37,14 @@ jobs:
         run: cmake --build build --target dv_compiler_tests -- -k 0
       # Each test prints its name and time as it ends; past the limit doctest names the one still running.
       - name: Tests
+        env:
+          DV_REMOTE_ARM_SO: ${{ runner.temp }}/remote-arm.so
         run: timeout 1200 stdbuf -oL ./build/tests/compiler/dv_compiler_tests --duration=true
+      - name: Remote ARM atomic code contains no LSE
+        if: ${{ matrix.arch == 'arm64' }}
+        run: |
+          llvm-objdump-18 -d --no-show-raw-insn "$RUNNER_TEMP/remote-arm.so" > "$RUNNER_TEMP/remote-arm.txt"
+          if grep -E ':[[:space:]]+(ldadd|ldclr|ldeor|ldset|ldsmax|ldsmin|ldumax|ldumin|cas|casp|swp)[a-z]*[[:space:]]' "$RUNNER_TEMP/remote-arm.txt"; then exit 1; fi
       - name: Speed, printed and not checked
         run: timeout 900 ./build/tests/compiler/dv_compiler_tests --no-skip --test-case="speed*"
 
@@ -116,7 +124,7 @@ jobs:
         run: |
           status=0
           for system in almalinux:8 ubuntu:24.04; do
-            docker run --rm -v "$PWD:$PWD:ro" -v "$BASE:$BASE:ro" -v "$DV_TEST_TARGETS:$DV_TEST_TARGETS:ro" -e DV_TEST_TARGETS -w "$PWD" $system \
+            docker run --rm -v "$PWD:$PWD:ro" -v "$BASE:$BASE:ro" -v "$DV_TEST_TARGETS:$DV_TEST_TARGETS:ro" -e DV_TEST_TARGETS -e DV_REQUIRE_CROSS -w "$PWD" $system \
               sh -c 'ldd --version 2>&1 | head -n 1; timeout 1200 ./build/tests/compiler/dv_compiler_tests --duration=true' || status=1
           done
           exit $status
