@@ -548,6 +548,7 @@ void Host::set_session(SessionState s) {
 // What the agent process compiles the snippet under way for.
 CompileRequest Host::request() const {
     CompileRequest r{0, under_way_->what.agent, under_way_->what.source, {}, {}};
+    r.native_only_allowed = native_only_allowed && native_only_allowed();
     if (components_) r.components = components_->all();
     const std::set<uint64_t> used = in_use();
     for (const KeptSnippet& s : session_.snippets)

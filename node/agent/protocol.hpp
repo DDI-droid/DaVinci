@@ -307,6 +307,7 @@ struct CompileRequest {
     // From the board process: the components that agents' code gave the board, and the snippets that go on running.
     std::vector<compiler::Component> components;
     std::vector<uint32_t> running;
+    bool native_only_allowed = false;
 };
 
 struct CompileResult {

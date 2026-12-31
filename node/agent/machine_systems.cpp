@@ -106,7 +106,8 @@ std::string MachineSystems::put(const New& n, uint16_t agent) {
     if (n.replaces && hears) return "there is no system named " + n.name + " there to replace: it is " + (s->code || !s->why.empty() ? "an observer; " + away : "one of DaVinci's observers");
     if (there && !replaces) return "the name is taken there by " + whose(*s, agent) + "; give this one another name, or " + (hears || n.observer ? away : "change that one with replace_system");
     const auto code = compiled(n);
-    if (!code) return "it was not compiled for an iPad: its code is a function or a lambda of a snippet, named where the call stands";
+    if (!code) return "its code is a function or a lambda of a snippet, named where the call stands";
+    if (w_.has<IPad>(n.machine) && !code->second.ipad.error.empty()) return code->second.ipad.error;
     if (w_.has<Node>(n.machine)) {
         const Processor* processor = w_.get<Processor>(n.machine);
         if (!processor || library_for(code->second, *processor).empty()) {

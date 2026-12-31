@@ -70,7 +70,7 @@ public:
     ~Compiler();
 
     // Compiles one snippet, for a board with these components. It happens in a forked child, so whatever goes wrong there leaves the session as it was.
-    Compiled compile(std::string_view source, const std::vector<Component>& components = {});
+    Compiled compile(std::string_view source, const std::vector<Component>& components = {}, bool native_only_allowed = false);
     // Compiles again those of these snippets that use what was changed last or have no library; any other loaded one that uses it loses its own.
     Again again(std::span<const uint32_t> ids);
     // Whether the code compiled last has started: only then can later code use its names. The problem, or empty.
@@ -124,6 +124,7 @@ private:
     std::unique_ptr<Session> session_;
     Child child_;
     uint32_t next_number_;
+    bool native_only_allowed_ = false;
     // What has started, and the same with what was compiled last.
     Codes known_, next_;
     // Those whose headers can't be read, and why.

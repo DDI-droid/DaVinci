@@ -3,6 +3,8 @@
 #include <cstdio>
 #include <cstring>
 
+#include "davinci/framework.hpp"
+
 namespace dv::code_process {
 
 CodeProcessController::CodeProcessController(SharedWorld& shared, World& w, Id board, HostSettings settings)
@@ -20,6 +22,11 @@ CodeProcessController::CodeProcessController(SharedWorld& shared, World& w, Id b
         if (part == SessionPart::Snippets) machines_.all_behind();
     };
     host_.runs_on_ipads = [this](const Registered& asked, uint16_t agent) { return machines_.snippets(asked, agent); };
+    host_.native_only_allowed = [this] {
+        bool found = false;
+        w_.query<const Node>().each([&](Id, const Node&) { found = true; });
+        return found;
+    };
     host_.on_registered = [this](const Registered& r, uint16_t agent) {
         const ProblemsTo told(w_, [&](const std::string& why) { host_.tell(agent, why); });
         carry_out(r, agent);

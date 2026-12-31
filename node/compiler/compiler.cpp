@@ -65,7 +65,8 @@ std::unique_ptr<Compiler> Compiler::open(const Settings& settings, std::string* 
     return std::unique_ptr<Compiler>(new Compiler(settings, std::move(names), std::move(session)));
 }
 
-Compiled Compiler::compile(std::string_view source, const std::vector<Component>& components) {
+Compiled Compiler::compile(std::string_view source, const std::vector<Component>& components, bool native_only_allowed) {
+    native_only_allowed_ = native_only_allowed;
     next_ = known_;
     components_.clear();
     for (const Component& c : components) components_[c.name] = c.layout;
@@ -226,7 +227,13 @@ Compiled Compiler::build_here(Code& code, const Outside& outside) {
         }
         ok = session_->link(code, std::move(parts), *names_, [&](const std::string& name) { return owner_of(name, used); });
     }
+    const bool allow_native = native_only_allowed_ || !code.ipad.error.empty();
     const std::string problem = ok ? compile_for_ipads(code) : std::string();
+    if (ok && allow_native && !problem.empty()) {
+        code.ipad.error = problem;
+        for (const IPadCall& call : session_->ipad_calls()) code.ipad.systems.push_back({call.name, call.symbol});
+        return {true, session_->messages(), std::move(code), {}, {}, {}, false};
+    }
     return {ok && problem.empty(), session_->messages() + problem, std::move(code), {}, {}, {}, false};
 }
 

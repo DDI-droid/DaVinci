@@ -165,6 +165,7 @@ std::vector<std::byte> encode(const Code& code) {
     for (uint32_t id : code.needs) w.u32(id);
     put_shaders(w, code.shaders);
     put_shaders(w, code.used_shaders);
+    w.str(code.ipad.error);
     w.bytes(code.ipad.module.data(), code.ipad.module.size());
     w.var(code.ipad.systems.size());
     for (const IPadSystem& s : code.ipad.systems) {
@@ -214,6 +215,7 @@ bool decode(std::span<const std::byte> bytes, Code& code) {
     for (uint32_t& id : code.needs) id = r.u32();
     get_shaders(r, code.shaders);
     get_shaders(r, code.used_shaders);
+    code.ipad.error = r.str();
     code.ipad.module = bytes_of(r);
     code.ipad.systems.resize(count_of(r));
     for (IPadSystem& s : code.ipad.systems) {
