@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <charconv>
 #include <cstring>
 #include <iterator>
 #include <limits>
@@ -87,7 +88,7 @@ const char* error_words(LinkError error) {
 
 Network::Network(World& w, QuicStack& stack, NetworkConfig config) : w_(w), stack_(stack), config_(std::move(config)) {
     const size_t hash = config_.main_endpoint.find('#');
-    if (hash != std::string::npos) main_key_ = lowercase(config_.main_endpoint.substr(hash + 1));
+    if (hash != std::string::npos) main_key_ = lowercase(config_.main_endpoint.substr(hash + 1, config_.main_endpoint.find('/', hash + 1) - hash - 1));
     set_main_endpoint(config_.main_endpoint);
     uint8_t own_key[32] = {};
     if (!stack_.error().empty()) {
@@ -121,8 +122,15 @@ Network::Network(World& w, QuicStack& stack, NetworkConfig config) : w_(w), stac
 Network::~Network() { w_.remove_system("dv.network"); }
 
 bool Network::set_main_endpoint(const std::string& endpoint) {
-    const size_t hash = endpoint.find('#');
-    if (hash == std::string::npos || lowercase(endpoint.substr(hash + 1)) != main_key_) return false;
+    const size_t hash = endpoint.find('#'), slash = endpoint.find('/', hash == std::string::npos ? 0 : hash + 1);
+    if (hash == std::string::npos || lowercase(endpoint.substr(hash + 1, slash - hash - 1)) != main_key_) return false;
+    if (slash != std::string::npos) {
+        std::uint64_t board = 0;
+        const char* first = endpoint.data() + slash + 1;
+        const auto parsed = std::from_chars(first, endpoint.data() + endpoint.size(), board, 16);
+        if (first == parsed.ptr || parsed.ec != std::errc() || parsed.ptr != endpoint.data() + endpoint.size() || !board) return false;
+        stack_.board(board);
+    }
     main_endpoints_ = addresses_in(endpoint);
     return true;
 }

@@ -212,7 +212,10 @@ std::string ClusterLink::board_endpoint(const Answer& answer) const {
     std::vector<std::string> addresses;
     if (!from_outside) addresses.push_back(host + std::to_string(answer.port));
     if (!answer.outside.empty()) addresses.push_back(answer.outside);
-    return addresses.empty() ? std::string() : endpoint_of(addresses);
+    if (addresses.empty()) return {};
+    char hex[16];
+    char* end = std::to_chars(hex, hex + sizeof(hex), answer.board, 16).ptr;
+    return endpoint_of(addresses) + (answer.board ? "/" + std::string(hex, end) : "");
 }
 
 void ClusterLink::set_address(const std::string& address) {

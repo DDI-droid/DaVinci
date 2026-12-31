@@ -22,7 +22,7 @@ enum class CongestionControl : std::uint8_t { Bbr, Cubic, C4 };
 std::string key_fingerprint(std::span<const std::byte> key);
 
 // The version of DaVinci's network, offered in every handshake as the ALPN "davinci/<version>"; machines on different versions do not connect.
-inline constexpr std::uint32_t kNetworkVersion = 9;
+inline constexpr std::uint32_t kNetworkVersion = 10;
 
 // The DaVinci commit this build was made from, in hex, or "unknown".
 const char* build_commit();
@@ -82,6 +82,7 @@ struct QuicConfig {
     HostResolver resolve; // Empty uses the system's resolver.
     PortMappingConfig port_mapping;
     std::uint32_t network_version = kNetworkVersion;
+    std::uint64_t board = 0; // Zero is the cluster, otherwise this board's id.
     std::string commit = build_commit(); // Named, with the network version, to a peer this stack turns away for its version.
 };
 
@@ -203,6 +204,8 @@ public:
 
     // Reaches the machine with this key hash at these endpoints ("ip:port", "[ip6]:port", "host:port") until the link closes: probes from this stack's port open the routers on the way, a side that dials tries where it heard the peer from, else each endpoint in turn, and the other side takes the peer's connection. The key needs no key hook; a second call changes the endpoints and keeps the connection.
     IntentResult reach(const std::string& key, std::span<const std::string> endpoints, bool dial);
+    // Names the board before this stack reaches it.
+    void board(std::uint64_t id);
     // Abandons the link and tells the peer that this machine doesn't take its key.
     void refuse(LinkId link);
     // The link reach() uses for a key: one that dials it, or one that takes its connections, which is the link the stack makes for that key's inbound connection.

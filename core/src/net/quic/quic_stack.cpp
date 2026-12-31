@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <charconv>
 #include <cmath>
 #include <cstdlib>
 #include <random>
@@ -16,6 +17,12 @@
 namespace dv::net {
 
 namespace {
+
+std::string board_alpn(std::uint32_t version, std::uint64_t board) {
+    char hex[16];
+    char* end = std::to_chars(hex, hex + sizeof(hex), board, 16).ptr;
+    return "davinci/" + std::to_string(version) + (board ? "/" + std::string(hex, end) : "");
+}
 
 const QueueLimits& checked(const QueueLimits& limits) {
     const LimitProblem problem = check_limits(limits);
@@ -112,6 +119,12 @@ std::string QuicStack::warning() const {
 }
 bool QuicStack::send_probe(const std::string& peer, std::span<const std::byte> packet) { return impl_->send_probe(peer, packet); }
 IntentResult QuicStack::reach(const std::string& key, std::span<const std::string> endpoints, bool dial) { return impl_->reach(key, endpoints, dial); }
+void QuicStack::board(std::uint64_t id) {
+    const Impl::Lock lock(impl_->mutex);
+    if (impl_->config.board == id) return;
+    impl_->config.board = id;
+    impl_->alpn = board_alpn(impl_->config.network_version, id);
+}
 const std::string& QuicStack::key() const { return impl_->own_key; }
 
 void QuicStack::refuse(LinkId link) {
@@ -175,7 +188,7 @@ QuicStack::Impl::Impl(QuicConfig cfg) : config(std::move(cfg)), pools(checked(co
     DV_CHECK(!config.identity.certificate_file.empty() && !config.identity.key_file.empty(), "the QUIC stack needs its certificate and key files");
     default_binding.impl = this;
     room_cap = room_ceiling(config.limits);
-    alpn = "davinci/" + std::to_string(config.network_version);
+    alpn = board_alpn(config.network_version, config.board);
     version_reason = "DaVinci network version " + std::to_string(config.network_version) + ", commit " + config.commit;
     own_key = quic::certificate_key(config.identity.certificate_file);
     tag_of(own_key, own_tag);

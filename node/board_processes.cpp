@@ -100,7 +100,7 @@ bool BoardProcesses::start(Process& p) {
     // Open in this one program that is started.
     ::fcntl(channel[1], F_SETFD, 0);
     std::vector<std::string> args = command_;
-    args.insert(args.end(), {"--board", p.folder, "--port", std::to_string(p.port), "--tell", std::to_string(channel[1])});
+    args.insert(args.end(), {"--board", p.folder, "--board-number", std::to_string(p.board), "--port", std::to_string(p.port), "--tell", std::to_string(channel[1])});
     if (p.group) args.insert(args.end(), {"--cgroup", p.group->path() + "/" + process::kNodeLeaf});
     if (!upnp_root_url_.empty()) args.insert(args.end(), {"--upnp-root-url", upnp_root_url_});
     std::vector<char*> argv;
