@@ -23,7 +23,8 @@ public:
         library_system(w_, "dv.code_process.observers", [this](World&) { observers_.round(); });
         host_.on_loaded = [this](const LoadResult& loaded) { systems_.loaded(loaded.registered); observers_.loaded(loaded.registered); };
         telling_.on_say = [this](const std::string& who, const std::string& text) {
-            if (who.starts_with("system ") && ended_.contains(who.substr(7))) reasons_[who.substr(7)] = text;
+            const size_t start = who.starts_with("system ") ? 7 : who.starts_with("observer ") ? 9 : 0;
+            if (start && ended_.contains(who.substr(start))) reasons_[who.substr(start)] = text;
         };
         host_.on_asked = [this](const Registered& asked, uint16_t agent) { systems_.add(asked.systems, agent); observers_.add(asked.observers, agent); };
     }
@@ -113,6 +114,12 @@ public:
                 reasons_.clear();
             }
         }
+        std::erase_if(ended_, [&](const auto& each) {
+            const uint64_t behavior = observers_.behavior(each.first);
+            if (!behavior || !host_.disabled(behavior)) return false;
+            each.second("its code crashed or ran past its deadline");
+            return true;
+        });
         for (const auto& s : w_.systems()) {
             const auto found = ended_.find(s.name);
             if (found == ended_.end() || !s.crashed) continue;
