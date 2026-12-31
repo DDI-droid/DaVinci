@@ -11,12 +11,14 @@ here=$(dirname "$(realpath "$0")")
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 mkdir -p "$tmp/base" "$out"
+: > "$out/packages.txt"
 while read -r hash name; do
     case "$name" in
         *libstdcxx-devel*|*libgcc-devel*|*sysroot_linux*|*kernel-headers*|*/libstdcxx-*|*/libgcc-*)
             file=${name##*/}
             curl -fsSL --retry 3 "https://conda.anaconda.org/conda-forge/$name" -o "$tmp/$file"
             echo "$hash  $tmp/$file" | sha256sum -c --quiet
+            echo "$hash  $name" >> "$out/packages.txt"
             unzip -p "$tmp/$file" "pkg-${file%.conda}.tar.zst" | tar --zstd -x -C "$tmp/base"
             ;;
     esac

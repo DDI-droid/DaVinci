@@ -81,6 +81,13 @@ TEST_CASE("cross processor sessions stay warm and keep names apart") {
     CompiledCode own = process.compile(1, "int own_only = 40;\n");
     REQUIRE_MESSAGE(own.ok, own.diagnostics);
     process.started();
+    process.select(dv::compiler::kHostProcessor);
+    const CompiledCode same = process.compile(6, "extern \"C\" long same_value() { return own_only; }\n");
+    if (dv::compiler::kHostProcessor == 2 && dv::compiler::has_lse()) CHECK_FALSE(same.ok);
+    else {
+        REQUIRE_MESSAGE(same.ok, same.diagnostics);
+        process.started();
+    }
     process.select(foreign);
     CompiledCode other = process.compile(2, "int foreign_only = 2;\n");
     REQUIRE_MESSAGE(other.ok, other.diagnostics);
