@@ -127,10 +127,22 @@ void put_to_rest(Code& code) {
     std::erase_if(code.names, [](const std::string& name) { return !agents_own(name); });
 }
 
+std::string library_processor_problem(const Code& code) {
+    if (code.processor != 1 && code.processor != 2) return "invalid code processor";
+    if (code.library.empty()) return {};
+    const auto& b = code.library;
+    if (b.size() < 20 || b[0] != std::byte{0x7f} || b[1] != std::byte{'E'} || b[2] != std::byte{'L'} || b[3] != std::byte{'F'} ||
+        b[4] != std::byte{2} || b[5] != std::byte{1}) return "invalid processor library ELF header";
+    const unsigned machine = std::to_integer<unsigned>(b[18]) | (std::to_integer<unsigned>(b[19]) << 8);
+    if (machine != (code.processor == 1 ? 62u : 183u)) return "library ELF processor does not match recorded processor";
+    return {};
+}
+
 std::vector<std::byte> encode(const Code& code) {
     Writer w;
     w.u32(code.id);
     w.u32(code.number);
+    w.u8(code.processor);
     w.str(code.source);
     w.var(code.edits.size());
     for (const Edit& e : code.edits) {
@@ -180,6 +192,7 @@ bool decode(std::span<const std::byte> bytes, Code& code) {
     Reader r(bytes.data(), bytes.size());
     code.id = r.u32();
     code.number = r.u32();
+    code.processor = r.u8();
     code.source = r.str();
     code.edits.resize(count_of(r));
     for (Edit& e : code.edits) {
