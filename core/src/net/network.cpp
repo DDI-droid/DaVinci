@@ -26,6 +26,11 @@ constexpr size_t kCommitAt = 2;
 static_assert(kCommitAt + sizeof(MachineArrived::commit) == kFirstMessageBytes);
 // The most room a main node makes for a record on its header's word; past that, room comes with the bytes.
 constexpr std::uint64_t kMostAhead = 1 << 20;
+#if defined(__aarch64__)
+constexpr ProcessorType kOwnProcessor = ProcessorType::Arm64;
+#else
+constexpr ProcessorType kOwnProcessor = ProcessorType::X64;
+#endif
 
 std::string hex_of(const uint8_t* bytes, size_t size) {
     static constexpr char kDigits[] = "0123456789abcdef";
@@ -63,6 +68,12 @@ std::string lowercase(std::string text) {
 
 bool share_one(const std::vector<std::string>& some, const std::vector<std::string>& others) {
     return std::find_first_of(some.begin(), some.end(), others.begin(), others.end()) != some.end();
+}
+
+// Says on this machine's entity which processor it has.
+void write_processor(World& w, Id machine) {
+    const Processor* had = w.get<Processor>(machine);
+    if (!had || had->type != kOwnProcessor) w.set(machine, Processor{kOwnProcessor});
 }
 
 Id machine_with(World& w, const std::string& key) {
@@ -200,6 +211,7 @@ void Network::step(World& w) {
     if (main_link_)
         if (const auto found = links_.find(main_link_); found != links_.end() && found->second.status == ConnectionStatus::Up && !found->second.hello_sent)
             send_first_message(main_link_);
+    if (machine_ && w.alive(machine_)) write_processor(w, machine_);
     write_addresses(w, now);
     write_states(w, now);
 }

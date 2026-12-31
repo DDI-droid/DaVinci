@@ -25,8 +25,8 @@ public:
     // `command` starts a board process once its own arguments follow. The boards listen on the free ports from this one on, or where the system puts them if it is 0; see listen_at.
     BoardProcesses(std::vector<std::string> command, bool all_interfaces, std::uint16_t first_port);
 
-    // Has the board's process started by the next poll unless it has one.
-    void open(std::uint64_t board, const std::string& folder);
+    // Has the board's process started by the next poll unless it has one. On a machine that has joined a main node `main_node` is where the board is reached there, "host:port,host:port#key", and a process that knows another place is told.
+    void open(std::uint64_t board, const std::string& folder, const std::string& main_node = {});
     // Where the board listens; 0 while it doesn't.
     std::uint16_t port(std::uint64_t board) const;
     // Where a board that listens is reached from outside, "ip:port"; empty while its router gives it no port.
@@ -42,12 +42,12 @@ private:
     using Clock = std::chrono::steady_clock;
     struct Process {
         std::uint64_t board = 0;
-        std::string folder;
+        std::string folder, main_node;
         std::uint16_t port = 0;
         bool listens = false;
         std::string outside;
         pid_t pid = 0; // 0 while it waits to be started.
-        int told = -1; // The pipe it tells through where it is reached.
+        int channel = -1; // The socket it tells through where it is reached, and hears through where the main node's board is.
         std::optional<process::Cgroup> group; // Holds the board process and its programs.
         Clock::time_point starts{};
         std::chrono::milliseconds pause{0};
