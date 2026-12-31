@@ -39,7 +39,7 @@ public:
 private:
     // How many levels two halves of the tree may differ by: fewer make their boxes overlap, no limit makes a pile of boxes a list.
     static constexpr int kUneven = 4;
-    // A tree of 2^32 boxes is then at most about 80 deep; a query keeps at most one more entry than the depth.
+    // A tree of 2^32 boxes would be about 80 deep if every part kept to it; 32 is the deepest seen with a million. A query keeps at most one more entry than the depth.
     static constexpr int kMaxStack = 96;
     static constexpr uint32_t kLeaf = 1u << 31;
     static constexpr uint32_t kHeightMask = kLeaf - 1;

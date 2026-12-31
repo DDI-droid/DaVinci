@@ -1,6 +1,7 @@
 #include "davinci/spatial.hpp"
 
 #include <algorithm>
+#include <cstdlib>
 #include <utility>
 
 namespace dv {

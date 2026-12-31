@@ -481,6 +481,7 @@ TEST_CASE("spatial index: strokes that come nearest the middle first, after a th
     double now = looked_at(index, kSide), rebuilt = looked_at_once_rebuilt(index, kSide);
     INFO("a hit test looks at ", now, " boxes, once rebuilt at ", rebuilt);
     CHECK(now < 3 * rebuilt);
+    CHECK(index.height() < 36);
 }
 
 TEST_CASE("spatial index: random inserts, moves and removals leave it nearly as good as a rebuild") {
@@ -503,6 +504,7 @@ TEST_CASE("spatial index: random inserts, moves and removals leave it nearly as 
         double now = looked_at(index, kSide), rebuilt = looked_at_once_rebuilt(index, kSide);
         INFO("round ", round, ": a hit test looks at ", now, " boxes, once rebuilt at ", rebuilt);
         CHECK(now < 2 * rebuilt);
+        CHECK(index.height() < 36);
     }
 }
 
