@@ -24,3 +24,7 @@ jobs:
         if: success() || failure()
         run: |
           ./build/tests/quic/dv_quic_tests --test-case="sync: a missing near photo*,sync: the local machine entity*"
+      - name: Restart proofs
+        if: success() || failure()
+        run: |
+          ./build/tests/quic/dv_quic_tests --test-case="sync: a maker keeps an unsaved far photo*,sync: an unsaved far photo survives*"
