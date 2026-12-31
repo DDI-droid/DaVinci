@@ -5,6 +5,7 @@
 #include <xxhash.h>
 
 #include "agent/agent_components.hpp"
+#include "davinci/bytes.hpp"
 #include "davinci/payloads.hpp"
 
 namespace dv::code_process {
@@ -125,6 +126,8 @@ std::string MachineSystems::put(const New& n, uint16_t agent) {
     }
     const Hash128 stored = store(code->second, n.machine);
     if (!stored) return "the board can't have a component that it uses";
+    Listed native;
+    if (w_.has<Node>(n.machine) && !native_bundle(code->second, n.machine, native)) return "a library that its code needs is not available";
     if (!there) {
         s = list->insert(list->end(), Listed{});
         s->name = n.name;
@@ -133,7 +136,8 @@ std::string MachineSystems::put(const New& n, uint16_t agent) {
     }
     s->code = stored;
     if (w_.has<Node>(n.machine)) {
-        s->native = native_metadata(code->second);
+        s->native = std::move(native.native);
+        s->libraries = std::move(native.libraries);
         s->behavior = n.behavior;
     }
     s->snippet = code->first;
@@ -174,6 +178,29 @@ Hash128 MachineSystems::store(const compiler::Code& code, Id machine) {
     for (const TypeDesc& d : code.ipad.components)
         if (bring_type(w_, d) == kNoType) return {};
     return w_.payloads().put(code.ipad.module.data(), code.ipad.module.size(), w_.step_number());
+}
+
+bool MachineSystems::native_bundle(const compiler::Code& code, Id machine, Listed& system) {
+    Writer out;
+    std::set<uint32_t> seen;
+    const auto& snippets = host_.session().snippets;
+    const std::function<bool(const compiler::Code&)> add = [&](const compiler::Code& each) {
+        if (!seen.insert(each.id).second) return true;
+        for (uint32_t id : each.needs) {
+            const auto found = std::find_if(snippets.begin(), snippets.end(), [&](const KeptSnippet& s) { return s.id == id && !s.rests; });
+            compiler::Code needed;
+            if (found == snippets.end() || !compiler::decode(found->code, needed) || !add(needed)) return false;
+        }
+        const Hash128 stored = store(each, machine);
+        if (!stored) return false;
+        system.libraries.push_back(stored);
+        const auto metadata = native_metadata(each);
+        out.bytes(metadata.data(), metadata.size());
+        return true;
+    };
+    if (!add(code)) return false;
+    system.native = std::move(out.buf());
+    return true;
 }
 
 // What is refused replaces nothing, so a system goes only by replace_system. Until a list is here, all that a snippet puts into trees may be in it.
@@ -221,8 +248,15 @@ bool MachineSystems::follow(Id machine) {
         compiler::Code code;
         if (from == all.end() || !compiler::decode(from->code, code)) continue;
         if (const Hash128 stored = store(code, machine)) {
+            if (w_.has<Node>(machine)) {
+                Listed native;
+                if (!native_bundle(code, machine, native)) continue;
+                s.native = std::move(native.native);
+                s.libraries = std::move(native.libraries);
+                const auto behavior = std::find_if(from->on_ipads.begin(), from->on_ipads.end(), [&](const auto& one) { return one.first == s.name; });
+                if (behavior != from->on_ipads.end()) s.behavior = behavior->second;
+            }
             s.code = stored;
-            if (w_.has<Node>(machine)) s.native = native_metadata(code);
         }
     }
     if (now != *had) tree_systems::set_list(w_, machine, now);

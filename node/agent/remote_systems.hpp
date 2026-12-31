@@ -8,6 +8,7 @@
 #include "agent/host.hpp"
 #include "agent/system_turns.hpp"
 #include "agent/telling.hpp"
+#include "davinci/bytes.hpp"
 #include "davinci/lib/tree_systems.hpp"
 #include "davinci/payloads.hpp"
 
@@ -29,17 +30,23 @@ public:
         const tree_systems::Listed* wanted = nullptr;
         for (const auto& s : *list) {
             if (!s.code || !s.runs() || s.native.empty()) continue;
-            compiler::Code code;
-            const PayloadBytes* library = w_.payloads().fetch(s.code, w_.step_number());
-            if (!library || !compiler::decode(s.native, code)) continue;
-            code.library.assign(library->data(), library->data() + library->size());
-            if (std::none_of(session.snippets.begin(), session.snippets.end(), [&](const KeptSnippet& k) { return k.id == code.id; })) {
-                KeptSnippet k;
-                k.id = code.id;
-                k.needs = code.needs;
-                k.code = compiler::encode(code);
-                session.snippets.push_back(std::move(k));
+            Reader metadata(s.native);
+            bool ready = true;
+            for (Hash128 hash : s.libraries) {
+                const auto [bytes, size] = metadata.bytes();
+                compiler::Code code;
+                const PayloadBytes* library = w_.payloads().fetch(hash, w_.step_number());
+                if (!library || !compiler::decode({bytes, size}, code)) { ready = false; break; }
+                code.library.assign(library->data(), library->data() + library->size());
+                if (std::none_of(session.snippets.begin(), session.snippets.end(), [&](const KeptSnippet& k) { return k.id == code.id; })) {
+                    KeptSnippet k;
+                    k.id = code.id;
+                    k.needs = code.needs;
+                    k.code = compiler::encode(code);
+                    session.snippets.push_back(std::move(k));
+                }
             }
+            if (!ready || metadata.failed() || !metadata.done()) continue;
             KeptSystem k;
             k.name = s.name;
             k.behavior = s.behavior;

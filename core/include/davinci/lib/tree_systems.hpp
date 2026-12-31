@@ -46,6 +46,7 @@ struct Listed : World::SystemInfo {
     Hash128 code;
     // A node's native code metadata and the behavior within the library.
     std::vector<std::byte> native;
+    std::vector<Hash128> libraries;
     uint64_t behavior = 0;
     // The snippet of the board's session that brought it, and the step it was handed in, which tells it from the same code before it.
     uint32_t snippet = 0;
