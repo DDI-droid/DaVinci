@@ -249,7 +249,8 @@ std::vector<Hash128> code_in(std::span<const std::byte> list) {
     std::vector<Hash128> code;
     for (const Listed& s : decoded(list)) {
         if (s.code) code.push_back(s.code);
-        code.insert(code.end(), s.libraries.begin(), s.libraries.end());
+        for (Hash128 library : s.libraries)
+            if (library != s.code) code.push_back(library);
     }
     return code;
 }
