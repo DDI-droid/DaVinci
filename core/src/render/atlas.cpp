@@ -301,6 +301,8 @@ bool Atlas::full() const { return impl_->full(); }
 
 bool Atlas::nearly_full() const { return impl_->used + impl_->room / kNearlyFull > impl_->room; }
 
+bool Atlas::half_full() const { return impl_->used * 3 >= impl_->room * 2; }
+
 uint64_t Atlas::turned_away() const { return impl_->turned_away; }
 
 bool Atlas::takes_more() const {
