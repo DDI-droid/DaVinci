@@ -73,7 +73,7 @@ struct MainNode : Place {
     // What agents' code that does this once on the board prints.
     std::string told(std::uint64_t id, const std::string& body) const {
         REQUIRE_MESSAGE(attached(board(id)), text_of(log));
-        return clang(board(id), "", "#include <string>\n#include \"agent/api.hpp\"\n#include \"davinci/framework.hpp\"\n#include \"davinci/lib/machines.hpp\"\n"
+        return clang(board(id), "", "#include <string>\n#include \"agent/api.hpp\"\n#include \"davinci/framework.hpp\"\n#include \"davinci/lib/ink.hpp\"\n#include \"davinci/lib/machines.hpp\"\n"
                                     "#include \"davinci/lib/process.hpp\"\ndv::code_process::once([](dv::World& w) {\n" + body + "\n});\n").output;
     }
     // Whether it comes to print that.
@@ -257,6 +257,55 @@ TEST_CASE("other node: it joins every board that runs, also one opened later, st
     CHECK_MESSAGE(main.tells(later, kNodes, kUp), text_of(other.log));
     CHECK(other.boards().size() == 3);
     CHECK(opened_last(pad) == later);
+}
+
+TEST_CASE("other node: two independent node processes share a board while one goes away") {
+    MainNode main;
+    Asking asking(main.pairing());
+    const std::uint64_t board = open_new(asking, "First");
+    OtherNode first, second;
+    first.join(main);
+    second.join(main);
+    const std::string both = std::string("nodes: up ") + kProcessor + " up " + kProcessor + ".";
+    REQUIRE_MESSAGE(main.tells(board, kNodes, both), text_of(first.log) << text_of(second.log));
+    if (!programs_run(main, board)) return;
+    const std::string run_on_up = R"cpp(
+    w.query<const dv::Node>().each([&](dv::Id node, const dv::Node&) {
+        const dv::Id end = dv::machines::end_to(w, dv::kMainMachine, node);
+        const auto* link = end ? w.get<dv::ConnectionState>(end) : nullptr;
+        if (!link || link->status != dv::ConnectionStatus::Up) return;
+        dv::process::LaunchSpec spec;
+        spec.argv = {"/bin/sh", "-c", "touch \"$XDG_DATA_HOME/runs\""};
+        w.set(w.create(node), dv::process::DaVinciProcess{dv::process::store(w, spec), dv::process::Wanted::Running});
+    });
+)cpp";
+    main.told(board, run_on_up);
+    REQUIRE(within(kPatience, [&] { return std::filesystem::exists(first.dir.path + "/runs") && std::filesystem::exists(second.dir.path + "/runs"); }));
+    Pad pad(main.pairing(), {}, 0, "n7-app-pad", nullptr, board);
+    REQUIRE(pad.until([&] { return bool(pad.board()); }));
+    pad.draw();
+    const std::string count = R"cpp(
+    int strokes = 0;
+    w.query<const dv::ink::Stroke>().each([&](dv::Id, const dv::ink::Stroke&) { ++strokes; });
+    dv::code_process::print(std::to_string(strokes) + " strokes");
+)cpp";
+    CHECK(main.tells(board, count, "1 strokes"));
+    REQUIRE(first.node->stop() == 0);
+    const std::string status = R"cpp(
+    int up = 0, down = 0;
+    w.query<const dv::Node>().each([&](dv::Id node, const dv::Node&) {
+        const dv::Id end = dv::machines::end_to(w, dv::kMainMachine, node);
+        const auto* link = end ? w.get<dv::ConnectionState>(end) : nullptr;
+        if (link && link->status == dv::ConnectionStatus::Up) ++up; else ++down;
+    });
+    dv::code_process::print(std::to_string(up) + " up, " + std::to_string(down) + " down");
+)cpp";
+    REQUIRE(main.tells(board, status, "1 up, 1 down"));
+    std::filesystem::remove(second.dir.path + "/runs");
+    main.told(board, run_on_up);
+    CHECK(within(kPatience, [&] { return std::filesystem::exists(second.dir.path + "/runs"); }));
+    pad.draw();
+    CHECK(main.tells(board, count, "2 strokes"));
 }
 
 TEST_CASE("other node: a program in its tree runs there, and how it ended is on the main node") {
