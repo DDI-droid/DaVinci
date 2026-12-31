@@ -236,9 +236,24 @@ TEST_CASE("model scene: returning after three seconds away shows the model in th
     b.show(card(-12, kRedTexel, 8));
     REQUIRE(colour_at(b.draw(), 32, 32) == 'r');
     ViewParams away = b.view;
-    away.camera.x += 80;
+    away.camera.x += 130;
     for (int i = 0; i < 360; ++i) b.renderer->render(away, b.target, kSide, kSide);
     b.frame();
+    CHECK(colour_at(b.read(), 32, 32) == 'r');
+}
+
+TEST_CASE("model scene: a model just outside the view is ready before it enters") {
+    Device* d = scene_device();
+    if (!d) return;
+    Board b(*d);
+    b.show(card(-12, kRedTexel, 8), {112, 32, 0});
+    for (int i = 0; i < 360; ++i) {
+        b.w->step();
+        b.frame();
+    }
+    ViewParams next = b.view;
+    next.camera.x += 80;
+    b.renderer->render(next, b.target, kSide, kSide);
     CHECK(colour_at(b.read(), 32, 32) == 'r');
 }
 
