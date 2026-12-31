@@ -162,7 +162,7 @@ public:
         all_.decoded.push_back(picture);
         const bool key = file_->pictures[picture].key, damaged = all_.broken.contains(picture);
         while (next_ < picture && all_.broken.contains(next_)) ++next_;
-        all_.out_of_order |= picture != next_ && !key;
+        all_.out_of_order |= picture != next_ && !key && !refuses_;
         next_ = picture + 1;
         refuses_ = damaged || (refuses_ && !key);
         const bool fails = refuses_ || (all_.fail && all_.fail--);
@@ -786,6 +786,23 @@ TEST_CASE("video player: a damaged picture takes none of those around it with it
         if (!is_damaged && !p.shows_what_is_due(id)) return;
         p.step();
     }
+    CHECK(p.why(id).empty());
+}
+
+TEST_CASE("video player: a damaged key picture is never left out, as a decoder begins with it, and the video goes on with the next one") {
+    Pad p;
+    const File file = file_of(kH264);
+    const size_t damaged = file.in_time[15];
+    REQUIRE(file.pictures[damaged].key);
+    p.decoders.broken = {damaged};
+    const Id id = p.video(kH264);
+    video::loop(*p.w, id, true);
+    video::play(*p.w, id, true);
+    p.step(28);
+    p.shows_what_is_due(id);
+    REQUIRE(p.until([&] { return p.decoders.begun(file.in_time[16]); }));
+    p.step(32);
+    p.shows_what_is_due(id);
     CHECK(p.why(id).empty());
 }
 
