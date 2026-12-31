@@ -348,8 +348,8 @@ TreeSync::TreeSync(World& w, net::Links& links, SyncConfig config) : w_(w), s_(w
     w_.payloads().ask_peers = [this](Hash128 h) { want(h); };
     if (!config_.main) w_.payloads().may_discard_image = [this](Hash128 h) {
         if (!main_ || !main_->joined || !w_.has<IPad>(Id(w_.device(), 1)) || !outbox_.empty()) return false;
-        const auto found = main_->has.find(h);
-        return found != main_->has.end() && found->second.expired();
+        const auto* found = main_->has.find(h);
+        return found && found->expired();
     };
     links_.handle(net::TrafficKind::State, [this](net::Arrival&& a) { inbox_.push_back(std::move(a)); });
     library_system(w_, "dv.sync", [this, begin](World&) {
