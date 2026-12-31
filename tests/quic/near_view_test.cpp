@@ -27,7 +27,8 @@ void use_distances(dv::render::GpuScene& scene, Forest& forest, World& w, World&
     view.shown = kShown;
     scene.update(~0u, view);
     REQUIRE(scene.atlas().end() > 0);
-    scene.atlas().at_most(uint64_t(scene.atlas().end()) * sizeof(dv::render::Texel) * 3 / 2);
+    scene.atlas().at_most(uint64_t(scene.atlas().end()) * sizeof(dv::render::Texel));
+    REQUIRE(scene.atlas().ordinary_full());
     view.shown = dv::Box2{{10000, -150}, {10400, 150}};
     scene.update(~0u, view);
     scene.atlas().at_most(uint64_t(3) << 29);
