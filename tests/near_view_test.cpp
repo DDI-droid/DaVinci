@@ -234,6 +234,7 @@ TEST_CASE("near view files: a far photo gives up its file and asks for it again 
     pad.by_the_main_node([&] { picture = image::create(*pad.w, kRedPng, sizeof(kRedPng), at_x(3000), pad.board); });
     const Hash128 file = pad.w->get<image::Image>(picture)->encoded;
     REQUIRE(file);
+    pad.w->payloads().may_discard_image = [=](Hash128 h) { return h == file; };
     int asked = 0;
     pad.w->payloads().ask_peers = [&](Hash128 h) { if (h == file) ++asked; };
     for (int i = 0; i < 1202; ++i) {
@@ -263,6 +264,7 @@ TEST_CASE("near view files: a shared file stays while either photo is near") {
         pad.w->set(far, *pad.w->get<image::Image>(near));
     });
     const Hash128 file = pad.w->get<image::Image>(near)->encoded;
+    pad.w->payloads().may_discard_image = [=](Hash128 h) { return h == file; };
     REQUIRE(pad.until([&] { return pad.drawn().contains(near.v); }));
     for (int i = 0; i < 1202; ++i) {
         pad.frame();
@@ -290,6 +292,7 @@ TEST_CASE("near view files: a photo in view keeps its file through a sweep") {
     Id picture;
     pad.by_the_main_node([&] { picture = image::create(*pad.w, kRedPng, sizeof(kRedPng), at_x(0), pad.board); });
     const Hash128 file = pad.w->get<image::Image>(picture)->encoded;
+    pad.w->payloads().may_discard_image = [=](Hash128 h) { return h == file; };
     REQUIRE(pad.until([&] { return pad.drawn().contains(picture.v); }));
     for (int i = 0; i < 1202; ++i) {
         pad.frame();
