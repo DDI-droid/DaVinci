@@ -108,28 +108,7 @@ std::string MachineSystems::put(const New& n, uint16_t agent) {
     const auto code = compiled(n);
     if (!code) return "its code is a function or a lambda of a snippet, named where the call stands";
     if (w_.has<IPad>(n.machine) && !code->second.ipad.error.empty()) return code->second.ipad.error;
-    if (w_.has<Node>(n.machine)) {
-        const Processor* processor = w_.get<Processor>(n.machine);
-        if (!processor || library_for(code->second, *processor).empty()) {
-            const std::string why = "its processor is not supported by this node's compiler";
-            if (!there) {
-                Listed failed;
-                failed.name = n.name;
-                failed.phase = n.observer ? World::Phase::Observers : World::Phase::Systems;
-                failed.author.agent = agent;
-                failed.since = w_.step_number();
-                failed.why = why;
-                failed.crashed = true;
-                list->push_back(std::move(failed));
-                tree_systems::set_list(w_, n.machine, *list);
-            }
-            return why;
-        }
-    }
-    const Hash128 stored = store(code->second, n.machine);
-    if (!stored) return "the board can't have a component that it uses";
     Listed native;
-    if (w_.has<Node>(n.machine) && !native_bundle(code->second, n.machine, native)) return "a library that its code needs is not available";
     if (w_.has<Node>(n.machine) && n.observation) {
         TypeDesc type = n.observation->type;
         if (bring_type(w_, type) == kNoType) return "the board can't have the event it hears";
@@ -141,6 +120,32 @@ std::string MachineSystems::put(const New& n, uint16_t agent) {
         observer.u8(uint8_t(n.observation->existing));
         native.observer = std::move(observer.buf());
     }
+    if (w_.has<Node>(n.machine)) {
+        const Processor* processor = w_.get<Processor>(n.machine);
+        if (!processor || processor->type == ProcessorType::None || library_for(code->second, *processor).empty()) {
+            const bool waiting = !processor || processor->type == ProcessorType::None;
+            const std::string why = waiting ? "waiting for this machine's processor" : "its processor is not supported by this node's compiler";
+            if (!there) {
+                native.name = n.name;
+                native.phase = n.observer ? World::Phase::Observers : World::Phase::Systems;
+                native.author.agent = agent;
+                native.since = w_.step_number();
+                native.snippet = code->first;
+                native.behavior = n.behavior;
+                native.asynchronous = n.asynchronous;
+                native.how_often = n.how_often;
+                native.why = why;
+                native.crashed = !waiting;
+                list->push_back(std::move(native));
+                tree_systems::set_list(w_, n.machine, *list);
+                if (waiting) behind_.insert(n.machine.v);
+            }
+            return waiting ? std::string() : why;
+        }
+        if (!native_bundle(code->second, n.machine, native)) return "a library that its code needs is not available";
+    }
+    const Hash128 stored = store(code->second, n.machine);
+    if (!stored) return "the board can't have a component that it uses";
     if (!there) {
         s = list->insert(list->end(), Listed{});
         s->name = n.name;
@@ -234,7 +239,7 @@ std::set<uint32_t> MachineSystems::snippets(const Registered& asked, uint16_t ag
         for (const KeptSnippet& s : host_.session().snippets)
             if (!list && !s.on_ipads.empty()) ids.insert(s.id);
         for (const Listed& s : list.value_or(List{}))
-            if (s.code && !s.crashed && !replaced(s)) ids.insert(s.snippet);
+            if ((s.code || s.snippet) && !s.crashed && !replaced(s)) ids.insert(s.snippet);
     });
     return ids;
 }
@@ -259,12 +264,22 @@ bool MachineSystems::follow(Id machine) {
     if (!had) return false;
     const std::vector<KeptSnippet>& all = host_.session().snippets;
     List now = *had;
+    bool ready = true;
     for (Listed& s : now) {
-        if (!s.code) continue;
+        if (!s.code && (!s.snippet || s.crashed)) continue;
+        if (!s.code) {
+            const Processor* processor = w_.get<Processor>(machine);
+            if (!processor || processor->type == ProcessorType::None) { ready = false; continue; }
+        }
         s.author_on = w_.author_enabled(s.author.agent);
         const auto from = std::find_if(all.begin(), all.end(), [&](const KeptSnippet& each) { return each.id == s.snippet; });
         compiler::Code code;
         if (from == all.end() || !compiler::decode(from->code, code)) continue;
+        if (!s.code && library_for(code, *w_.get<Processor>(machine)).empty()) {
+            s.why = "its processor is not supported by this node's compiler";
+            s.crashed = true;
+            continue;
+        }
         if (const Hash128 stored = store(code, machine)) {
             if (w_.has<Node>(machine)) {
                 Listed native;
@@ -272,13 +287,14 @@ bool MachineSystems::follow(Id machine) {
                 s.native = std::move(native.native);
                 s.libraries = std::move(native.libraries);
                 const auto behavior = std::find_if(from->on_ipads.begin(), from->on_ipads.end(), [&](const auto& one) { return one.first == s.name; });
-                if (behavior != from->on_ipads.end()) s.behavior = behavior->second;
+                if (behavior != from->on_ipads.end() && behavior->second) s.behavior = behavior->second;
             }
+            if (!s.code) s.why.clear();
             s.code = stored;
         }
     }
     if (now != *had) tree_systems::set_list(w_, machine, now);
-    return true;
+    return ready;
 }
 
 // What had ended before this board opened was told then.
@@ -293,7 +309,7 @@ void MachineSystems::tell_ended() {
             if (!s.crashed) continue;
             now.ended.emplace(s.name, s.since);
             if (had == seen_.end() || had->second.ended.contains({s.name, s.since})) continue;
-            host_.tell(s.author.agent, s.name + " is off on iPad " + std::to_string(machine.v) + " until corrected code is handed in for it: " + s.why);
+            host_.tell(s.author.agent, s.name + (w_.has<Node>(machine) ? " is off on node " : " is off on iPad ") + std::to_string(machine.v) + " until corrected code is handed in for it: " + s.why);
         }
         seen_[machine.v] = std::move(now);
     });
