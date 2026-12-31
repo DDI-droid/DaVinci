@@ -23,7 +23,7 @@ public:
     // A kept box this many margins wider than needed is shrunk, e.g. after an element stops growing.
     static constexpr double kShrinkMargins = 4;
 
-    // Adds the element or moves it to box; an empty box removes it.
+    // Adds the entity or moves it to box; an empty box removes it. Ahead of a rebuild it goes into no tree, so that queries find it after that.
     void place(Handle h, const Box2& box, bool ahead_of_rebuild = false);
     void remove(Id id);
     size_t size() const { return count_; }

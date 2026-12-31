@@ -60,7 +60,7 @@ class Picking {
 public:
     Picking(World& w, const order::Index& order) : w_(w), draw_order_(order) {}
 
-    // Kept current by the library as world placements change; a bulk placement keeps no history.
+    // Kept current by the library as world placements change; a bulk placement keeps no history and is found once `rebuilt` was called.
     void placed(Handle h, const WorldPlacement& now, const WorldPlacement* before, bool bulk = false);
     void removed(Id id);
     void rebuilt();
@@ -91,7 +91,7 @@ private:
         WorldPlacement wp;
     };
     void forget_old();
-    void index_with_history(Handle h, const WorldPlacement& now);
+    void index_with_history(Handle h, const WorldPlacement& now, bool bulk = false);
     const WorldPlacement* then(Handle h, uint64_t step, Absent absent);
     template <class F> void candidates(const Box2& box, uint64_t step, Absent absent, F&& f);
     Shape tested(Id id, const HitShape& shape, Vec2 local, float tolerance);
