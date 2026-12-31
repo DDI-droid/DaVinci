@@ -183,6 +183,17 @@ std::uint64_t open_new(Asking& pad, const std::string& name) {
     return board;
 }
 
+bool advances(const MainNode& main, std::uint64_t board, const std::string& component) {
+    const std::string query = "w.query<const " + component + ">().each([](dv::Id, const " + component + "& v) { dv::code_process::print(\"count=\" + std::to_string(v.value)); });";
+    const std::string read = main.told(board, query);
+    const auto at = read.find("count=");
+    REQUIRE_MESSAGE(at != std::string::npos, read);
+    const int before = std::stoi(read.substr(at + 6));
+    const std::string later = "w.query<const " + component + ">().each([](dv::Id, const " + component + "& v) { if (v.value > " + std::to_string(before + 20) +
+                              ") dv::code_process::print(\"advanced\"); });";
+    return main.tells(board, later, "advanced");
+}
+
 // The two machines in a home of their own, router.sh's, which needs root: the main node on "node", the other one on "home".
 const auto kNeedsRouter = doctest::skip(std::getenv("DV_FAR_ROUTER") == nullptr);
 
@@ -484,20 +495,15 @@ dv::code_process::once([](dv::World& w) {
 )cpp");
     REQUIRE_MESSAGE(put.code == 0, put.output);
     const std::string look = R"cpp(w.query<const RemoteRestart>().each([](dv::Id, const RemoteRestart& r) { if (r.value > 20) dv::code_process::print("restart runs"); });)cpp";
-    const std::string reset = R"cpp(w.query<const RemoteRestart>().each([](dv::Id, const RemoteRestart& r) { if (r.value < 0) dv::code_process::print("restart reset"); });)cpp";
     REQUIRE_MESSAGE(main.tells(board, look, "restart runs"), text_of(other.log));
     main.restart();
     REQUIRE_FALSE(pad.open(board).empty());
     REQUIRE_MESSAGE(main.tells(board, kNodes, kUp), text_of(other.log));
-    main.told(board, "w.query<RemoteRestart>().each([](dv::Id, RemoteRestart& r) { r.value = -100; });");
-    REQUIRE(main.tells(board, reset, "restart reset"));
-    REQUIRE_MESSAGE(main.tells(board, look, "restart runs"), text_of(other.log));
+    REQUIRE_MESSAGE(advances(main, board, "RemoteRestart"), text_of(other.log));
     CHECK(other.node->stop() == 0);
     other.start({});
     REQUIRE_MESSAGE(main.tells(board, kNodes, kUp), text_of(other.log));
-    main.told(board, "w.query<RemoteRestart>().each([](dv::Id, RemoteRestart& r) { r.value = -100; });");
-    REQUIRE(main.tells(board, reset, "restart reset"));
-    CHECK_MESSAGE(main.tells(board, look, "restart runs"), text_of(other.log));
+    CHECK_MESSAGE(advances(main, board, "RemoteRestart"), text_of(other.log));
 }
 
 TEST_CASE("other node code: an observer's error reaches its list") {
@@ -684,12 +690,7 @@ dv::code_process::once([](dv::World& w) {
     });
 )cpp";
     REQUIRE_MESSAGE(main.tells(board, reason, "crash reason arrived"), (put.output + text_of(other.log)));
-    main.told(board, "w.query<RemoteSurvivor>().each([](dv::Id, RemoteSurvivor& v) { v.value = -100; });");
-    REQUIRE(main.tells(board, R"cpp(w.query<const RemoteSurvivor>().each([](dv::Id, const RemoteSurvivor& v) { if (v.value < 0) dv::code_process::print("reset arrived"); });)cpp", "reset arrived"));
-    const std::string alive = R"cpp(
-    w.query<const RemoteSurvivor>().each([](dv::Id, const RemoteSurvivor& v) { if (v.value > 20) dv::code_process::print("survivor runs"); });
-)cpp";
-    CHECK_MESSAGE(main.tells(board, alive, "survivor runs"), text_of(other.log));
+    CHECK_MESSAGE(advances(main, board, "RemoteSurvivor"), text_of(other.log));
     CHECK(board_process(other.node->pid) == before);
     CHECK(main.tells(board, kNodes, kUp));
     const Run corrected = clang(main.board(board), "", R"cpp(
