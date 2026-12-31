@@ -196,7 +196,6 @@ GpuScene::GpuScene(World& w, const order::Index& order, const input::Picking* pl
     auto follow = [this, missed = MissedSteps(w_)](World& w) mutable {
         if (missed(w)) started_ = false;
         observe(w.step_changes(), w.step_ops());
-        if (w.step_number() % 30 == 0) touch_files();
     };
     const bool first = !w_.in_library(system_);
     for (int n = 2; w_.in_library(system_); ++n) system_ = "dv.scene." + std::to_string(n);
@@ -276,28 +275,23 @@ GpuScene::Near GpuScene::near_boxes(const Box2& shown) const {
 void GpuScene::file_view(const Box2& shown) {
     if (!places_ || !near_) return;
     const Near boxes = near_boxes(shown);
-    const bool changed = !file_near_ || !(*file_near_ == boxes);
-    file_near_ = boxes;
-    file_shown_ = shown;
-    if (changed) touch_files();
-}
-
-void GpuScene::touch_files() {
-    if (!places_ || !file_near_ || !file_shown_) return;
-    const auto visit = [&](const Box2& box, bool ask) {
-        places_->within(box, [&](Handle h) {
-            const image::Image* image = w_.get<image::Image>(h.id);
-            const WorldPlacement* at = image ? w_.get<WorldPlacement>(h.id) : nullptr;
-            if (!at || !box.overlaps({{at->bmin.x, at->bmin.y}, {at->bmax.x, at->bmax.y}})) return;
-            if (!w_.payloads().touch(image->encoded, w_.step_number()) && ask) {
-                const Payloads::For for_entity(w_.payloads(), h.id);
-                w_.payloads().fetch(image->encoded, w_.step_number());
-            }
-        });
-    };
-    visit(*file_shown_, true);
-    visit(file_near_->comes, true);
-    visit(file_near_->goes, false);
+    std::vector<std::pair<Id, Hash128>> wanted;
+    bool visible_missing = false;
+    places_->within(boxes.goes, [&](Handle h) {
+        const image::Image* image = w_.get<image::Image>(h.id);
+        const WorldPlacement* at = image ? w_.get<WorldPlacement>(h.id) : nullptr;
+        if (!at) return;
+        const Box2 bounds{{at->bmin.x, at->bmin.y}, {at->bmax.x, at->bmax.y}};
+        if (!boxes.goes.overlaps(bounds) || w_.payloads().touch(image->encoded, w_.step_number())) return;
+        if (shown.overlaps(bounds)) {
+            visible_missing = true;
+            const Payloads::For for_entity(w_.payloads(), h.id);
+            w_.payloads().fetch(image->encoded, w_.step_number());
+        } else if (boxes.comes.overlaps(bounds)) {
+            wanted.emplace_back(h.id, image->encoded);
+        }
+    });
+    w_.payloads().near_images(this, wanted, !visible_missing, w_.step_number());
 }
 
 // Finds what came near the view since the last time; after a jump, first what is in view.
@@ -470,7 +464,6 @@ uint64_t GpuScene::shown_step() const { return smoothing_ ? smoothing_->step() :
 double GpuScene::shown_time() const { return smoothing_ ? smoothing_->time() : double(w_.board_step()); }
 
 void GpuScene::update(uint32_t methods, const MakingTime& time) {
-    if (time.shown) file_view(*time.shown);
     std::erase_if(plain_, [&](uint64_t v) { return !w_.alive(Id(v)); });
     if (places_ && time.shown && (near_ || atlas_.ordinary_full())) {
         if (!shown_ || std::memcmp(&*shown_, &*time.shown, sizeof(Box2)) != 0) {
@@ -479,7 +472,6 @@ void GpuScene::update(uint32_t methods, const MakingTime& time) {
             view_dirty_ = true;
         }
         follow(*time.shown);
-        file_view(*time.shown);
     }
     const bool wake = room_seen_ != atlas_.room_revision() || view_dirty_ || pools_->later.something_new() || !to_make_.empty() || !to_refresh_.empty() || !moved_.empty() || !next_.empty();
     if (!near_) view_dirty_ = false;
@@ -518,9 +510,10 @@ void GpuScene::update(uint32_t methods, const MakingTime& time) {
     };
     // What was told leaves half of the time to what just came, and takes what that doesn't need.
     make_told(pools_->later.something_new() ? halfway(until) : until);
-    if (shown_ && in_view_.empty() && view_dirty_ && !pools_->later.empty()) {
+    if (shown_ && in_view_.empty() && view_dirty_ && (!pools_->later.empty() || !waiting_.empty())) {
         view_dirty_ = false;
         places_->within(*shown_, [&](Handle h) {
+            if (waiting_.contains(h.id.v) && w_.has<image::Image>(h.id) && in_shown(h.id)) next_.push_back(h.id);
             if (pools_->later.contains(h.id) && in_shown(h.id)) in_view_.push_back(h.id);
             if (in_view_.size() < 1024) return true;
             view_dirty_ = true;

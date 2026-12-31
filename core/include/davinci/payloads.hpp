@@ -127,13 +127,14 @@ public:
     std::shared_ptr<Loader> loader;
     // Asks the other machines for bytes this one keeps nowhere.
     std::function<void(Hash128)> ask_peers;
+    std::function<void(Hash128)> ask_near_peers, cancel_near_peers;
     // Agents' code and copies: hears what isn't here, and whether peers may be asked, and has the board load it.
     std::function<void(Hash128, bool ask)> on_miss;
 
     // While one stands, what is looked for is for this entity: loaded by where that is, dropped if that is gone by then, and it wakes it.
     class For {
     public:
-        For(Payloads& p, Id id) : p_(p), id_(id), outer_(std::exchange(p.asks_, this)) {}
+        For(Payloads& p, Id id, bool near = false) : p_(p), id_(id), near_(near), outer_(std::exchange(p.asks_, this)) {}
         ~For() { p_.asks_ = outer_; }
         For(const For&) = delete;
         For& operator=(const For&) = delete;
@@ -146,7 +147,7 @@ public:
         friend class Payloads;
         Payloads& p_;
         Id id_;
-        bool missed_ = false, reading_ = false;
+        bool missed_ = false, reading_ = false, near_ = false;
         For* outer_;
     };
     // The entities something came for since the step before that they waited for; from dv.payloads on, for the rest of Publish.
@@ -172,6 +173,7 @@ public:
     std::function<bool(Hash128)> may_discard_image;
     void image_scene(const void* scene, bool whole);
     void remove_image_scene(const void* scene);
+    void near_images(const void* scene, std::span<const std::pair<Id, Hash128>> images, bool allow, uint64_t step);
     uint32_t refs(Hash128 h) const;
     // The step the payload was first stored here.
     uint64_t born(Hash128 h) const;
@@ -225,6 +227,7 @@ private:
     std::deque<std::pair<Hash128, uint64_t>> images_;
     uint64_t image_ticket_ = 0;
     std::unordered_set<const void*> image_scenes_, whole_image_scenes_;
+    std::unordered_map<Hash128, std::unordered_set<const void*>, Hash128Hash> near_images_;
     // The last sweep frees those touched no later than step `due_`, among the first `to_visit_` listed.
     uint64_t due_ = 0;
     size_t to_visit_ = 0;
