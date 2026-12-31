@@ -988,6 +988,10 @@ private:
     std::atomic<uint64_t> durable_{~uint64_t(0)};
     bool durable_needed_ = false;
     std::mutex session_m_;
+#if defined(__linux__) && defined(__x86_64__)
+    static_assert(sizeof(std::mutex) == 40);
+    [[maybe_unused]] std::byte session_mutex_padding_[8]{};
+#endif
     std::condition_variable session_cv_;
     uint64_t session_step_ = ~uint64_t(0);
     // Replaced when a system comes or goes, never changed, so a running phase goes on with the list it began with.
@@ -1005,6 +1009,9 @@ private:
     bool together_ = false;
     // The types they looked up meanwhile, by name, so that new ones get the same numbers on every run.
     std::mutex asked_m_;
+#if defined(__linux__) && defined(__x86_64__)
+    [[maybe_unused]] std::byte asked_mutex_padding_[8]{};
+#endif
     std::map<std::string, std::pair<uint32_t, TypeDesc (*)()>> asked_;
     std::vector<uint16_t> authors_off_;
     Mirrored mirrored_;
