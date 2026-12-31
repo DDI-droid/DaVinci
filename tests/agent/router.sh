@@ -176,5 +176,8 @@ case "${1:-}" in
     # At home it gets another address.
     renew) carry lan 10.7.0.4 10.7.0.1 ;;
     detour) detour ;;
-    *) echo "usage: $0 up|down|restart|silence|leave|return|renew|detour" >&2; exit 2 ;;
+    # The iPad's machine loses its network at home and has it back.
+    cut) ip -n far-router link set home down ;;
+    mend) ip -n far-router link set home up ;;
+    *) echo "usage: $0 up|down|restart|silence|leave|return|renew|detour|cut|mend" >&2; exit 2 ;;
 esac
