@@ -336,7 +336,7 @@ dv::code_process::once([](dv::World& w) {
         if (mark.value == 17) dv::code_process::print("remote mark arrived");
     });
 )cpp";
-    CHECK_MESSAGE(main.tells(board, look, "remote mark arrived"), put.output + text_of(other.log));
+    CHECK_MESSAGE(main.tells(board, look, "remote mark arrived"), (put.output + text_of(other.log)));
 }
 
 TEST_CASE("other node: a program in its tree runs there, and how it ended is on the main node") {
