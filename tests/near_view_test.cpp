@@ -702,17 +702,24 @@ TEST_CASE("near view: a full settled view does not scan waiting queues at rest")
 TEST_CASE("near view: a whole loaded board has no waiting-queue scans at rest") {
     Pad pad;
     pad.fill(-30, 30);
-    REQUIRE(pad.until([&] { return pad.drawn().size() == 61 && !pad.scene().pending_work() && pad.w->payloads().loader->idle(); }));
-    MakingTime time;
-    time.shown = Box2{{-200, -150}, {200, 150}};
-    time.until = std::chrono::steady_clock::time_point{};
-    REQUIRE(pad.settle_inflight(time));
+    const auto loaded = [&](size_t count) {
+        uint32_t end = pad.scene().atlas().end();
+        uint64_t scans = pad.scene().queue_scans();
+        return pad.until([&] {
+            const uint32_t now_end = pad.scene().atlas().end();
+            const uint64_t now_scans = pad.scene().queue_scans();
+            const bool ready = pad.drawn().size() == count && !pad.scene().pending_work() && pad.w->payloads().loader->idle() && now_end == end && now_scans == scans;
+            end = now_end;
+            scans = now_scans;
+            return ready;
+        });
+    };
+    REQUIRE(loaded(61));
     uint64_t before = pad.scene().queue_scans();
     for (int i = 0; i < 100; ++i) pad.frame();
     CHECK(pad.scene().queue_scans() == before);
-    const Id added = pad.stroke(31);
-    REQUIRE(pad.until([&] { return pad.drawn().contains(added.v) && !pad.scene().pending_work() && pad.w->payloads().loader->idle(); }));
-    REQUIRE(pad.settle_inflight(time));
+    pad.stroke(31);
+    REQUIRE(loaded(62));
     before = pad.scene().queue_scans();
     for (int i = 0; i < 100; ++i) pad.frame();
     CHECK(pad.scene().queue_scans() == before);
