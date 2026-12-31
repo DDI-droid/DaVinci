@@ -740,6 +740,72 @@ uint32_t counted(Device& d, Renderer& r, Id id, Hash128 h) {
 
 } // namespace
 
+TEST_CASE("scene: prewarming never allocates a description's persistent resources") {
+    Device* d = scene_device();
+    if (!d) return;
+    Scene s;
+    const Hash128 h = counting(s);
+    const Id id = s.square({112, 32, 0}, 8, kClear, 0, h);
+    s.w->step();
+    DeviceHandle target = d->create_texture({kSize, kSize, kWorkingFormat, kUseAttachment});
+    Renderer r(*s.w, *d, s.lib.order());
+    for (int i = 0; i < 180; ++i) {
+        s.w->step();
+        r.render(unit_view(), target, kSize, kSize);
+    }
+    CHECK(r.persistent(id, h, "counter") == kNoHandle);
+    d->destroy(target);
+    check_clean();
+}
+
+TEST_CASE("scene: panning does not run the near look on every frame") {
+    Device* d = scene_device();
+    if (!d) return;
+    Scene s;
+    DeviceHandle target = d->create_texture({kSize, kSize, kWorkingFormat, kUseAttachment});
+    Renderer r(*s.w, *d, s.lib.order());
+    r.render(unit_view(), target, kSize, kSize);
+    s.square({112, 32, 0}, 8, kBlue);
+    s.w->step();
+    for (int i = 0; i < 28; ++i) {
+        ViewParams view = unit_view();
+        view.camera.x += i + 1;
+        r.render(view, target, kSize, kSize);
+    }
+    CHECK(r.stats().descriptions == 0);
+    d->destroy(target);
+    check_clean();
+}
+
+TEST_CASE("scene: a time-limited near look eventually reaches every waiting description") {
+    Device* d = scene_device();
+    if (!d) return;
+    Scene s;
+    std::vector<Hash128> hashes;
+    for (int i = 0; i < 30; ++i) {
+        const Hash128 h{uint64_t(i + 10), 55};
+        hashes.push_back(h);
+        s.square({100, 32, 0}, 8, kBlue, 0, h);
+    }
+    s.w->step();
+    std::vector<Hash128> asked;
+    s.w->payloads().on_miss = [&](Hash128 h, bool) {
+        if (std::find(hashes.begin(), hashes.end(), h) == hashes.end()) return;
+        asked.push_back(h);
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    };
+    DeviceHandle target = d->create_texture({kSize, kSize, kWorkingFormat, kUseAttachment});
+    Renderer r(*s.w, *d, s.lib.order());
+    for (int i = 0; i < 1200; ++i) {
+        RenderOptions options;
+        options.shown_at = double(i + 1) / 120;
+        r.render(unit_view(), target, kSize, kSize, options);
+    }
+    for (Hash128 h : hashes) CHECK(std::find(asked.begin(), asked.end(), h) != asked.end());
+    d->destroy(target);
+    check_clean();
+}
+
 TEST_CASE("scene: transients and cached descriptions unused for a while are freed, so a changing target size does not grow the pool") {
     Device* d = scene_device();
     if (!d) return;
