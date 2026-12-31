@@ -49,6 +49,7 @@
 
 #if DV_CODE_PROCESS
 #include "agent/code_process_controller.hpp"
+#include "agent/remote_systems.hpp"
 #endif
 #if DV_SHADER_COMPILER
 #include "davinci/render/gpu_scene.hpp"
@@ -59,6 +60,15 @@
 namespace {
 
 volatile std::sig_atomic_t g_stop = 0;
+
+#if DV_CODE_PROCESS
+dv::code_process::RemoteSystems* g_remote = nullptr;
+dv::net::Network* g_remote_network = nullptr;
+std::string run_remote(dv::World&, const std::string& name, std::span<const std::byte>, const dv::ipad_code::Place&, dv::Author author,
+                       std::function<void(const std::string&)> ended) {
+    return g_remote->add(g_remote_network->machine(), name, author, std::move(ended));
+}
+#endif
 
 void on_signal(int) { g_stop = 1; }
 
@@ -361,8 +371,18 @@ void keep_stepping(dv::World& world, const std::function<float()>& rate, const s
 int run_joined_board(const Args& args) {
     using namespace dv;
     const std::string dir = args.board + "/world";
+#if DV_CODE_PROCESS
+    std::string why;
+    code_process::WorldPlace place;
+    place.address = args.world_address;
+    auto shared = code_process::SharedWorld::create(kLocalDevice, place, &why);
+    if (!shared) std::fprintf(stderr, "cannot place this node's code process world: %s\n", why.c_str());
+    const auto make_world = [&] {
+        std::unique_ptr<World> made = shared ? shared->make_world() : World::create(kLocalDevice);
+#else
     const auto make_world = [] {
         std::unique_ptr<World> made = World::create(kLocalDevice);
+#endif
         // Core dumps leave the world out: its terabyte of addresses would hold up the next start.
         Arena* arena = made->store().arena;
         madvise(arena, arena->reserved(), MADV_DONTDUMP);
@@ -395,6 +415,15 @@ int run_joined_board(const Args& args) {
     sync_config.board = loaded.board_id;
     sync_config.session_file = args.board + "/session";
     sync_config.timing.steps_per_second = args.rate;
+#if DV_CODE_PROCESS
+    std::unique_ptr<code_process::RemoteSystems> remote;
+    if (shared) {
+        remote = std::make_unique<code_process::RemoteSystems>(*shared, *world, args.code_process);
+        g_remote = remote.get();
+        g_remote_network = &network;
+        sync_config.run_code = &run_remote;
+    }
+#endif
     sync::TreeSync tree_sync(*world, network, sync_config);
     board::Library library(*world);
     library.open();
@@ -403,7 +432,11 @@ int run_joined_board(const Args& args) {
     stream::ProgramPictures program_pictures(beside("shaders"));
     windows = program_pictures.windows();
 #endif
+#if DV_CODE_PROCESS
+    process::Processes processes(*world, {}, shared.get(), windows);
+#else
     process::Processes processes(*world, {}, nullptr, windows);
+#endif
     device::Devices devices(*world, library.picking());
     wires::Wires event_wires(*world, network);
     streams::Streams record_streams(*world, network);
@@ -422,6 +455,9 @@ int run_joined_board(const Args& args) {
     };
     keep_stepping(*world, rate, [&] {
         if (const auto at = told_where(args.tell)) network.open_board_at(*at);
+#if DV_CODE_PROCESS
+        if (remote) remote->poll();
+#endif
         save_once_joined();
     });
     // Before its programs, which may take their time to end.

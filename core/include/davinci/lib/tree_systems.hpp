@@ -44,6 +44,10 @@ void install(World& w);
 struct Listed : World::SystemInfo {
     // Its WebAssembly, a payload; none for one of DaVinci's own.
     Hash128 code;
+    // A node's native code metadata and the behavior within the library.
+    std::vector<std::byte> native;
+    std::vector<Hash128> libraries;
+    uint64_t behavior = 0;
     // The snippet of the board's session that brought it, and the step it was handed in, which tells it from the same code before it.
     uint32_t snippet = 0;
     uint64_t since = 0;
