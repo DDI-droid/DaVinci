@@ -24,7 +24,7 @@ public:
     static constexpr double kShrinkMargins = 4;
 
     // Adds the element or moves it to box; an empty box removes it.
-    void place(Handle h, const Box2& box);
+    void place(Handle h, const Box2& box, bool ahead_of_rebuild = false);
     void remove(Id id);
     size_t size() const { return count_; }
     void clear();

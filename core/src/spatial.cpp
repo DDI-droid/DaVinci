@@ -75,7 +75,7 @@ void SpatialIndex::replace_kid(int32_t parent, int32_t from, int32_t to) {
     else set_kids(parent, kid(parent, 0), to);
 }
 
-void SpatialIndex::place(Handle h, const Box2& box) {
+void SpatialIndex::place(Handle h, const Box2& box, bool) {
     int32_t at = find(h.id);
     if (box.empty()) {
         if (at >= 0) remove(h.id);

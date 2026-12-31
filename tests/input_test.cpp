@@ -518,6 +518,32 @@ TEST_CASE("spatial index: many boxes in one place, or in a line, stay shallow") 
     CHECK(line.height() < 36);
 }
 
+TEST_CASE("spatial index: what is placed ahead of a rebuild goes into no tree, and is found after it without what was removed meanwhile") {
+    constexpr uint64_t kThings = 1000;
+    const Box2 left = stroke_at(-5000, 0), farther = stroke_at(-6000, 0);
+    SpatialIndex index;
+    for (uint64_t id = 1; id <= 3; ++id) index.place(Id(id), stroke_at(double(id) * 50, 0));
+    const int height = index.height();
+    for (uint64_t id = 4; id <= kThings; ++id) index.place(Id(id), stroke_at(double(id) * 50, 0), true);
+    CHECK(index.height() == height);
+    // One of those in the tree moves and one goes, and so do two that are in none yet.
+    index.place(Id(1), left, true);
+    index.remove(Id(2));
+    index.place(Id(4), farther, true);
+    index.remove(Id(5));
+    index.rebuild();
+    CHECK(index.valid());
+    CHECK(index.size() == kThings - 2);
+    std::map<uint64_t, Box2> boxes{{1, left}, {4, farther}};
+    size_t wrong = 0;
+    for (uint64_t id = 1; id <= kThings; ++id) {
+        size_t found = 0;
+        index.query(boxes.contains(id) ? boxes.at(id) : stroke_at(double(id) * 50, 0), [&](Handle h) { found += h.id == Id(id); });
+        wrong += found != (id == 2 || id == 5 ? 0 : 1);
+    }
+    CHECK(wrong == 0);
+}
+
 TEST_CASE("picking: front to back is the draw order: higher layer first, then the later id") {
     Rig r;
     Id low = r.box(0, 0, 100, 100);
