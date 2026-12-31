@@ -322,9 +322,9 @@ bool GpuScene::in_shown(Id id) const {
 // Goes on round what the scene holds: what is far goes, and without room also an outline that is clearly farther away than the nearest that waits for some.
 void GpuScene::let_go(const MakingTime& time, const std::unordered_set<uint64_t>& made, const std::unordered_set<uint64_t>& moved) {
     if (!near_ || !to_look_at_) return;
-    const bool reserve = atlas_.reserve_used();
+    const bool reserve = atlas_.reserve_used(), pressure = atlas_.pressure();
     const bool urgent = atlas_.full() && (!in_view_.empty() || reserve);
-    if (!atlas_.pressure() && !urgent) return;
+    if (!pressure && !urgent) return;
     const bool all = reserve || time.until == std::chrono::steady_clock::time_point::max();
     size_t looks = all ? to_look_at_ : std::min(to_look_at_, elements_.size() / kLooks + 1);
     struct Candidate { Id id; double distance; int priority; bool far; };
@@ -342,7 +342,9 @@ void GpuScene::let_go(const MakingTime& time, const std::unordered_set<uint64_t>
         if (!m || m->held.empty() || m->area || active(id)) continue;
         const WorldPlacement* at = w_.get<WorldPlacement>(id);
         if (!at) continue;
-        const bool far = is_far(id), offscreen = !in_shown(id);
+        const bool beyond = w_.has<Bounds>(id) && !near_->goes.overlaps({{at->bmin.x, at->bmin.y}, {at->bmax.x, at->bmax.y}});
+        if (beyond && !pressure) continue;
+        const bool far = beyond && pressure, offscreen = !in_shown(id);
         const int priority = far ? 2 : urgent && offscreen ? 1 : reserve ? 0 : -1;
         if (priority < 0) continue;
         candidates.push_back({id, std::hypot(at->pos.x - time.around.x, at->pos.y - time.around.y), priority, far});
