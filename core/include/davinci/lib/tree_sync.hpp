@@ -243,7 +243,7 @@ private:
         // Steps from then until it is late.
         uint64_t wait = 0;
         // Whether code here reads it, rather than only a value or a held change naming it.
-        bool read = false;
+        bool read = false, near = false, near_cancelled = false;
         // Whether a full board brings it.
         bool board = false;
         // The entities whose held changes lack it.
@@ -494,6 +494,7 @@ private:
     // When the last step looked for what came: a long step of its own is no silence.
     std::chrono::steady_clock::time_point looked_;
     std::vector<Hash128> wants_, ask_now_;
+    std::vector<std::pair<Hash128, bool>> near_wants_;
     // The last of what is wanted that was looked at.
     Hash128 looked_at_;
     // How much of this step's changes sync has read: the main node stamps them, a machine cuts them into its step.
