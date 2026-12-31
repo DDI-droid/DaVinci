@@ -403,6 +403,7 @@ UdpRelay::UdpRelay(const std::string& target) {
     REQUIRE(::bind(back_, reinterpret_cast<const sockaddr*>(&local), sizeof(local)) == 0);
     socklen_t length = sizeof(local);
     ::getsockname(front_, reinterpret_cast<sockaddr*>(&local), &length);
+    front_address_ = local;
     address_ = profile().client_host + ":" + std::to_string(ntohs(local.sin_port));
     thread_ = std::thread([this] { run(); });
 }
@@ -412,6 +413,11 @@ UdpRelay::~UdpRelay() {
     if (thread_.joinable()) thread_.join();
     ::close(front_);
     ::close(back_);
+}
+
+bool UdpRelay::refuse(bool on) {
+    refusing_.store(on);
+    return wait_until([&] { return refused_.load() == on; }, 2000);
 }
 
 void UdpRelay::point_at(const std::string& target) {
@@ -480,6 +486,17 @@ void UdpRelay::run() {
     bool client_known = false;
     pollfd fds[2] = {{front_, POLLIN, 0}, {back_, POLLIN, 0}};
     while (!stop_.load()) {
+        if (refusing_.load() && front_ >= 0) {
+            ::close(front_);
+            front_ = fds[0].fd = -1;
+            refused_.store(true);
+        } else if (!refusing_.load() && front_ < 0) {
+            const int fd = ::socket(AF_INET, SOCK_DGRAM, 0);
+            if (fd >= 0 && ::bind(fd, reinterpret_cast<const sockaddr*>(&front_address_), sizeof(front_address_)) == 0) {
+                front_ = fds[0].fd = fd;
+                refused_.store(false);
+            } else if (fd >= 0) ::close(fd);
+        }
         deliver();
         // While a slow link has something to do this neither sleeps nor yields: on macOS a thread comes back late from both.
         if (std::chrono::steady_clock::now() < free_) continue;
