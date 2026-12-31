@@ -1,0 +1,24 @@
+name: near-round2-arm
+on:
+  push:
+    branches: ['probe/near-round2-arm']
+permissions:
+  contents: read
+jobs:
+  arm:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v4
+        with: {submodules: recursive}
+      - name: Build and test
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
+          sudo apt-get update -qq -o Acquire::Retries=3
+          sudo apt-get install -y -qq ninja-build libssl-dev
+          sudo sysctl -w vm.mmap_rnd_bits=28 net.core.rmem_max=33554432 net.core.wmem_max=33554432
+          lscpu | grep -E 'Model name|^CPU.s.'
+          cmake -S . -B plain -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DDV_WERROR=ON -DDV_BUILD_BENCH=OFF -DDV_BUILD_NODE=OFF -DDV_BUILD_CODE_PROCESS=OFF -DDV_BUILD_QUIC=ON
+          cmake --build plain --target dv_tests dv_quic_tests -j 4
+          ./plain/tests/dv_tests -tc='near view:*,scene:*,render*,atlas*' --duration=true
+          ./plain/tests/quic/dv_quic_tests -tc='*the distances that code on the main node*'
