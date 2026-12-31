@@ -142,6 +142,7 @@ public:
         bool operator==(const Near& o) const { return std::memcmp(this, &o, sizeof(o)) == 0; }
     };
     Near near_boxes(const Box2& shown) const;
+    void file_view(const Box2& shown);
 
     // Has the entity's items made again before all else that waits for time.
     void make_next(Id id) { next_.push_back(id); }
@@ -229,6 +230,7 @@ private:
     void observe(std::span<const Change> changes, std::span<const LoggedOp> ops);
     void make_in_time(Id id);
     void follow(const Box2& shown);
+    void touch_files();
     void line_up(std::chrono::steady_clock::time_point until);
     bool is_far(Id id) const;
     bool in_shown(Id id) const;
@@ -258,6 +260,8 @@ private:
     // What is near the view since it was given one, what came near and isn't lined up yet, and the entity's record that was looked at last for whether it goes, of so many still to be looked at.
     struct NearTiles { Box2 box; Vec2d size; };
     std::optional<Near> near_;
+    std::optional<Box2> file_shown_;
+    std::optional<Near> file_near_;
     std::optional<Box2> shown_;
     std::deque<NearTiles> came_;
     std::deque<Id> in_view_;
