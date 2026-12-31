@@ -78,7 +78,7 @@ struct MainNode : Place {
     std::string told(std::uint64_t id, const std::string& body) const {
         REQUIRE_MESSAGE(attached(board(id)), text_of(log));
         return clang(board(id), "", "#include <string>\n#include \"agent/api.hpp\"\n#include \"davinci/framework.hpp\"\n#include \"davinci/lib/machines.hpp\"\n"
-                                    "#include \"davinci/lib/process.hpp\"\ndv::code_process::once([](dv::World& w) {\n" + body + "\n});\n").output;
+                                    "#include \"davinci/lib/process.hpp\"\n#include \"davinci/net/streams.hpp\"\ndv::code_process::once([](dv::World& w) {\n" + body + "\n});\n").output;
     }
     // Whether it comes to print that.
     bool tells(std::uint64_t id, const std::string& body, const std::string& what) const {
@@ -334,7 +334,7 @@ TEST_CASE("other node: a board process of its own that crashes comes back to its
     REQUIRE_MESSAGE(main.tells(board, kNodes, kUp), text_of(other.log));
     const pid_t before = board_process(other.node->pid);
     kill(before, SIGSEGV);
-    CHECK(next_board_process(other.node->pid, before) > 0);
+    CHECK_MESSAGE(next_board_process(other.node->pid, before) > 0, text_of(other.log));
     CHECK_MESSAGE(main.tells(board, kNodes, kUp), text_of(other.log));
     if (!programs_run(main, board)) return;
     main.told(board, start_there("exit 3"));
@@ -411,7 +411,8 @@ TEST_CASE("other node: the window of a program in its tree shows on an iPad that
     Asking pad(main.pairing());
     const std::uint64_t board = open_new(pad, "First");
     OtherNode other;
-    other.join(main);
+    // Listens too, so the iPad connects to it.
+    other.join(main, {"--all-interfaces"});
     REQUIRE_MESSAGE(main.tells(board, kNodes, kUp), text_of(other.log));
     if (!programs_run(main, board)) return;
 
@@ -430,6 +431,7 @@ TEST_CASE("other node: the window of a program in its tree shows on an iPad that
     w.set(window, dv::Placement{});
     w.set(window, dv::StreamSink{stream});
     w.set(window, dv::RenderOn{dv::RenderMethod::Process});
+    dv::machines::connect(w, dv::machines::machine_of(w, window), node);
 )cpp");
     REQUIRE_MESSAGE(shows.until([&] { return !shows.on_board<dv::StreamSink>().empty(); }), made);
     dv::streams::Consumer records = streams.consumer(shows.on_board<dv::StreamSink>().front());

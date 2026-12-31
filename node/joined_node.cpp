@@ -30,7 +30,11 @@ public:
             while (const std::optional<net::Answer> answer = main_node_.poll()) hear(*answer);
             if (main_node_.not_paired()) return turned_away();
             follow_connection();
-            processes_.poll();
+            // One that has ended by itself is asked for again with the next news.
+            for (const BoardProcesses::Ended& board : processes_.poll()) {
+                asked_.erase(board.board);
+                running_.erase(board.board);
+            }
         }
         return processes_.stop();
     }

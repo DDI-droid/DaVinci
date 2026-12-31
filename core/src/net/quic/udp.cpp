@@ -6,10 +6,31 @@
 #include <netinet/in.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <cstdlib>
 #include <cstring>
+#include <fstream>
+#include <span>
 
 namespace dv::net::quic {
+
+namespace {
+
+std::span<const std::uint8_t> bytes_of(const sockaddr_storage& address) {
+    if (address.ss_family == AF_INET) return {reinterpret_cast<const std::uint8_t*>(&reinterpret_cast<const sockaddr_in*>(&address)->sin_addr), sizeof(in_addr)};
+    return {reinterpret_cast<const std::uint8_t*>(&reinterpret_cast<const sockaddr_in6*>(&address)->sin6_addr), sizeof(in6_addr)};
+}
+
+// Whether the card's network has the address, as another machine's.
+bool leads_to(const Card& card, const sockaddr_storage& address) {
+    if (card.address.ss_family != address.ss_family || same_ip(card.address, address)) return false;
+    const auto to = bytes_of(address), own = bytes_of(card.address), mask = bytes_of(card.mask);
+    for (std::size_t i = 0; i < to.size(); ++i)
+        if ((to[i] ^ own[i]) & mask[i]) return false;
+    return true;
+}
+
+} // namespace
 
 std::size_t address_size(const sockaddr_storage& address) { return address.ss_family == AF_INET ? sizeof(sockaddr_in) : sizeof(sockaddr_in6); }
 
@@ -116,6 +137,32 @@ std::vector<sockaddr_storage> interface_addresses() {
     }
     ::freeifaddrs(list);
     return out;
+}
+
+std::vector<Card> cards() {
+    std::vector<Card> out;
+    ifaddrs* list = nullptr;
+    if (::getifaddrs(&list) != 0) return out;
+    for (const ifaddrs* entry = list; entry != nullptr; entry = entry->ifa_next) {
+        if (entry->ifa_addr == nullptr || entry->ifa_netmask == nullptr || (entry->ifa_flags & IFF_RUNNING) == 0 || (entry->ifa_flags & (IFF_LOOPBACK | IFF_POINTOPOINT)) != 0) continue;
+        const int family = entry->ifa_addr->sa_family;
+        if (family != AF_INET && family != AF_INET6) continue;
+        const std::size_t size = family == AF_INET ? sizeof(sockaddr_in) : sizeof(sockaddr_in6);
+        Card card;
+        std::memcpy(&card.address, entry->ifa_addr, size);
+        std::memcpy(&card.mask, entry->ifa_netmask, size);
+        std::ifstream("/sys/class/net/" + std::string(entry->ifa_name) + "/speed") >> card.speed;
+        out.push_back(card);
+    }
+    ::freeifaddrs(list);
+    return out;
+}
+
+long speed_to(const sockaddr_storage& address, const std::vector<Card>& cards) {
+    long most = 0;
+    for (const Card& card : cards)
+        if (leads_to(card, address)) most = std::max({most, card.speed, 1L});
+    return most;
 }
 
 UdpSocket::~UdpSocket() {

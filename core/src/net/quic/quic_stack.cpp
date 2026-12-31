@@ -641,9 +641,23 @@ IntentResult QuicStack::Impl::reach(const std::string& key_text, std::span<const
     link->punch_to = std::move(addresses);
     link->punch_at_us = 0;
     link->punches = 0;
+    order_by_card(*link);
+    if (link->session_confirmed && faster_named(*link)) link->answered = false;
     wake();
     return IntentResult::Accepted;
 }
+
+// Addresses on the networks of this machine's own cards come first, the fastest card's before the others'; the rest stay as they are named, so the one outside last.
+void QuicStack::Impl::order_by_card(Link& link) {
+    std::ranges::stable_sort(link.punch_to, std::greater(), [this](const sockaddr_storage& to) { return speed_to(to); });
+    std::ranges::stable_sort(link.endpoints, std::greater(), [this](const std::string& endpoint) {
+        sockaddr_storage to{};
+        return quic::parse_address(endpoint, to) ? speed_to(to) : 0;
+    });
+}
+
+// Whether a faster card leads to the peer than the one its connection uses.
+bool QuicStack::Impl::faster_named(const Link& link) const { return !link.punch_to.empty() && speed_to(link.punch_to.front()) > speed_to(link.path_peer); }
 
 std::vector<std::string> QuicStack::Impl::addresses() const {
     Lock lock(mutex);
@@ -670,8 +684,11 @@ std::vector<std::string> QuicStack::Impl::addresses() const {
 
 void QuicStack::Impl::refresh_interfaces() {
     std::vector<sockaddr_storage> found = quic::interface_addresses();
+    std::vector<quic::Card> own = quic::cards();
     Lock lock(mutex);
     interfaces = std::move(found);
+    cards = std::move(own);
+    for (auto& [id, link] : links) order_by_card(*link);
 }
 
 bool QuicStack::Impl::send_probe(const std::string& peer, std::span<const std::byte> packet) {

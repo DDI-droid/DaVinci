@@ -5,6 +5,7 @@
 #include <openssl/pem.h>
 #include <openssl/x509.h>
 #include <signal.h>
+#include <sys/mman.h>
 #include <sys/prctl.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
@@ -358,7 +359,13 @@ void keep_stepping(dv::World& world, const std::function<float()>& rate, const s
 int run_joined_board(const Args& args) {
     using namespace dv;
     const std::string dir = args.board + "/world";
-    const auto make_world = [] { return World::create(kLocalDevice); };
+    const auto make_world = [] {
+        std::unique_ptr<World> made = World::create(kLocalDevice);
+        // Core dumps leave the world out: its terabyte of addresses would hold up the next start.
+        Arena* arena = made->store().arena;
+        madvise(arena, arena->reserved(), MADV_DONTDUMP);
+        return made;
+    };
     save::Loaded loaded = save::load(dir, make_world);
     std::error_code ignored;
     if (!loaded.error.empty()) {

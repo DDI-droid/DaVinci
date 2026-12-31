@@ -441,6 +441,9 @@ struct QuicStack::Impl {
     void on_punch(const quic::UdpDatagram& datagram);
     void heard_from(Link& link, const sockaddr_storage& from);
     void refresh_interfaces();
+    long speed_to(const sockaddr_storage& address) const { return quic::speed_to(address, cards); }
+    void order_by_card(Link& link);
+    bool faster_named(const Link& link) const;
     bool resolve_peer(Link& link, std::uint64_t now_us);
     void dial_failed(Link& link, std::uint64_t now_us, const char* why);
     void on_resolved(std::uint64_t link, std::uint64_t ticket, std::vector<std::string> addresses);
@@ -585,6 +588,7 @@ struct QuicStack::Impl {
     std::string alpn; // "davinci/<network version>".
     std::string version_reason; // The close reason a listener sends a peer of another version; picoquic keeps only the pointer.
     std::vector<sockaddr_storage> interfaces; // The system's interface addresses, read on the network thread at start and after each network change.
+    std::vector<quic::Card> cards; // Its cards, read then too.
 };
 
 } // namespace dv::net

@@ -119,5 +119,14 @@ std::size_t address_size(const sockaddr_storage& address);
 bool source_for(const sockaddr_storage& peer, sockaddr_storage& source);
 // The addresses of the interfaces that are up, with port zero: loopback and IPv6 link-local ones left out, as a peer elsewhere cannot use them.
 std::vector<sockaddr_storage> interface_addresses();
+// A network card of this machine: its address, its network's mask, and its speed in Mbit/s, 0 where the system doesn't say it, as of Wi-Fi.
+struct Card {
+    sockaddr_storage address{}, mask{};
+    long speed = 0;
+};
+// Those that have a network now; a tunnel is none.
+std::vector<Card> cards();
+// How fast the fastest card leads to an address on its own network: 1 where the system doesn't say, and 0 for an address on none of their networks.
+long speed_to(const sockaddr_storage& address, const std::vector<Card>& cards);
 
 } // namespace dv::net::quic

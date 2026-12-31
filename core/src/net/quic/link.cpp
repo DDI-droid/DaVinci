@@ -501,7 +501,7 @@ void QuicStack::Impl::do_migrate(Link& link, std::uint64_t now_us) {
     if (quic::parse_address(address, local)) probe_from(link, local, now_us);
 }
 
-// After the system's addresses or routes changed: if the source address now used to reach the peer is not the connection's, move the connection to it. From another network the peer may only be reached at another of its addresses, so all are probed again.
+// After the system's addresses or routes changed: if the source address now used to reach the peer is not the connection's, move the connection to it. From another network the peer may only be reached at another of its addresses, so all are probed again; and so they are when a faster card leads to one of them.
 void QuicStack::Impl::follow_network(Link& link, std::uint64_t now_us) {
     if (link.inbound || link.cnx == nullptr || !link.connection_ready) return;
     sockaddr* peer = nullptr;
@@ -515,11 +515,12 @@ void QuicStack::Impl::follow_network(Link& link, std::uint64_t now_us) {
     std::memcpy(&current_address, current, current->sa_family == AF_INET ? sizeof(sockaddr_in) : sizeof(sockaddr_in6));
     sockaddr_storage source{};
     const bool leads_there = quic::source_for(peer_address, source);
-    if (quic::is_wildcard(current_address) || (leads_there && quic::same_ip(source, current_address))) return;
+    const bool moved = !quic::is_wildcard(current_address) && !(leads_there && quic::same_ip(source, current_address));
+    if (!moved && !faster_named(link)) return;
     link.answered = false;
     link.punches = 0;
     link.punch_at_us = 0;
-    if (leads_there && probe_from(link, source, now_us)) ++link.stats.network_changes;
+    if (moved && leads_there && probe_from(link, source, now_us)) ++link.stats.network_changes;
 }
 
 void QuicStack::Impl::track_path(Link& link) {
@@ -611,6 +612,11 @@ void QuicStack::Impl::drive_link(Link& link, std::uint64_t now_us) {
 }
 
 void QuicStack::Impl::drive(std::uint64_t now_us) {
+    network_changed = net_change_at_us != 0 && now_us >= net_change_at_us;
+    if (network_changed) {
+        net_change_at_us = 0;
+        refresh_interfaces();
+    }
     Lock lock(mutex);
     for (const ProbeOut& probe : probes) {
         quic::UdpSocket* socket = socket_for(probe.peer, sockaddr_storage{});
@@ -619,11 +625,6 @@ void QuicStack::Impl::drive(std::uint64_t now_us) {
             socket->send(reinterpret_cast<const std::uint8_t*>(probe.bytes.data()), probe.bytes.size(), 0, probe.peer, sockaddr_storage{}, 0, offset);
     }
     probes.clear();
-    network_changed = net_change_at_us != 0 && now_us >= net_change_at_us;
-    if (network_changed) {
-        net_change_at_us = 0;
-        interfaces = quic::interface_addresses();
-    }
     for (auto& entry : links) drive_link(*entry.second, now_us);
     feed_streams();
     network_changed = false;
