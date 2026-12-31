@@ -137,6 +137,12 @@ public:
     // The same with the part of the next step that has passed, for what plays.
     double shown_time() const;
 
+    struct Near {
+        Box2 comes, goes;
+        bool operator==(const Near& o) const { return std::memcmp(this, &o, sizeof(o)) == 0; }
+    };
+    Near near_boxes(const Box2& shown) const;
+
     // Has the entity's items made again before all else that waits for time.
     void make_next(Id id) { next_.push_back(id); }
     // Whether such a component of an entity with a description of its own was changed on this machine since the last update.
@@ -220,12 +226,6 @@ private:
         bool leaving = false;
     };
     struct Pools;
-
-    // What is in the first box comes, and what isn't in the second goes.
-    struct Near {
-        Box2 comes, goes;
-        bool operator==(const Near& o) const { return std::memcmp(this, &o, sizeof(o)) == 0; }
-    };
 
     void observe(std::span<const Change> changes, std::span<const LoggedOp> ops);
     void make_in_time(Id id);
