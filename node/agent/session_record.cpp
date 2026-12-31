@@ -12,6 +12,7 @@ namespace {
 
 void put_snippet(Writer& w, const SessionState& s, const KeptSnippet& k) {
     w.str(s.build);
+    w.u8(s.processor);
     w.str(k.source);
     w.u16(k.agent);
     w.bytes(k.code.data(), k.code.size());
@@ -30,7 +31,11 @@ void put_snippet(Writer& w, const SessionState& s, const KeptSnippet& k) {
 size_t count_of(Reader& r) { return size_t(std::min<uint64_t>(r.var(), r.left())); }
 
 bool get_snippet(Reader r, SessionState& s) {
-    s.build = r.str();
+    const std::string build = r.str();
+    const uint8_t processor = r.u8();
+    if (processor > 2 || (!s.snippets.empty() && (s.build != build || s.processor != processor))) return false;
+    s.build = build;
+    s.processor = processor;
     KeptSnippet& k = s.snippets.emplace_back();
     k.source = r.str();
     k.agent = r.u16();

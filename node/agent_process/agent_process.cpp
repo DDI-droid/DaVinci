@@ -74,7 +74,9 @@ public:
         compiler_->on_compile = [] { send_frame(kAgentSocketFd, uint32_t(Msg::Compiling), {}); };
     }
 
-    bool matches(const OpenRequest& request) const { return compiler_ && exports_ == request.exports && deadline_ == request.deadline_ms; }
+    bool matches(const OpenRequest& request) const {
+        return compiler_ && exports_ == request.exports && deadline_ == request.deadline_ms && compiler_->next_number() >= request.first_number;
+    }
 
     void know(std::span<const std::byte> bytes) {
         compiler::Code code;
@@ -148,7 +150,7 @@ public:
     void open(const OpenRequest& request) {
         size_t target = request.processor;
 #if defined(__aarch64__)
-        if (!target) target = 2;
+        if (!target) target = compiler::has_lse() ? 3 : 2;
 #else
         if (!target) target = 1;
 #endif
@@ -162,7 +164,7 @@ public:
     Session& current() { return current_ ? *current_ : empty_; }
 
 private:
-    std::array<std::unique_ptr<Session>, 3> sessions_;
+    std::array<std::unique_ptr<Session>, 4> sessions_;
     Session empty_;
     Session* current_ = nullptr;
 };

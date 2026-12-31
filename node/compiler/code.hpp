@@ -12,6 +12,12 @@
 // What the process that compiles agents' C++ hands to the process that runs it.
 namespace dv::compiler {
 
+#if defined(__aarch64__)
+inline constexpr uint8_t kHostProcessor = 2;
+#else
+inline constexpr uint8_t kHostProcessor = 1;
+#endif
+
 // Every snippet's declarations sit under this namespace, which stands so in a mangled name.
 inline constexpr std::string_view kSessionNs = "__dv", kMangledSession = "4__dv";
 
@@ -68,7 +74,7 @@ struct IPadCode {
 struct Code {
     // Which snippet it is, and which compile: the names it defines contain that number.
     uint32_t id = 0, number = 0;
-    uint8_t processor = 0;
+    uint8_t processor = kHostProcessor;
     std::string source;
     std::vector<Edit> edits;
     // The function that runs its top-level code.
@@ -115,6 +121,8 @@ void put_to_rest(Code& code);
 // As bytes, to send and to save.
 std::vector<std::byte> encode(const Code& code);
 bool decode(std::span<const std::byte> bytes, Code& code);
+// Empty when the recorded processor agrees with the library's ELF header.
+std::string library_processor_problem(const Code& code);
 
 // A component or event type's layout.
 void put_desc(Writer& w, const TypeDesc& d);

@@ -89,12 +89,13 @@ void place(Record& r, const std::vector<Edit>& edits, size_t body_at) {
 }
 
 // On arm64, atomics inline (LSE where the CPU has it): outline atomics call helpers in libgcc the process does not export.
-std::vector<std::string> target_args() {
+std::vector<std::string> target_args(bool local) {
 #if defined(__aarch64__)
     std::vector<std::string> a = {"-mno-outline-atomics"};
-    if (has_lse()) a.push_back("-march=armv8-a+lse");
+    if (local && has_lse()) a.push_back("-march=armv8-a+lse");
     return a;
 #else
+    (void)local;
     return {};
 #endif
 }
@@ -244,7 +245,7 @@ private:
 
 std::unique_ptr<Session> Session::open(const Settings& settings, std::string* error) {
     init_llvm(settings.processor);
-    std::vector<std::string> args = {"-std=c++20", "-O2", "-ffp-contract=off", "-DDV_AGENT_CODE", "-fPIC", "-resource-dir", settings.resource_dir};
+    std::vector<std::string> args = {"-std=c++20", "-O2", "-ffp-contract=off", "-fsigned-char", "-DDV_AGENT_CODE", "-fPIC", "-resource-dir", settings.resource_dir};
 #if defined(__aarch64__)
     const bool other = settings.processor == TargetProcessor::X64;
 #else
@@ -262,7 +263,7 @@ std::unique_ptr<Session> Session::open(const Settings& settings, std::string* er
                                  "-nostdlibinc", "-isystem", root + "/c++", "-isystem", root + "/c++/backward", "-idirafter", root + "/sysroot/usr/include"});
         if (arm) args.push_back("-mno-outline-atomics");
     } else {
-        for (std::string& a : target_args()) args.push_back(std::move(a));
+        for (std::string& a : target_args(settings.processor == TargetProcessor::Native)) args.push_back(std::move(a));
         for (std::string& a : library_header_args(settings.resource_dir)) args.push_back(std::move(a));
     }
     for (const std::string& dir : settings.include_dirs) args.push_back("-I" + dir);

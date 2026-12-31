@@ -95,6 +95,8 @@ Loader::Loader() {
 }
 
 Loader::Started Loader::start(const Code& code) {
+    if (const std::string problem = library_processor_problem(code); !problem.empty()) return {false, problem};
+    if (code.processor != kHostProcessor) return {false, "library processor does not match this machine"};
     const LibraryFile file(code.library);
     void* library = dlopen(file.path().c_str(), RTLD_NOW | RTLD_LOCAL);
     auto* run = library ? reinterpret_cast<void (*)()>(dlsym(library, code.start.c_str())) : nullptr;

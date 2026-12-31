@@ -23,6 +23,7 @@ struct ShaderSource {
 };
 
 enum class TargetProcessor { Native, X64, Arm64 };
+inline uint8_t processor_of(TargetProcessor target) { return target == TargetProcessor::Native ? kHostProcessor : uint8_t(target); }
 
 struct Settings {
     TargetProcessor processor = TargetProcessor::Native;

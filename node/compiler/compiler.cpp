@@ -75,6 +75,7 @@ Compiled Compiler::compile(std::string_view source, const std::vector<Component>
     changed_.clear();
     Code code;
     code.id = next_number_;
+    code.processor = processor_of(settings_.processor);
     code.source = source;
     Compiled c = make(code);
 
@@ -146,6 +147,11 @@ std::string Compiler::know(std::span<const Code> earlier) {
     std::string problems;
     next_ = known_;
     for (const Code& code : earlier) {
+        const std::string problem = library_processor_problem(code);
+        if (code.processor != processor_of(settings_.processor) || !problem.empty()) {
+            problems += problem.empty() ? "code processor does not match compiler processor\n" : problem + "\n";
+            continue;
+        }
         next_number_ = std::max({next_number_, code.id + 1, code.number + 1});
         if (const std::string problem = read_headers(code); !problem.empty()) {
             problems += absent_[code.id] = problem;

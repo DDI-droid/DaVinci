@@ -130,7 +130,7 @@ void Host::read(Process& p) {
 void Host::meet(Process& p, const Hello& hello) {
     p.build = hello.build;
     rest_finished();
-    if (p.build == session_.build) {
+    if (p.build == session_.build && session_.processor == compiler::kHostProcessor) {
         agent_.open(hello.exports);
         load(p);
     } else if (!agent_.recompiling()) {
@@ -164,6 +164,7 @@ void Host::recompiled(CompiledCode all) {
         tell(s->agent, "a snippet no longer compiles, so nothing of it runs:\n" + u.diagnostics + "It was:\n" + s->source);
     }
     session_.build = next_build_;
+    session_.processor = compiler::kHostProcessor;
     if (!session_.snippets.empty()) session_changed(SessionPart::Snippets);
     // The running one has the code from before, so its successor takes over at once.
     if (next_ && now_ && !now_->waits()) become_running(std::move(next_));
