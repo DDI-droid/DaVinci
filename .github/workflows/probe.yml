@@ -1,0 +1,40 @@
+name: near-round6-final-x64
+on:
+  push:
+    branches: ['probe/near-round6-final-x64']
+permissions:
+  contents: read
+jobs:
+  x64:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+        with: {submodules: recursive}
+      - name: Tools
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
+          sudo apt-get update -qq -o Acquire::Retries=3
+          sudo apt-get install -y -qq ninja-build libssl-dev
+          sudo sysctl -w vm.mmap_rnd_bits=28 net.core.rmem_max=33554432 net.core.wmem_max=33554432
+          lscpu | grep -E 'Model name|^CPU.s.'
+      - name: All x64 tests
+        run: |
+          cmake -S . -B plain -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DDV_WERROR=ON -DDV_BUILD_BENCH=OFF -DDV_BUILD_NODE=OFF -DDV_BUILD_CODE_PROCESS=OFF -DDV_BUILD_QUIC=ON
+          cmake --build plain --target dv_tests dv_quic_tests -j 4
+          ./plain/tests/dv_tests -tc='near view:*' --duration=true
+          ./plain/tests/dv_tests
+          ./plain/tests/quic/dv_quic_tests
+      - name: Thread sanitizer
+        if: always()
+        run: |
+          cmake -S . -B threads -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DDV_BUILD_BENCH=OFF -DDV_BUILD_NODE=OFF -DDV_BUILD_CODE_PROCESS=OFF -DDV_BUILD_QUIC=ON '-DCMAKE_CXX_FLAGS=-fsanitize=thread -fno-omit-frame-pointer' '-DCMAKE_C_FLAGS=-fsanitize=thread -fno-omit-frame-pointer' '-DCMAKE_EXE_LINKER_FLAGS=-fsanitize=thread'
+          cmake --build threads --target dv_tests -j 4
+          TSAN_OPTIONS=halt_on_error=1 ./threads/tests/dv_tests -tc='near view:*' --duration=true
+          rm -rf threads
+      - name: Address and undefined behaviour sanitizers
+        if: always()
+        run: |
+          cmake -S . -B memory -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DDV_BUILD_BENCH=OFF -DDV_BUILD_NODE=OFF -DDV_BUILD_CODE_PROCESS=OFF -DDV_BUILD_QUIC=ON '-DCMAKE_CXX_FLAGS=-fsanitize=address,undefined -fno-sanitize-recover=undefined -fno-omit-frame-pointer' '-DCMAKE_C_FLAGS=-fsanitize=address,undefined -fno-sanitize-recover=undefined -fno-omit-frame-pointer' '-DCMAKE_EXE_LINKER_FLAGS=-fsanitize=address,undefined'
+          cmake --build memory --target dv_tests -j 4
+          ASAN_OPTIONS=detect_leaks=0:abort_on_error=1 UBSAN_OPTIONS=print_stacktrace=1 ./memory/tests/dv_tests -tc='near view:*' --duration=true
