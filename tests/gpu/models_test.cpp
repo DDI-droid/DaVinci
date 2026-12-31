@@ -257,6 +257,33 @@ TEST_CASE("model scene: a model just outside the view is ready before it enters"
     CHECK(colour_at(b.read(), 32, 32) == 'r');
 }
 
+TEST_CASE("model scene: an agent's payload stays ready outside the view within the wider distance") {
+    Device* d = scene_device();
+    if (!d) return;
+    Board b(*d);
+    const Id id = b.show(card(-12, kRedTexel, 8));
+    Description look = *get(*b.w, agents_look(*b.w));
+    Resource& color = look.resources[3];
+    color = {};
+    color.name = "color";
+    color.kind = Kind::Buffer;
+    color.origin = Origin::World;
+    color.world.source = Source::Payload;
+    color.world.type = Reflect<modelstest::Paint>::name;
+    color.world.field = "rgba";
+    color.world.view = kBytesView;
+    const Vec4 blue{0, 0, 1, 1};
+    b.w->set(id, modelstest::Paint{b.w->payloads().put(&blue, sizeof(blue), b.w->step_number())});
+    b.w->set(id, RenderDescription{put(*b.w, look)});
+    b.w->step();
+    REQUIRE(colour_at(b.draw(), 32, 32) == 'b');
+    ViewParams away = b.view;
+    away.camera.x += 130;
+    for (int i = 0; i < 360; ++i) b.renderer->render(away, b.target, kSide, kSide);
+    b.frame();
+    CHECK(colour_at(b.read(), 32, 32) == 'b');
+}
+
 TEST_CASE("model scene: nearer parts cover farther ones, also after a turn") {
     Device* d = scene_device();
     if (!d) return;
