@@ -42,6 +42,12 @@ SpatialIndex::Fbox SpatialIndex::join(const Fbox& a, const Fbox& b) {
     return {{std::min(a.lo[0], b.lo[0]), std::min(a.lo[1], b.lo[1])}, {std::max(a.hi[0], b.hi[0]), std::max(a.hi[1], b.hi[1])}};
 }
 
+Box2 SpatialIndex::bounds() const {
+    if (root_ < 0) return {};
+    const Fbox& box = nodes_[size_t(root_)].box;
+    return {{box.lo[0], box.lo[1]}, {box.hi[0], box.hi[1]}};
+}
+
 void SpatialIndex::clear() {
     nodes_.clear();
     root_ = free_ = -1;

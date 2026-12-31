@@ -81,6 +81,7 @@ public:
     const std::vector<Handle>& touching(Vec2d a, Vec2d b, uint64_t step, double radius);
     // f(Handle) for each entity that may have a part in the box, now or a few steps ago.
     template <class F> void within(const Box2& box, F&& f) const { index_.query(box, std::forward<F>(f)); }
+    Box2 bounds() const { return index_.bounds(); }
 
 private:
     struct Past {

@@ -28,6 +28,7 @@ public:
     void place(Handle h, const Box2& box, bool ahead_of_rebuild = false);
     void remove(Id id);
     size_t size() const { return count_; }
+    Box2 bounds() const;
     void clear();
     // f(Handle) for every entity whose kept box overlaps box; returns how many of the tree's boxes it looked at.
     template <class F> size_t query(const Box2& box, F&& f) const;
