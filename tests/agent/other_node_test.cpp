@@ -308,6 +308,39 @@ TEST_CASE("other node: two independent node processes share a board while one go
     CHECK(main.tells(board, count, "2 strokes"));
 }
 
+TEST_CASE("other node code: a different processor leaves its reason on the system list") {
+    MainNode main;
+    Asking pad(main.pairing());
+    const std::uint64_t board = open_new(pad, "First");
+    OtherNode other;
+    other.join(main);
+    REQUIRE_MESSAGE(main.tells(board, kNodes, kUp), text_of(other.log));
+    const Run put = clang(main.board(board), "", R"cpp(
+#include "agent/api.hpp"
+#include "davinci/framework.hpp"
+#include "davinci/lib/tree_systems.hpp"
+static void other_processor(dv::World&) {}
+dv::code_process::once([](dv::World& w) {
+    w.query<const dv::Node>().each([&](dv::Id id, const dv::Node&) {
+#if defined(__aarch64__)
+        w.set(id, dv::Processor{dv::ProcessorType::X64});
+#else
+        w.set(id, dv::Processor{dv::ProcessorType::Arm64});
+#endif
+        w.system(dv::Machine{id}, "other processor", other_processor);
+    });
+});
+)cpp");
+    REQUIRE_MESSAGE(put.code == 0, put.output);
+    const std::string look = R"cpp(
+    w.query<const dv::Node>().each([&](dv::Id id, const dv::Node&) {
+        for (const auto& s : dv::tree_systems::list(w, id).value_or(std::vector<dv::tree_systems::Listed>{}))
+            if (s.name == "other processor" && s.why.find("processor") != std::string::npos) dv::code_process::print("processor reason arrived");
+    });
+)cpp";
+    CHECK_MESSAGE(main.tells(board, look, "processor reason arrived"), (put.output + text_of(other.log)));
+}
+
 TEST_CASE("other node code: its system names a native library payload") {
     MainNode main;
     Asking pad(main.pairing());
