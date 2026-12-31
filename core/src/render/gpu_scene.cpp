@@ -157,6 +157,8 @@ struct GpuScene::Pools {
 
 uint64_t GpuScene::queue_scans() const { return pools_->later.scans(); }
 
+bool GpuScene::pending_work() const { return !pools_->later.empty() || !next_.empty() || !came_.empty() || !in_view_.empty() || !to_make_.empty() || !to_refresh_.empty() || !moved_.empty() || !waiting_.empty(); }
+
 void ItemBuilder::outline(Vec4 rect, Vec4 shape, const Lookup& blob, Vec4 color) {
     if (blob.found != Found::Ready || !(rect.z > rect.x) || !(rect.w > rect.y)) return;
     items.push_back({rect, shape, color, uint32_t(ItemKind::Outline), blob.blob->at, 0, 0});
