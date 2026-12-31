@@ -178,10 +178,17 @@ struct Full : Pad {
     // The view shows a third of the row and has another third on each side.
     static constexpr double kThird = 2 * kSide * kApart / 3;
 
-    Full() {
-        scene().atlas().at_most(kMost);
+    explicit Full(uint64_t limit = kMost, bool uniform = false) {
+        scene().atlas().at_most(limit);
         look_at(0, float(kScreen.x / kThird));
-        fill(-kSide, kSide - 1);
+        if (!uniform) fill(-kSide, kSide - 1);
+        else by_the_main_node([&] {
+            for (int i = -kSide; i < kSide; ++i) {
+                auto points = scribble(0);
+                for (auto& point : points) point.y += float(i) / 64;
+                row[i] = ink::create(*w, points, {}, {}, at_x(i * kApart + kWithin));
+            }
+        });
         settle();
     }
     // Until nothing more comes or goes.
@@ -409,7 +416,7 @@ TEST_CASE("near view: the outlines stay within their GPU memory, also while a la
 }
 
 TEST_CASE("near view: without room for all, what is in the middle of the view takes the place of what is far from it") {
-    Full full;
+    Full full(384 << 10, true);
     const int before = full.whole_around(0);
     const int there = 400;
     CHECK_FALSE(full.drawn().contains(full.row[there].v));
@@ -417,7 +424,6 @@ TEST_CASE("near view: without room for all, what is in the middle of the view ta
     CHECK(full.until([&] { return full.whole_around(there) >= before * 2 / 3; }));
     CHECK(full.device.most <= Full::kMost);
     // Close up there is room for all that is near, and nothing else is left.
-    full.scene().atlas().at_most(384 << 10);
     full.look_at(-600 * kApart);
     CHECK(full.until([&] { return full.whole_around(-600) >= 6 && full.drawn().size() <= 20; }));
     CHECK(full.device.most <= Full::kMost);
@@ -555,6 +561,32 @@ TEST_CASE("near view: visible outlines keep their place when the view is full") 
         const auto after = full.drawn();
         CHECK_FALSE(after.contains(drawn.v));
         for (uint64_t id : before) if (full.w->has<ink::Stroke>(Id(id))) CHECK(after.contains(id));
+    }
+}
+
+TEST_CASE("near view: a refused outline does not evict a far stroke while room is not short") {
+    Pad pad;
+    pad.use_distances();
+    for (int i = 0; i < 130; ++i) pad.frame();
+    pad.scene().atlas().at_most(1 << 20);
+    pad.look_at(5000);
+    Id far;
+    pad.by_the_main_node([&] { far = ink::create(*pad.w, scribble(7), {}, {}, at_x(5000)); });
+    REQUIRE(pad.until([&] { return pad.drawn().contains(far.v); }));
+    pad.look_at(0);
+    pad.frame();
+    const std::vector<Vec2> points = ink::outline(*pad.w, far);
+    const uint64_t used = uint64_t(pad.scene().atlas().end()) * sizeof(Texel);
+    REQUIRE(used > 0);
+    pad.scene().atlas().at_most(used * 2);
+    REQUIRE(pad.scene().atlas().outline(Hash128{123, 456}, points, false).found == Found::Waiting);
+    REQUIRE_FALSE(pad.scene().atlas().pressure());
+    Id waiting;
+    pad.by_the_main_node([&] { waiting = ink::create(*pad.w, scribble(8), {}, {}, at_x(0)); });
+    REQUIRE(pad.until([&] { return pad.w->has<WorldPlacement>(waiting); }));
+    for (int i = 0; i < 100; ++i) {
+        pad.frame();
+        CHECK(pad.drawn().contains(far.v));
     }
 }
 
