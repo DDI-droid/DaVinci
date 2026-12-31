@@ -494,6 +494,7 @@ void GpuScene::update(uint32_t methods, const MakingTime& time) {
             return x * x + y * y;
         };
         std::stable_sort(in_view_.begin(), in_view_.end(), [&](Id a, Id b) { return distance(a) < distance(b); });
+        if (!in_view_.empty()) to_look_at_ = elements_.size();
     }
     while (!in_view_.empty() && (!pools_->later.contains(in_view_.front()) || !in_shown(in_view_.front()))) in_view_.pop_front();
     while (!atlas_.full() && !in_view_.empty()) {
