@@ -1,5 +1,6 @@
 // The distances within which an iPad's scene holds things, set by code on the main node, over real stacks and the real sync.
 #include <algorithm>
+#include <memory>
 #include <vector>
 
 #include "davinci/lib/board.hpp"
@@ -7,8 +8,11 @@
 #include "davinci/lib/machines.hpp"
 #include "davinci/lib/media.hpp"
 #include "davinci/lib/picking.hpp"
+#include "davinci/lib/share.hpp"
 #include "davinci/render/gpu_scene.hpp"
+#include "davinci/save.hpp"
 #include "agent/red_png.hpp"
+#include "scratch_dir.hpp"
 #include "sync_rig.hpp"
 
 namespace quic_test {
@@ -82,6 +86,98 @@ TEST_CASE("sync: the distances that code on the main node sets on an iPad's mach
     REQUIRE(forest.until([&] { return pw.get<dv::NearView>(machine)->comes == 0; }));
     CHECK(held() == 6);
 }
+
+void unsaved_photo_survives_restart(bool with_second) {
+    ScratchDir dir;
+    const Tune short_idle = [](QuicConfig& config) { config.idle_timeout_ms = std::uint32_t(2000 * kSlowdown); };
+    Machine maker, second;
+    std::unique_ptr<dv::board::Library> maker_library, second_library;
+    std::unique_ptr<dv::render::GpuScene> maker_scene, second_scene;
+    Id maker_machine, second_machine, photo, copy;
+    dv::Hash128 file;
+    std::string address;
+    {
+        Machine main = main_node("near-save-main");
+        World& w = *main.world;
+        dv::board::Library main_library{w};
+        main_library.open();
+        auto saver = std::make_unique<dv::save::Saver>(w, dir.path, 9);
+        address = address_of(*main.stack);
+        Start start;
+        start.tune = short_idle;
+        maker = joining("near-save-maker", dv::MachineKind::IPad, main, std::move(start));
+        maker_library = std::make_unique<dv::board::Library>(*maker.world);
+        maker_library->open();
+        maker_scene = std::make_unique<dv::render::GpuScene>(*maker.world, maker_library->order(), &maker_library->picking());
+        dv::render::add_ready_made_makers(*maker_scene);
+        Forest forest{main, {&maker}};
+        maker_machine = join(forest, maker);
+        use_distances(*maker_scene, forest, w, *maker.world, dv::machines::board_of(w, maker_machine));
+        if (with_second) {
+            Start other;
+            other.tune = short_idle;
+            second = joining("near-save-second", dv::MachineKind::IPad, main, std::move(other));
+            second_library = std::make_unique<dv::board::Library>(*second.world);
+            second_library->open();
+            second_scene = std::make_unique<dv::render::GpuScene>(*second.world, second_library->order(), &second_library->picking());
+            dv::render::add_ready_made_makers(*second_scene);
+            forest.machines.push_back(&second);
+            second_machine = join(forest, second);
+            use_distances(*second_scene, forest, w, *second.world, dv::machines::board_of(w, second_machine));
+        }
+        forest.run(30);
+        saver->flush();
+        saver.reset();
+        w.set_durable_step(w.step_number());
+        photo = dv::image::create(*maker.world, kRedPng, sizeof(kRedPng), {}, dv::machines::own_board(*maker.world));
+        REQUIRE(photo);
+        file = maker.world->get<dv::image::Image>(photo)->encoded;
+        REQUIRE(forest.until([&] { return w.alive(photo) && w.payloads().has(file) && maker.sync->outbox() > 0; }));
+        if (with_second) {
+            REQUIRE(forest.until([&] {
+                copy = dv::share::in_tree(w, photo, second_machine);
+                return copy && second.world->alive(copy) && second.world->has<dv::image::Image>(copy);
+            }));
+            second.world->payloads().fetch(file, second.world->step_number());
+            REQUIRE(forest.until([&] { return second.world->payloads().has(file); }));
+        }
+        bool kept = true;
+        for (int i = 0; i < 1300; ++i) {
+            forest.run(1);
+            kept &= maker.world->payloads().has(file) && maker.sync->outbox() > 0;
+        }
+        CHECK(kept);
+        CHECK(w.alive(photo));
+        if (with_second) CHECK_FALSE(second.world->payloads().has(file));
+    }
+    dv::save::Loaded loaded = dv::save::load(dir.path);
+    REQUIRE(loaded.world);
+    CHECK_FALSE(loaded.world->alive(photo));
+    Start restart;
+    restart.listen = address;
+    restart.world = std::move(loaded.world);
+    restart.world->payloads().backing = dv::save::payload_reader(dir.path);
+    Machine main = main_node("near-save-main", std::move(restart));
+    dv::board::Library main_library{*main.world};
+    main_library.open();
+    Forest forest{main, {&maker}};
+    if (with_second) forest.machines.push_back(&second);
+    REQUIRE(forest.until([&] { return main.sync->joined(maker_machine) && maker.sync->joined() && maker.sync->run() == main.sync->run(); }, 4 * kJoinMs));
+    REQUIRE(forest.until([&] { return main.world->alive(photo) && main.world->payloads().has(file); }, 4 * kJoinMs));
+    CHECK(maker.world->alive(photo));
+    CHECK(maker.world->payloads().has(file));
+    if (with_second) {
+        REQUIRE(forest.until([&] {
+            copy = dv::share::in_tree(*main.world, photo, second_machine);
+            return copy && second.world->alive(copy);
+        }, 4 * kJoinMs));
+        second.world->payloads().fetch(file, second.world->step_number());
+        CHECK(forest.until([&] { return second.world->payloads().has(file); }, 4 * kJoinMs));
+    }
+}
+
+TEST_CASE("sync: a maker keeps an unsaved far photo across a main-node restart") { unsaved_photo_survives_restart(false); }
+TEST_CASE("sync: an unsaved far photo survives a restart after another iPad releases it") { unsaved_photo_survives_restart(true); }
 
 TEST_CASE("sync: a far photo can leave an iPad and returns after the main node is reachable") {
     Machine main = main_node("near-files-main");
