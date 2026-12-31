@@ -126,6 +126,56 @@ TEST_CASE("compile: the requested other processor is in the library") {
     }
 }
 
+TEST_CASE("compile: another ARM machine gets baseline atomics") {
+#if defined(__aarch64__)
+    Settings s = settings();
+    s.processor = TargetProcessor::Arm64;
+    s.exports.clear();
+    const Compiled c = open_compiler(s)->compile("#ifdef __ARM_FEATURE_ATOMICS\n#error LSE is not baseline\n#endif\n"
+        "extern \"C\" int atomic_add(int* p) { return __atomic_fetch_add(p, 1, __ATOMIC_SEQ_CST); }\n");
+    REQUIRE_MESSAGE(c.ok, c.diagnostics);
+    if (const char* file = std::getenv("DV_REMOTE_ARM_SO")) {
+        std::ofstream out(file, std::ios::binary);
+        out.write(reinterpret_cast<const char*>(c.code.library.data()), std::streamsize(c.code.library.size()));
+        REQUIRE(out.good());
+    }
+#endif
+}
+
+TEST_CASE("compile: processor identity is saved and a wrong library is refused") {
+    TwoProcesses both;
+    const Compiled c = both.compiler->compile("extern \"C\" long processor_probe() { return 42; }\n");
+    REQUIRE_MESSAGE(c.ok, c.diagnostics);
+#if defined(__aarch64__)
+    constexpr uint8_t own = 2, other = 1;
+#else
+    constexpr uint8_t own = 1, other = 2;
+#endif
+    CHECK(c.code.processor == own);
+    Code decoded;
+    REQUIRE(decode(encode(c.code), decoded));
+    CHECK(decoded.processor == own);
+    decoded.processor = other;
+    const auto started = both.code->start(decoded);
+    CHECK_FALSE(started.ok);
+    CHECK(started.what.find("processor") != std::string::npos);
+    auto fresh = open_compiler();
+    CHECK(fresh->know({&decoded, 1}).find("processor") != std::string::npos);
+    const Compiled later = fresh->compile("extern \"C\" long later() { return processor_probe(); }\n");
+    CHECK_FALSE(later.ok);
+}
+
+TEST_CASE("compile: plain char has signed values in agent components") {
+    TwoProcesses both;
+    const Compiled c = both.compiler->compile("#include \"davinci/base.hpp\"\n"
+        "struct SignedCharComponent { char value; };\n"
+        "static_assert(char(-1) < 0, \"plain char must be signed\");\n"
+        "extern \"C\" long dv_char_value() { SignedCharComponent c{-1}; return c.value; }\n");
+    REQUIRE_MESSAGE(c.ok, c.diagnostics);
+    REQUIRE_MESSAGE(both.code->start(c.code).ok, "could not load char test");
+    CHECK(both.code->call("dv_char_value") == -1);
+}
+
 TEST_CASE("compile: a snippet is compiled at -O2 and runs natively in the other process") {
     TwoProcesses both;
     REQUIRE(both.add("#ifndef __OPTIMIZE__\n#error not optimized\n#endif\n"

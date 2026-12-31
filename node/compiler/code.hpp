@@ -68,6 +68,7 @@ struct IPadCode {
 struct Code {
     // Which snippet it is, and which compile: the names it defines contain that number.
     uint32_t id = 0, number = 0;
+    uint8_t processor = 0;
     std::string source;
     std::vector<Edit> edits;
     // The function that runs its top-level code.

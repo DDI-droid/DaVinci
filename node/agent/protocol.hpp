@@ -226,6 +226,7 @@ struct SessionState {
     std::vector<uint16_t> authors_off;
     // The code process's build the snippets were compiled for; for any other their code counts for nothing.
     std::string build;
+    uint8_t processor = 0;
     bool operator==(const SessionState&) const = default;
 };
 // The parts of it that change and are saved each on its own: all the snippets, or the last one, which is new.

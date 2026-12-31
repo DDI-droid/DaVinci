@@ -35,6 +35,7 @@ SessionState compiled_session() {
     s.snippets = {{"struct Ball { double r; };\n", 7, std::vector<std::byte>(1000, std::byte(1))}, {"extern \"C\" int g() { return 2; }\n", 0, {std::byte(2)}}};
     s.disabled = {5, 9};
     s.build = "a build";
+    s.processor = 2;
     return s;
 }
 
