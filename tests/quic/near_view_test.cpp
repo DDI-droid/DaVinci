@@ -5,8 +5,10 @@
 #include "davinci/lib/board.hpp"
 #include "davinci/lib/ink.hpp"
 #include "davinci/lib/machines.hpp"
+#include "davinci/lib/media.hpp"
 #include "davinci/lib/picking.hpp"
 #include "davinci/render/gpu_scene.hpp"
+#include "agent/red_png.hpp"
 #include "sync_rig.hpp"
 
 namespace quic_test {
@@ -63,6 +65,44 @@ TEST_CASE("sync: the distances that code on the main node sets on an iPad's mach
     w.set(machine, dv::NearView{0, 0});
     REQUIRE(forest.until([&] { return pw.get<dv::NearView>(machine)->comes == 0; }));
     CHECK(held() == 6);
+}
+
+TEST_CASE("sync: a far photo can leave an iPad and returns after the main node is reachable") {
+    Machine main = main_node("near-files-main");
+    dv::board::Library library{*main.world};
+    library.open();
+    UdpRelay relay(address_of(*main.stack));
+    Start start;
+    start.main_address = relay.address();
+    Machine pad = joining("near-files-pad", dv::MachineKind::IPad, main, std::move(start));
+    dv::board::Library pad_library{*pad.world};
+    pad_library.open();
+    dv::render::GpuScene scene{*pad.world, pad_library.order(), &pad_library.picking()};
+    dv::render::add_ready_made_makers(scene);
+    Forest forest{main, {&pad}};
+    World& w = *main.world;
+    World& pw = *pad.world;
+    const Id machine = join(forest, pad), board = dv::machines::board_of(w, machine);
+    const Id photo = dv::image::create(w, kRedPng, sizeof(kRedPng), {}, board);
+    const dv::Hash128 file = w.get<dv::image::Image>(photo)->encoded;
+    REQUIRE(forest.until([&] { return pw.alive(photo) && pw.has<dv::Bounds>(photo); }));
+    pw.payloads().fetch(file, pw.step_number());
+    REQUIRE(forest.until([&] { return pw.payloads().has(file); }));
+    dv::render::MakingTime view;
+    view.shown = kShown;
+    scene.update(~0u, view);
+    forest.run(30);
+    view.shown = dv::Box2{{10000, -150}, {10400, 150}};
+    scene.update(~0u, view);
+    forest.run(1300);
+    REQUIRE_FALSE(pw.payloads().has(file));
+    relay.block(true);
+    view.shown = kShown;
+    scene.update(~0u, view);
+    forest.run(120);
+    CHECK_FALSE(pw.payloads().has(file));
+    relay.block(false);
+    CHECK(forest.until([&] { return pw.payloads().has(file); }));
 }
 
 } // namespace
