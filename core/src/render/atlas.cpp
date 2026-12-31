@@ -137,8 +137,8 @@ struct Atlas::Impl {
     Ranges ranges;
     // How many texels have room, how many are in use, and whether an outline has found none since some were given back.
     uint64_t room = std::numeric_limits<uint32_t>::max(), used = 0;
-    bool crowded = false;
-    uint64_t turned_away = 0;
+    bool crowded = false, ordinary_refused = false;
+    uint64_t turned_away = 0, reserved = 0;
     std::vector<Written> written;
     // Which blobs nothing held at a rendering and since when, the longest first; some are held again by now.
     std::deque<std::pair<AtlasKey, uint64_t>> idle;
@@ -192,10 +192,12 @@ struct Atlas::Impl {
             if (uint64_t(first) + size > room_for(at_once)) {
                 ranges.give(first, size);
                 crowded = true;
+                ordinary_refused |= !at_once;
                 ++turned_away;
                 return {Found::Waiting, nullptr, k, "there is no room for it"};
             }
             used += size;
+            if (at_once && used > room_for(false)) ++reserved;
             made.blob.at = first + kCoverTexels;
             write(first, std::move(made.texels));
         }
@@ -303,7 +305,13 @@ bool Atlas::nearly_full() const { return impl_->used + impl_->room / kNearlyFull
 
 bool Atlas::half_full() const { return impl_->used * 3 >= impl_->room * 2; }
 
+bool Atlas::ordinary_full() const { return impl_->ordinary_refused || impl_->used > impl_->room_for(false); }
+
+bool Atlas::pressure() const { return impl_->used + impl_->room / 8 > impl_->room; }
+
 bool Atlas::reserve_used() const { return impl_->used > impl_->room_for(false); }
+
+uint64_t Atlas::reserve_events() const { return impl_->reserved; }
 
 uint64_t Atlas::turned_away() const { return impl_->turned_away; }
 

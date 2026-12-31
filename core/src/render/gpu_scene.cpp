@@ -13,6 +13,8 @@
 #include <utility>
 
 #include "davinci/lib/board.hpp"
+#include "davinci/lib/ink.hpp"
+#include "davinci/lib/interact.hpp"
 #include "davinci/lib/loader.hpp"
 #include "davinci/lib/machines.hpp"
 #include "davinci/lib/media.hpp"
@@ -59,20 +61,6 @@ public:
         take_nearest(around, more, make_one);
         if (by_age_.size() > 2 * numbers_.size()) std::erase_if(by_age_, [&](const Entry& e) { return over(e); });
     }
-    // How far away the square of a place is, and the nearest that somebody waits in.
-    static double distance(const Vec3d& at, const Vec2d& from) { return distance(square_of(at), from); }
-    double nearest(const Vec2d& from) {
-        if (!numbers_.empty()) ++scans_;
-        double out = std::numeric_limits<double>::infinity();
-        for (auto square = squares_.begin(); square != squares_.end();) {
-            std::vector<Entry>& entries = square->second;
-            while (!entries.empty() && over(entries.back())) entries.pop_back();
-            if (!entries.empty()) out = std::min(out, distance(square->first, from));
-            square = entries.empty() ? squares_.erase(square) : std::next(square);
-        }
-        return out;
-    }
-
 private:
     using Square = std::pair<double, double>;
     // Over once its entity has another number or none.
@@ -160,7 +148,6 @@ constexpr double kNowhere = 1e30;
 constexpr uint64_t kMostOutlines = uint64_t(3) << 29;
 // An update looks at one in so many of what the scene holds for whether it goes, and lets at most so many go; without room, those go that are so many times farther away than what waits for some.
 constexpr size_t kLooks = 64, kMostGoing = 256;
-constexpr double kClearlyFarther = 1.25;
 
 struct GpuScene::Pools {
     Ranges items, slots;
@@ -321,7 +308,9 @@ void GpuScene::line_up(std::chrono::steady_clock::time_point until) {
 bool GpuScene::is_far(Id id) const {
     const WorldPlacement* at = near_ && w_.has<Bounds>(id) ? w_.get<WorldPlacement>(id) : nullptr;
     if (!at) return false;
-    const Box2& near = members_.contains(id.v) ? near_->goes : near_->comes;
+    const bool held = members_.contains(id.v);
+    if (held && !atlas_.pressure()) return false;
+    const Box2& near = held ? near_->goes : near_->comes;
     return !near.overlaps({{at->bmin.x, at->bmin.y}, {at->bmax.x, at->bmax.y}});
 }
 
@@ -331,26 +320,40 @@ bool GpuScene::in_shown(Id id) const {
 }
 
 // Goes on round what the scene holds: what is far goes, and without room also an outline that is clearly farther away than the nearest that waits for some.
-void GpuScene::let_go(const MakingTime& time) {
-    if (!near_) return;
-    const bool urgent = atlas_.full() && (!in_view_.empty() || atlas_.reserve_used());
-    if (urgent && !to_look_at_) to_look_at_ = elements_.size();
-    if (!to_look_at_) return;
-    const bool all = time.until == std::chrono::steady_clock::time_point::max();
-    const double waits = atlas_.full() ? pools_->later.nearest(time.around) : std::numeric_limits<double>::infinity();
-    size_t looks = all ? to_look_at_ : std::min(to_look_at_, elements_.size() / kLooks + 1), most = all ? looks : kMostGoing;
-    for (; looks && most; --looks, --to_look_at_) {
+void GpuScene::let_go(const MakingTime& time, const std::unordered_set<uint64_t>& made, const std::unordered_set<uint64_t>& moved) {
+    if (!near_ || !to_look_at_) return;
+    const bool reserve = atlas_.reserve_used();
+    const bool urgent = atlas_.full() && (!in_view_.empty() || reserve);
+    if (!atlas_.pressure() && !urgent) return;
+    const bool all = reserve || time.until == std::chrono::steady_clock::time_point::max();
+    size_t looks = all ? to_look_at_ : std::min(to_look_at_, elements_.size() / kLooks + 1);
+    struct Candidate { Id id; double distance; int priority; bool far; };
+    std::vector<Candidate> candidates;
+    const auto active = [&](Id id) {
+        for (Id p = id; p; p = w_.parent(p))
+            if (made.contains(p.v) || moved.contains(p.v) || w_.has<ink::Input>(p) || w_.has<input::Held>(p)) return true;
+        return false;
+    };
+    for (; looks; --looks, --to_look_at_) {
         looked_at_ = (looked_at_ + 1) % elements_.size();
         const ElementData& record = elements_[looked_at_];
         const Id id(uint64_t(record.id[0]) | uint64_t(record.id[1]) << 32);
         const Member* m = member(id);
-        if (!m) continue;
-        const bool far = is_far(id);
-        const WorldPlacement* at = far || m->held.empty() || m->area ? nullptr : w_.get<WorldPlacement>(id);
-        if (!far && !(at && (urgent ? !in_shown(id) : Later::distance(at->pos, time.around) > kClearlyFarther * waits))) continue;
-        remove(id);
-        if (!far) make_in_time(id);
-        --most;
+        if (!m || m->held.empty() || m->area || active(id)) continue;
+        const WorldPlacement* at = w_.get<WorldPlacement>(id);
+        if (!at) continue;
+        const bool far = is_far(id), offscreen = !in_shown(id);
+        const int priority = far ? 2 : urgent && offscreen ? 1 : reserve ? 0 : -1;
+        if (priority < 0) continue;
+        candidates.push_back({id, std::hypot(at->pos.x - time.around.x, at->pos.y - time.around.y), priority, far});
+    }
+    std::sort(candidates.begin(), candidates.end(), [](const Candidate& a, const Candidate& b) { return a.priority != b.priority ? a.priority > b.priority : a.distance > b.distance; });
+    const size_t most = reserve ? 16 : kMostGoing;
+    if (reserve && !candidates.empty()) to_look_at_ = elements_.size();
+    for (size_t i = 0; i < std::min(most, candidates.size()); ++i) {
+        const Candidate& c = candidates[i];
+        remove(c.id);
+        if (!c.far) make_in_time(c.id);
     }
 }
 
@@ -427,7 +430,7 @@ double GpuScene::shown_time() const { return smoothing_ ? smoothing_->time() : d
 
 void GpuScene::update(uint32_t methods, const MakingTime& time) {
     std::erase_if(plain_, [&](uint64_t v) { return !w_.alive(Id(v)); });
-    if (places_ && time.shown && (near_ || atlas_.half_full())) {
+    if (places_ && time.shown && (near_ || atlas_.ordinary_full())) {
         if (!shown_ || std::memcmp(&*shown_, &*time.shown, sizeof(Box2)) != 0) {
             shown_ = time.shown;
             in_view_.clear();
@@ -445,7 +448,8 @@ void GpuScene::update(uint32_t methods, const MakingTime& time) {
         w_.query<const WorldPlacement>().each([&](Id id, const WorldPlacement&) { make_in_time(id); });
         members_.for_each([&](uint64_t v, const auto&) { make_in_time(Id(v)); });
     }
-    for (uint64_t v : std::exchange(to_make_, {})) {
+    const auto made = std::exchange(to_make_, {});
+    for (uint64_t v : made) {
         pools_->later.remove(Id(v));
         remake(Id(v), true, nullptr);
     }
@@ -494,13 +498,14 @@ void GpuScene::update(uint32_t methods, const MakingTime& time) {
             break;
         }
     }
-    if (!atlas_.full() && in_view_.empty()) pools_->later.take(time.around, !atlas_.nearly_full(), more, in_time);
+    if (!atlas_.full() && in_view_.empty() && (!near_ || !atlas_.pressure() || pools_->later.something_new())) pools_->later.take(time.around, !atlas_.nearly_full(), more, in_time);
     else if (pools_->later.something_new()) to_look_at_ = elements_.size();
     if (std::chrono::steady_clock::now() < until) make_told(until);
     changed_here_.clear();
     const Store& s = w_.store();
     const auto moves = [&](uint64_t v) { return smoothing_ && smoothing_->moves(Id(v)); };
-    for (uint64_t v : std::exchange(moved_, {})) {
+    const auto moved = std::exchange(moved_, {});
+    for (uint64_t v : moved) {
         if (!w_.alive(Id(v)) || moves(v)) continue;
         std::vector<Handle> subtree{Id(v)};
         while (!subtree.empty()) {
@@ -517,14 +522,14 @@ void GpuScene::update(uint32_t methods, const MakingTime& time) {
         members_.for_each([&](uint64_t v, const auto&) { reranked(Id(v)); });
     for (uint64_t v : std::exchange(to_refresh_, {}))
         if (Member* m = member(Id(v)); !m) {
-            if (near_) make_in_time(Id(v));
+            if (near_) { pools_->later.remove(Id(v)); make_in_time(Id(v)); }
         } else if (!moves(v)) {
             refresh(Id(v), *m);
         }
     if (smoothing_)
         for (const Smoothing::Moving& m : smoothing_->moving())
             if (Member* moved = member(m.id)) write(m.id, *moved, m.drawn);
-    let_go(time);
+    let_go(time, made, moved);
     line_up(time.until);
     pools_->later.all_left_over();
     if (std::chrono::steady_clock::now() < time.until) make_told(time.until);
@@ -534,7 +539,7 @@ void GpuScene::update(uint32_t methods, const MakingTime& time) {
 // An entity's own items, or a node's picture of it until they can be drawn, or on an iPad the area while there is neither; false when the scene draws nothing of it.
 bool GpuScene::make(Id id, bool first, ItemBuilder& out) {
     if (!w_.alive(id) || method_of(id) == RenderMethod::None) pictures_.erase(id.v);
-    if (!w_.alive(id) || !w_.get<WorldPlacement>(id) || is_far(id)) return false;
+    if (!w_.alive(id) || !w_.get<WorldPlacement>(id) || (is_far(id) && !members_.contains(id.v))) return false;
     const Payloads::For look(w_.payloads(), id);
     const bool here = drawn_here(id);
     const ItemMaker* maker = here ? maker_for(id) : nullptr;
