@@ -88,6 +88,7 @@ public:
     // Whether some of the space kept for immediate work is in use.
     bool reserve_used() const;
     uint64_t reserve_events() const;
+    uint64_t room_revision() const;
     // How many outlines and glyphs have found no room so far.
     uint64_t turned_away() const;
     // Whether one more is worth encoding beside: there is room for it after those that are being encoded, and they aren't too many already.
