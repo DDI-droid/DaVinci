@@ -333,6 +333,33 @@ dv::code_process::once([](dv::World& w) {
     CHECK_FALSE(app.w().has_system("native ipad"));
 }
 
+TEST_CASE("other node code: native code can be ready before the node joins") {
+    MainNode main;
+    Asking pad(main.pairing());
+    const std::uint64_t board = open_new(pad, "First");
+    const Run put = clang(main.board(board), "", R"cpp(
+#include "agent/api.hpp"
+#include "davinci/framework.hpp"
+struct RemoteLate { int value = 0; };
+static void late_native(dv::World& w) {
+    w.query<RemoteLate>().each([&](dv::Id, RemoteLate& r) {
+        if (r.value < 0) w.remove_system("unused");
+        r.value = 1;
+    });
+}
+dv::code_process::on_add<dv::Node>("give late node work", [](dv::World& w, dv::Id id) {
+    w.set(w.create(id), RemoteLate{});
+    w.system(dv::Machine{id}, "late native", late_native);
+}, dv::also_existing);
+)cpp");
+    REQUIRE_MESSAGE(put.code == 0, put.output);
+    OtherNode other;
+    other.join(main);
+    REQUIRE_MESSAGE(main.tells(board, kNodes, kUp), text_of(other.log));
+    const std::string look = R"cpp(w.query<const RemoteLate>().each([](dv::Id, const RemoteLate& r) { if (r.value == 1) dv::code_process::print("late native ran"); });)cpp";
+    CHECK_MESSAGE(main.tells(board, look, "late native ran"), text_of(other.log));
+}
+
 TEST_CASE("other node code: native code need not compile for an iPad") {
     MainNode main;
     Asking pad(main.pairing());
@@ -393,19 +420,31 @@ dv::code_process::once([](dv::World& w) {
     const Run bridge = clang(main.board(board), "", R"cpp(
 #include "davinci/lib/routing.hpp"
 #include "davinci/lib/wires.hpp"
+struct SharedResult { int32_t value = 0; };
 dv::code_process::once([](dv::World& w) {
     w.query<const dv::IPad>().each([&](dv::Id id, const dv::IPad&) {
         w.set(w.create(dv::kMainMachine), dv::SendTo<dv::input::Tap>{id});
+        w.set(w.create(id), SharedResult{});
     });
 });
 dv::code_process::system("relay remote signal", [](dv::World& w) {
     bool ready = false;
     w.query<const RemoteSignal>().each([&](dv::Id, const RemoteSignal& signal) { ready |= signal.value == 1; });
-    if (ready) w.query<const dv::SendTo<dv::input::Tap>>().each([&](dv::Id id, const dv::SendTo<dv::input::Tap>&) { w.emit(id, dv::input::Tap{}); });
+    if (!ready) return;
+    w.query<SharedResult>().each([](dv::Id, SharedResult& result) { result.value = 1; });
+    w.query<const dv::SendTo<dv::input::Tap>>().each([&](dv::Id id, const dv::SendTo<dv::input::Tap>&) { w.emit(id, dv::input::Tap{}); });
 });
 )cpp");
     REQUIRE_MESSAGE(bridge.code == 0, bridge.output);
-    CHECK_MESSAGE(app.until([&] { return received > 0; }), (put.output + bridge.output + text_of(other.log)));
+    CHECK_MESSAGE(app.until([&] {
+        bool shared = false;
+        const dv::TypeId type = app.w().store().find_type("SharedResult");
+        if (type != dv::kNoType) app.w().children(app.machine.network->machine(), [&](dv::Id id) {
+            const auto* value = static_cast<const int32_t*>(app.w().store().get(id, type));
+            if (value && *value == 1) shared = true;
+        });
+        return received > 0 && shared;
+    }), (put.output + bridge.output + text_of(other.log)));
     const std::string hash = main.told(board, R"cpp(
     w.query<const dv::Node>().each([&](dv::Id id, const dv::Node&) {
         for (const auto& s : dv::tree_systems::list(w, id).value_or(std::vector<dv::tree_systems::Listed>{}))
@@ -459,6 +498,40 @@ dv::code_process::once([](dv::World& w) {
     main.told(board, "w.query<RemoteRestart>().each([](dv::Id, RemoteRestart& r) { r.value = -100; });");
     REQUIRE(main.tells(board, reset, "restart reset"));
     CHECK_MESSAGE(main.tells(board, look, "restart runs"), text_of(other.log));
+}
+
+TEST_CASE("other node code: an observer's error reaches its list") {
+    MainNode main;
+    Asking pad(main.pairing());
+    const std::uint64_t board = open_new(pad, "First");
+    OtherNode other;
+    other.join(main);
+    REQUIRE_MESSAGE(main.tells(board, kNodes, kUp), text_of(other.log));
+    const Run put = clang(main.board(board), "", R"cpp(
+#include <stdexcept>
+#include "agent/api.hpp"
+#include "davinci/framework.hpp"
+#include "davinci/lib/routing.hpp"
+#include "davinci/lib/tree_systems.hpp"
+struct RemoteEvent { int unused = 0; };
+static void emit_event(dv::World& w) { w.query<const RemoteEvent>().each([&](dv::Id id, const RemoteEvent&) { w.emit(id, dv::input::Tap{}); }); }
+static void fail_observer(dv::World&, dv::Id, const dv::input::Tap&) { throw std::runtime_error("observer deliberate error"); }
+dv::code_process::once([](dv::World& w) {
+    w.query<const dv::Node>().each([&](dv::Id id, const dv::Node&) {
+        w.set(w.create(id), RemoteEvent{});
+        w.on<dv::input::Tap>(dv::Machine{id}, "remote observer error", fail_observer);
+        w.system(dv::Machine{id}, "remote event", emit_event);
+    });
+});
+)cpp");
+    REQUIRE_MESSAGE(put.code == 0, put.output);
+    const std::string reason = R"cpp(
+    w.query<const dv::Node>().each([&](dv::Id id, const dv::Node&) {
+        for (const auto& s : dv::tree_systems::list(w, id).value_or(std::vector<dv::tree_systems::Listed>{}))
+            if (s.name == "remote observer error" && s.why.find("observer deliberate error") != std::string::npos) dv::code_process::print("observer error arrived");
+    });
+)cpp";
+    CHECK_MESSAGE(main.tells(board, reason, "observer error arrived"), (put.output + text_of(other.log)));
 }
 
 TEST_CASE("other node code: an observer hears events in its tree") {
@@ -590,11 +663,14 @@ TEST_CASE("other node code: a crash is told on the system and another system goe
 #include "davinci/framework.hpp"
 #include "davinci/lib/tree_systems.hpp"
 struct RemoteSurvivor { int value = 0; };
+struct RemoteRecovery { int value = 0; };
 static void survive(dv::World& w) { w.query<RemoteSurvivor>().each([](dv::Id, RemoteSurvivor& v) { ++v.value; }); }
 static void crash_remote(dv::World&) { std::abort(); }
 dv::code_process::once([](dv::World& w) {
     w.query<const dv::Node>().each([&](dv::Id id, const dv::Node&) {
-        w.set(w.create(id), RemoteSurvivor{});
+        const dv::Id entity = w.create(id);
+        w.set(entity, RemoteSurvivor{});
+        w.set(entity, RemoteRecovery{});
         w.system(dv::Machine{id}, "survivor", survive);
         w.system(dv::Machine{id}, "remote crash", crash_remote);
     });
@@ -616,6 +692,15 @@ dv::code_process::once([](dv::World& w) {
     CHECK_MESSAGE(main.tells(board, alive, "survivor runs"), text_of(other.log));
     CHECK(board_process(other.node->pid) == before);
     CHECK(main.tells(board, kNodes, kUp));
+    const Run corrected = clang(main.board(board), "", R"cpp(
+static void recovered(dv::World& w) { w.query<RemoteRecovery>().each([](dv::Id, RemoteRecovery& v) { v.value = 1; }); }
+dv::code_process::once([](dv::World& w) {
+    w.query<const dv::Node>().each([&](dv::Id id, const dv::Node&) { w.replace_system(dv::Machine{id}, "remote crash", recovered); });
+});
+)cpp");
+    REQUIRE_MESSAGE(corrected.code == 0, corrected.output);
+    const std::string fixed = R"cpp(w.query<const RemoteRecovery>().each([](dv::Id, const RemoteRecovery& v) { if (v.value == 1) dv::code_process::print("recovery ran"); });)cpp";
+    CHECK_MESSAGE(main.tells(board, fixed, "recovery ran"), (corrected.output + text_of(other.log)));
 }
 
 TEST_CASE("other node code: a new version replaces a system and removing it stops its changes") {
