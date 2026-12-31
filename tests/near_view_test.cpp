@@ -264,6 +264,25 @@ TEST_CASE("near view: code sets both distances on the machine's entity, and with
     CHECK(pad.comes_to("-30..30") == "-30..30");
 }
 
+TEST_CASE("near view: a pinch queues tiles rather than the whole board, and the view fills") {
+    Pad pad;
+    pad.use_distances();
+    pad.scene().atlas().at_most(uint64_t(3) << 29);
+    pad.fill(-1500, 1500);
+    REQUIRE(pad.until([&] { return pad.drawn().contains(pad.row[0].v); }));
+    pad.look_at(0, 0.005f);
+    MakingTime time;
+    time.shown = Box2{{-40000, -30000}, {40000, 30000}};
+    time.until = std::chrono::steady_clock::time_point{};
+    pad.scene().update(1u << uint32_t(RenderMethod::IPadNative), time);
+    CHECK(pad.scene().pending_near() <= 640);
+    CHECK(pad.until([&] {
+        const auto drawn = pad.drawn();
+        for (int i = -399; i <= 399; ++i) if (!drawn.contains(pad.row[i].v)) return false;
+        return true;
+    }));
+}
+
 TEST_CASE("near view: zooming out brings what is near then, and zooming in again lets it go") {
     Pad pad;
     pad.use_distances();
