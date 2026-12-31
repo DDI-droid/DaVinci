@@ -65,6 +65,7 @@ struct IPadSystem {
 
 // What a snippet puts into the trees of iPads: its WebAssembly, what is in it, and the components of agents' code that this uses.
 struct IPadCode {
+    std::string error;
     std::vector<std::byte> module;
     std::vector<IPadSystem> systems;
     std::vector<TypeDesc> components;

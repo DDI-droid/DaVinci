@@ -77,15 +77,15 @@ void MachineSystems::change(const Registered& asked, uint16_t agent) {
     }
     for (const ObserverEntry& o : asked.observers) {
         if (!o.machine) continue;
-        const std::string why = put(New{.machine = o.machine, .name = o.name, .behavior = o.behavior, .observer = true}, agent);
+        const std::string why = put(New{.machine = o.machine, .name = o.name, .behavior = o.behavior, .observer = true, .observation = &o}, agent);
         if (!why.empty()) w_.report("%s", not_put("observer " + o.name, o.machine, why).c_str());
     }
 }
 
 void MachineSystems::put(const SystemEntry& s, uint16_t agent) {
-    const std::string why = s.asynchronous     ? kNoProcess
-                            : s.how_often.once ? kGoesOn
-                                               : put(New{s.machine, s.name, s.behavior, s.how_often, s.ask == SystemEntry::Ask::Replace}, agent);
+    const std::string why = s.asynchronous && !w_.has<Node>(s.machine) ? kNoProcess
+                            : s.how_often.once                         ? kGoesOn
+                            : put(New{s.machine, s.name, s.behavior, s.how_often, s.ask == SystemEntry::Ask::Replace, false, s.asynchronous}, agent);
     if (why.empty()) return;
     const std::string all = not_put("system " + s.name, s.machine, why);
     if (!s.awaited() || !host_.once_ran(s.behavior, all + "\n")) w_.report("%s", all.c_str());
@@ -106,7 +106,8 @@ std::string MachineSystems::put(const New& n, uint16_t agent) {
     if (n.replaces && hears) return "there is no system named " + n.name + " there to replace: it is " + (s->code || !s->why.empty() ? "an observer; " + away : "one of DaVinci's observers");
     if (there && !replaces) return "the name is taken there by " + whose(*s, agent) + "; give this one another name, or " + (hears || n.observer ? away : "change that one with replace_system");
     const auto code = compiled(n);
-    if (!code) return "it was not compiled for an iPad: its code is a function or a lambda of a snippet, named where the call stands";
+    if (!code) return "its code is a function or a lambda of a snippet, named where the call stands";
+    if (w_.has<IPad>(n.machine) && !code->second.ipad.error.empty()) return code->second.ipad.error;
     if (w_.has<Node>(n.machine)) {
         const Processor* processor = w_.get<Processor>(n.machine);
         if (!processor || library_for(code->second, *processor).empty()) {
@@ -118,6 +119,7 @@ std::string MachineSystems::put(const New& n, uint16_t agent) {
                 failed.author.agent = agent;
                 failed.since = w_.step_number();
                 failed.why = why;
+                failed.crashed = true;
                 list->push_back(std::move(failed));
                 tree_systems::set_list(w_, n.machine, *list);
             }
@@ -128,6 +130,17 @@ std::string MachineSystems::put(const New& n, uint16_t agent) {
     if (!stored) return "the board can't have a component that it uses";
     Listed native;
     if (w_.has<Node>(n.machine) && !native_bundle(code->second, n.machine, native)) return "a library that its code needs is not available";
+    if (w_.has<Node>(n.machine) && n.observation) {
+        TypeDesc type = n.observation->type;
+        if (bring_type(w_, type) == kNoType) return "the board can't have the event it hears";
+        type.source.clear();
+        Writer observer;
+        compiler::put_desc(observer, type);
+        observer.u8(uint8_t(n.observation->hears));
+        observer.id(n.observation->entity);
+        observer.u8(uint8_t(n.observation->existing));
+        native.observer = std::move(observer.buf());
+    }
     if (!there) {
         s = list->insert(list->end(), Listed{});
         s->name = n.name;
@@ -137,14 +150,17 @@ std::string MachineSystems::put(const New& n, uint16_t agent) {
     s->code = stored;
     if (w_.has<Node>(n.machine)) {
         s->native = std::move(native.native);
+        s->observer = std::move(native.observer);
         s->libraries = std::move(native.libraries);
         s->behavior = n.behavior;
     }
     s->snippet = code->first;
+    s->asynchronous = n.asynchronous;
     s->since = w_.step_number();
     s->author.agent = agent;
     s->author_on = w_.author_enabled(agent);
     s->why.clear();
+    s->crashed = false;
     tree_systems::set_list(w_, n.machine, *list);
     return {};
 }
@@ -158,6 +174,8 @@ std::optional<std::pair<uint32_t, compiler::Code>> MachineSystems::compiled(cons
     if (!n.behavior) return std::nullopt;
     auto from = newest(n.behavior, [](const KeptSnippet&) { return true; });
     if (from == all.rend()) from = newest(0, [&](const KeptSnippet& s) { return contains(s.functions, n.behavior); });
+    if (from == all.rend() && w_.has<Node>(n.machine))
+        from = std::find_if(all.rbegin(), all.rend(), [&](const KeptSnippet& s) { return !s.rests && !s.code.empty() && contains(s.functions, n.behavior); });
     compiler::Code code;
     if (from == all.rend() || !compiler::decode(from->code, code)) return std::nullopt;
     return std::pair(from->id, std::move(code));

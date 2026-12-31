@@ -15,6 +15,7 @@ public:
     Telling(World& w, Host& host) : w_(w), host_(host) {}
 
     void say(uint16_t agent, const std::string& who, const std::string& text);
+    std::function<void(const std::string&, const std::string&)> on_say;
     // What needn't wait any longer; at the end of each step.
     void tell();
 
