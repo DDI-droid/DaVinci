@@ -461,6 +461,64 @@ dv::code_process::once([](dv::World& w) {
     CHECK_MESSAGE(main.tells(board, look, "restart runs"), text_of(other.log));
 }
 
+TEST_CASE("other node code: an observer hears events in its tree") {
+    MainNode main;
+    Asking pad(main.pairing());
+    const std::uint64_t board = open_new(pad, "First");
+    OtherNode other;
+    other.join(main);
+    REQUIRE_MESSAGE(main.tells(board, kNodes, kUp), text_of(other.log));
+    const Run put = clang(main.board(board), "", R"cpp(
+#include "agent/api.hpp"
+#include "davinci/framework.hpp"
+#include "davinci/lib/routing.hpp"
+struct RemoteHeard { int value = 0; };
+static void hear_remote(dv::World& w, dv::Id id, const dv::input::Tap&) { if (auto mark = w.try_write<RemoteHeard>(id)) ++mark->value; }
+static void emit_remote(dv::World& w) { w.query<const RemoteHeard>().each([&](dv::Id id, const RemoteHeard&) { w.emit(id, dv::input::Tap{}); }); }
+dv::code_process::once([](dv::World& w) {
+    w.query<const dv::Node>().each([&](dv::Id id, const dv::Node&) {
+        w.set(w.create(id), RemoteHeard{});
+        w.on<dv::input::Tap>(dv::Machine{id}, "remote hear", hear_remote);
+        w.system(dv::Machine{id}, "remote emit", emit_remote);
+    });
+});
+)cpp");
+    REQUIRE_MESSAGE(put.code == 0, put.output);
+    const std::string look = R"cpp(w.query<const RemoteHeard>().each([](dv::Id, const RemoteHeard& r) { if (r.value > 0) dv::code_process::print("observer ran"); });)cpp";
+    CHECK_MESSAGE(main.tells(board, look, "observer ran"), (put.output + text_of(other.log)));
+}
+
+TEST_CASE("other node code: its system sees only its own tree") {
+    MainNode main;
+    Asking pad(main.pairing());
+    const std::uint64_t board = open_new(pad, "First");
+    OtherNode other;
+    other.join(main);
+    REQUIRE_MESSAGE(main.tells(board, kNodes, kUp), text_of(other.log));
+    const Run put = clang(main.board(board), "", R"cpp(
+#include "agent/api.hpp"
+#include "davinci/framework.hpp"
+struct RemoteIsolation { int value = 0; };
+static void isolated(dv::World& w) { w.query<RemoteIsolation>().each([](dv::Id, RemoteIsolation& v) { v.value = 99; }); }
+dv::code_process::once([](dv::World& w) {
+    w.set(w.create(dv::kMainMachine), RemoteIsolation{5});
+    w.query<const dv::Node>().each([&](dv::Id id, const dv::Node&) {
+        w.set(w.create(id), RemoteIsolation{});
+        w.system(dv::Machine{id}, "isolated", isolated);
+    });
+});
+)cpp");
+    REQUIRE_MESSAGE(put.code == 0, put.output);
+    const std::string look = R"cpp(
+    int own = -1, remote = -1;
+    w.query<const RemoteIsolation>().each([&](dv::Id id, const RemoteIsolation& v) {
+        if (w.parent(id) == dv::kMainMachine) own = v.value; else remote = v.value;
+    });
+    if (own == 5 && remote == 99) dv::code_process::print("trees isolated");
+)cpp";
+    CHECK_MESSAGE(main.tells(board, look, "trees isolated"), (put.output + text_of(other.log)));
+}
+
 TEST_CASE("other node code: an asynchronous system changes only its node's tree") {
     MainNode main;
     Asking pad(main.pairing());
