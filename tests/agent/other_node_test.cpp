@@ -651,11 +651,14 @@ TEST_CASE("other node code: a crash is told on the system and another system goe
 #include "davinci/framework.hpp"
 #include "davinci/lib/tree_systems.hpp"
 struct RemoteSurvivor { int value = 0; };
+struct RemoteRecovery { int value = 0; };
 static void survive(dv::World& w) { w.query<RemoteSurvivor>().each([](dv::Id, RemoteSurvivor& v) { ++v.value; }); }
 static void crash_remote(dv::World&) { std::abort(); }
 dv::code_process::once([](dv::World& w) {
     w.query<const dv::Node>().each([&](dv::Id id, const dv::Node&) {
-        w.set(w.create(id), RemoteSurvivor{});
+        const dv::Id entity = w.create(id);
+        w.set(entity, RemoteSurvivor{});
+        w.set(entity, RemoteRecovery{});
         w.system(dv::Machine{id}, "survivor", survive);
         w.system(dv::Machine{id}, "remote crash", crash_remote);
     });
@@ -677,6 +680,15 @@ dv::code_process::once([](dv::World& w) {
     CHECK_MESSAGE(main.tells(board, alive, "survivor runs"), text_of(other.log));
     CHECK(board_process(other.node->pid) == before);
     CHECK(main.tells(board, kNodes, kUp));
+    const Run corrected = clang(main.board(board), "", R"cpp(
+static void recovered(dv::World& w) { w.query<RemoteRecovery>().each([](dv::Id, RemoteRecovery& v) { v.value = 1; }); }
+dv::code_process::once([](dv::World& w) {
+    w.query<const dv::Node>().each([&](dv::Id id, const dv::Node&) { w.replace_system(dv::Machine{id}, "remote crash", recovered); });
+});
+)cpp");
+    REQUIRE_MESSAGE(corrected.code == 0, corrected.output);
+    const std::string fixed = R"cpp(w.query<const RemoteRecovery>().each([](dv::Id, const RemoteRecovery& v) { if (v.value == 1) dv::code_process::print("recovery ran"); });)cpp";
+    CHECK_MESSAGE(main.tells(board, fixed, "recovery ran"), (corrected.output + text_of(other.log)));
 }
 
 TEST_CASE("other node code: a new version replaces a system and removing it stops its changes") {
