@@ -26,6 +26,7 @@ enum class TargetProcessor { Native, X64, Arm64 };
 
 struct Settings {
     TargetProcessor processor = TargetProcessor::Native;
+    std::string target_root;
     // Clang's own headers, and DaVinci's.
     std::string resource_dir;
     std::vector<std::string> include_dirs;

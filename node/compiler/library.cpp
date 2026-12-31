@@ -14,6 +14,7 @@
 #include <algorithm>
 #include <set>
 
+#include "compiler/target.hpp"
 #include "compiler/text.hpp"
 
 LLD_HAS_DRIVER(elf)
@@ -124,10 +125,14 @@ void write_object(clang::CompilerInstance& ci, llvm::Module& m, int file) {
 }
 
 // From one file in memory to another. The problem, or empty.
-std::string link(int object, int library, const std::vector<std::string>& against) {
+std::string link(int object, int library, const std::vector<std::string>& against, const char* emulation) {
     const std::string from = path_of(object);
     std::vector<const char*> args = {"ld.lld", "-shared", "--threads=1", "--hash-style=gnu", "--eh-frame-hdr", "--build-id=none", "--strip-all",
                                      "-Bsymbolic-non-weak-functions", "-z", "norelro", "-o", "-", from.c_str()};
+    if (emulation) {
+        args.push_back("-m");
+        args.push_back(emulation);
+    }
     // They give each name its version, as in any program; without one the system's loader takes the oldest.
     for (const std::string& file : against) args.push_back(file.c_str());
     return run_lld(args, library);
@@ -180,7 +185,12 @@ std::string make_library(clang::CompilerInstance& ci, std::vector<std::unique_pt
     write_object(ci, m, object);
     // Clang has said what is wrong.
     if (ci.getDiagnostics().hasErrorOccurred()) return "";
-    if (std::string problem = link(object, library, names.libraries()); !problem.empty()) return problem;
+#if defined(__aarch64__)
+    const char* emulation = llvm::StringRef(m.getTargetTriple()).starts_with("x86_64") ? target_for(TargetProcessor::X64).emulation : nullptr;
+#else
+    const char* emulation = llvm::StringRef(m.getTargetTriple()).starts_with("aarch64") ? target_for(TargetProcessor::Arm64).emulation : nullptr;
+#endif
+    if (std::string problem = link(object, library, names.libraries(), emulation); !problem.empty()) return problem;
     code.library = bytes_in(library);
 
     const llvm::StringRef bytes(reinterpret_cast<const char*>(code.library.data()), code.library.size());

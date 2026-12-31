@@ -21,6 +21,7 @@
 #include "compiler/layout.hpp"
 #include "compiler/library.hpp"
 #include "compiler/shaders.hpp"
+#include "compiler/target.hpp"
 #include "compiler/uses.hpp"
 
 namespace dv::compiler {
@@ -105,13 +106,30 @@ std::vector<std::string> library_header_args(const std::string& resource_dir) {
     return {"-nostdlibinc", "-isystem", headers + "c++", "-isystem", headers + "c++/backward", "-idirafter", headers + "c"};
 }
 
-void init_llvm() {
-    static std::once_flag once;
-    std::call_once(once, [] {
+void init_llvm(TargetProcessor processor) {
+    static std::once_flag native, other;
+    std::call_once(native, [] {
         llvm::InitializeNativeTarget();
         llvm::InitializeNativeTargetAsmPrinter();
         llvm::InitializeNativeTargetAsmParser();
     });
+#if defined(__aarch64__)
+    if (processor == TargetProcessor::X64) std::call_once(other, [] {
+        LLVMInitializeX86TargetInfo();
+        LLVMInitializeX86Target();
+        LLVMInitializeX86TargetMC();
+        LLVMInitializeX86AsmPrinter();
+        LLVMInitializeX86AsmParser();
+    });
+#else
+    if (processor == TargetProcessor::Arm64) std::call_once(other, [] {
+        LLVMInitializeAArch64TargetInfo();
+        LLVMInitializeAArch64Target();
+        LLVMInitializeAArch64TargetMC();
+        LLVMInitializeAArch64AsmPrinter();
+        LLVMInitializeAArch64AsmParser();
+    });
+#endif
 }
 
 } // namespace
@@ -225,10 +243,28 @@ private:
 };
 
 std::unique_ptr<Session> Session::open(const Settings& settings, std::string* error) {
-    init_llvm();
+    init_llvm(settings.processor);
     std::vector<std::string> args = {"-std=c++20", "-O2", "-ffp-contract=off", "-DDV_AGENT_CODE", "-fPIC", "-resource-dir", settings.resource_dir};
-    for (std::string& a : target_args()) args.push_back(std::move(a));
-    for (std::string& a : library_header_args(settings.resource_dir)) args.push_back(std::move(a));
+#if defined(__aarch64__)
+    const bool other = settings.processor == TargetProcessor::X64;
+#else
+    const bool other = settings.processor == TargetProcessor::Arm64;
+#endif
+    if (other) {
+        const Target& target = target_for(settings.processor);
+        const bool arm = settings.processor == TargetProcessor::Arm64;
+        const std::string root = (settings.target_root.empty() ? settings.resource_dir + "/../targets" : settings.target_root) + "/" + target.directory;
+        if (!llvm::sys::fs::is_directory(root + "/c++") || !llvm::sys::fs::is_directory(root + "/sysroot/usr/include")) {
+            *error = "target headers missing: " + root;
+            return nullptr;
+        }
+        args.insert(args.end(), {std::string("--target=") + target.triple, "--sysroot=" + root + "/sysroot",
+                                 "-nostdlibinc", "-isystem", root + "/c++", "-isystem", root + "/c++/backward", "-idirafter", root + "/sysroot/usr/include"});
+        if (arm) args.push_back("-mno-outline-atomics");
+    } else {
+        for (std::string& a : target_args()) args.push_back(std::move(a));
+        for (std::string& a : library_header_args(settings.resource_dir)) args.push_back(std::move(a));
+    }
     for (const std::string& dir : settings.include_dirs) args.push_back("-I" + dir);
     std::vector<const char*> argv;
     for (const std::string& a : args) argv.push_back(a.c_str());

@@ -41,7 +41,11 @@ def problems(root, path):
     glibc = max((number(v) for v in re.findall(r"Name: GLIBC_([\d.]+)", needs)), default=())
     glibcxx = max((number(v) for v in re.findall(r"Name: GLIBCXX_([\d.]+)", needs)), default=())
     print(f"{path.relative_to(root)}: glibc {'.'.join(map(str, glibc))}, asks for {' '.join(asked)}, looks in {':'.join(paths) or 'nothing of its own'}")
-    if glibc > GLIBC or "GLIBC_PRIVATE" in needs:
+    relative = path.relative_to(root)
+    parts = relative.parts
+    glibc_input = (len(parts) == 6 and parts[:2] == ("headers", "targets") and parts[2] in ("x64", "arm64")
+                   and parts[3:5] == ("sysroot", "lib64") and re.fullmatch(r"lib[A-Za-z0-9_]+-2\.28\.so", path.name))
+    if glibc > GLIBC or ("GLIBC_PRIVATE" in needs and not glibc_input):
         yield f"asks for glibc {'.'.join(map(str, glibc))}"
     for place in paths:
         if not place.startswith("$ORIGIN"):
