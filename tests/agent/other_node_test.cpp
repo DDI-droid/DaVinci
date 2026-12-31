@@ -461,6 +461,35 @@ dv::code_process::once([](dv::World& w) {
     CHECK_MESSAGE(main.tells(board, look, "restart runs"), text_of(other.log));
 }
 
+TEST_CASE("other node code: an asynchronous system changes only its node's tree") {
+    MainNode main;
+    Asking pad(main.pairing());
+    const std::uint64_t board = open_new(pad, "First");
+    OtherNode other;
+    other.join(main);
+    REQUIRE_MESSAGE(main.tells(board, kNodes, kUp), text_of(other.log));
+    const Run put = clang(main.board(board), "", R"cpp(
+#include "agent/api.hpp"
+#include "davinci/framework.hpp"
+struct RemoteAsync { int value = 0; };
+static void remote_async(dv::World& w) {
+    dv::pull(w);
+    w.query<RemoteAsync>().each([](dv::Id, RemoteAsync& r) { r.value = 77; });
+    dv::push(w);
+    while (dv::wait(w)) {}
+}
+dv::code_process::once([](dv::World& w) {
+    w.query<const dv::Node>().each([&](dv::Id id, const dv::Node&) {
+        w.set(w.create(id), RemoteAsync{});
+        w.system(dv::Machine{id}, "remote async", remote_async, dv::asynchronous);
+    });
+});
+)cpp");
+    REQUIRE_MESSAGE(put.code == 0, put.output);
+    const std::string look = R"cpp(w.query<const RemoteAsync>().each([](dv::Id, const RemoteAsync& r) { if (r.value == 77) dv::code_process::print("async ran"); });)cpp";
+    CHECK_MESSAGE(main.tells(board, look, "async ran"), (put.output + text_of(other.log)));
+}
+
 TEST_CASE("other node code: an error is told on the system") {
     MainNode main;
     Asking pad(main.pairing());
