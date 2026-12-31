@@ -25,6 +25,8 @@ struct HostSettings {
     // The code process's executable, and the agent process's.
     std::string program;
     std::string agent_program;
+    // A joined node loads code but does not compile or run an agent.
+    bool with_agent = true;
     // Largest message one turn carries each way; pages are committed only as they are written.
     size_t turn_bytes = size_t(64) << 20;
     WaitSettings wait;
