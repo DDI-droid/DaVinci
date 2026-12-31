@@ -1,0 +1,45 @@
+name: probe-near-13
+on:
+  push:
+    branches: ['probe/near-13**']
+permissions:
+  contents: read
+jobs:
+  x64:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with: {submodules: recursive, fetch-depth: 10}
+      - name: Build
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
+          sudo apt-get update -qq -o Acquire::Retries=3; sudo apt-get install -y -qq ninja-build libssl-dev
+          sudo sysctl -w vm.mmap_rnd_bits=28 net.core.rmem_max=33554432 net.core.wmem_max=33554432; lscpu | grep -E "Model name|^CPU.s."
+          cmake -S . -B plain -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DDV_WERROR=ON -DDV_BUILD_BENCH=OFF -DDV_BUILD_NODE=OFF -DDV_BUILD_CODE_PROCESS=OFF -DDV_BUILD_QUIC=ON > /dev/null
+          cmake --build plain --target dv_tests dv_quic_tests -j 4 > b.txt || { grep -A8 "error:" b.txt | head -100; exit 1; }
+      - name: The new tests
+        run: |
+          for i in 1 2 3; do ./plain/tests/dv_tests -tc="near view:*" --duration=true > one.txt 2>&1 || true; grep -A9 "ERROR:" one.txt | cut -c1-300 | head -150; grep "near view: .* s\|MESSAGE\|texels:\|at most .* bytes of" one.txt | cut -c1-400; grep " s: \|test cases\|assertions:" one.txt; done
+          ./plain/tests/quic/dv_quic_tests -tc="*the distances that code on the main node*" --duration=true > one.txt 2>&1 || true; grep -A6 "ERROR:" one.txt | cut -c1-300; grep " s: \|test cases" one.txt
+      - name: Everything else
+        run: |
+          ./plain/tests/dv_tests --duration=true > all.txt 2>&1 || true; grep -A6 "ERROR:" all.txt | cut -c1-300 | head -150; grep "test cases\|assertions" all.txt; grep " s: " all.txt | sort -rn | head -8 | cut -c1-200
+          ./plain/tests/quic/dv_quic_tests --duration=true > all.txt 2>&1 || true; grep -A6 "ERROR:" all.txt | cut -c1-300 | head -100; grep "test cases\|assertions" all.txt
+  arm64:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with: {submodules: recursive, fetch-depth: 10}
+      - name: Build
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
+          sudo apt-get update -qq -o Acquire::Retries=3; sudo apt-get install -y -qq ninja-build libssl-dev
+          sudo sysctl -w vm.mmap_rnd_bits=28 net.core.rmem_max=33554432 net.core.wmem_max=33554432; lscpu | grep -E "Model name|^CPU.s."
+          cmake -S . -B plain -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DDV_WERROR=ON -DDV_BUILD_BENCH=OFF -DDV_BUILD_NODE=OFF -DDV_BUILD_CODE_PROCESS=OFF -DDV_BUILD_QUIC=ON > /dev/null
+          cmake --build plain --target dv_tests dv_quic_tests -j 4 > b.txt || { grep -A8 "error:" b.txt | head -100; exit 1; }
+      - name: The new tests
+        run: |
+          for i in 1 2 3; do ./plain/tests/dv_tests -tc="near view:*" --duration=true > one.txt 2>&1 || true; grep -A9 "ERROR:" one.txt | cut -c1-300 | head -150; grep "near view: .* s\|MESSAGE\|texels:\|at most .* bytes of" one.txt | cut -c1-400; grep " s: \|test cases\|assertions:" one.txt; done
+          ./plain/tests/quic/dv_quic_tests -tc="*the distances that code on the main node*" --duration=true > one.txt 2>&1 || true; grep -A6 "ERROR:" one.txt | cut -c1-300; grep " s: \|test cases" one.txt
