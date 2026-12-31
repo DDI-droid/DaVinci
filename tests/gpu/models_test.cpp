@@ -277,9 +277,12 @@ TEST_CASE("model scene: an agent's payload stays ready outside the view within t
     b.w->set(id, RenderDescription{put(*b.w, look)});
     b.w->step();
     REQUIRE(colour_at(b.draw(), 32, 32) == 'b');
+    const size_t payloads = b.renderer->stats().payloads;
+    REQUIRE(payloads > 0);
     ViewParams away = b.view;
     away.camera.x += 130;
     for (int i = 0; i < 360; ++i) b.renderer->render(away, b.target, kSide, kSide);
+    CHECK(b.renderer->stats().payloads == payloads);
     b.frame();
     CHECK(colour_at(b.read(), 32, 32) == 'b');
 }
