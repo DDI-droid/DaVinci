@@ -64,6 +64,20 @@ PROBE_TYPES
 DV_FIELDS(host_probe::ProbeInner, a, b)
 DV_FIELDS(host_probe::Probe, f, d3, live, tag, big, name, raw, who, shape, at, uv, inner, kind, pair)
 
+TEST_CASE("compile: an exports manifest supplies code process names") {
+    const ScratchDir dir;
+    const std::string manifest = dir.path + "/exports";
+    std::ofstream(manifest) << "DV_EXPORTS_V1\nmanifest_function\n";
+    Settings s = settings();
+    s.exports.push_back(manifest);
+    std::string error;
+    auto compiler = Compiler::open(s, &error);
+    REQUIRE_MESSAGE(compiler, error);
+    const Compiled c = compiler->compile("extern \"C\" long manifest_function();\n"
+                                         "extern \"C\" long manifest_caller() { return manifest_function(); }\n");
+    CHECK_MESSAGE(c.ok, c.diagnostics);
+}
+
 TEST_CASE("compile: the requested other processor is in the library") {
     Settings s = settings();
     if (const char* targets = std::getenv("DV_TEST_TARGETS")) s.target_root = targets;
