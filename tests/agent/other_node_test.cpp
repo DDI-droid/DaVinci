@@ -420,19 +420,31 @@ dv::code_process::once([](dv::World& w) {
     const Run bridge = clang(main.board(board), "", R"cpp(
 #include "davinci/lib/routing.hpp"
 #include "davinci/lib/wires.hpp"
+struct SharedResult { int32_t value = 0; };
 dv::code_process::once([](dv::World& w) {
     w.query<const dv::IPad>().each([&](dv::Id id, const dv::IPad&) {
         w.set(w.create(dv::kMainMachine), dv::SendTo<dv::input::Tap>{id});
+        w.set(w.create(id), SharedResult{});
     });
 });
 dv::code_process::system("relay remote signal", [](dv::World& w) {
     bool ready = false;
     w.query<const RemoteSignal>().each([&](dv::Id, const RemoteSignal& signal) { ready |= signal.value == 1; });
-    if (ready) w.query<const dv::SendTo<dv::input::Tap>>().each([&](dv::Id id, const dv::SendTo<dv::input::Tap>&) { w.emit(id, dv::input::Tap{}); });
+    if (!ready) return;
+    w.query<SharedResult>().each([](dv::Id, SharedResult& result) { result.value = 1; });
+    w.query<const dv::SendTo<dv::input::Tap>>().each([&](dv::Id id, const dv::SendTo<dv::input::Tap>&) { w.emit(id, dv::input::Tap{}); });
 });
 )cpp");
     REQUIRE_MESSAGE(bridge.code == 0, bridge.output);
-    CHECK_MESSAGE(app.until([&] { return received > 0; }), (put.output + bridge.output + text_of(other.log)));
+    CHECK_MESSAGE(app.until([&] {
+        bool shared = false;
+        const dv::TypeId type = app.w().store().find_type("SharedResult");
+        if (type != dv::kNoType) app.w().children(app.machine.network->machine(), [&](dv::Id id) {
+            const auto* value = static_cast<const int32_t*>(app.w().store().get(id, type));
+            if (value && *value == 1) shared = true;
+        });
+        return received > 0 && shared;
+    }), (put.output + bridge.output + text_of(other.log)));
     const std::string hash = main.told(board, R"cpp(
     w.query<const dv::Node>().each([&](dv::Id id, const dv::Node&) {
         for (const auto& s : dv::tree_systems::list(w, id).value_or(std::vector<dv::tree_systems::Listed>{}))
