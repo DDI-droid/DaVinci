@@ -656,6 +656,31 @@ TEST_CASE("near view: a waiting stroke moved into a still view is shown") {
     }
 }
 
+TEST_CASE("near view: moving a waiter into a still view rearms a finished room scan") {
+    for (bool group : {false, true}) {
+        Pad pad;
+        pad.scene().atlas().at_most(1 << 20);
+        const Id machine = machines::machine_of(*pad.w, machines::own_board(*pad.w));
+        pad.w->set(machine, NearView{1000, 1000});
+        pad.look_at(256, 0.5f);
+        pad.by_the_main_node([&] {
+            for (int i = 0; i < 500; ++i) ink::create(*pad.w, scribble(i), {}, {}, at_x(250 + i % 200));
+        });
+        REQUIRE(pad.until([&] { return pad.scene().atlas().full(); }));
+        pad.look_at(25, 20);
+        pad.frame();
+        Id parent, stroke;
+        pad.by_the_main_node([&] {
+            if (group) parent = pad.w->create(pad.board, at_x(250));
+            stroke = ink::create(*pad.w, scribble(7), {}, {}, at_x(group ? 0 : 250), parent);
+        });
+        REQUIRE(pad.until([&] { const auto* at = pad.w->get<WorldPlacement>(stroke); return at && at->pos.x > 200 && pad.scene().pending_eviction_scan() == 0 && pad.w->payloads().loader->idle(); }));
+        REQUIRE_FALSE(pad.drawn().contains(stroke.v));
+        pad.by_the_main_node([&] { pad.w->set(group ? parent : stroke, at_x(25)); });
+        CHECK(pad.until([&] { return pad.drawn().contains(stroke.v); }));
+    }
+}
+
 TEST_CASE("near view: a full settled view does not scan waiting queues at rest") {
     Full full;
     REQUIRE(full.scene().atlas().full());
@@ -672,6 +697,32 @@ TEST_CASE("near view: a full settled view does not scan waiting queues at rest")
     const uint64_t before = full.scene().queue_scans();
     for (int i = 0; i < 100; ++i) full.frame();
     CHECK(full.scene().queue_scans() == before);
+}
+
+TEST_CASE("near view: a whole loaded board has no waiting-queue scans at rest") {
+    Pad pad;
+    pad.fill(-30, 30);
+    const auto loaded = [&](size_t count) {
+        uint32_t end = pad.scene().atlas().end();
+        uint64_t scans = pad.scene().queue_scans();
+        return pad.until([&] {
+            const uint32_t now_end = pad.scene().atlas().end();
+            const uint64_t now_scans = pad.scene().queue_scans();
+            const bool ready = pad.drawn().size() == count && !pad.scene().pending_work() && pad.w->payloads().loader->idle() && now_end == end && now_scans == scans;
+            end = now_end;
+            scans = now_scans;
+            return ready;
+        });
+    };
+    REQUIRE(loaded(61));
+    uint64_t before = pad.scene().queue_scans();
+    for (int i = 0; i < 100; ++i) pad.frame();
+    CHECK(pad.scene().queue_scans() == before);
+    pad.stroke(31);
+    REQUIRE(loaded(62));
+    before = pad.scene().queue_scans();
+    for (int i = 0; i < 100; ++i) pad.frame();
+    CHECK(pad.scene().queue_scans() == before);
 }
 
 TEST_CASE("near view: what is drawn here is there at once, also when there is no room for more from elsewhere") {
