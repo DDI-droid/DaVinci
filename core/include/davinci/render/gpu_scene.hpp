@@ -174,6 +174,8 @@ public:
     size_t size() const { return members_.size(); }
     size_t pending_near() const { return came_.size(); }
     uint64_t queue_scans() const;
+    size_t pending_eviction_scan() const { return to_look_at_; }
+    bool pending_work() const;
     uint32_t items_drawn() const { return items_placed_ + over_.count; }
     // Whether something the entity's items need had not arrived at the last update.
     bool waits(Id id) const { return waiting_.contains(id.v); }
