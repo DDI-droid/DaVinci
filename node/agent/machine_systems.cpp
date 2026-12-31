@@ -1,6 +1,8 @@
 #include "agent/machine_systems.hpp"
 
 #include <algorithm>
+#include <cstring>
+#include <xxhash.h>
 
 #include "agent/agent_components.hpp"
 #include "davinci/payloads.hpp"
@@ -26,6 +28,23 @@ std::span<const std::byte> library_for(const compiler::Code& code, Processor pro
     constexpr auto own = ProcessorType::None;
 #endif
     return processor.type == own && own != ProcessorType::None ? std::span<const std::byte>(code.library) : std::span<const std::byte>{};
+}
+
+std::vector<std::byte> native_metadata(compiler::Code code) {
+    const uint64_t seed = XXH3_64bits(code.source.data(), code.source.size());
+    code.source.assign(9, '\0');
+    std::memcpy(code.source.data() + 1, &seed, sizeof(seed));
+    code.library.clear();
+    code.ipad = {};
+    code.edits.clear();
+    code.declares.clear();
+    code.lines.clear();
+    code.names.clear();
+    code.shaders.clear();
+    code.used_shaders.clear();
+    for (auto& r : code.records) r.desc.source.clear();
+    for (auto& r : code.used_records) r.desc.source.clear();
+    return compiler::encode(code);
 }
 
 bool is_davincis(const World& w, const std::string& name) {
@@ -113,6 +132,10 @@ std::string MachineSystems::put(const New& n, uint16_t agent) {
         s->phase = n.observer ? World::Phase::Observers : World::Phase::Systems;
     }
     s->code = stored;
+    if (w_.has<Node>(n.machine)) {
+        s->native = native_metadata(code->second);
+        s->behavior = n.behavior;
+    }
     s->snippet = code->first;
     s->since = w_.step_number();
     s->author.agent = agent;
@@ -197,7 +220,10 @@ bool MachineSystems::follow(Id machine) {
         const auto from = std::find_if(all.begin(), all.end(), [&](const KeptSnippet& each) { return each.id == s.snippet; });
         compiler::Code code;
         if (from == all.end() || !compiler::decode(from->code, code)) continue;
-        if (const Hash128 stored = store(code, machine)) s.code = stored;
+        if (const Hash128 stored = store(code, machine)) {
+            s.code = stored;
+            if (w_.has<Node>(machine)) s.native = native_metadata(code);
+        }
     }
     if (now != *had) tree_systems::set_list(w_, machine, now);
     return true;

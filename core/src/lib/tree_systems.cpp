@@ -106,6 +106,9 @@ List decoded(std::span<const std::byte> bytes) {
         s.since = in.u64();
         s.why = in.str();
         s.crashed = !s.why.empty();
+        s.behavior = in.u64();
+        const auto [native, size] = in.bytes();
+        if (size) s.native.assign(native, native + size);
     }
     return list;
 }
@@ -214,6 +217,8 @@ void set_list(World& w, Id machine, const List& list) {
         out.u8(s.author_on);
         out.u64(s.since);
         out.str(s.why);
+        out.u64(s.behavior);
+        out.bytes(s.native.data(), s.native.size());
     }
     w.set(machine, TreeSystems{w.payloads().put(out.buf().data(), out.size(), w.step_number())});
 }

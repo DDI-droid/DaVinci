@@ -1,6 +1,7 @@
 #include "agent/behaviors.hpp"
 
 #include <algorithm>
+#include <cstring>
 #include <stdexcept>
 #include <xxhash.h>
 
@@ -41,7 +42,10 @@ PlainCode function(PlainCode code) {
 } // namespace
 
 uint64_t behavior_of(std::string_view snippet, std::string_view name) {
-    uint64_t h = XXH3_64bits_withSeed(name.data(), name.size(), XXH3_64bits(snippet.data(), snippet.size())) & kBehaviorMask;
+    uint64_t seed = 0;
+    if (snippet.size() == 9 && snippet.front() == '\0') std::memcpy(&seed, snippet.data() + 1, sizeof(seed));
+    else seed = XXH3_64bits(snippet.data(), snippet.size());
+    uint64_t h = XXH3_64bits_withSeed(name.data(), name.size(), seed) & kBehaviorMask;
     return h ? h : 1;
 }
 

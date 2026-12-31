@@ -368,7 +368,8 @@ static void native_mark(dv::World&) {}
             const auto* bytes = w.payloads().fetch(s.code, w.step_number());
             if (!bytes || bytes->size() < 4) continue;
             const auto* p = reinterpret_cast<const unsigned char*>(bytes->data());
-            if (p[0] == 0x7f && p[1] == 'E' && p[2] == 'L' && p[3] == 'F') dv::code_process::print("native library arrived");
+            if (p[0] == 0x7f && p[1] == 'E' && p[2] == 'L' && p[3] == 'F' && !s.native.empty() && s.behavior)
+                dv::code_process::print("native library arrived");
         }
     });
 )cpp";
