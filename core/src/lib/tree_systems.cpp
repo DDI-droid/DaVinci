@@ -110,6 +110,8 @@ List decoded(std::span<const std::byte> bytes) {
         s.behavior = in.u64();
         const auto [native, size] = in.bytes();
         if (size) s.native.assign(native, native + size);
+        const auto [observer, observer_size] = in.bytes();
+        if (observer_size) s.observer.assign(observer, observer + observer_size);
         for (uint32_t n = in.u32(); n && !in.done(); --n) s.libraries.push_back(in.get<Hash128>());
     }
     return list;
@@ -224,6 +226,7 @@ void set_list(World& w, Id machine, const List& list) {
         out.u8(s.crashed);
         out.u64(s.behavior);
         out.bytes(s.native.data(), s.native.size());
+        out.bytes(s.observer.data(), s.observer.size());
         out.u32(uint32_t(s.libraries.size()));
         for (Hash128 library : s.libraries) out.put(library);
     }

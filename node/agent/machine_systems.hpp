@@ -36,6 +36,7 @@ private:
         uint64_t behavior = 0;
         HowOften how_often;
         bool replaces = false, observer = false, asynchronous = false;
+        const ObserverEntry* observation = nullptr;
     };
     void put(const SystemEntry& s, uint16_t agent);
     // Why it can't go there, or empty.

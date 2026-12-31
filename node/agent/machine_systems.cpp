@@ -77,7 +77,7 @@ void MachineSystems::change(const Registered& asked, uint16_t agent) {
     }
     for (const ObserverEntry& o : asked.observers) {
         if (!o.machine) continue;
-        const std::string why = put(New{.machine = o.machine, .name = o.name, .behavior = o.behavior, .observer = true}, agent);
+        const std::string why = put(New{.machine = o.machine, .name = o.name, .behavior = o.behavior, .observer = true, .observation = &o}, agent);
         if (!why.empty()) w_.report("%s", not_put("observer " + o.name, o.machine, why).c_str());
     }
 }
@@ -130,6 +130,17 @@ std::string MachineSystems::put(const New& n, uint16_t agent) {
     if (!stored) return "the board can't have a component that it uses";
     Listed native;
     if (w_.has<Node>(n.machine) && !native_bundle(code->second, n.machine, native)) return "a library that its code needs is not available";
+    if (w_.has<Node>(n.machine) && n.observation) {
+        TypeDesc type = n.observation->type;
+        if (bring_type(w_, type) == kNoType) return "the board can't have the event it hears";
+        type.source.clear();
+        Writer observer;
+        compiler::put_desc(observer, type);
+        observer.u8(uint8_t(n.observation->hears));
+        observer.id(n.observation->entity);
+        observer.u8(uint8_t(n.observation->existing));
+        native.observer = std::move(observer.buf());
+    }
     if (!there) {
         s = list->insert(list->end(), Listed{});
         s->name = n.name;
@@ -139,6 +150,7 @@ std::string MachineSystems::put(const New& n, uint16_t agent) {
     s->code = stored;
     if (w_.has<Node>(n.machine)) {
         s->native = std::move(native.native);
+        s->observer = std::move(native.observer);
         s->libraries = std::move(native.libraries);
         s->behavior = n.behavior;
     }

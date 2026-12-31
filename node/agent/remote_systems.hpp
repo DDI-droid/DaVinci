@@ -6,6 +6,7 @@
 #include <vector>
 
 #include "agent/host.hpp"
+#include "agent/observer_turns.hpp"
 #include "agent/system_turns.hpp"
 #include "agent/telling.hpp"
 #include "davinci/bytes.hpp"
@@ -18,13 +19,15 @@ namespace dv::code_process {
 class RemoteSystems {
 public:
     RemoteSystems(SharedWorld& shared, World& world, HostSettings settings)
-        : w_(world), host_(shared, without_agent(std::move(settings))), telling_(world, host_), systems_(world, host_, telling_) {
-        host_.on_loaded = [this](const LoadResult& loaded) { systems_.loaded(loaded.registered); };
+        : w_(world), host_(shared, without_agent(std::move(settings))), telling_(world, host_), systems_(world, host_, telling_), observers_(world, host_, telling_, true) {
+        library_system(w_, "dv.code_process.observers", [this](World&) { observers_.round(); });
+        host_.on_loaded = [this](const LoadResult& loaded) { systems_.loaded(loaded.registered); observers_.loaded(loaded.registered); };
         telling_.on_say = [this](const std::string& who, const std::string& text) {
             if (who.starts_with("system ") && ended_.contains(who.substr(7))) reasons_[who.substr(7)] = text;
         };
-        host_.on_asked = [this](const Registered&, uint16_t agent) { host_.tell(agent, "this node cannot compile new code"); };
+        host_.on_asked = [this](const Registered& asked, uint16_t agent) { systems_.add(asked.systems, agent); observers_.add(asked.observers, agent); };
     }
+    ~RemoteSystems() { w_.remove_system("dv.code_process.observers"); }
 
     std::string add(Id machine, const std::string& name, Author author, std::function<void(const std::string&)> ended) {
         machine_ = machine;
@@ -51,29 +54,48 @@ public:
                 }
             }
             if (!ready || metadata.failed() || !metadata.done()) continue;
-            KeptSystem k;
-            k.name = s.name;
-            k.behavior = s.behavior;
-            k.agent = s.author.agent;
-            k.how_often = s.how_often;
-            k.on = s.on;
-            k.asynchronous = s.asynchronous;
-            session.systems.push_back(std::move(k));
+            if (s.phase == World::Phase::Observers) {
+                Reader observer(s.observer);
+                ObserverEntry e;
+                e.name = s.name;
+                e.behavior = s.behavior;
+                e.type = compiler::get_desc(observer);
+                e.hears = World::Hears(observer.u8());
+                e.entity = observer.id();
+                e.existing = Existing(observer.u8());
+                if (observer.failed() || !observer.done()) continue;
+                session.observers.push_back({std::move(e), s.author.agent});
+            } else {
+                KeptSystem k;
+                k.name = s.name;
+                k.behavior = s.behavior;
+                k.agent = s.author.agent;
+                k.how_often = s.how_often;
+                k.on = s.on;
+                k.asynchronous = s.asynchronous;
+                session.systems.push_back(std::move(k));
+            }
             if (s.name == name) wanted = &s;
         }
         if (!wanted || !wanted->behavior) return "its native code cannot be read";
+        const std::vector<KeptObserver> observers = session.observers;
         host_.set_session(std::move(session));
         if (!started_) {
             started_ = true;
             host_.start();
         } else host_.retire();
-        SystemEntry entry;
-        entry.name = name;
-        entry.behavior = wanted->behavior;
-        entry.how_often = wanted->how_often;
-        entry.asynchronous = wanted->asynchronous;
-        entry.ask = w_.in_library(name) ? SystemEntry::Ask::Replace : SystemEntry::Ask::Add;
-        systems_.add({entry}, author.agent);
+        if (wanted->phase == World::Phase::Observers) {
+            for (const KeptObserver& observer : observers)
+                if (observer.entry.name == name) observers_.add({observer.entry}, author.agent);
+        } else {
+            SystemEntry entry;
+            entry.name = name;
+            entry.behavior = wanted->behavior;
+            entry.how_often = wanted->how_often;
+            entry.asynchronous = wanted->asynchronous;
+            entry.ask = w_.in_library(name) ? SystemEntry::Ask::Replace : SystemEntry::Ask::Add;
+            systems_.add({entry}, author.agent);
+        }
         ended_[name] = std::move(ended);
         return {};
     }
@@ -106,6 +128,7 @@ private:
     Host host_;
     Telling telling_;
     SystemTurns systems_;
+    ObserverTurns observers_;
     std::map<std::string, std::function<void(const std::string&)>> ended_;
     std::map<std::string, std::string> reasons_;
     Id machine_;
