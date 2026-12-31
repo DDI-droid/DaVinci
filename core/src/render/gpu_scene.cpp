@@ -390,7 +390,7 @@ double GpuScene::shown_time() const { return smoothing_ ? smoothing_->time() : d
 
 void GpuScene::update(uint32_t methods, const MakingTime& time) {
     std::erase_if(plain_, [&](uint64_t v) { return !w_.alive(Id(v)); });
-    if (places_ && time.shown) follow(*time.shown);
+    if (places_ && time.shown && (near_ || atlas_.half_full())) follow(*time.shown);
     const bool all_now = time.until == std::chrono::steady_clock::time_point::max();
     if (all_now) line_up(time.until);
     // The other half is for lining up what came near.

@@ -208,7 +208,7 @@ struct SyncRate {
     float hz = 0;
 };
 
-// On an iPad's machine entity, set by code: how far from what its screen shows an entity comes to be drawn from the GPU's memory, and how far it goes again, in screens on each side; the defaults when absent.
+// On an iPad's machine entity: distances in screens on each side, used once outlines reach half their GPU limit; the defaults when absent.
 struct NearView {
     float comes = 1, goes = 2;
 };
