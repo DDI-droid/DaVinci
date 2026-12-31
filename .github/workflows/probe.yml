@@ -1,0 +1,26 @@
+name: near-fold-mac
+on:
+  push:
+    branches: ['probe/near-fold-mac']
+permissions:
+  contents: read
+jobs:
+  mac:
+    runs-on: macos-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with: {submodules: recursive}
+      - name: Configure and build
+        run: |
+          sysctl -n machdep.cpu.brand_string hw.ncpu hw.memsize
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=RelWithDebInfo -DDV_BUILD_TESTS=ON -DDV_BUILD_BENCH=OFF
+          cmake --build build --target dv_tests -j 4
+      - name: Near-view tests ten times
+        run: |
+          for i in $(seq 1 10); do
+            echo "ROUND $i"
+            ./build/tests/dv_tests -tc='near view:*' --duration=true
+          done
+      - name: All core tests
+        run: ./build/tests/dv_tests
