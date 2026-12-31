@@ -4,6 +4,7 @@
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <filesystem>
 #include <fstream>
 #include <iterator>
 
@@ -28,6 +29,19 @@ const TypeDesc* record(const Code& c, const std::string& name) {
 std::string read_file(const std::string& path) {
     std::ifstream in(path, std::ios::binary);
     return {std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
+}
+
+bool skip_missing_cross_target() {
+    const char* given = std::getenv("DV_TEST_TARGETS");
+    const std::string root = given ? given : std::string(DV_CLANG_RESOURCE_DIR) + "/../targets";
+#if defined(__aarch64__)
+    const std::string target = root + "/x64";
+#else
+    const std::string target = root + "/arm64";
+#endif
+    const bool missing = !std::filesystem::exists(target + "/c++/bits/c++config.h") || !std::filesystem::exists(target + "/lib/libstdc++.so.6");
+    if (missing && !std::getenv("DV_REQUIRE_CROSS")) std::fprintf(stderr, "Skipping other-processor test: target files missing at %s\n", target.c_str());
+    return missing && !std::getenv("DV_REQUIRE_CROSS");
 }
 
 } // namespace
@@ -78,7 +92,7 @@ TEST_CASE("compile: an exports manifest supplies code process names") {
     CHECK_MESSAGE(c.ok, c.diagnostics);
 }
 
-TEST_CASE("compile: the requested other processor is in the library") {
+TEST_CASE("compile: the requested other processor is in the library" * doctest::skip(skip_missing_cross_target())) {
     Settings s = settings();
     if (const char* targets = std::getenv("DV_TEST_TARGETS")) s.target_root = targets;
 #if defined(__aarch64__)
@@ -159,7 +173,13 @@ TEST_CASE("compile: processor identity is saved and a wrong library is refused")
     const auto started = both.code->start(decoded);
     CHECK_FALSE(started.ok);
     CHECK(started.what.find("processor") != std::string::npos);
+    Code wrong_elf = c.code;
+    wrong_elf.library[18] = std::byte(other == 1 ? 62 : 183);
+    const auto rejected = both.code->start(wrong_elf);
+    CHECK_FALSE(rejected.ok);
+    CHECK(rejected.what.find("processor") != std::string::npos);
     auto fresh = open_compiler();
+    CHECK(fresh->know({&wrong_elf, 1}).find("processor") != std::string::npos);
     CHECK(fresh->know({&decoded, 1}).find("processor") != std::string::npos);
     const Compiled later = fresh->compile("extern \"C\" long later() { return processor_probe(); }\n");
     CHECK_FALSE(later.ok);

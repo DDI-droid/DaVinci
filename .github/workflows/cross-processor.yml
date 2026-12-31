@@ -1,6 +1,15 @@
 name: cross-processor
 on:
-  push: {}
+  push:
+    paths:
+      - 'node/**'
+      - 'core/include/**'
+      - 'core/src/**'
+      - 'tests/compiler/**'
+      - 'tests/agent/cross*'
+      - '.github/any-linux/**'
+      - '.github/workflows/cross-processor.yml'
+      - 'third_party/**'
   workflow_dispatch: {}
 
 jobs:
@@ -27,7 +36,7 @@ jobs:
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DDV_WERROR=ON -DDV_BUILD_BENCH=OFF
           cmake --build build --target davinci-code-process -- -k 0
           { echo DV_EXPORTS_V1; nm -D --defined-only --format=just-symbols build/node/agent/davinci-code-process | sed 's/@.*//' | sort -u; } > "$RUNNER_TEMP/exports"
-          c++ -std=c++20 -Icore/include tests/agent/cross_layout.cpp -o "$RUNNER_TEMP/layout"
+          clang++-18 -std=c++20 -fsigned-char -Icore/include tests/agent/cross_layout.cpp -o "$RUNNER_TEMP/layout"
           "$RUNNER_TEMP/layout" | tee "$RUNNER_TEMP/layout.txt"
       - uses: actions/upload-artifact@v4
         with:

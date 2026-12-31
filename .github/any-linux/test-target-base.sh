@@ -12,6 +12,9 @@ for arch in x64 arm64; do
     test -f "$target/gcc/crtbeginS.o"
     test -f "$target/lib/libstdc++.so.6"
     test -f "$target/lib/libgcc_s.so.1"
+    test -s "$target/packages.txt"
+    grep -q "sysroot_linux" "$target/packages.txt"
+    grep -q "libstdcxx-devel" "$target/packages.txt"
     case "$arch" in x64) machine='Advanced Micro Devices X86-64';; arm64) machine='AArch64';; esac
     readelf -h "$target/lib/libstdc++.so.6" | grep -F "$machine"
     readelf -h "$target/sysroot/usr/lib64/crt1.o" | grep -F "$machine"
