@@ -18,16 +18,13 @@ constexpr size_t kRoundOverhead = 16;
 
 size_t wire_size(const HeardEvent& e) { return kEventOverhead + e.event.size(); }
 
-// The board's observer for one of agent code's.
-std::string board_name(const std::string& name) { return "agent code's observer " + name; }
-
 bool heard_by(const ObserverRound& round, uint64_t behavior) {
     return std::any_of(round.events.begin(), round.events.end(), [&](const HeardEvent& e) { return e.behavior == behavior; });
 }
 
 } // namespace
 
-ObserverTurns::ObserverTurns(World& w, Host& host, Telling& telling) : w_(w), host_(host), telling_(telling) {}
+ObserverTurns::ObserverTurns(World& w, Host& host, Telling& telling, bool direct) : w_(w), host_(host), telling_(telling), direct_(direct) {}
 
 ObserverTurns::~ObserverTurns() {
     for (const auto& o : observers_) w_.remove_observer(board_name(o->entry.name));

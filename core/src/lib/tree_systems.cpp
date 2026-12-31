@@ -92,12 +92,13 @@ List decoded(std::span<const std::byte> bytes) {
         s.on = in.u8() != 0;
         s.how_often.seconds = in.get<double>();
         s.phase = Phase(in.u8());
+        s.asynchronous = in.u8() != 0;
         s.code = in.get<Hash128>();
         if (!s.code) {
             s.author.agent = in.u16();
             s.since = in.u64();
             s.why = in.str();
-            s.crashed = !s.why.empty();
+            s.crashed = in.u8() != 0;
             continue;
         }
         s.snippet = in.u32();
@@ -105,10 +106,12 @@ List decoded(std::span<const std::byte> bytes) {
         s.author_on = in.u8() != 0;
         s.since = in.u64();
         s.why = in.str();
-        s.crashed = !s.why.empty();
+        s.crashed = in.u8() != 0;
         s.behavior = in.u64();
         const auto [native, size] = in.bytes();
         if (size) s.native.assign(native, native + size);
+        const auto [observer, observer_size] = in.bytes();
+        if (observer_size) s.observer.assign(observer, observer + observer_size);
         for (uint32_t n = in.u32(); n && !in.done(); --n) s.libraries.push_back(in.get<Hash128>());
     }
     return list;
@@ -206,11 +209,13 @@ void set_list(World& w, Id machine, const List& list) {
         out.u8(s.on);
         out.put(s.how_often.seconds);
         out.u8(uint8_t(s.phase));
+        out.u8(s.asynchronous);
         out.put(s.code);
         if (!s.code) {
             out.u16(s.author.agent);
             out.u64(s.since);
             out.str(s.why);
+            out.u8(s.crashed);
             continue;
         }
         out.u32(s.snippet);
@@ -218,8 +223,10 @@ void set_list(World& w, Id machine, const List& list) {
         out.u8(s.author_on);
         out.u64(s.since);
         out.str(s.why);
+        out.u8(s.crashed);
         out.u64(s.behavior);
         out.bytes(s.native.data(), s.native.size());
+        out.bytes(s.observer.data(), s.observer.size());
         out.u32(uint32_t(s.libraries.size()));
         for (Hash128 library : s.libraries) out.put(library);
     }
@@ -261,7 +268,10 @@ void Follower::follow(Id machine) {
     list_ = follow_agents(*list) ? std::optional(now) : std::nullopt;
     if (!any_ended()) return;
     for (Listed& s : *list)
-        if (const auto here = agents_.find(s.name); here != agents_.end() && here->second.is(s)) s.why = *here->second.ended;
+        if (const auto here = agents_.find(s.name); here != agents_.end() && here->second.is(s) && !here->second.ended->empty()) {
+            s.why = *here->second.ended;
+            s.crashed = !s.why.empty();
+        }
     set_list(w_, machine, *list);
 }
 

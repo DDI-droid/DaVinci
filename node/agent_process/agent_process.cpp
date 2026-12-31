@@ -90,7 +90,7 @@ public:
     // The snippet, and all that uses what it changes.
     CompiledCode compile(const CompileRequest& request) {
         compiler::Compiled c;
-        if (compiler_) c = compiler_->compile(request.source, request.components);
+        if (compiler_) c = compiler_->compile(request.source, request.components, request.native_only_allowed);
         if (c.lost) check(std::move(c.diagnostics));
         if (!compiler_)
             return {request.id, false, "DaVinci compiles the board's code again first, so this was not compiled; send it again: " + problem_ + "\n", {}, true};
