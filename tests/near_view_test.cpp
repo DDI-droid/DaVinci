@@ -35,6 +35,11 @@
 using namespace dv;
 using namespace dv::render;
 
+namespace nearfiles {
+struct Keeps { Hash128 file; };
+}
+DV_FIELDS(nearfiles::Keeps, file)
+
 namespace {
 
 // Strokes stand so far apart in a row, each between two hundreds: number 3 from 330 to 370, and a little more.
@@ -285,6 +290,71 @@ TEST_CASE("near view files: a shared file stays while either photo is near") {
     }
     CHECK(pad.w->payloads().has(file));
     CHECK_FALSE(pad.drawn().contains(far.v));
+}
+
+TEST_CASE("near view files: a whole-board scene keeps files used by another scene") {
+    Pad pad;
+    pad.use_distances();
+    Id picture;
+    pad.by_the_main_node([&] { picture = image::create(*pad.w, kRedPng, sizeof(kRedPng), at_x(3000), pad.board); });
+    const Hash128 file = pad.w->get<image::Image>(picture)->encoded;
+    pad.w->payloads().may_discard_image = [=](Hash128 h) { return h == file; };
+    {
+        GpuScene whole(*pad.w, pad.lib.order(), &pad.lib.picking());
+        for (int i = 0; i < 1202; ++i) {
+            pad.frame();
+            pad.w->payloads().sweep(pad.w->step_number(), 600);
+        }
+        CHECK(pad.w->payloads().has(file));
+    }
+    for (int i = 0; i < 1202; ++i) {
+        pad.frame();
+        pad.w->payloads().sweep(pad.w->step_number(), 600);
+    }
+    CHECK_FALSE(pad.w->payloads().has(file));
+}
+
+TEST_CASE("near view files: a pinned photo stays and can be released after it is unpinned") {
+    Pad pad;
+    pad.use_distances();
+    Id picture;
+    pad.by_the_main_node([&] { picture = image::create(*pad.w, kRedPng, sizeof(kRedPng), at_x(3000), pad.board); });
+    const Hash128 file = pad.w->get<image::Image>(picture)->encoded;
+    pad.w->payloads().may_discard_image = [=](Hash128 h) { return h == file; };
+    pad.w->payloads().pin(file, true);
+    for (int i = 0; i < 1202; ++i) {
+        pad.frame();
+        pad.w->payloads().sweep(pad.w->step_number(), 600);
+    }
+    CHECK(pad.w->payloads().has(file));
+    pad.w->payloads().pin(file, false);
+    for (int i = 0; i < 1202; ++i) {
+        pad.frame();
+        pad.w->payloads().sweep(pad.w->step_number(), 600);
+    }
+    CHECK_FALSE(pad.w->payloads().has(file));
+}
+
+TEST_CASE("near view files: a non-image component keeps the same file") {
+    Pad pad;
+    pad.use_distances();
+    Id picture;
+    pad.by_the_main_node([&] { picture = image::create(*pad.w, kRedPng, sizeof(kRedPng), at_x(3000), pad.board); });
+    const Hash128 file = pad.w->get<image::Image>(picture)->encoded;
+    const Id keeps = pad.w->create();
+    pad.w->set(keeps, nearfiles::Keeps{file});
+    pad.w->payloads().may_discard_image = [=](Hash128 h) { return h == file; };
+    for (int i = 0; i < 1202; ++i) {
+        pad.frame();
+        pad.w->payloads().sweep(pad.w->step_number(), 600);
+    }
+    CHECK(pad.w->payloads().has(file));
+    pad.w->destroy(keeps);
+    for (int i = 0; i < 1202; ++i) {
+        pad.frame();
+        pad.w->payloads().sweep(pad.w->step_number(), 600);
+    }
+    CHECK_FALSE(pad.w->payloads().has(file));
 }
 
 TEST_CASE("near view files: a photo made here stays until the main node confirms it") {
