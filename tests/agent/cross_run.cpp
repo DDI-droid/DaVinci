@@ -126,7 +126,8 @@ TEST_CASE("cross processor library starts and its system runs in the real code p
     REQUIRE(code.source == kCrossSource);
 
     HostSettings settings = test_settings();
-    settings.program = DV_CODE_PROCESS_BIN;
+    const char* program = std::getenv("DV_CROSS_PROCESS");
+    settings.program = program ? program : DV_CODE_PROCESS_BIN;
     AgentBoard board(settings);
     REQUIRE(board.attach());
     const auto result = board.compile(kCrossSource);

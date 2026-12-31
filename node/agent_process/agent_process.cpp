@@ -18,6 +18,7 @@
 #include "agent/wire.hpp"
 #include "agent_process/shaders.hpp"
 #include "compiler/compiler.hpp"
+#include "compiler/target.hpp"
 
 namespace dv::agent_process {
 
@@ -45,6 +46,17 @@ compiler::Settings settings_for(const OpenRequest& request) {
     s.include_dirs = access(davinci.c_str(), R_OK) == 0 ? std::vector{davinci} : std::vector<std::string>{DV_CORE_INCLUDE_DIR, DV_NODE_INCLUDE_DIR};
     s.shader = shader_compiler(access(shaders.c_str(), R_OK) == 0 ? std::vector{shaders} : std::vector<std::string>{DV_SHADERS_DIR, DV_HARFBUZZ_DIR});
     s.exports = request.exports;
+#if defined(__aarch64__)
+    const bool other = s.processor == compiler::TargetProcessor::X64;
+#else
+    const bool other = s.processor == compiler::TargetProcessor::Arm64;
+#endif
+    if (other) {
+        const std::string root = s.resource_dir + "/../targets/" + compiler::target_for(s.processor).directory;
+        s.exports = {root + "/exports", root + "/lib/libstdc++.so.6", root + "/lib/libgcc_s.so.1", root + "/sysroot/lib64/libc.so.6",
+                     root + "/sysroot/lib64/libm.so.6", root + "/sysroot/lib64/libpthread.so.0", root + "/sysroot/lib64/librt.so.1",
+                     root + "/sysroot/lib64/libdl.so.2", root + "/sysroot/lib64/libresolv.so.2", root + "/sysroot/lib64/libutil.so.1"};
+    }
     s.deadline = std::chrono::milliseconds(request.deadline_ms);
     s.first_number = request.first_number;
     return s;

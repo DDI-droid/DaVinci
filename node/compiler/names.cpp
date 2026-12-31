@@ -26,6 +26,16 @@ llvm::Expected<Symbols> symbols_of(llvm::MemoryBufferRef file) {
 std::string Names::add_exports(const std::string& file) {
     auto bytes = llvm::MemoryBuffer::getFile(file);
     if (!bytes) return file + ": " + bytes.getError().message();
+    llvm::StringRef text = (*bytes)->getBuffer();
+    if (text.consume_front("DV_EXPORTS_V1\n")) {
+        if (text.empty()) return file + ": empty exports manifest";
+        while (!text.empty()) {
+            const auto [line, rest] = text.split('\n');
+            if (!line.empty()) exports_.insert(line);
+            text = rest;
+        }
+        return {};
+    }
     llvm::Expected<Symbols> symbols = symbols_of((*bytes)->getMemBufferRef());
     if (!symbols) return file + ": " + llvm::toString(symbols.takeError());
     for (const std::string& name : symbols->defined) exports_.insert(name);
