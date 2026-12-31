@@ -63,11 +63,6 @@ public:
     // It also ends by itself, once it had nothing to do for a while or can do nothing.
     bool ended() const { return ended_; }
     bool decoding() const { return open_; }
-    void rest() {
-        const std::lock_guard lock(mutex_);
-        watched_until_ = {};
-        ready_.clear();
-    }
     // What it knows of the file so far.
     void learn(std::shared_ptr<const File>& file, std::string& problem) const {
         const std::lock_guard lock(mutex_);
@@ -295,8 +290,7 @@ void VideoPlayer::update(const ViewParams& view) {
 }
 
 void VideoPlayer::rest() {
-    for (const auto& [v, s] : shown_)
-        if (s.feed) s.feed->rest();
+    for (auto& [v, s] : shown_) end(std::move(s.feed));
 }
 
 uint32_t VideoPlayer::decoding() const {
