@@ -179,6 +179,49 @@ void unsaved_photo_survives_restart(bool with_second) {
 TEST_CASE("sync: a maker keeps an unsaved far photo across a main-node restart") { unsaved_photo_survives_restart(false); }
 TEST_CASE("sync: an unsaved far photo survives a restart after another iPad releases it") { unsaved_photo_survives_restart(true); }
 
+TEST_CASE("sync: the local machine entity identifies an iPad but not a node") {
+    Machine main = main_node("near-kind-main");
+    dv::board::Library library{*main.world};
+    library.open();
+    Machine pad = joining("near-kind-pad", dv::MachineKind::IPad, main);
+    Machine node = joining("near-kind-node", dv::MachineKind::Node, main);
+    Forest forest{main, {&pad, &node}};
+    join(forest, pad);
+    join(forest, node);
+    REQUIRE(forest.until([&] { return bool(pad.network->machine()) && bool(node.network->machine()); }));
+    CHECK(pad.world->has<dv::IPad>(pad.network->machine()));
+    CHECK_FALSE(node.world->has<dv::IPad>(node.network->machine()));
+}
+
+TEST_CASE("sync: a missing near photo is not asked for again after it goes far") {
+    Machine main = main_node("near-cancel-main");
+    dv::board::Library library{*main.world};
+    library.open();
+    Machine pad = joining("near-cancel-pad", dv::MachineKind::IPad, main);
+    dv::board::Library pad_library{*pad.world};
+    pad_library.open();
+    dv::render::GpuScene scene{*pad.world, pad_library.order(), &pad_library.picking()};
+    dv::render::add_ready_made_makers(scene);
+    Forest forest{main, {&pad}};
+    World& w = *main.world;
+    World& pw = *pad.world;
+    const Id machine = join(forest, pad), board = dv::machines::board_of(w, machine);
+    use_distances(scene, forest, w, pw, board);
+    dv::Placement at;
+    at.pos = {300, 0, 0};
+    const Id photo = w.create(board, at, dv::image::Image{dv::Hash128{1234567, 7654321}, 10, 10, 4, 0});
+    REQUIRE(forest.until([&] { return pw.alive(photo) && pw.has<dv::Bounds>(photo); }));
+    forest.run(100);
+    const uint64_t before = pad.sync->asks();
+    scene.file_view(kShown);
+    REQUIRE(forest.until([&] { return pad.sync->asks() > before; }));
+    scene.file_view(dv::Box2{{10000, -150}, {10400, 150}});
+    forest.run(100);
+    const uint64_t after = pad.sync->asks();
+    forest.run(1200);
+    CHECK(pad.sync->asks() == after);
+}
+
 TEST_CASE("sync: a far photo can leave an iPad and returns after the main node is reachable") {
     Machine main = main_node("near-files-main");
     dv::board::Library library{*main.world};
