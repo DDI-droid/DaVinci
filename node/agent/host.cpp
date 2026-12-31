@@ -84,7 +84,7 @@ void Host::start() {
     if (state_ != CodeProcessState::Stopped) return;
     restarts_.reset();
     state_ = CodeProcessState::Waiting;
-    agent_.start();
+    if (settings_.with_agent) agent_.start();
     poll();
 }
 
@@ -130,6 +130,7 @@ void Host::read(Process& p) {
 void Host::meet(Process& p, const Hello& hello) {
     p.build = hello.build;
     rest_finished();
+    if (!settings_.with_agent) return load(p);
     if (p.build == session_.build && session_.processor == compiler::kHostProcessor) {
         agent_.open(hello.exports);
         load(p);
@@ -180,7 +181,7 @@ void Host::wake() {
 void Host::poll() {
     std::erase_if(dying_, [](const std::unique_ptr<Process>& p) { return !p->alive(); });
     answer_ran();
-    agent_.poll();
+    if (settings_.with_agent) agent_.poll();
     if (state_ == CodeProcessState::Waiting && restarts_.due()) restart();
     if (now_) pump_running();
     take_over();
@@ -620,7 +621,7 @@ void Host::rest(KeptSnippet& s) {
 
 // A code process that starts leaves out what has finished or was replaced and nothing uses, unless something is compiled that could use it.
 void Host::rest_finished() {
-    if (agent_.at_work()) return;
+    if (!settings_.with_agent || agent_.at_work()) return;
     const std::vector<KeptSnippet*> needed = to_load(false);
     const std::set<const KeptSnippet*> stay(needed.begin(), needed.end());
     bool any = false;
