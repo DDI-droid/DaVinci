@@ -1136,9 +1136,11 @@ TEST_CASE("quic reach: a link that comes up already says its peer's address") {
 
 TEST_CASE("quic reach: a peer on another network version is turned away with both versions named, and the dialer keeps trying") {
     QuicConfig older = make_config(make_identity("reach-listener"), {"127.0.0.1:0"});
+    older.board = 1;
     older.commit = "listener-commit";
     QuicStack listener(std::move(older));
     QuicConfig newer = make_config(make_identity("reach-dialer"));
+    newer.board = 2;
     newer.network_version = kNetworkVersion + 1;
     newer.commit = "dialer-commit";
     QuicStack dialer(std::move(newer));
