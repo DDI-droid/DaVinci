@@ -331,7 +331,11 @@ std::vector<Id> Renderer::visible(const ViewParams& view, const RenderOptions& o
         const bool drew = shown != shown_.end() && shown->second.description;
         // What a node is to draw, and never was drawn here by its description, shows its plain look until there is a picture.
         if (!drew && !draws_it && !scene_->belongs_here(id, options.methods)) return scene_->set_plain(id, true);
-        if (!in_view(view, *at, w_.has<Bounds>(id))) return;
+        const bool bounded = w_.has<Bounds>(id);
+        if (!in_view(view, *at, bounded)) {
+            if (collecting_near_ && (!bounded || collecting_near_->goes.overlaps({{at->bmin.x, at->bmin.y}, {at->bmax.x, at->bmax.y}}))) near_candidates_.push_back(id);
+            return;
+        }
         found.push_back(draw_key(*at, id, order_));
     };
     w_.query<const RenderDescription>().each([&](Id id, const RenderDescription&) { look_at(id, false); });
@@ -474,6 +478,7 @@ void Renderer::sweep_payloads() {
     }
     std::erase_if(coming_, [&](const auto& e) { return e.second->state == Coming::State::Failed && rendering_ - e.second->used > kKeepRenderings; });
     std::erase_if(shown_, [&](const auto& e) { return !w_.alive(Id(e.first)); });
+    std::erase_if(warmed_, [&](const auto& e) { return !w_.alive(Id(e.first)) || rendering_ - e.second.used > kKeepRenderings; });
 }
 
 DeviceHandle Renderer::persistent_resource(const Prepared& p, const std::string& name, const std::function<DeviceHandle()>& make) {
@@ -1027,7 +1032,7 @@ bool Renderer::bind_world(Prepared& p, uint32_t index, const Resource& r, uint32
     return false;
 }
 
-bool Renderer::bind_resources(Prepared& p, uint32_t width, uint32_t height, std::string& error) {
+void Renderer::resource_usage(Prepared& p) {
     const Description& d = *p.d;
     p.usage.assign(d.resources.size(), 0);
     for (const Pass& pass : d.passes) {
@@ -1040,6 +1045,11 @@ bool Renderer::bind_resources(Prepared& p, uint32_t width, uint32_t height, std:
             if (c.indirect != kNone) p.usage[c.indirect] |= kUseIndirect;
         }
     }
+}
+
+bool Renderer::bind_resources(Prepared& p, uint32_t width, uint32_t height, std::string& error) {
+    const Description& d = *p.d;
+    resource_usage(p);
     p.bound.assign(d.resources.size(), Bound{});
     uint64_t total = 0;
     for (uint32_t i = 0; i < d.resources.size(); ++i) {
@@ -1285,10 +1295,8 @@ bool Renderer::prepare(Id id, Hash128 with, Prepared& p, uint32_t width, uint32_
     return prepare_described(p, width, height, error);
 }
 
-void Renderer::touch_shown(Id id) {
-    const auto shown = shown_.find(id.v);
-    if (shown == shown_.end()) return;
-    const auto desc = descriptions_.find(shown->second.description);
+void Renderer::touch_look(const Shown& shown) {
+    const auto desc = descriptions_.find(shown.description);
     if (desc != descriptions_.end()) {
         desc->second.used = rendering_;
         for (const Pipeline& p : desc->second.d->pipelines)
@@ -1298,46 +1306,63 @@ void Renderer::touch_shown(Id id) {
                 const auto s = samplers_.find(std::to_string(int(r.filter)) + "/" + std::to_string(int(r.address)));
                 if (s != samplers_.end()) s->second.used = rendering_;
             } else if (r.origin == Origin::Constant) {
-                const auto c = constants_.find(hex(shown->second.description) + "/" + r.name);
+                const auto c = constants_.find(hex(shown.description) + "/" + r.name);
                 if (c != constants_.end()) c->second.used = rendering_;
             }
         }
     }
-    for (const auto& p : shown->second.pipelines) p->used = rendering_;
-    for (const auto& [name, h] : shown->second.payloads) {
+    for (const auto& p : shown.pipelines) p->used = rendering_;
+    for (const auto& [name, h] : shown.payloads) {
         const PayloadKey first{h, {}, 0, {}};
         for (auto p = payload_data_.lower_bound(first); p != payload_data_.end() && p->first.payload == h; ++p) p->second.kept.used = rendering_;
         for (auto p = coming_.lower_bound(first); p != coming_.end() && p->first.payload == h; ++p) p->second->used = rendering_;
     }
 }
 
-void Renderer::warm_near(const ViewParams& view, const RenderOptions& options, uint32_t width, uint32_t height) {
-    if (!making_.shown || options.only) return;
+void Renderer::warm_near(const ViewParams& view, const RenderOptions& options) {
+    if (!making_.shown || options.only || rendering_ % 30) return;
     const GpuScene::Near boxes = scene_->near_boxes(*making_.shown);
-    const bool changed = !warmed_ || !(*warmed_ == boxes);
-    warmed_ = boxes;
-    if (!changed && rendering_ % 30) return;
-    const auto warm = [&](Id id, Hash128 look, bool draws_it) {
-        const WorldPlacement* at = scene_->drawn_at(id);
-        if (!at || !look || !scene_->draws(id, options.methods) || in_view(view, *at, w_.has<Bounds>(id))) return;
-        const auto previous = shown_.find(id.v);
-        if (previous == shown_.end() && !draws_it && !scene_->belongs_here(id, options.methods)) return;
+    while (near_cursor_ < near_candidates_.size() && Clock::now() < making_.until) {
+        const Id id = near_candidates_[near_cursor_++];
+        const WorldPlacement* at = w_.alive(id) ? scene_->drawn_at(id) : nullptr;
+        if (!at || !scene_->draws(id, options.methods) || in_view(view, *at, w_.has<Bounds>(id))) continue;
+        const bool bounded = w_.has<Bounds>(id);
         const Box2 bounds{{at->bmin.x, at->bmin.y}, {at->bmax.x, at->bmax.y}};
-        if (w_.has<Bounds>(id) && !boxes.goes.overlaps(bounds)) return;
-        touch_shown(id);
-        if (w_.has<Bounds>(id) && !boxes.comes.overlaps(bounds)) return;
-        if (Clock::now() >= making_.until) return;
+        if (bounded && !boxes.goes.overlaps(bounds)) continue;
+        if (const auto shown = shown_.find(id.v); shown != shown_.end()) touch_look(shown->second);
+        if (const auto old = warmed_.find(id.v); old != warmed_.end()) {
+            old->second.used = rendering_;
+            touch_look(old->second.look);
+        }
+        if (bounded && !boxes.comes.overlaps(bounds)) continue;
+        const RenderDescription* own = w_.get<RenderDescription>(id);
+        const Hash128 look = own ? own->description : library_look(id);
+        if (!look) continue;
         const Payloads::For for_entity(w_.payloads(), id);
         Prepared p;
+        p.id = p.asks = id;
+        p.hash = look;
         std::string error;
         to_come_ = loading_ = false;
-        prepare(id, look, p, width, height, error);
-        for (Pooled& pooled : pool_) pooled.busy = false;
-    };
-    w_.query<const RenderDescription>().each([&](Id id, const RenderDescription& d) { warm(id, d.description, false); });
-    w_.query<const model::Model>().without<RenderDescription>().each([&](Id id, const model::Model&) {
-        warm(id, library_look(id), !w_.has<StreamSink>(id) || w_.has<RenderFailure>(id));
-    });
+        p.d = description(look, error);
+        if (!p.d || p.d->scope != Scope::Element) continue;
+        Warmed& warm = warmed_[id.v];
+        warm.used = rendering_;
+        warm.look.description = look;
+        for (const Resource& r : p.d->resources) {
+            Hash128 h;
+            if (is_world(r, Source::Payload) && payload_of(id, r, h, error)) {
+                warm.look.payloads[r.name] = h;
+                w_.payloads().fetch(h, w_.step_number());
+            }
+        }
+        if (!find_shaders(p, error)) continue;
+        resource_usage(p);
+        for (size_t i = 0; i < p.d->resources.size(); ++i)
+            payload_here(id, p.d->resources[i], p.usage[i], false, false, error);
+        make_pipelines(p, error);
+        warm.look.pipelines = std::move(p.compiled);
+    }
 }
 
 // Once for each description, whichever machine is first.
@@ -1477,10 +1502,17 @@ RenderResult Renderer::render(const ViewParams& view, DeviceHandle target, uint3
         }
     };
 
+    if (making_.shown && !options.only && rendering_ % 30 == 0 && near_cursor_ >= near_candidates_.size()) {
+        near_candidates_.clear();
+        near_cursor_ = 0;
+        collecting_near_ = scene_->near_boxes(*making_.shown);
+    }
+    const std::vector<Id> visible_now = visible(view, options);
+    collecting_near_.reset();
     std::vector<Prepared> ready;
     std::vector<DrawKey> keys;
     std::set<size_t> lent;
-    for (Id id : visible(view, options)) {
+    for (Id id : visible_now) {
         const Payloads::For look(w_.payloads(), id);
         Prepared p;
         std::string error;
@@ -1529,7 +1561,6 @@ RenderResult Renderer::render(const ViewParams& view, DeviceHandle target, uint3
         for (size_t i = 0; i < pool_.size(); ++i)
             if (std::exchange(pool_[i].busy, false)) lent.insert(i);
     }
-    warm_near(view, options, width, height);
     for (const size_t i : lent) pool_[i].busy = true;
     Prepared scene;
     bool scene_ready = false;
@@ -1561,6 +1592,7 @@ RenderResult Renderer::render(const ViewParams& view, DeviceHandle target, uint3
             }
         }
     }
+    warm_near(view, options);
     if (!flush_uploads()) {
         result.failed = "the device could not make the upload buffer";
         ready.clear();
