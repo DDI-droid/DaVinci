@@ -308,6 +308,37 @@ TEST_CASE("other node: two independent node processes share a board while one go
     CHECK(main.tells(board, count, "2 strokes"));
 }
 
+TEST_CASE("other node code: an agent puts a system in the other node's tree and its result reaches the main node") {
+    MainNode main;
+    Asking pad(main.pairing());
+    const std::uint64_t board = open_new(pad, "First");
+    OtherNode other;
+    other.join(main);
+    REQUIRE_MESSAGE(main.tells(board, kNodes, kUp), text_of(other.log));
+
+    const Run put = clang(main.board(board), "", R"cpp(
+#include "agent/api.hpp"
+#include "davinci/framework.hpp"
+struct RemoteMark { int value = 0; };
+static void mark_remote(dv::World& w) {
+    w.query<RemoteMark>().each([](dv::Id, RemoteMark& mark) { mark.value = 17; });
+}
+dv::code_process::once([](dv::World& w) {
+    w.query<const dv::Node>().each([&](dv::Id id, const dv::Node&) {
+        w.set(w.create(id), RemoteMark{});
+        w.system(dv::Machine{id}, "remote mark", mark_remote);
+    });
+});
+)cpp");
+    REQUIRE_MESSAGE(put.code == 0, put.output);
+    const std::string look = R"cpp(
+    w.query<const RemoteMark>().each([](dv::Id, const RemoteMark& mark) {
+        if (mark.value == 17) dv::code_process::print("remote mark arrived");
+    });
+)cpp";
+    CHECK_MESSAGE(main.tells(board, look, "remote mark arrived"), put.output + text_of(other.log));
+}
+
 TEST_CASE("other node: a program in its tree runs there, and how it ended is on the main node") {
     MainNode main;
     Asking pad(main.pairing());
