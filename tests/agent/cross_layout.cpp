@@ -13,6 +13,8 @@ static_assert(sizeof(dv::Id) == 8 && alignof(dv::Id) == 8);
 static_assert(sizeof(dv::Hash128) == 16 && alignof(dv::Hash128) == 8);
 static_assert(sizeof(dv::Vec3) == 12 && alignof(dv::Vec3) == 4);
 static_assert(std::is_standard_layout_v<dv::Placement>);
+static_assert(sizeof(dv::World) == 1592 && alignof(dv::World) == 8);
+static_assert(sizeof(dv::Arena) == 10992 && alignof(dv::Arena) == 8);
 static_assert(char(-1) < 0);
 
 #define SHOW(T) std::printf(#T " %zu %zu\n", sizeof(T), alignof(T))
