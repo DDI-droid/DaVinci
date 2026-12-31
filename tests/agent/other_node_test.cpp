@@ -423,16 +423,19 @@ dv::code_process::once([](dv::World& w) {
 )cpp");
     REQUIRE_MESSAGE(put.code == 0, put.output);
     const std::string look = R"cpp(w.query<const RemoteRestart>().each([](dv::Id, const RemoteRestart& r) { if (r.value > 20) dv::code_process::print("restart runs"); });)cpp";
+    const std::string reset = R"cpp(w.query<const RemoteRestart>().each([](dv::Id, const RemoteRestart& r) { if (r.value < 0) dv::code_process::print("restart reset"); });)cpp";
     REQUIRE_MESSAGE(main.tells(board, look, "restart runs"), text_of(other.log));
     main.restart();
     REQUIRE_FALSE(pad.open(board).empty());
     REQUIRE_MESSAGE(main.tells(board, kNodes, kUp), text_of(other.log));
     main.told(board, "w.query<RemoteRestart>().each([](dv::Id, RemoteRestart& r) { r.value = -100; });");
+    REQUIRE(main.tells(board, reset, "restart reset"));
     REQUIRE_MESSAGE(main.tells(board, look, "restart runs"), text_of(other.log));
     CHECK(other.node->stop() == 0);
     other.start({});
     REQUIRE_MESSAGE(main.tells(board, kNodes, kUp), text_of(other.log));
     main.told(board, "w.query<RemoteRestart>().each([](dv::Id, RemoteRestart& r) { r.value = -100; });");
+    REQUIRE(main.tells(board, reset, "restart reset"));
     CHECK_MESSAGE(main.tells(board, look, "restart runs"), text_of(other.log));
 }
 
