@@ -88,15 +88,15 @@ void place(Record& r, const std::vector<Edit>& edits, size_t body_at) {
     }
 }
 
-// On arm64, atomics inline (LSE where the CPU has it): outline atomics call helpers in libgcc the process does not export.
+// Arm atomics inline; only this machine's code may use its LSE instructions.
 std::vector<std::string> target_args(bool local) {
 #if defined(__aarch64__)
     std::vector<std::string> a = {"-mno-outline-atomics"};
     if (local && has_lse()) a.push_back("-march=armv8-a+lse");
+    else if (!local) a.push_back("-march=armv8-a");
     return a;
 #else
-    (void)local;
-    return {};
+    return local ? std::vector<std::string>{} : std::vector<std::string>{"-march=x86-64"};
 #endif
 }
 
@@ -116,19 +116,13 @@ void init_llvm(TargetProcessor processor) {
     });
 #if defined(__aarch64__)
     if (processor == TargetProcessor::X64) std::call_once(other, [] {
-        LLVMInitializeX86TargetInfo();
-        LLVMInitializeX86Target();
-        LLVMInitializeX86TargetMC();
-        LLVMInitializeX86AsmPrinter();
-        LLVMInitializeX86AsmParser();
+        LLVMInitializeX86TargetInfo(); LLVMInitializeX86Target(); LLVMInitializeX86TargetMC();
+        LLVMInitializeX86AsmPrinter(); LLVMInitializeX86AsmParser();
     });
 #else
     if (processor == TargetProcessor::Arm64) std::call_once(other, [] {
-        LLVMInitializeAArch64TargetInfo();
-        LLVMInitializeAArch64Target();
-        LLVMInitializeAArch64TargetMC();
-        LLVMInitializeAArch64AsmPrinter();
-        LLVMInitializeAArch64AsmParser();
+        LLVMInitializeAArch64TargetInfo(); LLVMInitializeAArch64Target(); LLVMInitializeAArch64TargetMC();
+        LLVMInitializeAArch64AsmPrinter(); LLVMInitializeAArch64AsmParser();
     });
 #endif
 }
@@ -246,11 +240,7 @@ private:
 std::unique_ptr<Session> Session::open(const Settings& settings, std::string* error) {
     init_llvm(settings.processor);
     std::vector<std::string> args = {"-std=c++20", "-O2", "-ffp-contract=off", "-fsigned-char", "-DDV_AGENT_CODE", "-fPIC", "-resource-dir", settings.resource_dir};
-#if defined(__aarch64__)
-    const bool other = settings.processor == TargetProcessor::X64;
-#else
-    const bool other = settings.processor == TargetProcessor::Arm64;
-#endif
+    const bool other = processor_of(settings.processor) != kHostProcessor;
     if (other) {
         const Target& target = target_for(settings.processor);
         const bool arm = settings.processor == TargetProcessor::Arm64;
@@ -261,7 +251,8 @@ std::unique_ptr<Session> Session::open(const Settings& settings, std::string* er
         }
         args.insert(args.end(), {std::string("--target=") + target.triple, "--sysroot=" + root + "/sysroot",
                                  "-nostdlibinc", "-isystem", root + "/c++", "-isystem", root + "/c++/backward", "-idirafter", root + "/sysroot/usr/include"});
-        if (arm) args.push_back("-mno-outline-atomics");
+        if (arm) args.insert(args.end(), {"-mno-outline-atomics", "-march=armv8-a"});
+        else args.push_back("-march=x86-64");
     } else {
         for (std::string& a : target_args(settings.processor == TargetProcessor::Native)) args.push_back(std::move(a));
         for (std::string& a : library_header_args(settings.resource_dir)) args.push_back(std::move(a));

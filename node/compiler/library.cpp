@@ -185,11 +185,8 @@ std::string make_library(clang::CompilerInstance& ci, std::vector<std::unique_pt
     write_object(ci, m, object);
     // Clang has said what is wrong.
     if (ci.getDiagnostics().hasErrorOccurred()) return "";
-#if defined(__aarch64__)
-    const char* emulation = llvm::StringRef(m.getTargetTriple()).starts_with("x86_64") ? target_for(TargetProcessor::X64).emulation : nullptr;
-#else
-    const char* emulation = llvm::StringRef(m.getTargetTriple()).starts_with("aarch64") ? target_for(TargetProcessor::Arm64).emulation : nullptr;
-#endif
+    const bool arm = llvm::StringRef(m.getTargetTriple()).starts_with("aarch64");
+    const char* emulation = arm != (kHostProcessor == 2) ? target_for(arm ? TargetProcessor::Arm64 : TargetProcessor::X64).emulation : nullptr;
     if (std::string problem = link(object, library, names.libraries(), emulation); !problem.empty()) return problem;
     code.library = bytes_in(library);
 
