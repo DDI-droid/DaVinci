@@ -105,5 +105,35 @@ TEST_CASE("sync: a far photo can leave an iPad and returns after the main node i
     CHECK(forest.until([&] { return pw.payloads().has(file); }));
 }
 
+TEST_CASE("sync: an unsaved photo made on an iPad stays until the main node has it") {
+    Machine main = main_node("near-unsaved-main");
+    dv::board::Library library{*main.world};
+    library.open();
+    UdpRelay relay(address_of(*main.stack));
+    Start start;
+    start.main_address = relay.address();
+    Machine pad = joining("near-unsaved-pad", dv::MachineKind::IPad, main, std::move(start));
+    dv::board::Library pad_library{*pad.world};
+    pad_library.open();
+    dv::render::GpuScene scene{*pad.world, pad_library.order(), &pad_library.picking()};
+    dv::render::add_ready_made_makers(scene);
+    Forest forest{main, {&pad}};
+    join(forest, pad);
+    World& pw = *pad.world;
+    dv::render::MakingTime view;
+    view.shown = dv::Box2{{10000, -150}, {10400, 150}};
+    scene.update(~0u, view);
+    relay.block(true);
+    const Id photo = dv::image::create(pw, kRedPng, sizeof(kRedPng), {}, dv::machines::own_board(pw));
+    const dv::Hash128 file = pw.get<dv::image::Image>(photo)->encoded;
+    forest.run(1300);
+    CHECK(pad.sync->outbox() > 0);
+    CHECK(pw.payloads().has(file));
+    relay.block(false);
+    REQUIRE(forest.until([&] { return main.world->payloads().has(file) && pad.sync->outbox() == 0; }));
+    forest.run(1300);
+    CHECK_FALSE(pw.payloads().has(file));
+}
+
 } // namespace
 } // namespace quic_test
