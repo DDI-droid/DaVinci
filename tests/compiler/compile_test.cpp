@@ -110,6 +110,7 @@ TEST_CASE("compile: the requested other processor is in the library" * doctest::
     auto compiler = open_compiler(s);
     const Compiled c = compiler->compile("#include <features.h>\n#include <string>\n#include \"davinci/base.hpp\"\n"
                                                 "static_assert(__GLIBC__ == 2 && __GLIBC_MINOR__ == 28, \"wrong target C headers\");\n"
+                                                "static_assert(char(-1) < 0, \"plain char must be signed\");\n"
                                                 "static_assert(sizeof(dv::Id) == 8 && alignof(dv::Id) == 8);\n"
                                                 "static_assert(sizeof(dv::Hash128) == 16 && alignof(dv::Hash128) == 8);\n"
                                                 "static_assert(sizeof(dv::Vec3) == 12 && alignof(dv::Vec3) == 4);\n"

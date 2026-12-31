@@ -643,8 +643,41 @@ jobs:
           name: network-bench
           path: network-bench.txt
 
+  node-exports:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {arch: x64, runner: ubuntu-24.04}
+          - {arch: arm64, runner: ubuntu-24.04-arm}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: Toolchain and target input checks
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
+          sudo apt-get update -qq -o Acquire::Retries=3
+          sudo apt-get install -y -qq ninja-build
+          mkdir -p "$RUNNER_TEMP/openssl/lib" && touch "$RUNNER_TEMP/openssl/lib/libcrypto.a" "$RUNNER_TEMP/openssl/LICENSE.txt"
+          bash .github/any-linux/base.sh ${{ matrix.arch }} "$RUNNER_TEMP/base" "$RUNNER_TEMP/openssl"
+          bash .github/any-linux/test-target-base.sh
+      - name: Build code process exports
+        run: |
+          cmake -S . -B build -G Ninja -DCMAKE_TOOLCHAIN_FILE=cmake/any-linux.cmake "-DDV_BASE=$RUNNER_TEMP/base" "-DDV_BASE_OPENSSL=$RUNNER_TEMP/openssl" -DCMAKE_BUILD_TYPE=RelWithDebInfo -DDV_WERROR=ON -DDV_BUILD_BENCH=OFF -DDV_BUILD_CODE_PROCESS=ON
+          cmake --build build -j 4 --target davinci-code-process
+          { echo DV_EXPORTS_V1; nm -D --defined-only --format=just-symbols build/node/agent/davinci-code-process | sed 's/@.*//' | sort -u; } > "$RUNNER_TEMP/exports"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: node-exports-${{ matrix.arch }}
+          path: ${{ runner.temp }}/exports
+          if-no-files-found: error
+
   # The programs the user runs, for x64 and arm64: built on glibc 2.28, tried here as the user runs them on clean systems, and kept as one archive each.
   node-programs:
+    needs: node-exports
     name: node-programs (${{ matrix.arch }})
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
@@ -669,6 +702,10 @@ jobs:
       - uses: actions/checkout@v4
         with:
           submodules: recursive
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: node-exports-*
+          path: target-exports
       - name: Toolchain
         run: |
           sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
@@ -734,7 +771,13 @@ jobs:
           cp -P "$RUNNER_TEMP"/slang/lib/libslang-compiler.so* "$RUNNER_TEMP"/slang/lib/libslang-rt.so* "$RUNNER_TEMP"/slang/lib/libslang-glslang-*.so "$PROGRAMS"
           cp build/node/agent/lib/* "$PROGRAMS/lib"
           cp -r "$RUNNER_TEMP/base/headers" "$PROGRAMS"
-          { echo DV_EXPORTS_V1; nm -D --defined-only --format=just-symbols "$PROGRAMS/davinci-code-process" | sed 's/@.*//' | sort -u; } > "$PROGRAMS/headers/targets/${{ matrix.arch }}/exports"
+          for arch in x64 arm64; do
+            cp "target-exports/node-exports-$arch/exports" "$PROGRAMS/headers/targets/$arch/exports"
+            cp "$PROGRAMS/headers/targets/$arch/packages.txt" "$PROGRAMS/licenses/target-packages-$arch.txt"
+          done
+          { echo DV_EXPORTS_V1; nm -D --defined-only --format=just-symbols "$PROGRAMS/davinci-code-process" | sed 's/@.*//' | sort -u; } > "$RUNNER_TEMP/actual-exports"
+          diff -u "$PROGRAMS/headers/targets/${{ matrix.arch }}/exports" "$RUNNER_TEMP/actual-exports"
+          printf '%s\n' 'Both target package lists are from conda-forge; paths and checksums name the binary packages.' 'GCC libraries: gcc-libraries-COPYING3 and gcc-libraries-RUNTIME.LIBRARY.EXCEPTION.' 'glibc headers and libraries: glibc-headers-COPYING.LIB; Linux headers: linux-headers-COPYING.' > "$PROGRAMS/licenses/target-licenses.txt"
           cp -r build/node/shaders "$PROGRAMS"
           cp -r build/node/python/davinci "$PROGRAMS/python"
           cp -r core/include/davinci "$PROGRAMS/include"
@@ -836,38 +879,7 @@ jobs:
           found_on second
       - uses: actions/upload-artifact@v4
         with:
-          name: davinci-node-staged-${{ matrix.arch }}
-          path: davinci-node-linux-${{ matrix.arch }}.tar.gz
-          if-no-files-found: error
-
-  node-archives:
-    needs: node-programs
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - {arch: x64, other: arm64}
-          - {arch: arm64, other: x64}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
-        with:
-          pattern: davinci-node-staged-*
-          path: staged
-      - name: Put each code process's exports into both archives
-        run: |
-          for arch in x64 arm64; do tar xzf "staged/davinci-node-staged-$arch/davinci-node-linux-$arch.tar.gz"; done
-          own=davinci-node-linux-${{ matrix.arch }}
-          other=davinci-node-linux-${{ matrix.other }}
-          cp "$other/headers/targets/${{ matrix.other }}/exports" "$own/headers/targets/${{ matrix.other }}/exports"
-          test -s "$own/headers/targets/x64/exports"
-          test -s "$own/headers/targets/arm64/exports"
-          python3 .github/any-linux/check_archive.py "$own"
-          tar czf "$own.tar.gz" "$own"
-      - uses: actions/upload-artifact@v4
-        with:
           name: davinci-node-linux-${{ matrix.arch }}
           path: davinci-node-linux-${{ matrix.arch }}.tar.gz
           if-no-files-found: error
+
