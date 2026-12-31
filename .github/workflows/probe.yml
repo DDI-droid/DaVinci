@@ -1,0 +1,40 @@
+name: near-fold2-bench
+on:
+  push:
+    branches: ['probe/near-fold2-bench']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with: {submodules: recursive, path: after}
+      - uses: actions/checkout@v4
+        with: {submodules: recursive, path: before, ref: 43c784c5ebedc03c1e699c3fc971fdc46b435a21}
+      - name: Tools
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
+          sudo apt-get update -qq -o Acquire::Retries=3
+          sudo apt-get install -y -qq ninja-build libssl-dev
+          echo "MACHINE=$(uname -m) $(lscpu | sed -n 's/^Model name: *//p' | head -1)" >> "$GITHUB_ENV"
+      - uses: actions/download-artifact@v4
+        with:
+          name: lavapipe-scenes
+          path: shaders-built
+          run-id: 52765388068
+          github-token: ${{ github.token }}
+      - name: Build
+        run: |
+          for side in before after; do
+            cmake -S $side -B build-$side -G Ninja -DCMAKE_BUILD_TYPE=Release -DDV_BUILD_BENCH=ON -DDV_BUILD_TESTS=OFF -DDV_BUILD_NODE=OFF -DDV_BUILD_CODE_PROCESS=OFF -DDV_BUILD_QUIC=ON
+            cmake --build build-$side --target bench_big -j 4
+          done
+      - name: One hundred thousand strokes in turns
+        run: |
+          sudo sysctl -w net.core.rmem_max=134217728 net.core.wmem_max=134217728
+          one() { side=$1; timeout 2700 python3 after/bench/big/run.py --binary "$PWD/build-$side/bench/bench_big" --work boards --shaders "$PWD/shaders-built" --machine "$side $MACHINE" --output big.jsonl --kind handwriting --things 100000 --net 1gbit --parts join,near --patience 600; }
+          one before
+          one after
