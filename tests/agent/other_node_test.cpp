@@ -333,6 +333,33 @@ dv::code_process::once([](dv::World& w) {
     CHECK_FALSE(app.w().has_system("native ipad"));
 }
 
+TEST_CASE("other node code: native code can be ready before the node joins") {
+    MainNode main;
+    Asking pad(main.pairing());
+    const std::uint64_t board = open_new(pad, "First");
+    const Run put = clang(main.board(board), "", R"cpp(
+#include "agent/api.hpp"
+#include "davinci/framework.hpp"
+struct RemoteLate { int value = 0; };
+static void late_native(dv::World& w) {
+    w.query<RemoteLate>().each([&](dv::Id, RemoteLate& r) {
+        if (r.value < 0) w.remove_system("unused");
+        r.value = 1;
+    });
+}
+dv::code_process::on_add<dv::Node>("give late node work", [](dv::World& w, dv::Id id) {
+    w.set(w.create(id), RemoteLate{});
+    w.system(dv::Machine{id}, "late native", late_native);
+}, dv::also_existing);
+)cpp");
+    REQUIRE_MESSAGE(put.code == 0, put.output);
+    OtherNode other;
+    other.join(main);
+    REQUIRE_MESSAGE(main.tells(board, kNodes, kUp), text_of(other.log));
+    const std::string look = R"cpp(w.query<const RemoteLate>().each([](dv::Id, const RemoteLate& r) { if (r.value == 1) dv::code_process::print("late native ran"); });)cpp";
+    CHECK_MESSAGE(main.tells(board, look, "late native ran"), text_of(other.log));
+}
+
 TEST_CASE("other node code: native code need not compile for an iPad") {
     MainNode main;
     Asking pad(main.pairing());
