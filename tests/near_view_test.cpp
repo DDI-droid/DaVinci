@@ -232,6 +232,10 @@ TEST_CASE("near view files: a far photo gives up its file and asks for it again 
     CHECK(asked == 0);
     pad.look_at(3000);
     REQUIRE(pad.until([&] { return asked > 0; }));
+    for (int i = 0; i < 30; ++i) {
+        pad.frame();
+        CHECK_FALSE(pad.w->payloads().has(file));
+    }
     pad.w->payloads().put(kRedPng, sizeof(kRedPng), pad.w->step_number());
     CHECK(pad.until([&] { return pad.w->payloads().has(file) && pad.drawn().contains(picture.v); }));
 }
