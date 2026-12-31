@@ -80,7 +80,9 @@ QuicStack::Impl::Link* QuicStack::Impl::bind_inbound(picoquic_cnx_t* cnx) {
     const char* offered = picoquic_tls_get_negotiated_alpn(cnx);
     if (offered == nullptr || alpn != offered) {
         verifier->forget(cnx);
-        picoquic_close_ex(cnx, kVersionClose, version_reason.c_str());
+        const std::string peer = offered ? offered : "";
+        if (peer.substr(0, peer.find('/', 8)) == alpn.substr(0, alpn.find('/', 8))) picoquic_close(cnx, 0);
+        else picoquic_close_ex(cnx, kVersionClose, version_reason.c_str());
         return nullptr;
     }
     std::vector<std::byte> key;

@@ -324,7 +324,10 @@ TEST_CASE("boards: an iPad whose board listens on another port after a restart, 
     pad.draw();
     node.emplace("", cluster.log, kCompileMs, fixed);
     REQUIRE(port_in(asking.open(second)) == before);
-    REQUIRE(pad.until([&] { return pad.machine.sync->other_board() != 0; }));
+    // The board at the old port takes no connection for this one, so what was drawn waits.
+    pad.run(500);
+    CHECK(pad.machine.sync->other_board() == 0);
+    CHECK(pad.machine.sync->outbox() != 0);
 
     const std::string now = pad.cluster.open(first);
     REQUIRE(port_in(now) != before);

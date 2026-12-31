@@ -59,6 +59,7 @@ void on_signal(int) { g_stop = 1; }
 
 struct Args {
     std::string board;
+    uint64_t board_number = 0;
     uint16_t port = 7700;
     float rate = 60;
     bool all_interfaces = false;
@@ -136,6 +137,7 @@ Args parse(int argc, char** argv) {
             return argv[++i];
         };
         if (k == "--board") a.board = next();
+        else if (k == "--board-number") a.board_number = number(next());
         else if (k == "--port") a.port = uint16_t(std::stoi(next()));
         else if (k == "--rate") a.rate = std::stof(next());
         else if (k == "--all-interfaces") a.all_interfaces = true;
@@ -362,6 +364,7 @@ int run_board(const Args& args) {
     if (!can_read(paired, args)) return 1;
     net::QuicConfig quic;
     quic.limits = net::default_limits();
+    quic.board = args.board_number;
     quic.identity.key_file = args.key;
     quic.identity.certificate_file = args.cert;
     quic.accept_peer = net::Network::peer_hook(paired);
