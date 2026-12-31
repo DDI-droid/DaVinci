@@ -1,7 +1,7 @@
-name: near-round6-final-arm
+name: near-fold2-arm
 on:
   push:
-    branches: ['probe/near-round6-final-arm']
+    branches: ['probe/near-fold2-arm']
 permissions:
   contents: read
 jobs:
