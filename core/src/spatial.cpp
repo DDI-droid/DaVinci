@@ -87,7 +87,7 @@ void SpatialIndex::place(Handle h, const Box2& box) {
         if (holds(n.box, exact) && holds(outward(widened(box, kShrinkMargins)), n.box)) return;
         remove_leaf(at);
         n.box = outward(widened(box, 1));
-        insert_leaf(at);
+        insert_leaf(at, false);
         return;
     }
     int32_t leaf = alloc();
@@ -95,7 +95,7 @@ void SpatialIndex::place(Handle h, const Box2& box) {
     n.box = outward(box);
     n.meta = kLeaf;
     n.link = h.id.v;
-    insert_leaf(leaf);
+    insert_leaf(leaf, true);
     map_set(h.id, leaf);
     ++count_;
 }
@@ -110,7 +110,7 @@ void SpatialIndex::remove(Id id) {
 }
 
 // Box2D's insertion: descend toward the cheaper child by perimeter until making a sibling here costs least.
-void SpatialIndex::insert_leaf(int32_t leaf) {
+void SpatialIndex::insert_leaf(int32_t leaf, bool rotates) {
     if (root_ < 0) {
         root_ = leaf;
         nodes_[size_t(leaf)].parent = -1;
@@ -136,13 +136,11 @@ void SpatialIndex::insert_leaf(int32_t leaf) {
     int32_t old_parent = nodes_[size_t(sibling)].parent;
     int32_t parent = alloc();
     nodes_[size_t(parent)].parent = old_parent;
-    nodes_[size_t(parent)].box = join(box, nodes_[size_t(sibling)].box);
-    set_height(parent, node_height(sibling) + 1);
     set_kids(parent, sibling, leaf);
     replace_kid(old_parent, sibling, parent);
     nodes_[size_t(sibling)].parent = parent;
     nodes_[size_t(leaf)].parent = parent;
-    refit_up(parent);
+    refit_up(parent, rotates);
 }
 
 void SpatialIndex::remove_leaf(int32_t leaf) {
@@ -156,23 +154,26 @@ void SpatialIndex::remove_leaf(int32_t leaf) {
     replace_kid(grand, parent, sibling);
     nodes_[size_t(sibling)].parent = grand;
     release(parent);
-    if (grand >= 0) refit_up(grand);
+    if (grand >= 0) refit_up(grand, false);
 }
 
-// Balances, rotates and refits every node from here to the root.
-void SpatialIndex::refit_up(int32_t from) {
+// Balances and refits from here up until a node stays as it was; what is new also rotates them, as in Box2D 3, and a move doesn't, which keeps it cheap.
+void SpatialIndex::refit_up(int32_t from, bool rotates) {
     for (int32_t at = from; at >= 0; at = nodes_[size_t(at)].parent) {
+        const Fbox box = nodes_[size_t(at)].box;
+        const int32_t height = node_height(at);
         at = balance(at);
-        rotate(at);
+        if (rotates) rotate(at);
         int32_t a = kid(at, 0), b = kid(at, 1);
         set_height(at, 1 + std::max(node_height(a), node_height(b)));
         nodes_[size_t(at)].box = join(nodes_[size_t(a)].box, nodes_[size_t(b)].box);
+        if (node_height(at) == height && holds(box, nodes_[size_t(at)].box) && holds(nodes_[size_t(at)].box, box)) return;
     }
 }
 
 // Box2D's AVL rotation: lifts the taller grandchild pair when one side is too many levels deeper.
 int32_t SpatialIndex::balance(int32_t ia) {
-    if (is_leaf(ia) || node_height(ia) < 2) return ia;
+    if (is_leaf(ia)) return ia;
     int32_t ib = kid(ia, 0), ic = kid(ia, 1);
     int32_t diff = node_height(ic) - node_height(ib);
     if (std::abs(diff) > kUneven) {

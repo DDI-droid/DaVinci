@@ -70,9 +70,9 @@ private:
     void replace_kid(int32_t parent, int32_t from, int32_t to);
     int32_t alloc();
     void release(int32_t n);
-    void insert_leaf(int32_t leaf);
+    void insert_leaf(int32_t leaf, bool rotates);
     void remove_leaf(int32_t leaf);
-    void refit_up(int32_t from);
+    void refit_up(int32_t from, bool rotates);
     int32_t balance(int32_t a);
     void rotate(int32_t a);
     int32_t build(std::vector<int32_t>& leaves, size_t from, size_t to);
