@@ -734,6 +734,7 @@ jobs:
           cp -P "$RUNNER_TEMP"/slang/lib/libslang-compiler.so* "$RUNNER_TEMP"/slang/lib/libslang-rt.so* "$RUNNER_TEMP"/slang/lib/libslang-glslang-*.so "$PROGRAMS"
           cp build/node/agent/lib/* "$PROGRAMS/lib"
           cp -r "$RUNNER_TEMP/base/headers" "$PROGRAMS"
+          { echo DV_EXPORTS_V1; nm -D --defined-only --format=just-symbols "$PROGRAMS/davinci-code-process" | sed 's/@.*//' | sort -u; } > "$PROGRAMS/headers/targets/${{ matrix.arch }}/exports"
           cp -r build/node/shaders "$PROGRAMS"
           cp -r build/node/python/davinci "$PROGRAMS/python"
           cp -r core/include/davinci "$PROGRAMS/include"
@@ -833,6 +834,38 @@ jobs:
           docker network disconnect first moving
           docker network connect second moving
           found_on second
+      - uses: actions/upload-artifact@v4
+        with:
+          name: davinci-node-staged-${{ matrix.arch }}
+          path: davinci-node-linux-${{ matrix.arch }}.tar.gz
+          if-no-files-found: error
+
+  node-archives:
+    needs: node-programs
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {arch: x64, other: arm64}
+          - {arch: arm64, other: x64}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: davinci-node-staged-*
+          path: staged
+      - name: Put each code process's exports into both archives
+        run: |
+          for arch in x64 arm64; do tar xzf "staged/davinci-node-staged-$arch/davinci-node-linux-$arch.tar.gz"; done
+          own=davinci-node-linux-${{ matrix.arch }}
+          other=davinci-node-linux-${{ matrix.other }}
+          cp "$other/headers/targets/${{ matrix.other }}/exports" "$own/headers/targets/${{ matrix.other }}/exports"
+          test -s "$own/headers/targets/x64/exports"
+          test -s "$own/headers/targets/arm64/exports"
+          python3 .github/any-linux/check_archive.py "$own"
+          tar czf "$own.tar.gz" "$own"
       - uses: actions/upload-artifact@v4
         with:
           name: davinci-node-linux-${{ matrix.arch }}

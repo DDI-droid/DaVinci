@@ -254,8 +254,8 @@ struct OpenRequest {
     uint32_t deadline_ms = 0;
     // The number its first compile gets: the code process may have code with the ones before.
     uint32_t first_number = 1;
-    uint8_t processor = 0;
-    bool reuse = false;
+    uint8_t processor = 0; // 0 native, 1 x64, 2 arm64.
+    bool reuse = false; // Keep that processor's existing session when its inputs match.
 };
 
 struct CompiledCode {
