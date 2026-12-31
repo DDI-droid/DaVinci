@@ -168,6 +168,8 @@ public:
     // Keeps a payload in memory as if it was stored in this step; false when it isn't there.
     bool touch(Hash128 h, uint64_t step);
     void pin(Hash128 h, bool on);
+    // Only an iPad's sync may confirm that a photo file can be fetched again.
+    std::function<bool(Hash128)> may_discard_image;
     uint32_t refs(Hash128 h) const;
     // The step the payload was first stored here.
     uint64_t born(Hash128 h) const;
@@ -204,7 +206,7 @@ private:
     void store(Table& t, Hash128 h, const PayloadBytes* bytes, uint64_t step);
     // Whoever waits for h looks again; true if any of them is still alive.
     bool wake(Hash128 h);
-    void ref(Hash128 h, int delta, uint64_t step);
+    void ref(Hash128 h, int delta, uint64_t step, bool image = false);
     // For a sweep to come to, unless it waits for one already.
     void list(Hash128 h, Entry& e);
     size_t free_due();
@@ -218,6 +220,8 @@ private:
     SteadyMap<uint64_t, std::vector<std::pair<TypeId, Hash128>>> held_;
     // Payloads nothing referred to when they were listed, and the step they were last touched then.
     std::deque<std::pair<Hash128, uint64_t>> unreferenced_;
+    std::deque<std::pair<Hash128, uint64_t>> images_;
+    uint64_t image_ticket_ = 0;
     // The last sweep frees those touched no later than step `due_`, among the first `to_visit_` listed.
     uint64_t due_ = 0;
     size_t to_visit_ = 0;
