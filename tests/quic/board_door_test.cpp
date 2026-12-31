@@ -42,6 +42,7 @@ TEST_CASE("quic: a different board with the same machine identity cannot replace
     CHECK(at_listener.downs == 0);
     CHECK(at_listener.ups == 1);
     CHECK(at_good.downs == 0);
+    CHECK(at_other.last_error != LinkError::VersionMismatch);
     const auto after = good.link_stats(outgoing);
     REQUIRE(after);
     CHECK(after->connections == before->connections);
