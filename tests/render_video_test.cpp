@@ -632,6 +632,27 @@ TEST_CASE("video player: a video too many says so and stays plain, those that pl
     CHECK(p.why(second).empty());
 }
 
+TEST_CASE("video player: after rest one that waited for a decoder plays when one is free, and a broken file keeps its reason") {
+    Pad p;
+    p.decoders.most = 1;
+    const Id first = p.video(kH264);
+    video::loop(*p.w, first, true);
+    video::play(*p.w, first, true);
+    REQUIRE(p.shows_what_is_due(first));
+    const Id second = p.video(kH264);
+    REQUIRE(p.until([&] { return p.why(second).starts_with("its file waits, as this iPad decodes no more videos at once"); }));
+    const Id broken = p.video(bytes_of("no video"));
+    const std::string problem = p.why(broken);
+    REQUIRE(problem.starts_with("its file is no MP4 or MOV file"));
+    p.player.rest();
+    CHECK(p.why(second).empty());
+    CHECK(p.why(broken) == problem);
+    p.w->destroy(first);
+    CHECK(p.until([&] { return p.shown(second) == 0; }));
+    CHECK(p.why(second).empty());
+    CHECK(p.why(broken) == problem);
+}
+
 TEST_CASE("video player: one too many keeps the picture it had, and plays once it can, also if that picture was let go out of view") {
     Pad p;
     p.decoders.most = 1;
