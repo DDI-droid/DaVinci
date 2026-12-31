@@ -44,6 +44,7 @@ private:
     std::optional<std::pair<uint32_t, compiler::Code>> compiled(const New& n) const;
     // Has the code's components on the board before its payload.
     Hash128 store(const compiler::Code& code, Id machine);
+    bool native_bundle(const compiler::Code& code, Id machine, tree_systems::Listed& system);
 
     // A machine's list as it was last looked at, and which of its systems had ended.
     struct Seen {
