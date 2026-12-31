@@ -299,6 +299,12 @@ TEST_CASE("metal video: a film in HDR shows in the board's light, with white as 
             CHECK(alike(got, want(i)));
         }
         const bool all_apart = std::string_view(film.first) == "hlg.mp4";
+        // BT.2100 and BT.2390 at signals 0, 8/15 and 1 give HLG 0/148/255 and PQ 0/203/255 in sRGB's 8 bits.
+        const int expected[] = {0, all_apart ? 148 : 203, 255};
+        for (uint32_t i = 0; i < 3; ++i) {
+            const float value = float(expected[i]) / 255;
+            CHECK(alike(s.pixels.at(10 + 20 * (i == 0 ? 0 : i == 1 ? 8 : 15), 45), working_colour({value, value, value, 1}), 0.015f));
+        }
         for (uint32_t i = 0; i < 16; ++i) {
             const Vec4 grey = s.pixels.at(10 + 20 * i, 45), before = i ? s.pixels.at(20 * i - 10, 45) : Vec4{-1, -1, -1, 1};
             INFO("grey " << i << " is " << rgba(grey) << " after " << rgba(before));
