@@ -231,7 +231,7 @@ private:
     void line_up(std::chrono::steady_clock::time_point until);
     bool is_far(Id id) const;
     bool in_shown(Id id) const;
-    void let_go(const MakingTime& time);
+    void let_go(const MakingTime& time, const std::unordered_set<uint64_t>& made, const std::unordered_set<uint64_t>& moved);
     Member* member(Id id) const;
     const ItemMaker* maker_for(Id id) const;
     RenderMethod method_of(Id id) const;
