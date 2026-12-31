@@ -156,6 +156,17 @@ struct Pad {
         view.camera.x = x;
         view.zoom = zoom;
     }
+    void use_distances() {
+        scene().atlas().at_most(6 << 20);
+        fill(-400, 400);
+        REQUIRE(until([&] { return scene().atlas().half_full(); }));
+        frame();
+        by_the_main_node([&] {
+            for (const auto& [number, id] : row) w->destroy(id);
+        });
+        row.clear();
+        REQUIRE(until([&] { return drawn().empty(); }));
+    }
 };
 
 // A board of far more strokes than there is room for, all of them seen, and the scene once it is as full as it gets.
@@ -213,14 +224,17 @@ TEST_CASE("near view: a small board stays whole while panning, then uses distanc
     }
     CHECK(makes == before);
     pad.look_at(0);
-    pad.fill(-400, 400);
-    REQUIRE(pad.until([&] { return pad.drawn().contains(pad.row[0].v) && !pad.drawn().contains(pad.row[400].v); }));
+    pad.fill(-400, -31);
+    pad.fill(31, 400);
+    REQUIRE(pad.until([&] { return pad.scene().atlas().half_full(); }));
+    REQUIRE(pad.until([&] { return pad.drawn().contains(pad.row[0].v) && !pad.drawn().contains(pad.row[30].v); }));
     pad.look_at(40000);
-    CHECK(pad.until([&] { return pad.drawn().contains(pad.row[400].v) && !pad.drawn().contains(pad.row[-400].v); }));
+    CHECK(pad.until([&] { return pad.drawn().contains(pad.row[400].v) && !pad.drawn().contains(pad.row[-30].v); }));
 }
 
 TEST_CASE("near view: a scene holds what is within a screen of the view, and lets it go beyond two") {
     Pad pad;
+    pad.use_distances();
     pad.fill(-30, 30);
     CHECK(pad.comes_to("-6..5") == "-6..5");
     pad.look_at(400);
@@ -237,6 +251,7 @@ TEST_CASE("near view: a scene holds what is within a screen of the view, and let
 
 TEST_CASE("near view: code sets both distances on the machine's entity, and with large ones the scene holds the whole board") {
     Pad pad;
+    pad.use_distances();
     pad.fill(-30, 30);
     CHECK(pad.comes_to("-6..5") == "-6..5");
     const Id machine = machines::machine_of(*pad.w, machines::own_board(*pad.w));
@@ -250,6 +265,7 @@ TEST_CASE("near view: code sets both distances on the machine's entity, and with
 
 TEST_CASE("near view: zooming out brings what is near then, and zooming in again lets it go") {
     Pad pad;
+    pad.use_distances();
     pad.fill(-30, 30);
     CHECK(pad.comes_to("-6..5") == "-6..5");
     pad.look_at(0, 0.5f);
@@ -262,6 +278,7 @@ TEST_CASE("near view: zooming out brings what is near then, and zooming in again
 
 TEST_CASE("near view: what moves to where the view is comes, also with its parent, and what moves away goes") {
     Pad pad;
+    pad.use_distances();
     pad.fill(-1, 1);
     const Id group = pad.w->create(pad.board, at_x(5000));
     const Id inside = ink::create(*pad.w, scribble(7), {}, {}, at_x(20), group);
@@ -277,6 +294,7 @@ TEST_CASE("near view: what moves to where the view is comes, also with its paren
 
 TEST_CASE("near view: a far picture isn't asked for and has no draw of its own, a far text has no glyphs, and both come with the view") {
     Pad pad;
+    pad.use_distances();
     std::ifstream font(std::string(DV_ASSETS_DIR) + "/fonts/InterVariable.ttf", std::ios::binary);
     const std::vector<char> bytes{std::istreambuf_iterator<char>(font), std::istreambuf_iterator<char>()};
     const Id text = text::create(*pad.w, "far", text::add_font(*pad.w, bytes.data(), bytes.size()), {}, at_x(3000));
@@ -296,6 +314,7 @@ TEST_CASE("near view: a far picture isn't asked for and has no draw of its own, 
 
 TEST_CASE("near view: what is dragged or drawn here is there in every frame, wherever the view goes") {
     Pad pad;
+    pad.use_distances();
     pad.fill(-30, 30);
     CHECK(pad.comes_to("-6..5") == "-6..5");
     const Id dragged = pad.row[1];
@@ -318,6 +337,8 @@ TEST_CASE("near view: a long pan takes no more room among the outlines than its 
     constexpr int kStrokes = 400, kFirst = 500;
     constexpr double kEachFrame = 25;
     Pad pad;
+    pad.use_distances();
+    pad.scene().atlas().at_most(uint64_t(3) << 29);
     pad.fill(0, kStrokes);
     uint32_t early = 0, late = 0;
     for (double x = 0; x < kStrokes * kApart; x += kEachFrame) {
