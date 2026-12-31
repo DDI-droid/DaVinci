@@ -1,6 +1,7 @@
 #include "davinci/spatial.hpp"
 
 #include <algorithm>
+#include <utility>
 
 namespace dv {
 
@@ -75,7 +76,7 @@ void SpatialIndex::replace_kid(int32_t parent, int32_t from, int32_t to) {
     else set_kids(parent, kid(parent, 0), to);
 }
 
-void SpatialIndex::place(Handle h, const Box2& box, bool) {
+void SpatialIndex::place(Handle h, const Box2& box, bool ahead_of_rebuild) {
     int32_t at = find(h.id);
     if (box.empty()) {
         if (at >= 0) remove(h.id);
@@ -87,7 +88,7 @@ void SpatialIndex::place(Handle h, const Box2& box, bool) {
         if (holds(n.box, exact) && holds(outward(widened(box, kShrinkMargins)), n.box)) return;
         remove_leaf(at);
         n.box = outward(widened(box, 1));
-        insert_leaf(at, false);
+        if (!ahead_of_rebuild) insert_leaf(at, false);
         return;
     }
     int32_t leaf = alloc();
@@ -95,7 +96,7 @@ void SpatialIndex::place(Handle h, const Box2& box, bool) {
     n.box = outward(box);
     n.meta = kLeaf;
     n.link = h.id.v;
-    insert_leaf(leaf, true);
+    if (!ahead_of_rebuild) insert_leaf(leaf, true);
     map_set(h.id, leaf);
     ++count_;
 }
@@ -148,7 +149,9 @@ void SpatialIndex::remove_leaf(int32_t leaf) {
         root_ = -1;
         return;
     }
-    int32_t parent = nodes_[size_t(leaf)].parent;
+    int32_t parent = std::exchange(nodes_[size_t(leaf)].parent, -1);
+    // It is in no tree before the rebuild.
+    if (parent < 0) return;
     int32_t grand = nodes_[size_t(parent)].parent;
     int32_t sibling = kid(parent, 0) == leaf ? kid(parent, 1) : kid(parent, 0);
     replace_kid(grand, parent, sibling);
