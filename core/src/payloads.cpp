@@ -393,10 +393,21 @@ void Payloads::list(Hash128 h, Entry& e) {
     if (!std::exchange(e.listed, true)) unreferenced_.emplace_back(h, e.touched);
 }
 
+void Payloads::image_scene(const void* scene, bool whole) {
+    image_scenes_.insert(scene);
+    if (whole) whole_image_scenes_.insert(scene);
+    else whole_image_scenes_.erase(scene);
+}
+
+void Payloads::remove_image_scene(const void* scene) {
+    image_scenes_.erase(scene);
+    whole_image_scenes_.erase(scene);
+}
+
 size_t Payloads::sweep(uint64_t step, uint64_t grace) {
     if (step < grace) return 0;
     due_ = step - grace;
-    if (may_discard_image && table_) {
+    if (may_discard_image && !image_scenes_.empty() && whole_image_scenes_.empty() && table_) {
         const size_t count = std::min<size_t>(images_.size(), 256);
         for (size_t i = 0; i < count; ++i) {
             const auto [h, ticket] = images_.front();
