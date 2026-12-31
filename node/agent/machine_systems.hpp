@@ -41,9 +41,9 @@ private:
     // Why it can't go there, or empty.
     std::string put(const New& n, uint16_t agent);
     bool follow(Id machine);
-    std::optional<std::pair<uint32_t, compiler::IPadCode>> compiled(const New& n) const;
-    // Has its components on the board, so that every iPad knows them before the code; none when one can't be.
-    Hash128 store(const compiler::IPadCode& code);
+    std::optional<std::pair<uint32_t, compiler::Code>> compiled(const New& n) const;
+    // Has the code's components on the board before its payload.
+    Hash128 store(const compiler::Code& code, Id machine);
 
     // A machine's list as it was last looked at, and which of its systems had ended.
     struct Seen {
