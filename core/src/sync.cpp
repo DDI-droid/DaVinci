@@ -29,7 +29,6 @@ void register_framework(World& w) {
     w.component<Screen>(Storage::Sparse);
     w.component<ScreenView>(Storage::Sparse);
     w.component<ViewState>(Storage::Sparse);
-    w.component<GpuFeatures>(Storage::Sparse);
     w.component<InputCategory>(Storage::Sparse);
     w.component<InputBinding>(Storage::Sparse);
     w.component<Node>(Storage::Sparse);
@@ -37,6 +36,7 @@ void register_framework(World& w) {
     w.component<MachineKey>(Storage::Sparse);
     w.component<Addresses>(Storage::Sparse);
     w.component<Version>(Storage::Sparse);
+    w.component<Processor>(Storage::Sparse);
     w.component<ConnectionState>(Storage::Sparse);
     w.component<MachineArrived>(Storage::Sparse, kTypeNoSync | kTypeNoSave);
     w.component<NextId>(Storage::Sparse);

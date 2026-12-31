@@ -5,10 +5,13 @@
 #include <openssl/pem.h>
 #include <openssl/x509.h>
 #include <signal.h>
+#include <sys/mman.h>
 #include <sys/prctl.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include <array>
 #include <cerrno>
 #include <csignal>
 #include <charconv>
@@ -18,6 +21,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <random>
@@ -38,6 +42,7 @@
 #include "davinci/save.hpp"
 #include "cluster.hpp"
 #include "devices/devices.hpp"
+#include "joined_node.hpp"
 #include "node_process.hpp"
 #include "pairing.hpp"
 #include "short_slices.hpp"
@@ -68,9 +73,11 @@ struct Args {
     std::string address;
     // The node's key and certificate as PEM files; by default the one pair this user has here for all their boards, made on first start.
     std::string key, cert;
-    // For a board process: the pipe it tells its node process through where it is reached, the cgroup it moves into, if it has one, and the router's UPnP description, if known.
+    // A main node's pairing link, for a machine that joins it.
+    std::string join;
+    // For a board process: the socket to its node process, which it tells where it is reached, the cgroup it moves into, if it has one, the router's UPnP description, if known, and on a machine that has joined where the main node's board is reached.
     int tell = -1;
-    std::string cgroup, upnp_root_url;
+    std::string cgroup, upnp_root_url, main_node;
 #if DV_CODE_PROCESS
     dv::code_process::HostSettings code_process;
     // Where the board's world is mapped, the same in the code process.
@@ -82,7 +89,8 @@ constexpr const char* kUsage =
     "usage: davinci-node [--board DIR] [--port N] [--rate STEPS_PER_SECOND] [--all-interfaces [--address IPV4] [--no-port-mapping]] [--key PEM --cert PEM]\n"
     "                    [--code-process PROGRAM] [--code-process-turn-ms N] [--code-process-compile-ms N]\n"
     "                    [--code-process-memory-mb N] [--code-process-core-dumps] [--code-process-world-address HEX]\n"
-    "       davinci-node pair [--key PEM --cert PEM]            shows a link that pairs one more iPad with the main node that runs\n"
+    "       davinci-node --join LINK                            joins the main node this link is from; started again without it, joins that one again\n"
+    "       davinci-node pair [--key PEM --cert PEM]            shows a link that pairs one more iPad or node with the main node that runs\n"
     "       davinci-node unpair [DEVICE] [--key PEM --cert PEM] takes a paired device off the list by its key or the start of it; alone, shows the list\n";
 #if DV_CODE_PROCESS
 constexpr uint64_t kNsPerMs = 1000000, kBytesPerMb = uint64_t(1) << 20;
@@ -145,9 +153,11 @@ Args parse(int argc, char** argv) {
         else if (k == "--no-port-mapping") a.port_mapping = false;
         else if (k == "--key") a.key = next();
         else if (k == "--cert") a.cert = next();
+        else if (k == "--join") a.join = next();
         else if (k == "--tell") a.tell = int(number(next()));
         else if (k == "--cgroup") a.cgroup = next();
         else if (k == "--upnp-root-url") a.upnp_root_url = next();
+        else if (k == "--main-node") a.main_node = next();
 #if DV_CODE_PROCESS
         else if (k == "--code-process") a.code_process.program = next();
         else if (k == "--code-process-turn-ms") a.code_process.wait.deadline_ns = number(next()) * kNsPerMs;
@@ -309,7 +319,114 @@ void become_board_process(const Args& args) {
 // Tells the node process the port of this address, and where that is reached from outside, or stops if that is gone.
 void tell_where(int node_process, const std::string& address, const std::optional<std::string>& outside) {
     const std::string port = address.substr(address.rfind(':') + 1), text = outside ? port + " " + *outside : port;
-    if (write(node_process, text.data(), text.size()) < 0) g_stop = 1;
+    if (send(node_process, text.data(), text.size(), MSG_NOSIGNAL) < 0) g_stop = 1;
+}
+
+// Where the main node's board is reached from now on, if the node process has said so.
+std::optional<std::string> told_where(int node_process) {
+    std::array<char, 1024> text;
+    const ssize_t size = recv(node_process, text.data(), text.size(), MSG_DONTWAIT);
+    return size > 0 ? std::optional(std::string(text.data(), size_t(size))) : std::nullopt;
+}
+
+dv::net::QuicConfig network_as(const Args& args) {
+    dv::net::QuicConfig quic;
+    quic.limits = dv::net::default_limits();
+    quic.identity = {args.cert, args.key};
+    return quic;
+}
+
+// Whether the network has started; says why it hasn't.
+bool started(const std::string& error) {
+    if (!error.empty()) std::fprintf(stderr, "cannot start the network: %s\n", error.c_str());
+    return error.empty();
+}
+
+// Steps the world at its rate until a stop is asked for, and does the rest after each step.
+void keep_stepping(dv::World& world, const std::function<float()>& rate, const std::function<void()>& rest) {
+    // Steps begin on time also while agents' systems keep every core busy.
+    dv::ask_for_short_slices();
+    auto next = std::chrono::steady_clock::now();
+    while (!g_stop) {
+        world.step();
+        rest();
+        next += std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::duration<double>(1.0 / std::max(1.0f, rate())));
+        const auto now = std::chrono::steady_clock::now();
+        if (next < now) next = now;
+        std::this_thread::sleep_until(next);
+    }
+}
+
+// The board process on a machine that has joined a main node: it keeps this machine's tree of the board as the main node has it, and saves it here beside what the main node doesn't have yet.
+int run_joined_board(const Args& args) {
+    using namespace dv;
+    const std::string dir = args.board + "/world";
+    const auto make_world = [] {
+        std::unique_ptr<World> made = World::create(kLocalDevice);
+        // Core dumps leave the world out: its terabyte of addresses would hold up the next start.
+        Arena* arena = made->store().arena;
+        madvise(arena, arena->reserved(), MADV_DONTDUMP);
+        return made;
+    };
+    save::Loaded loaded = save::load(dir, make_world);
+    std::error_code ignored;
+    if (!loaded.error.empty()) {
+        std::fprintf(stderr, "cannot load this machine's copy of the board in %s: %s; the main node sends another\n", dir.c_str(), loaded.error.c_str());
+        std::filesystem::remove_all(dir, ignored);
+        loaded = {};
+    }
+    std::filesystem::create_directories(dir, ignored);
+    const std::unique_ptr<World> world = loaded.world ? std::move(loaded.world) : make_world();
+    world->set_threads(threads_for_systems());
+    world->payloads().backing = save::payload_reader(dir);
+    register_framework(*world);
+
+    net::QuicConfig quic = network_as(args);
+    quic.accept_peer = net::Network::peer_hook(false);
+    if (args.all_interfaces) quic.listen = node_process::listen_at(true, args.port);
+    net::QuicStack stack(std::move(quic));
+    if (!started(stack.error())) return 1;
+    net::NetworkConfig network_config;
+    network_config.main_endpoint = args.main_node;
+    net::Network network(*world, stack, network_config);
+    if (!started(network.error())) return 1;
+    // Before the library, which leaves the board's own entities to the main node then.
+    sync::SyncConfig sync_config;
+    sync_config.board = loaded.board_id;
+    sync_config.session_file = args.board + "/session";
+    sync_config.timing.steps_per_second = args.rate;
+    sync::TreeSync tree_sync(*world, network, sync_config);
+    board::Library library(*world);
+    library.open();
+    process::Windows windows;
+#if DV_SHADER_COMPILER
+    stream::ProgramPictures program_pictures(beside("shaders"));
+    windows = program_pictures.windows();
+#endif
+    process::Processes processes(*world, {}, nullptr, windows);
+    device::Devices devices(*world, library.picking());
+    wires::Wires event_wires(*world, network);
+    streams::Streams record_streams(*world, network);
+#if DV_SHADER_COMPILER
+    stream::NodeRender node_render(*world, library.order(), record_streams, beside("shaders"), {}, {}, program_pictures);
+#endif
+    // Which board this is, the first join says.
+    std::optional<save::Saver> saver;
+    const auto save_once_joined = [&] {
+        if (!saver && tree_sync.board()) saver.emplace(*world, dir, tree_sync.board(), save::Config{}, std::move(loaded.journals));
+    };
+    save_once_joined();
+    const auto rate = [&] {
+        const StepRate* own = world->alive(network.machine()) ? world->get<StepRate>(network.machine()) : nullptr;
+        return own && own->hz > 0 ? own->hz : args.rate;
+    };
+    keep_stepping(*world, rate, [&] {
+        if (const auto at = told_where(args.tell)) network.open_board_at(*at);
+        save_once_joined();
+    });
+    // Before its programs, which may take their time to end.
+    saver.reset();
+    return 0;
 }
 
 // The board process: it opens the board, which it owns until it is asked to stop.
@@ -362,29 +479,20 @@ int run_board(const Args& args) {
     std::filesystem::create_directories(dir, made);
     pairing::Paired paired(beside_key(args, dv::node_process::kPaired));
     if (!can_read(paired, args)) return 1;
-    net::QuicConfig quic;
-    quic.limits = net::default_limits();
+    net::QuicConfig quic = network_as(args);
     quic.board = args.board_number;
-    quic.identity.key_file = args.key;
-    quic.identity.certificate_file = args.cert;
     quic.accept_peer = net::Network::peer_hook(paired);
     quic.listen = node_process::listen_at(args.all_interfaces, args.port);
     quic.port_mapping.enabled = args.all_interfaces && args.port_mapping;
     quic.port_mapping.upnp_root_url = args.upnp_root_url;
     net::QuicStack stack(std::move(quic));
-    if (!stack.error().empty()) {
-        std::fprintf(stderr, "cannot start the network: %s\n", stack.error().c_str());
-        return 1;
-    }
+    if (!started(stack.error())) return 1;
     // The main node's own element comes first, before the board's root.
     net::NetworkConfig network_config;
     network_config.main = true;
     network_config.paired = &paired;
     net::Network network(*world, stack, network_config);
-    if (!network.error().empty()) {
-        std::fprintf(stderr, "cannot start the network: %s\n", network.error().c_str());
-        return 1;
-    }
+    if (!started(network.error())) return 1;
     board::Library library(*world);
     Id root = library.open();
     if (fresh || !world->has<StepRate>(root)) world->set(root, StepRate{args.rate});
@@ -440,18 +548,9 @@ int run_board(const Args& args) {
     std::optional<std::string> outside = stack.external_address();
     tell_where(args.tell, listening, outside);
 
-    // Steps begin on time also while agents' systems keep every core busy.
-    dv::ask_for_short_slices();
-    auto next = std::chrono::steady_clock::now();
-    while (!g_stop) {
-        world->step();
+    keep_stepping(*world, rate, [&] {
         if (const auto now = stack.external_address(); now != outside) tell_where(args.tell, listening, outside = now);
-        float hz = std::max(1.0f, rate());
-        next += std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::duration<double>(1.0 / hz));
-        auto now = std::chrono::steady_clock::now();
-        if (next < now) next = now;
-        std::this_thread::sleep_until(next);
-    }
+    });
     saver.flush();
     std::printf("stopped at step %llu\n", (unsigned long long)world->step_number());
     return 0;
@@ -474,17 +573,27 @@ int main(int argc, char** argv) {
     if (command == "unpair") return unpair(args, device);
     if (command == "board") {
         become_board_process(args);
-        return run_board(args);
+        return args.main_node.empty() ? run_board(args) : run_joined_board(args);
     }
     // A board process has this one's options, and then its own.
     std::vector<std::string> start_board{this_program().string(), "board"};
     start_board.insert(start_board.end(), argv + 1, argv + argc);
-    return dv::node_process::run({.folder = std::filesystem::absolute(args.key).parent_path().string(),
-                                  .identity = {args.cert, args.key},
-                                  .port = args.port,
-                                  .all_interfaces = args.all_interfaces,
-                                  .port_mapping = args.all_interfaces && args.port_mapping,
-                                  .address = args.address,
-                                  .board = args.board,
-                                  .command = std::move(start_board)});
+    const dv::node_process::Settings settings{.folder = std::filesystem::absolute(args.key).parent_path().string(),
+                                              .identity = {args.cert, args.key},
+                                              .port = args.port,
+                                              .all_interfaces = args.all_interfaces,
+                                              .port_mapping = args.all_interfaces && args.port_mapping,
+                                              .address = args.address,
+                                              .board = args.board,
+                                              .command = std::move(start_board)};
+    const std::string joined = beside_key(args, dv::node_process::kJoined);
+    const std::optional<dv::pairing::Invited> invited = dv::pairing::read_link(args.join);
+    if (!args.join.empty() && !invited) {
+        std::fputs("--join needs the link that a main node shows: davinci-node --join 'davinci://join?...'\n", stderr);
+        return 2;
+    }
+    if (!invited && access(joined.c_str(), F_OK) != 0) return dv::node_process::run(settings);
+    if (args.board.empty()) return dv::node_process::run_joined(settings, invited);
+    std::fprintf(stderr, "a machine that has joined a main node runs that one's boards, and opens none of its own; to make it a main node again, remove %s\n", joined.c_str());
+    return 2;
 }

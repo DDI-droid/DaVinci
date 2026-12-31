@@ -19,8 +19,13 @@ struct Settings {
     std::vector<std::string> command; // What starts a board process; see BoardProcesses.
 };
 
-// The devices paired with every board that goes by this key, the boards, and the socket a running main node hands out new codes on.
-inline constexpr const char *kPaired = "paired", *kBoards = "boards", *kSocket = "node.sock";
+// The devices paired with every board that goes by this key, the boards, and the socket a running main node hands out new codes on; or, instead of these, the main node this machine has joined.
+inline constexpr const char *kPaired = "paired", *kBoards = "boards", *kSocket = "node.sock", *kJoined = "joined";
+
+// How often a node process looks for what has come, which it can't wait for as it does for stops.
+inline constexpr int kLookEveryMs = 5;
+// A file that gives the stops one at a time, for every thread that starts from now on.
+int stops_of_this_process();
 
 // Runs until a stop is asked for, or until the board of the settings has ended without ever listening; returns this process's exit code.
 int run(const Settings& settings);

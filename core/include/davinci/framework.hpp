@@ -64,6 +64,13 @@ struct Version {
     char commit[40] = {};
 };
 
+enum class ProcessorType : uint8_t { None = 0, X64 = 1, Arm64 = 2 };
+
+// The processor of a machine, which code that goes there is compiled for. Each machine writes its own.
+struct Processor {
+    ProcessorType type = ProcessorType::None;
+};
+
 // Marks a machine element that is an iPad and keeps today's TCP pairing key, zero for a machine paired over the network.
 struct IPad { uint64_t id = 0; };
 
@@ -159,9 +166,6 @@ struct ViewState {
     Id fullscreen;
 };
 
-// The GPU features this device supports.
-struct GpuFeatures { uint32_t features = 0; };
-
 // High-frequency sync: which components (a list of board type numbers, none for all), how often, how precisely.
 struct LiveSync {
     float rate_hz = 60;
@@ -248,6 +252,8 @@ DV_FIELDS(dv::MachineKey, sha256)
 DV_SPARSE(dv::MachineKey)
 DV_FIELDS(dv::Version, commit)
 DV_SPARSE(dv::Version)
+DV_FIELDS(dv::Processor, type)
+DV_SPARSE(dv::Processor)
 DV_FIELDS(dv::IPad, id)
 DV_SPARSE(dv::IPad)
 DV_TAG(dv::Node)
@@ -276,8 +282,6 @@ DV_FIELDS(dv::ScreenView, view)
 DV_SPARSE(dv::ScreenView)
 DV_FIELDS(dv::ViewState, camera, zoom, fullscreen)
 DV_SPARSE(dv::ViewState)
-DV_FIELDS(dv::GpuFeatures, features)
-DV_SPARSE(dv::GpuFeatures)
 DV_FIELDS(dv::LiveSync, rate_hz, precision, types)
 DV_DELIVERY(dv::LiveSync, ::dv::Delivery::Pushed, types)
 DV_SPARSE(dv::LiveSync)

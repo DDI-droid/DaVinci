@@ -134,6 +134,33 @@ sudo firewall-cmd --permanent --add-port=7700-7799/udp --add-port=5353/udp
 sudo firewall-cmd --reload
 ```
 
+## Add another machine
+
+A second Linux machine can join the main node, so that programs on your boards run there too. Get the node's programs there as above, ask the main node
+for a link with `davinci-node pair`, and within 15 minutes start the other machine with it:
+
+```
+./davinci-node-linux-x64/davinci-node --join 'davinci://join?...'
+```
+
+It then runs every board that runs on the main node, also one opened later, and opens none itself. The file `joined` beside its key says which main node it
+belongs to, so after that `davinci-node` alone is enough. Take the file away to make the machine a main node again.
+
+While the main node is away the other machine goes on: its programs run, and what changed there arrives once the main node is back. `davinci-node unpair` on the main node takes the machine
+out of the cluster: it stops, and its files stay.
+
+A machine in the cluster is an entity on every board with a `Node`, and with a `Processor` that says which kind it has. A program in its tree runs there:
+
+```cpp
+dv::process::LaunchSpec spec;
+spec.argv = {"/usr/bin/make", "-j8"};
+const dv::Id program = w.create(node);                        // node: the other machine's entity
+w.set(program, dv::process::DaVinciProcess{dv::process::store(w, spec), dv::process::Wanted::Running});
+```
+
+That machine needs what [programs on the board](#programs-on-the-board) need. Agents' code itself still runs on the main node only, and pictures made
+on the other machine, such as a program's window, don't reach an iPad yet.
+
 ## Programs on the board
 
 Agents' code can also start programs on this machine, such as a build or a training run. For that the node needs:
