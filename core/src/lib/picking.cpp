@@ -71,13 +71,13 @@ uint64_t Picking::history_steps() {
 }
 
 // An element is indexed by the box around its placement now and every one it had within the history.
-void Picking::index_with_history(Handle h, const WorldPlacement& now) {
+void Picking::index_with_history(Handle h, const WorldPlacement& now, bool bulk) {
     Box2 box = box_of(now);
     auto it = past_.find(h.id.v);
     if (it != past_.end())
         for (const Past& p : it->second)
             if (p.existed) box = join(box, box_of(p.before));
-    index_.place(h, box);
+    index_.place(h, box, bulk);
 }
 
 void Picking::forget_old() {
@@ -102,7 +102,7 @@ void Picking::placed(Handle h, const WorldPlacement& now, const WorldPlacement* 
         past_[h.id.v].push_back(p);
         order_.push_back({p.changed, h.id});
     }
-    index_with_history(h, now);
+    index_with_history(h, now, bulk);
     forget_old();
 }
 
