@@ -42,9 +42,13 @@ TEST_CASE("sync: the distances that code on the main node sets on an iPad's mach
     initial.shown = kShown;
     scene.update(~0u, initial);
     REQUIRE(scene.atlas().end() > 0);
-    scene.atlas().at_most(uint64_t(scene.atlas().end()) * sizeof(dv::render::Texel) * 3 / 2);
+    scene.atlas().at_most(uint64_t(scene.atlas().end()) * sizeof(dv::render::Texel) * 7 / 5);
     initial.shown = dv::Box2{{-10000, -150}, {-9600, 150}};
-    scene.update(~0u, initial);
+    for (uint64_t i = 1; i <= 100 && scene.size(); ++i) {
+        scene.update(~0u, initial);
+        scene.atlas().sweep(i);
+    }
+    REQUIRE(scene.size() == 0);
     scene.atlas().at_most(uint64_t(3) << 29);
     const auto held = [&] {
         dv::render::MakingTime all_now;
@@ -58,7 +62,7 @@ TEST_CASE("sync: the distances that code on the main node sets on an iPad's mach
     CHECK(held() == 6);
     w.set(machine, dv::NearView{0, 0});
     REQUIRE(forest.until([&] { return pw.get<dv::NearView>(machine)->comes == 0; }));
-    CHECK(held() == 1);
+    CHECK(held() == 6);
 }
 
 } // namespace

@@ -208,7 +208,7 @@ struct SyncRate {
     float hz = 0;
 };
 
-// On an iPad's machine entity: distances in screens on each side, used once outlines reach half their GPU limit; the defaults when absent.
+// On an iPad's machine entity: distances in screens on each side, used to admit and evict only once outline room is needed; the defaults when absent.
 struct NearView {
     float comes = 1, goes = 2;
 };

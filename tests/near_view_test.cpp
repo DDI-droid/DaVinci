@@ -161,13 +161,13 @@ struct Pad {
     void use_distances() {
         scene().atlas().at_most(6 << 20);
         fill(-400, 400);
-        REQUIRE(until([&] { return scene().atlas().half_full(); }));
+        REQUIRE(until([&] { return scene().atlas().ordinary_full(); }));
         frame();
         by_the_main_node([&] {
             for (const auto& [number, id] : row) w->destroy(id);
         });
         row.clear();
-        REQUIRE(until([&] { return drawn().empty(); }));
+        REQUIRE(until([&] { return drawn().empty() && !scene().atlas().pressure(); }));
     }
 };
 
@@ -251,7 +251,7 @@ TEST_CASE("near view: a board stays whole past half the limit while there is roo
     for (int i = 0; i < n; ++i) CHECK(pad.drawn().contains(pad.row[i].v));
 }
 
-TEST_CASE("near view: a scene holds what is within a screen of the view, and lets it go beyond two") {
+TEST_CASE("near view: a scene admits what is near and keeps what moved far while there is room") {
     Pad pad;
     pad.use_distances();
     pad.fill(-30, 30);
@@ -259,13 +259,13 @@ TEST_CASE("near view: a scene holds what is within a screen of the view, and let
     pad.look_at(400);
     CHECK(pad.comes_to("-6..9") == "-6..9");
     pad.look_at(800);
-    CHECK(pad.comes_to("-2..13") == "-2..13");
+    CHECK(pad.comes_to("-6..13") == "-6..13");
     pad.look_at(400);
-    CHECK(pad.comes_to("-2..13") == "-2..13");
+    CHECK(pad.comes_to("-6..13") == "-6..13");
     pad.look_at(2000);
-    CHECK(pad.comes_to("10..25") == "10..25");
+    CHECK(pad.comes_to("-6..25") == "-6..25");
     pad.look_at(-2000);
-    CHECK(pad.comes_to("-26..-15") == "-26..-15");
+    CHECK(pad.comes_to("-26..-15, -6..25") == "-26..-15, -6..25");
 }
 
 TEST_CASE("near view: code sets both distances on the machine's entity, and with large ones the scene holds the whole board") {
@@ -277,7 +277,7 @@ TEST_CASE("near view: code sets both distances on the machine's entity, and with
     pad.w->set(machine, NearView{2, 3});
     CHECK(pad.comes_to("-10..9") == "-10..9");
     pad.w->set(machine, NearView{0, 0.5f});
-    CHECK(pad.comes_to("-4..3") == "-4..3");
+    CHECK(pad.comes_to("-10..9") == "-10..9");
     pad.w->set(machine, NearView{1000, 1000});
     CHECK(pad.comes_to("-30..30") == "-30..30");
 }
@@ -301,7 +301,7 @@ TEST_CASE("near view: a pinch queues tiles rather than the whole board, and the 
     }));
 }
 
-TEST_CASE("near view: zooming out brings what is near then, and zooming in again lets it go") {
+TEST_CASE("near view: zooming out brings what is near then, and zooming in keeps it while there is room") {
     Pad pad;
     pad.use_distances();
     pad.fill(-30, 30);
@@ -311,10 +311,10 @@ TEST_CASE("near view: zooming out brings what is near then, and zooming in again
     pad.look_at(0, 0.1f);
     CHECK(pad.comes_to("-30..30") == "-30..30");
     pad.look_at(0);
-    CHECK(pad.comes_to("-10..9") == "-10..9");
+    CHECK(pad.comes_to("-30..30") == "-30..30");
 }
 
-TEST_CASE("near view: what moves to where the view is comes, also with its parent, and what moves away goes") {
+TEST_CASE("near view: moving near admits a stroke, and moving far keeps it while there is room") {
     Pad pad;
     pad.use_distances();
     pad.fill(-1, 1);
@@ -324,10 +324,10 @@ TEST_CASE("near view: what moves to where the view is comes, also with its paren
     CHECK_FALSE(pad.drawn().contains(inside.v));
     pad.w->set(group, at_x(100));
     pad.w->set(pad.row[0], at_x(-5000));
-    CHECK(pad.until([&] { return pad.drawn().contains(inside.v) && pad.held() == "-1..-1, 1..1"; }));
+    CHECK(pad.until([&] { const auto* at = pad.w->get<WorldPlacement>(pad.row[0]); return at && at->pos.x < -4000 && pad.drawn().contains(inside.v) && pad.held() == "-1..1"; }));
     pad.w->set(group, at_x(-5000));
     pad.w->set(pad.row[0], at_x(0));
-    CHECK(pad.until([&] { return !pad.drawn().contains(inside.v) && pad.held() == "-1..1"; }));
+    CHECK(pad.until([&] { const auto* at = pad.w->get<WorldPlacement>(inside); return at && at->pos.x < -4000 && pad.drawn().contains(inside.v) && pad.held() == "-1..1"; }));
 }
 
 TEST_CASE("near view: a far picture isn't asked for and has no draw of its own, a far text has no glyphs, and both come with the view") {
@@ -376,16 +376,18 @@ TEST_CASE("near view: a long pan takes no more room among the outlines than its 
     constexpr double kEachFrame = 25;
     Pad pad;
     pad.use_distances();
-    pad.scene().atlas().at_most(uint64_t(3) << 29);
+    pad.scene().atlas().at_most(3 << 20);
     pad.fill(0, kStrokes);
+    const int start = pad.frames;
     uint32_t early = 0, late = 0;
     for (double x = 0; x < kStrokes * kApart; x += kEachFrame) {
         pad.look_at(x);
         pad.frame();
-        uint32_t& most = pad.frames <= kFirst ? early : late;
+        uint32_t& most = pad.frames - start <= kFirst ? early : late;
         most = std::max(most, pad.scene().atlas().end());
         std::this_thread::sleep_for(std::chrono::microseconds(200));
     }
+    pad.scene().atlas().at_most(uint64_t(3) << 29);
     pad.look_at(kStrokes * kApart / 2, 0.005f);
     CHECK(pad.until([&] { return pad.held() == "0.." + std::to_string(kStrokes); }));
     const uint32_t whole = pad.scene().atlas().end();
@@ -415,6 +417,7 @@ TEST_CASE("near view: without room for all, what is in the middle of the view ta
     CHECK(full.until([&] { return full.whole_around(there) >= before * 2 / 3; }));
     CHECK(full.device.most <= Full::kMost);
     // Close up there is room for all that is near, and nothing else is left.
+    full.scene().atlas().at_most(384 << 10);
     full.look_at(-600 * kApart);
     CHECK(full.until([&] { return full.whole_around(-600) >= 6 && full.drawn().size() <= 20; }));
     CHECK(full.device.most <= Full::kMost);
@@ -612,11 +615,12 @@ TEST_CASE("near view: a waiting stroke moved into a still view is shown") {
 TEST_CASE("near view: a full settled view does not scan waiting queues at rest") {
     Full full;
     REQUIRE(full.scene().atlas().full());
-    for (int i = 0; i < 100 && !full.scene().atlas().reserve_used(); ++i) {
+    const uint64_t reserve_before = full.scene().atlas().reserve_events();
+    for (int i = 0; i < 100 && full.scene().atlas().reserve_events() == reserve_before; ++i) {
         ink::create(*full.w, scribble(30000 + i), {}, {}, at_x(i));
         full.frame();
     }
-    REQUIRE(full.scene().atlas().reserve_used());
+    REQUIRE(full.scene().atlas().reserve_events() > reserve_before);
     REQUIRE(full.until([&] { return full.w->payloads().loader->idle(); }));
     const uint64_t before = full.scene().queue_scans();
     for (int i = 0; i < 100; ++i) full.frame();
