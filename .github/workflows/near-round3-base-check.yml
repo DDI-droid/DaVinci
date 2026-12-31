@@ -1,0 +1,36 @@
+name: near-round3-base-check
+on: [push]
+jobs:
+  compare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          fetch-depth: 0
+      - name: Dependencies
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
+          sudo apt-get update -qq -o Acquire::Retries=3
+          sudo apt-get install -y -qq ninja-build
+      - name: Build both
+        run: |
+          git worktree add ../near-base 211b9aa504a7b2e3672261b23aed495d4d4bb48d
+          git -C ../near-base submodule update --init --recursive
+          cmake -S ../near-base -B ../before-build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DDV_BUILD_BENCH=OFF -DDV_BUILD_NODE=OFF
+          cmake --build ../before-build --target dv_tests
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DDV_BUILD_BENCH=OFF -DDV_BUILD_NODE=OFF
+          cmake --build build --target dv_tests
+      - name: Compare failures and stall
+        run: |
+          set +e
+          for version in before after; do
+            if [ "$version" = before ]; then test=../before-build/tests/dv_tests; else test=./build/tests/dv_tests; fi
+            echo "VERSION $version: bounded renderer cases"
+            timeout 120 stdbuf -oL "$test" --duration=true --test-case="renderer: a display's frame makes*,renderer: what is drawn*,renderer: what is shown keeps*,render scene: with time for one thing*"
+            echo "BOUNDED_EXIT $?"
+            echo "VERSION $version: order case"
+            timeout 120 stdbuf -oL "$test" --duration=true --test-case="renderer: a stroke that comes, goes or moves in the order*"
+            echo "ORDER_EXIT $?"
+          done
