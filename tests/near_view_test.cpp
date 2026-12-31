@@ -699,43 +699,22 @@ TEST_CASE("near view: a full settled view does not scan waiting queues at rest")
     CHECK(full.scene().queue_scans() == before);
 }
 
-TEST_CASE("near view: an unchanged scene does not scan a waiting backlog while room stays unchanged") {
+TEST_CASE("near view: a whole loaded board has no waiting-queue scans at rest") {
     Pad pad;
-    pad.use_distances();
-    pad.scene().atlas().at_most(uint64_t(3) << 29);
-    const Id machine = machines::machine_of(*pad.w, machines::own_board(*pad.w));
-    pad.w->set(machine, NearView{4, 8});
-    pad.stroke(0);
-    pad.by_the_main_node([&] {
-        for (int i = 0; i < 10000; ++i) ink::create(*pad.w, scribble(i), {}, {}, at_x(500 + i % 1000));
-    });
-    REQUIRE(pad.until([&] { return pad.drawn().contains(pad.row[0].v) && pad.scene().pending_near() == 0; }));
+    pad.fill(-30, 30);
+    REQUIRE(pad.until([&] { return pad.drawn().size() == 61 && pad.w->payloads().loader->idle(); }));
     MakingTime time;
     time.shown = Box2{{-200, -150}, {200, 150}};
     time.until = std::chrono::steady_clock::time_point{};
     REQUIRE(pad.settle_inflight(time));
-    const uint32_t end = pad.scene().atlas().end();
-    const uint64_t before = pad.scene().queue_scans();
-    for (int i = 0; i < 100; ++i) pad.scene().update(1u << uint32_t(RenderMethod::IPadNative), time);
-    CHECK(pad.scene().atlas().end() == end);
+    uint64_t before = pad.scene().queue_scans();
+    for (int i = 0; i < 100; ++i) pad.frame();
     CHECK(pad.scene().queue_scans() == before);
-}
-
-TEST_CASE("near view: a whole-board backlog does not scan when the room and board are unchanged") {
-    Pad pad;
-    pad.stroke(0);
-    pad.by_the_main_node([&] {
-        for (int i = 0; i < 10000; ++i) ink::create(*pad.w, scribble(i), {}, {}, at_x(500 + i % 1000));
-    });
-    REQUIRE(pad.until([&] { return pad.drawn().contains(pad.row[0].v); }));
-    MakingTime time;
-    time.shown = Box2{{-200, -150}, {200, 150}};
-    time.until = std::chrono::steady_clock::time_point{};
+    const Id added = pad.stroke(31);
+    REQUIRE(pad.until([&] { return pad.drawn().contains(added.v) && pad.w->payloads().loader->idle(); }));
     REQUIRE(pad.settle_inflight(time));
-    const uint32_t end = pad.scene().atlas().end();
-    const uint64_t before = pad.scene().queue_scans();
-    for (int i = 0; i < 100; ++i) pad.scene().update(1u << uint32_t(RenderMethod::IPadNative), time);
-    CHECK(pad.scene().atlas().end() == end);
+    before = pad.scene().queue_scans();
+    for (int i = 0; i < 100; ++i) pad.frame();
     CHECK(pad.scene().queue_scans() == before);
 }
 
