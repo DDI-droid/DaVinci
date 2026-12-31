@@ -41,3 +41,12 @@ if(DV_CARRY_LIBRARIES)
   endforeach()
 endif()
 add_test(NAME dv_compiler_tests COMMAND dv_compiler_tests)
+
+if(TARGET davinci-code-process)
+  add_executable(dv_cross_compile cross_compile.cpp)
+  target_include_directories(dv_cross_compile PRIVATE ${PROJECT_SOURCE_DIR}/tests)
+  target_link_libraries(dv_cross_compile PRIVATE dv_compiler dv_warnings)
+  target_compile_definitions(dv_cross_compile PRIVATE DV_CORE_INCLUDE_DIR="${PROJECT_SOURCE_DIR}/core/include" DV_NODE_INCLUDE_DIR="${PROJECT_SOURCE_DIR}/node"
+                                                      DV_REAL_CODE_PROCESS="$<TARGET_FILE:davinci-code-process>")
+  add_dependencies(dv_cross_compile davinci-code-process)
+endif()

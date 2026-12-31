@@ -84,3 +84,10 @@ if(DV_CARRY_LIBRARIES)
   set_target_properties(dv_agent_test_code_process dv_agent_test_async_system dv_test_agent_process dv_code_process_tests PROPERTIES BUILD_RPATH $<TARGET_FILE_DIR:davinci-code-process>/lib)
 endif()
 add_test(NAME dv_code_process_tests COMMAND dv_code_process_tests)
+
+add_executable(dv_cross_run ../main.cpp cross_run.cpp)
+target_include_directories(dv_cross_run PRIVATE ${PROJECT_SOURCE_DIR}/tests)
+target_link_libraries(dv_cross_run PRIVATE dv_code_process dv_pairing dv_quic dv_doctest dv_warnings)
+target_compile_definitions(dv_cross_run PRIVATE DV_TEST_CODE_PROCESS="$<TARGET_FILE:dv_agent_test_code_process>" DV_AGENT_PROCESS_BIN="$<TARGET_FILE:davinci-agent-process>"
+                                            DV_CODE_PROCESS_BIN="$<TARGET_FILE:davinci-code-process>")
+add_dependencies(dv_cross_run dv_agent_test_code_process davinci-agent-process davinci-code-process)
