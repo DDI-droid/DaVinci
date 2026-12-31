@@ -22,7 +22,10 @@ struct ShaderSource {
     uint32_t line = 0;
 };
 
+enum class TargetProcessor { Native, X64, Arm64 };
+
 struct Settings {
+    TargetProcessor processor = TargetProcessor::Native;
     // Clang's own headers, and DaVinci's.
     std::string resource_dir;
     std::vector<std::string> include_dirs;
