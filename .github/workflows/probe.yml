@@ -1,0 +1,68 @@
+name: probe-near-bench-mac
+on:
+  push:
+    branches: ['probe/near-bench-mac**']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  mac:
+    runs-on: macos-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          path: after
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          path: before
+          ref: 8b9da694a5dc83d09a9db9505f57f4b13a4dd8f0
+      - name: Toolchain
+        run: |
+          brew install ninja
+          echo "$(brew --prefix openssl@3)/bin" >> "$GITHUB_PATH"
+      - uses: actions/cache@v4
+        with:
+          path: ~/openssl-apple/macos
+          key: openssl-3.5.10-macos-${{ runner.arch }}-${{ hashFiles('after/.github/apple/openssl.sh') }}
+      - name: OpenSSL from one pinned release, static, for macOS
+        run: bash after/.github/apple/openssl.sh macos "$HOME/openssl-apple/macos" OPENSSL_MACOS
+      - uses: actions/download-artifact@v4
+        with:
+          name: lavapipe-scenes
+          path: shaders-built
+          run-id: 52765388068
+          github-token: ${{ github.token }}
+      - name: Machine
+        run: |
+          uname -a; sysctl -n machdep.cpu.brand_string hw.ncpu hw.memsize; sw_vers
+          echo "MACHINE=$(uname -m) $(sysctl -n machdep.cpu.brand_string)" >> "$GITHUB_ENV"
+      - name: Build
+        run: |
+          for side in before after; do
+            cmake -S $side -B build-$side -G Ninja -DCMAKE_BUILD_TYPE=Release -DDV_BUILD_BENCH=ON -DDV_BUILD_TESTS=OFF -DDV_BUILD_QUIC=ON $OPENSSL_MACOS
+            cmake --build build-$side --target bench_big -j 4
+          done
+      - name: Boards
+        shell: bash
+        run: |
+          bash after/.github/apple/socket_buffers.sh
+          one() { side=$1; shift; python3 after/bench/big/run.py --binary "$PWD/build-$side/bench/bench_big" --work boards --machine "$side $MACHINE" --shaders "$PWD/shaders-built" --net loopback --output big.jsonl "$@" || echo "FAILED $side $*"; }
+          there() { one before "$@"; one after "$@"; }
+          back() { one after "$@"; one before "$@"; }
+          eval "$BOARDS"
+        env:
+          BOARDS: |
+            there --kind handwriting --things 10000 --parts join,near
+            there --kind handwriting --things 100000 --parts join,near --patience 600
+            back --kind handwriting --things 100000 --parts join,near --patience 600
+            back --kind handwriting --things 10000 --parts join,near
+            there --kind mixed --things 10000 --parts join,near --patience 120
+            one after --kind handwriting --things 1000000 --parts alone,near --patience 900
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: near-bench-mac
+          path: big.jsonl
