@@ -370,6 +370,11 @@ TEST_CASE("cross processor library starts and its system runs in the real code p
     REQUIRE(board.step_until([&] { return board.count() > before; }));
 
     const std::string build = host.session().build;
+    std::ifstream expected_file(std::string(file) + ".build");
+    std::string expected;
+    REQUIRE(std::getline(expected_file, expected));
+    const std::string actual = build.ends_with(" with LSE") ? build.substr(0, build.size() - 9) : build;
+    REQUIRE_MESSAGE(actual == expected, "the target artifact names a different code-process build");
     board.code_process_controller.reset();
     World& w = *board.world;
     const Id node = w.create(board.root);
