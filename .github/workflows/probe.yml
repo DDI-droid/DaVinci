@@ -1,22 +1,36 @@
-name: processor rest red
+name: processor rest x64
 on: [push]
 jobs:
   test:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
+    env:
+      DV_TEST_TARGETS: /home/runner/targets
+      DV_REQUIRE_CROSS: '1'
     steps:
       - uses: actions/checkout@v4
         with:
           submodules: recursive
-      - name: Toolchain
+      - name: Toolchain and target headers
         run: |
           sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
           sudo apt-get update -qq -o Acquire::Retries=3
           sudo apt-get install -y -qq ninja-build libssl-dev llvm-18-dev libclang-18-dev libclang-cpp18-dev libclang-common-18-dev liblld-18-dev zlib1g-dev libzstd-dev libc++-18-dev-wasm32 libclang-rt-18-dev-wasm32 wasi-libc
+          for arch in x64 arm64; do bash .github/any-linux/target-base.sh "$arch" "$DV_TEST_TARGETS/$arch"; done
       - name: Configure and build
         run: |
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DDV_WERROR=ON -DDV_BUILD_BENCH=OFF -DDV_BUILD_QUIC=ON
-          cmake --build build --target dv_code_process_tests -- -k 0
-      - name: Test saved session
+          cmake --build build --target dv_code_process_tests dv_compiler_tests dv_cross_layout -- -k 0
+      - name: Compiler suite
+        run: timeout 1200 stdbuf -oL ./build/tests/compiler/dv_compiler_tests --duration=true
+      - name: Host and session tests
         run: |
-          timeout 1200 stdbuf -oL ./build/tests/agent/dv_code_process_tests --test-case="compiled code: a saved session from another processor is recompiled and runs" --duration=true
+          timeout 1200 stdbuf -oL ./build/tests/agent/dv_code_process_tests --source-file="*host_test.cpp,*session_record_test.cpp" --duration=true
+          timeout 1200 stdbuf -oL ./build/tests/agent/dv_code_process_tests --test-case="compiled code: a saved session from another processor is recompiled and runs,compiled code: the native program has signed char" --duration=true
+      - name: Print program layout using common CMake flags
+        run: ./build/tests/compiler/dv_cross_layout | tee "$RUNNER_TEMP/layout.txt"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: processor-rest-layout-x64
+          path: ${{ runner.temp }}/layout.txt
+          if-no-files-found: error
