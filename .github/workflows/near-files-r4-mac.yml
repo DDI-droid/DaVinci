@@ -1,0 +1,41 @@
+name: near-files-r4-mac
+on: [push]
+jobs:
+  mac:
+    runs-on: macos-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: Toolchain
+        run: brew install ninja
+      - uses: actions/cache@v4
+        with:
+          path: ~/openssl-apple/macos
+          key: openssl-3.5.10-macos-${{ runner.arch }}-${{ hashFiles('.github/apple/openssl.sh') }}
+      - name: OpenSSL
+        run: bash .github/apple/openssl.sh macos "$HOME/openssl-apple/macos" OPENSSL_MACOS
+      - uses: actions/download-artifact@v4
+        with:
+          name: near-files-images
+          path: near-files-images
+          github-token: ${{ github.token }}
+          run-id: 53073763267
+      - name: Configure and build
+        run: |
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DDV_WERROR=ON -DDV_BUILD_TESTS=ON -DDV_BUILD_BENCH=OFF -DDV_BUILD_QUIC=ON $OPENSSL_MACOS
+          cmake --build build --target dv_tests dv_quic_tests dv_metal_tests -j 4
+      - name: Full core tests
+        run: ./build/tests/dv_tests --duration=true
+      - name: Near-view sync tests
+        if: success() || failure()
+        run: |
+          ./build/tests/quic/dv_quic_tests --test-case="sync: a far photo*,sync: an unsaved photo*,sync: the distances*,sync: a missing near photo*,sync: the local machine entity*,sync: a maker keeps an unsaved far photo*,sync: an unsaved far photo survives*"
+      - name: Model and prewarming tests on Metal
+        if: success() || failure()
+        env:
+          DV_REQUIRE_GPU: "1"
+          DV_GPU_IMPORT: ${{ github.workspace }}/near-files-images
+        run: |
+          ./build/tests/dv_metal_tests --test-case="model scene:*,scene: prewarming*,scene: panning does*,scene: a time-limited near*"
