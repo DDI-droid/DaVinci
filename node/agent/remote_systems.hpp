@@ -8,6 +8,7 @@
 #include "agent/host.hpp"
 #include "agent/observer_turns.hpp"
 #include "agent/system_turns.hpp"
+#include "agent/target_metadata.hpp"
 #include "agent/telling.hpp"
 #include "davinci/bytes.hpp"
 #include "davinci/lib/tree_systems.hpp"
@@ -58,7 +59,9 @@ public:
                     session.snippets.push_back(KeptSnippet{.code = compiler::encode(code), .id = code.id, .needs = code.needs});
                 }
             }
-            if (ready && !metadata.failed() && metadata.done() && s.name == name) wanted = &s;
+            TargetMetadata target;
+            size_t prefix = 0;
+            if (ready && !metadata.failed() && (metadata.done() || target_metadata(s, target, prefix)) && s.name == name) wanted = &s;
         }
         if (!wanted || !wanted->behavior) return "its native code cannot be read";
         host_.set_session(std::move(session));
