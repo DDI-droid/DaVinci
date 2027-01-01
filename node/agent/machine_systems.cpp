@@ -138,6 +138,9 @@ std::string MachineSystems::put(const New& n, uint16_t agent) {
                 list->push_back(std::move(native));
                 tree_systems::set_list(w_, n.machine, *list);
                 if (waiting) behind_.insert(n.machine.v);
+            } else if (!waiting) {
+                s->why = why;
+                tree_systems::set_list(w_, n.machine, *list);
             }
             return waiting ? std::string() : why;
         }
