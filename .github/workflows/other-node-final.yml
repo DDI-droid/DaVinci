@@ -1,0 +1,82 @@
+name: other-node-final
+on:
+  push: {}
+jobs:
+  test:
+    runs-on: ${{ endsWith(github.ref_name, '-mac') && 'macos-latest' || endsWith(github.ref_name, '-arm') && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
+    timeout-minutes: ${{ (endsWith(github.ref_name, '-asan') || endsWith(github.ref_name, '-tsan')) && 90 || endsWith(github.ref_name, '-arm') && 45 || 30 }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: Toolchain
+        if: ${{ !endsWith(github.ref_name, '-mac') }}
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
+          sudo apt-get update -qq -o Acquire::Retries=3
+          sudo apt-get install -y -qq ninja-build libssl-dev llvm-18-dev libclang-18-dev libclang-cpp18-dev libclang-common-18-dev liblld-18-dev zlib1g-dev libzstd-dev clang-18 libclang-rt-18-dev
+          if [[ "$GITHUB_REF_NAME" == *-x64 ]]; then
+            sudo apt-get install -y -qq libc++-18-dev-wasm32 libclang-rt-18-dev-wasm32 wasi-libc
+            command -v cargo || { curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none; echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"; }
+          fi
+      - name: Configure x64
+        if: ${{ endsWith(github.ref_name, '-x64') }}
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DDV_WERROR=ON -DDV_BUILD_BENCH=OFF -DDV_BUILD_QUIC=ON -DDV_BUILD_IPAD_CODE=ON
+      - name: Configure arm64
+        if: ${{ endsWith(github.ref_name, '-arm') }}
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DDV_WERROR=ON -DDV_BUILD_BENCH=OFF -DDV_BUILD_CODE_PROCESS=ON -DDV_BUILD_QUIC=ON
+      - name: Configure address sanitizer
+        if: ${{ endsWith(github.ref_name, '-asan') }}
+        run: >
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DDV_BUILD_BENCH=OFF -DDV_BUILD_NODE=ON -DDV_BUILD_CODE_PROCESS=ON -DDV_BUILD_QUIC=ON
+          -DCMAKE_C_COMPILER=clang-18 -DCMAKE_CXX_COMPILER=clang++-18
+          "-DCMAKE_CXX_FLAGS=-fsanitize=address,undefined -fno-sanitize-recover=undefined -fno-omit-frame-pointer"
+          "-DCMAKE_C_FLAGS=-fsanitize=address,undefined -fno-sanitize-recover=undefined -fno-omit-frame-pointer"
+          "-DCMAKE_EXE_LINKER_FLAGS=-fsanitize=address,undefined"
+          "-DCMAKE_SHARED_LINKER_FLAGS=-fsanitize=address,undefined"
+          "-DCMAKE_MODULE_LINKER_FLAGS=-fsanitize=address,undefined"
+      - name: Address randomness the thread sanitizer supports
+        if: ${{ endsWith(github.ref_name, '-tsan') }}
+        run: sudo sysctl -w vm.mmap_rnd_bits=28
+      - name: Configure thread sanitizer
+        if: ${{ endsWith(github.ref_name, '-tsan') }}
+        run: >
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DDV_BUILD_BENCH=OFF -DDV_BUILD_NODE=ON -DDV_BUILD_CODE_PROCESS=ON -DDV_BUILD_QUIC=ON
+          "-DCMAKE_CXX_FLAGS=-fsanitize=thread -fno-omit-frame-pointer"
+          "-DCMAKE_C_FLAGS=-fsanitize=thread -fno-omit-frame-pointer"
+          "-DCMAKE_EXE_LINKER_FLAGS=-fsanitize=thread"
+          "-DCMAKE_SHARED_LINKER_FLAGS=-fsanitize=thread"
+          "-DCMAKE_MODULE_LINKER_FLAGS=-fsanitize=thread"
+      - name: Configure Mac
+        if: ${{ endsWith(github.ref_name, '-mac') }}
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=RelWithDebInfo -DDV_BUILD_TESTS=ON -DDV_BUILD_BENCH=OFF
+      - name: Build Linux
+        if: ${{ !endsWith(github.ref_name, '-mac') }}
+        run: cmake --build build --target dv_tests dv_code_process_tests dv_quic_tests
+      - name: Build Mac
+        if: ${{ endsWith(github.ref_name, '-mac') }}
+        run: cmake --build build -j 4
+      - name: Test x64 and arm64
+        if: ${{ endsWith(github.ref_name, '-x64') || endsWith(github.ref_name, '-arm') }}
+        run: |
+          timeout 1200 stdbuf -oL ./build/tests/agent/dv_code_process_tests --duration=true "-tc=other node*,code process:*,boards:*,agents' code on an iPad:*"
+          ./build/tests/quic/dv_quic_tests --duration=true "-tc=quic: a different board*,other nodes:*"
+      - name: Test address sanitizer
+        if: ${{ endsWith(github.ref_name, '-asan') }}
+        env:
+          ASAN_OPTIONS: allow_user_poisoning=0:detect_leaks=0:abort_on_error=1:handle_segv=0:handle_sigbus=0:handle_sigill=0:handle_sigfpe=0
+          UBSAN_OPTIONS: print_stacktrace=1
+        run: |
+          timeout 3600 ./build/tests/agent/dv_code_process_tests --duration=true "-tc=other node*,code process:*,boards:*"
+          timeout 3600 ./build/tests/quic/dv_quic_tests --duration=true "-tc=quic: a different board*,other nodes:*"
+      - name: Test thread sanitizer
+        if: ${{ endsWith(github.ref_name, '-tsan') }}
+        env:
+          DV_TEST_WORLD_ADDRESS: "7e8000000000"
+          TSAN_OPTIONS: halt_on_error=1:handle_segv=0:handle_sigbus=0:handle_sigill=0:handle_sigfpe=0
+        run: |
+          timeout 3600 stdbuf -oL ./build/tests/agent/dv_code_process_tests --duration=true "-tc=turns:*,code process:*,compiled code:*,agent system:*,agent observer:*,agent writes:*,commands:*"
+          timeout 3600 stdbuf -oL ./build/tests/quic/dv_quic_tests --duration=true "-tc=quic: a different board*,other nodes:*"
+      - name: Test Mac
+        if: ${{ endsWith(github.ref_name, '-mac') }}
+        run: ./build/tests/dv_tests
