@@ -91,7 +91,7 @@ std::string MachineSystems::put(const New& n, uint16_t agent) {
     if (!list) return "the list of its systems is still being read; send this again";
     auto s = std::find_if(list->begin(), list->end(), [&](const Listed& each) { return each.name == n.name; });
     const bool there = s != list->end(), hears = there && s->phase == World::Phase::Observers;
-    const bool replaces = n.replaces || (hears && n.observer && ((!s->code && s->why.empty()) || s->author.agent == agent));
+    const bool replaces = n.replaces || (hears && n.observer && ((!s->code && !s->snippet && !s->crashed) || s->author.agent == agent));
     if (const char* why = tree_systems::fixed_there(n.name)) return std::string("agents' code can't change it: ") + why;
     if (const std::string why = tree_systems::not_in_tree(n.name); !there && !why.empty() && is_davincis(w_, n.name)) return why;
     if (replaces && !there) return "there is none of that name to replace";
@@ -136,7 +136,12 @@ std::string MachineSystems::put(const New& n, uint16_t agent) {
                 native.why = why;
                 native.crashed = !waiting;
                 list->push_back(std::move(native));
-            } else if (s->code) {
+            } else if (s->code || (!s->snippet && !s->crashed)) {
+                if (s->native.empty()) {
+                    Writer empty;
+                    empty.str("");
+                    s->native = std::move(empty.buf());
+                }
                 TargetMetadata state;
                 size_t prefix = 0;
                 if (!target_metadata(*s, state, prefix)) return "its existing native metadata cannot be read";
@@ -274,7 +279,7 @@ std::set<uint32_t> MachineSystems::snippets(const Registered& asked, uint16_t ag
             if (!list && !s.on_ipads.empty()) ids.insert(s.id);
         for (const Listed& s : list.value_or(List{})) {
             if ((s.code || s.snippet) && !s.crashed && !replaced(s)) ids.insert(s.snippet);
-            if (s.code && w_.has<Node>(machine)) {
+            if (!s.native.empty() && w_.has<Node>(machine)) {
                 TargetMetadata state;
                 size_t prefix = 0;
                 if (target_metadata(s, state, prefix) && state.pending) ids.insert(state.pending);
@@ -306,27 +311,27 @@ bool MachineSystems::follow(Id machine) {
     List now = *had;
     bool ready = true;
     for (Listed& s : now) {
-        if (!s.code && (!s.snippet || s.crashed)) continue;
         const bool node = w_.has<Node>(machine);
-        const Processor* processor = node ? w_.get<Processor>(machine) : nullptr;
-        if (node && (!processor || processor->type == ProcessorType::None)) { ready = false; continue; }
-        s.author_on = w_.author_enabled(s.author.agent);
         TargetMetadata target;
         size_t prefix = 0;
-        if (node && s.code && !target_metadata(s, target, prefix)) {
+        if (node && (s.code || !s.native.empty()) && !target_metadata(s, target, prefix)) {
             s.why = "its existing native metadata cannot be read";
             s.crashed = true;
             continue;
         }
+        if (!s.code && ((!s.snippet && !target.pending) || s.crashed)) continue;
+        const Processor* processor = node ? w_.get<Processor>(machine) : nullptr;
+        if (node && (!processor || processor->type == ProcessorType::None)) { ready = false; continue; }
+        s.author_on = w_.author_enabled(s.author.agent);
         const auto failed = [&](const std::string& why) {
             s.why = why;
-            if (target.pending && s.code) {
+            if (target.pending) {
                 target.pending = 0;
                 target.behavior = 0;
                 target.agent = 0;
                 target.observer.clear();
                 set_target_metadata(s, target);
-            } else s.crashed = true;
+            } else if (!s.code) s.crashed = true;
         };
         const uint32_t wanted = target.pending ? target.pending : s.snippet;
         const auto from = std::find_if(all.begin(), all.end(), [&](const KeptSnippet& each) { return each.id == wanted; });
