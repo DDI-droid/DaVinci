@@ -88,7 +88,7 @@ public:
         host_.poll();
         shown_.show(w_, host_, observers_.names(), !systems_.empty() || !observers_.empty(), 0);
         telling_.tell();
-        if (auto list = tree_systems::list(w_, machine_))
+        if (auto list = machine_ && w_.alive(machine_) ? tree_systems::list(w_, machine_) : std::nullopt)
             for (const auto& s : *list)
                 if (s.code && s.runs() && s.how_often.once && ended_.contains(s.name)) asynchronous_[s.name] = {s.code, s.since};
         std::erase_if(asynchronous_, [&](const auto& each) {
@@ -105,6 +105,7 @@ public:
             ended_.erase(each.first);
             return true;
         });
+        bool wrote_reasons = false;
         if (!reasons_.empty()) {
             if (auto list = tree_systems::list(w_, machine_)) {
                 for (auto& s : *list)
@@ -113,7 +114,7 @@ public:
                         if (s.phase == World::Phase::Observers && s.why == "its code no longer loads, so it is gone") s.crashed = true;
                     }
                 tree_systems::set_list(w_, machine_, *list);
-                reasons_.clear();
+                wrote_reasons = true;
             }
         }
         std::erase_if(ended_, [&](const auto& each) {
@@ -125,10 +126,15 @@ public:
         for (const auto& s : w_.systems()) {
             const auto found = ended_.find(s.name);
             if (found == ended_.end() || !s.crashed) continue;
-            const auto notices = host_.look(s.author.agent).notices;
-            found->second(notices.empty() ? "its code process ended" : notices.back());
+            const auto reason = reasons_.find(s.name);
+            if (reason != reasons_.end()) found->second(reason->second);
+            else {
+                const auto notices = host_.look(s.author.agent).notices;
+                found->second(notices.empty() ? "its code process ended" : notices.back());
+            }
             ended_.erase(found);
         }
+        if (wrote_reasons) reasons_.clear();
     }
 
 private:
