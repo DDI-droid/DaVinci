@@ -274,7 +274,7 @@ TEST_CASE("sync: small payloads come as fast as the line brings them, and an iPa
     // Nor is what waits there sent again by the hash check.
     const auto sent = b.main.stack->link_stats(b.link_to_x());
     REQUIRE(sent);
-    CHECK(sent->bytes_sent < uint64_t(b.shapes) * 700);
+    CHECK(sent->record_stream_bytes < uint64_t(b.shapes) * 600);
 }
 
 TEST_CASE("sync: an iPad takes in 64 payloads a step, also of 20 KB, when that many wait") {
