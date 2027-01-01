@@ -26,3 +26,7 @@ jobs:
       - name: Probe unattended speech and voice
         run: |
           python3 -c 'import subprocess; p=subprocess.run(["/tmp/ExperienceProbe.app/Contents/MacOS/ExperienceProbe"], timeout=150); raise SystemExit(p.returncode)'
+      - name: Score self-test only
+        run: |
+          xcrun swiftc -parse-as-library tools/experience/experience.swift -o /tmp/experience
+          /tmp/experience score-self-test
