@@ -157,7 +157,7 @@ TEST_CASE("cross processor placement keeps a target compile error on that system
     };
     const Id first = machine(host), second = machine(foreign);
     board.step();
-    const std::string source = fail_target + kHeaders + R"cpp(
+    const std::string source = std::string(kHeaders) + fail_target + R"cpp(
 static void error_node(dv::World& w) { w.query<dv::StepRate>().each([](dv::Id, dv::StepRate& r) { r.hz += 1; }); }
 )cpp" + "dv::code_process::system(dv::Machine{" + id_of(first) + "}, \"cross error\", error_node);\n" +
                                "dv::code_process::system(dv::Machine{" + id_of(second) + "}, \"cross error\", error_node);\n";
