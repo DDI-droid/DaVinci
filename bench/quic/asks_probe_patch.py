@@ -63,9 +63,9 @@ namespace dv::sync {
 replace(sync, '''        if (base) p.has.try_emplace(base);
         if (p.has[h].expired()) push(p, h, base, Turn::Asked);''', '''        if (base) p.has.try_emplace(base);
         if (config_.main && std::getenv("DV_ASK_DIAG")) {
-            const auto it = p.has.find(h);
-            if (it == p.has.end()) ++asks_probe_counts[0];
-            else if (it->second.expired()) ++asks_probe_counts[1];
+            const auto* value = p.has.find(h);
+            if (!value) ++asks_probe_counts[0];
+            else if (value->expired()) ++asks_probe_counts[1];
             else ++asks_probe_counts[2];
         }
         if (p.has[h].expired()) push(p, h, base, Turn::Asked);''')

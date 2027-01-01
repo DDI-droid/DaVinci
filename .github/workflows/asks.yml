@@ -41,12 +41,12 @@ jobs:
       - name: Build macOS
         working-directory: app
         run: |
-          cmake -S . -B build-mac -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DDV_WERROR=ON -DDV_BUILD_TESTS=ON -DDV_BUILD_BENCH=OFF -DDV_BUILD_QUIC=ON $OPENSSL_MACOS
+          cmake -S . -B build-mac -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DDV_WERROR=ON -DDV_BUILD_TESTS=ON -DDV_BUILD_BENCH=OFF -DDV_BUILD_NODE=OFF -DDV_BUILD_CODE_PROCESS=OFF -DDV_BUILD_QUIC=ON $OPENSSL_MACOS
           cmake --build build-mac --target dv_quic_tests -j 4 -- -k 0
       - name: Build iOS simulator
         working-directory: app
         run: |
-          cmake -S . -B build-sim -G Ninja -DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_SYSROOT=iphonesimulator -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=17.0 -DCMAKE_MACOSX_BUNDLE=OFF -DCMAKE_BUILD_TYPE=RelWithDebInfo -DDV_WERROR=ON -DDV_BUILD_TESTS=ON -DDV_BUILD_BENCH=OFF -DDV_BUILD_QUIC=ON $OPENSSL_SIMULATOR
+          cmake -S . -B build-sim -G Ninja -DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_SYSROOT=iphonesimulator -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=17.0 -DCMAKE_MACOSX_BUNDLE=OFF -DCMAKE_BUILD_TYPE=RelWithDebInfo -DDV_WERROR=ON -DDV_BUILD_TESTS=ON -DDV_BUILD_BENCH=OFF -DDV_BUILD_NODE=OFF -DDV_BUILD_CODE_PROCESS=OFF -DDV_BUILD_QUIC=ON $OPENSSL_SIMULATOR
           cmake --build build-sim --target dv_quic_tests -j 4 -- -k 0
       - name: Socket buffers and loopback
         working-directory: app
@@ -65,3 +65,44 @@ jobs:
         with:
           name: asks-${{ matrix.name }}
           path: asks-*-${{ matrix.name }}.log
+  linux:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: main
+            head: 37d6ff5af85ccde329a4cd588b194ee57980dba3
+          - name: pr150
+            head: 1d9fb41be22d89a21a44dbf0908ab10ea8082c77
+    name: asks-linux-${{ matrix.name }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: probe
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ matrix.head }}
+          path: app
+          submodules: recursive
+      - name: Add diagnostics without changing assertions
+        run: python3 probe/bench/quic/asks_probe_patch.py
+      - name: Toolchain
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
+          sudo apt-get update -qq -o Acquire::Retries=3
+          sudo apt-get install -y -qq ninja-build libssl-dev
+      - name: Build the selected test executable
+        working-directory: app
+        run: |
+          cmake -S . -B build-linux -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DDV_WERROR=ON -DDV_BUILD_TESTS=ON -DDV_BUILD_BENCH=OFF -DDV_BUILD_NODE=OFF -DDV_BUILD_CODE_PROCESS=OFF -DDV_BUILD_QUIC=ON
+          cmake --build build-linux --target dv_quic_tests -j 4 -- -k 0
+      - name: Two hundred rounds, the last half under full CPU load
+        working-directory: app
+        run: bash ../probe/bench/quic/asks_probe.sh linux ${{ matrix.name }} 2>&1 | tee ../asks-linux-${{ matrix.name }}.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: asks-linux-${{ matrix.name }}
+          path: asks-linux-${{ matrix.name }}.log
