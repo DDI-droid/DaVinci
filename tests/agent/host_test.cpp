@@ -135,6 +135,33 @@ std::string extern_c(const char* name, int value) { return "extern \"C\" int " +
 
 } // namespace
 
+TEST_CASE("code process: portable code accepts only the same build, with or without LSE") {
+    Board b;
+    b.host->start();
+    REQUIRE(b.attach());
+    std::string build = b.host->session().build;
+    REQUIRE_FALSE(build.empty());
+    if (build.ends_with(" with LSE")) build.resize(build.size() - 9);
+    b.host->stop();
+    HostSettings settings = test_settings();
+    settings.with_agent = false;
+    Host portable(*b.shared, settings);
+    SessionState session;
+    session.build = "portable:" + build;
+    portable.set_session(std::move(session));
+    portable.start();
+    REQUIRE(within(kSoon, [&] { portable.poll(); b.world().step(); return portable.attached(); }));
+    CHECK(portable.agent_process().pid() == 0);
+    portable.stop();
+    Host wrong(*b.shared, settings);
+    session = {};
+    session.build = "portable:another build";
+    wrong.set_session(std::move(session));
+    wrong.start();
+    REQUIRE(within(kSoon, [&] { wrong.poll(); return told(wrong, "another version of DaVinci"); }));
+    CHECK_FALSE(wrong.attached());
+}
+
 TEST_CASE("code process: an agentless host refuses another build before loading") {
     HostSettings settings = test_settings();
     settings.with_agent = false;
