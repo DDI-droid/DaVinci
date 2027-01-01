@@ -71,6 +71,7 @@ SystemTurns::~SystemTurns() {
     for (const auto& [name, e] : systems_) w_.stop_system(name);
     for (const std::string& name : agents_own_)
         if (w_.has_system(name)) w_.stop_system(name);
+    for (const std::string& name : library_agents_) w_.remove_system(name);
     on_async_news(w_, {});
 }
 
@@ -113,7 +114,7 @@ void SystemTurns::run_in_agent_process(const std::string& name, const std::strin
 }
 
 void SystemTurns::run_library_in_agent_process(const std::string& name, const std::string& what) {
-    agents_own_.insert(name);
+    library_agents_.insert(name);
     library_async_system(w_, name, host_.in_agent_process(what));
 }
 
