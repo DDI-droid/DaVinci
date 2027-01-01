@@ -75,6 +75,7 @@ Host::Host(SharedWorld& world, HostSettings settings)
       agent_(world, command(settings_.agent_program, settings_, world), settings_.restart, settings_.compile_deadline, session_) {
     agent_.on_compiled = [this](CompiledCode code) { compiled(std::move(code)); };
     agent_.on_recompiled = [this](CompiledCode all) { recompiled(std::move(all)); };
+    agent_.on_target_compiled = [this](uint8_t processor, CompiledCode all) { target_compiled(processor, std::move(all)); };
     agent_.on_crash = [this](const std::string& how) { notice("the agent process " + how); };
 }
 
@@ -200,6 +201,7 @@ void Host::poll() {
         retiring_ = next_ != nullptr;
     }
     go_on();
+    start_target();
 }
 
 void Host::restart() {
@@ -335,6 +337,7 @@ void Host::tell(uint16_t agent, const std::string& text) {
 }
 
 void Host::session_changed(SessionPart part) {
+    if (part == SessionPart::Snippets || part == SessionPart::LastSnippet) ++generation_;
     if (on_session) on_session(session_, part);
 }
 
@@ -440,7 +443,7 @@ uint64_t Host::compile(std::string source, uint16_t agent) {
 }
 
 void Host::go_on() {
-    if (!under_way_ && !held_.empty() && !retiring_) {
+    if (!under_way_ && !held_.empty() && !retiring_ && !agent_.at_work()) {
         under_way_ = UnderWay{std::move(held_.front()), {}, {}, {}};
         held_.pop_front();
         agent_.compile(request());
@@ -548,10 +551,50 @@ std::string Host::misfits(const std::vector<compiler::Unfit>& unfit) const {
 
 void Host::set_session(SessionState s) {
     session_ = std::move(s);
+    ++generation_;
     uint32_t last = 0;
     for (const KeptSnippet& k : session_.snippets) last = std::max(last, k.id);
     for (KeptSnippet& k : session_.snippets)
         if (!k.id) k.id = ++last;
+}
+
+const std::vector<std::byte>* Host::target_code(uint8_t processor, uint32_t snippet, std::string& why) {
+    if (!processor || processor >= targets_.size()) { why = "unknown processor"; return nullptr; }
+    Target& target = targets_[processor];
+    if (target.generation != generation_) { target.requested = true; return nullptr; }
+    if (const auto at = target.code.find(snippet); at != target.code.end()) return &at->second;
+    if (const auto at = target.errors.find(snippet); at != target.errors.end()) why = at->second;
+    else why = target.error.empty() ? "the compiler did not produce this library" : target.error;
+    return nullptr;
+}
+
+void Host::start_target() {
+    if (!settings_.with_agent || !attached() || retiring_ || under_way_ || !held_.empty() || agent_.at_work()) return;
+    for (uint8_t processor = 1; processor < targets_.size(); ++processor) {
+        Target& target = targets_[processor];
+        if (!target.requested || target.generation == generation_) continue;
+        if (agent_.compile_for(processor)) {
+            target.compiling = generation_;
+            target.requested = false;
+        }
+        break;
+    }
+}
+
+void Host::target_compiled(uint8_t processor, CompiledCode all) {
+    Target& target = targets_[processor];
+    if (all.lost || target.compiling != generation_) { target.requested = true; return; }
+    target.generation = generation_;
+    target.requested = false;
+    target.code.clear();
+    target.errors.clear();
+    target.error = all.ok ? std::string() : all.diagnostics;
+    for (const auto& unfit : all.unfit) target.errors[unfit.id] = unfit.diagnostics;
+    for (auto& bytes : all.users) {
+        compiler::Code code;
+        if (compiler::decode(bytes, code) && code.processor == processor && compiler::library_processor_problem(code).empty())
+            target.code[code.id] = std::move(bytes);
+    }
 }
 
 // What the agent process compiles the snippet under way for.
