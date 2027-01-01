@@ -135,6 +135,21 @@ std::string extern_c(const char* name, int value) { return "extern \"C\" int " +
 
 } // namespace
 
+TEST_CASE("code process: an agentless host refuses another build before loading") {
+    HostSettings settings = test_settings();
+    settings.with_agent = false;
+    Board b(settings);
+    SessionState session;
+    session.build = "another build";
+    b.host->set_session(std::move(session));
+    b.host->start();
+    bool refused = false;
+    REQUIRE(b.step_until([&] { return b.host->attached() || (refused = told(*b.host, "another version of DaVinci")); }));
+    CHECK(refused);
+    CHECK_FALSE(b.host->attached());
+    CHECK(b.loads.empty());
+}
+
 TEST_CASE("code process: a host without an agent attaches and takes turns") {
     HostSettings settings = test_settings();
     settings.with_agent = false;
