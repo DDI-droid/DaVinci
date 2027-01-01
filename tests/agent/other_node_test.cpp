@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -1161,11 +1162,17 @@ TEST_CASE("other node code: a new version replaces a system and removing it stop
     other.join(main);
     REQUIRE_MESSAGE(main.tells(board, kNodes, kUp), text_of(other.log));
     const Run first = clang(main.board(board), "", R"cpp(
+#include <chrono>
 #include "agent/api.hpp"
 #include "davinci/framework.hpp"
-struct RemoteVersion { int value = 0; };
+struct RemoteVersion { int value = 0; uint64_t last_step = 0, last_ns = 0, gap_steps = 0, gap_ns = 0; };
 static void version_one(dv::World& w) {
-    w.query<RemoteVersion>().each([](dv::Id, RemoteVersion& v) { v.value = 1; });
+    const auto now = std::chrono::steady_clock::now().time_since_epoch();
+    w.query<RemoteVersion>().each([&](dv::Id, RemoteVersion& v) {
+        v.value = 1;
+        v.last_step = w.step_number();
+        v.last_ns = uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(now).count());
+    });
 }
 dv::code_process::once([](dv::World& w) {
     w.query<const dv::Node>().each([&](dv::Id id, const dv::Node&) {
@@ -1182,7 +1189,14 @@ dv::code_process::once([](dv::World& w) {
     REQUIRE_MESSAGE(main.tells(board, look(1), "version arrived"), text_of(other.log));
     const Run second = clang(main.board(board), "", R"cpp(
 static void version_two(dv::World& w) {
-    w.query<RemoteVersion>().each([](dv::Id, RemoteVersion& v) { v.value = 2; });
+    const uint64_t now = uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
+    w.query<RemoteVersion>().each([&](dv::Id, RemoteVersion& v) {
+        if (v.value == 1 && v.last_ns) {
+            v.gap_steps = w.step_number() > v.last_step ? w.step_number() - v.last_step - 1 : 0;
+            v.gap_ns = now - v.last_ns;
+        }
+        v.value = 2;
+    });
 }
 dv::code_process::once([](dv::World& w) {
     w.query<const dv::Node>().each([&](dv::Id id, const dv::Node&) { w.replace_system(dv::Machine{id}, "remote version", version_two); });
@@ -1190,6 +1204,12 @@ dv::code_process::once([](dv::World& w) {
 )cpp");
     REQUIRE_MESSAGE(second.code == 0, second.output);
     REQUIRE_MESSAGE(main.tells(board, look(2), "version arrived"), (second.output + text_of(other.log)));
+    const std::string gap = main.told(board, R"cpp(
+    w.query<const RemoteVersion>().each([](dv::Id, const RemoteVersion& v) {
+        dv::code_process::print("replacement gap: " + std::to_string(v.gap_steps) + " steps; " + std::to_string(double(v.gap_ns) / 1000000.0) + " ms between turns");
+    });
+)cpp");
+    std::printf("%s\n", gap.c_str());
     main.told(board, R"cpp(
     w.query<const dv::Node>().each([&](dv::Id id, const dv::Node&) { w.remove_system(dv::Machine{id}, "remote version"); });
     w.query<RemoteVersion>().each([](dv::Id, RemoteVersion& v) { v.value = 3; });
