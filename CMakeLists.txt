@@ -43,7 +43,7 @@ option(DV_WERROR "Treat warnings as errors" OFF)
 option(DV_CARRY_LIBRARIES "Link in or carry every library that isn't the C library, so the programs run on any glibc Linux" OFF)
 
 add_library(dv_warnings INTERFACE)
-target_compile_options(dv_warnings INTERFACE -Wall -Wextra -Wpedantic -Wno-missing-field-initializers)
+target_compile_options(dv_warnings INTERFACE -Wall -Wextra -Wpedantic -Wno-missing-field-initializers $<$<PLATFORM_ID:Linux>:-fsigned-char>)
 if(DV_WERROR)
   target_compile_options(dv_warnings INTERFACE -Werror)
 endif()

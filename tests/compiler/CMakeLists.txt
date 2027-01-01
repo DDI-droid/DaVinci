@@ -42,6 +42,10 @@ if(DV_CARRY_LIBRARIES)
 endif()
 add_test(NAME dv_compiler_tests COMMAND dv_compiler_tests)
 
+add_executable(dv_cross_layout ../agent/cross_layout.cpp)
+target_include_directories(dv_cross_layout PRIVATE ${PROJECT_SOURCE_DIR}/core/include)
+target_link_libraries(dv_cross_layout PRIVATE dv_warnings)
+
 if(TARGET davinci-agent-process)
   add_executable(dv_cross_compile cross_compile.cpp)
   target_include_directories(dv_cross_compile PRIVATE ${PROJECT_SOURCE_DIR}/tests)

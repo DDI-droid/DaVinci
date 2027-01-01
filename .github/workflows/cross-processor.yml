@@ -34,10 +34,9 @@ jobs:
       - name: Build code process and list its exports
         run: |
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DDV_WERROR=ON -DDV_BUILD_BENCH=OFF
-          cmake --build build --target davinci-code-process -- -k 0
+          cmake --build build --target davinci-code-process dv_cross_layout -- -k 0
           { echo DV_EXPORTS_V1; nm -D --defined-only --format=just-symbols build/node/agent/davinci-code-process | sed 's/@.*//' | sort -u; } > "$RUNNER_TEMP/exports"
-          clang++-18 -std=c++20 -fsigned-char -Icore/include tests/agent/cross_layout.cpp -o "$RUNNER_TEMP/layout"
-          "$RUNNER_TEMP/layout" | tee "$RUNNER_TEMP/layout.txt"
+          ./build/tests/compiler/dv_cross_layout | tee "$RUNNER_TEMP/layout.txt"
       - uses: actions/upload-artifact@v4
         with:
           name: target-exports-${{ matrix.arch }}
