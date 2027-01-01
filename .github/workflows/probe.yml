@@ -1,0 +1,33 @@
+name: other node rest final x64
+on: [push, workflow_dispatch]
+jobs:
+  probe:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: Toolchain
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
+          sudo apt-get update -qq -o Acquire::Retries=3
+          sudo apt-get install -y -qq ninja-build libssl-dev llvm-18-dev libclang-18-dev libclang-cpp18-dev libclang-common-18-dev liblld-18-dev zlib1g-dev libzstd-dev
+      - name: Configure
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DDV_WERROR=ON -DDV_BUILD_BENCH=OFF -DDV_BUILD_CODE_PROCESS=ON -DDV_BUILD_QUIC=ON
+      - name: Build
+        run: cmake --build build --target dv_tests dv_quic_tests dv_code_process_tests
+      - name: Core tests
+        run: ./build/tests/dv_tests
+      - name: QUIC tests
+        run: |
+          sudo sysctl -w net.core.rmem_max=33554432 net.core.wmem_max=33554432
+          ./build/tests/quic/dv_quic_tests --duration=true
+      - name: New regression tests
+        run: |
+          ulimit -c 0
+          timeout 1200 stdbuf -oL ./build/tests/agent/dv_code_process_tests --duration=true '-tc=code process: an agentless session keeps*,code process: a wrong-build remote successor*,other node code: a latest-session load crash*,other node code: a newer system runs after*,other node code: an observer missing*,other node code: an already loaded observer*,other node code: run-once systems*'
+      - name: Code-process tests
+        run: |
+          ulimit -c 0
+          timeout 1200 stdbuf -oL ./build/tests/agent/dv_code_process_tests --duration=true
