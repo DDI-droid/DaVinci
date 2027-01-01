@@ -243,6 +243,7 @@ TEST_CASE("cross processor sessions stay warm and keep names apart") {
     process.select(foreign);
     CompiledCode other = process.compile(2, "int foreign_only = 2;\n");
     REQUIRE_MESSAGE(other.ok, other.diagnostics);
+    CHECK(other.target_build.size() == 40);
     process.started();
     process.select(0);
     own = process.compile(3, "extern \"C\" long value() { return own_only; }\n");

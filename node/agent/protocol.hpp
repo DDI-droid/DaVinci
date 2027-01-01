@@ -275,6 +275,7 @@ struct CompiledCode {
     std::vector<compiler::Unfit> unfit;
     // The number its next compile gets.
     uint32_t next_number = 1;
+    std::string target_build;
 };
 
 struct AgainRequest {

@@ -104,6 +104,7 @@ public:
     void set_session(SessionState s);
     // Null while the processor's code is being compiled; a failure is returned in why.
     const std::vector<std::byte>* target_code(uint8_t processor, uint32_t snippet, std::string& why);
+    std::string target_build(uint8_t processor) const;
     // Those of the board, which a snippet can give other fields.
     void set_components(AgentComponents* components) { components_ = components; }
     // A behavior that crashed the code process; it stays disabled until its code is handed in again.
@@ -243,7 +244,7 @@ private:
         bool requested = false;
         std::map<uint32_t, std::vector<std::byte>> code;
         std::map<uint32_t, std::string> errors;
-        std::string error;
+        std::string error, build;
     };
     std::array<Target, 3> targets_;
     uint64_t generation_ = 1;
