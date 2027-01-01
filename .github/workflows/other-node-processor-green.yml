@@ -29,5 +29,5 @@ jobs:
           done
       - name: Test placement and build identity
         run: |
-          timeout 1200 stdbuf -oL ./build/tests/agent/dv_cross_run --duration=true "-tc=cross processor placement*"
+          timeout 1200 stdbuf -oL ./build/tests/agent/dv_cross_run --duration=true "-tc=cross processor placement*,cross processor a missing target build identity*"
           timeout 1200 stdbuf -oL ./build/tests/agent/dv_code_process_tests --duration=true "-tc=code process: portable code accepts only the same build*"
