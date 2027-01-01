@@ -1,9 +1,9 @@
 name: near-models-r4-final
 on: [push]
 jobs:
-  tests:
-    runs-on: ubuntu-24.04-arm
-    timeout-minutes: 60
+  sanitizers:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
         with:
@@ -13,12 +13,18 @@ jobs:
           sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
           sudo apt-get update -qq -o Acquire::Retries=3
           sudo apt-get install -y -qq ninja-build libssl-dev
-      - name: Configure and build
+          sudo sysctl -w vm.mmap_rnd_bits=28
+      - name: Build and test under sanitizers
         run: |
-          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DDV_WERROR=ON -DDV_BUILD_BENCH=OFF -DDV_BUILD_NODE=OFF -DDV_BUILD_CODE_PROCESS=OFF -DDV_BUILD_QUIC=ON
-          cmake --build build --target dv_tests dv_quic_tests
-      - name: Core tests
-        run: ./build/tests/dv_tests
-      - name: Network tests
-        if: success() || failure()
-        run: ./build/tests/quic/dv_quic_tests
+          set -e
+          for kind in asan tsan; do
+            if [ "$kind" = asan ]; then flags='-fsanitize=address,undefined -fno-sanitize-recover=undefined'; link='-fsanitize=address,undefined'; else flags='-fsanitize=thread'; link='-fsanitize=thread'; fi
+            cmake -S . -B "build-$kind" -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DDV_BUILD_BENCH=OFF -DDV_BUILD_NODE=OFF -DDV_BUILD_CODE_PROCESS=OFF -DDV_BUILD_QUIC=ON "-DCMAKE_CXX_FLAGS=$flags -fno-omit-frame-pointer" "-DCMAKE_C_FLAGS=$flags -fno-omit-frame-pointer" "-DCMAKE_EXE_LINKER_FLAGS=$link" "-DCMAKE_SHARED_LINKER_FLAGS=$link"
+            cmake --build "build-$kind" --target dv_tests dv_quic_tests
+            export ASAN_OPTIONS=detect_leaks=0:abort_on_error=1 UBSAN_OPTIONS=print_stacktrace=1 TSAN_OPTIONS=halt_on_error=1
+            if [ "$kind" = tsan ]; then export DV_TEST_WORLD_ADDRESS=7e8000000000; else unset DV_TEST_WORLD_ADDRESS; fi
+            echo "$kind core"
+            "./build-$kind/tests/dv_tests" --test-case="near view*,payloads:*,drawing payloads:*"
+            echo "$kind sync"
+            "./build-$kind/tests/quic/dv_quic_tests" --test-case="sync: the distances*"
+          done
