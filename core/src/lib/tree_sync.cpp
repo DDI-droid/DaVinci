@@ -2752,6 +2752,14 @@ void TreeSync::cut(std::span<const Change> changes, std::span<const LoggedOp> op
     // Each step a machine sends has a number of its own, past one a change after sync took.
     if (seq() <= last_cut_) seq_offset_ += last_cut_ + 1 - seq();
     Peer& p = *main_;
+    if (std::getenv("DV_TRACE_PHOTO") && w_.device() == 2) {
+        for (const Change& c : fresh)
+            if (!(c.author == author_of(p)) && sends(c.id, c.type) && in_tree(p, c.id))
+                std::fprintf(stderr, "TRACE OWN CHANGE step=%llu id=%llu type=%s author=%u/%u\n", (unsigned long long)w_.step_number(), (unsigned long long)c.id.v, std::string(s_.type(c.type).name.view()).c_str(), unsigned(c.author.device), unsigned(c.author.agent));
+        for (const LoggedOp& o : fresh_ops)
+            if (!(o.author == author_of(p)) && (in_tree(p, o.op.id) || p.held.has(o.op.id)))
+                std::fprintf(stderr, "TRACE OWN OP step=%llu id=%llu op=%d type=%u author=%u/%u\n", (unsigned long long)w_.step_number(), (unsigned long long)o.op.id.v, int(o.op.op), unsigned(o.op.type), unsigned(o.author.device), unsigned(o.author.agent));
+    }
     note_own(fresh, fresh_ops, seq());
     note(p, fresh, fresh_ops);
     const std::vector<LoggedOp> below = orphaned(fresh_ops);

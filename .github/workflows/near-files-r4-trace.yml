@@ -29,8 +29,9 @@ jobs:
             else
               echo "FAIL $i"
               grep -E 'TRACE END|ERROR:|TEST CASE:' trace.log || true
-              echo 'LOOK COUNTS'
-              grep 'TRACE LOOK' trace.log | sort | uniq -c | tail -20 || true
+              echo "LOOK_COUNT $(grep -c 'TRACE LOOK' trace.log || true)"
+              echo 'OWN CHANGES'
+              grep 'TRACE OWN' trace.log | tail -100 || true
               echo 'LAST SWEEPS'
               grep 'TRACE SWEEP' trace.log | tail -50 || true
               echo 'LAST ENTRIES'
