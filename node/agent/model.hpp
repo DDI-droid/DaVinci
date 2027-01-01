@@ -7,17 +7,18 @@
 #include <string>
 #include <vector>
 
-#include "davinci/history_chain.hpp"
+#include "davinci/base.hpp"
 
 namespace dv::agents {
 
 enum class ModelEventKind : uint8_t { Text, Tool, Speech, Message, Error, End };
 struct ModelPiece { ModelEventKind kind = ModelEventKind::Text; Id target; std::string text; };
-struct ConversationSnapshot { Id interaction; Hash128 history; std::vector<history_chain::Entry> entries; std::string words; bool talking = false; };
+struct Line { Id previous, from; uint64_t call = 0; uint8_t kind = 0; std::string text; };
+struct ConversationSnapshot { Id interaction, history; std::vector<Line> entries; std::string words; bool talking = false; };
 struct ModelRequest {
     uint64_t input = 0;
-    Hash128 history;
-    std::vector<history_chain::Entry> entries;
+    Id history;
+    std::vector<Line> entries;
     std::vector<ConversationSnapshot> conversations;
     std::string words;
 };

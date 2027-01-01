@@ -40,7 +40,7 @@ void play(FakeBoard& b, Id agent, const agents::ModelScript& script) {
     const auto bytes = agents::encode_script(script);
     const Hash128 hash = b.world->payloads().put(bytes.data(), bytes.size(), b.world->step_number());
     auto identity = *b.world->get<agents::Identity>(agent);
-    identity.script = hash;
+    identity.model = hash;
     b.world->set(agent, identity);
 }
 
@@ -214,12 +214,11 @@ TEST_CASE("agent loop: print normal-use costs with ten thousand history entries"
     REQUIRE(b.attach());
     const Id agent = agent_for(b);
     REQUIRE(agent);
-    Hash128 head;
-    for (uint64_t i = 0; i < 10000; ++i) {
-        const auto bytes = history_chain::encode({head, agent, i + 1, uint8_t(agents::Kind::Answer), "earlier"});
-        head = b.world->payloads().put(bytes.data(), bytes.size(), b.world->step_number());
-    }
-    b.world->set(agent, agents::History{head, 10000});
+    Id last;
+    const Hash128 text = b.world->payloads().put("earlier", 7, b.world->step_number());
+    for (uint64_t i = 0; i < 10000; ++i)
+        last = b.world->create(agent, agents::Entry{last, agent, i + 1, text, uint8_t(agents::Kind::Answer)});
+    b.world->set(agent, agents::History{last, 10000});
     b.world->step();
     ScratchDir disk;
     auto saver = std::make_unique<save::Saver>(*b.world, disk.path, 1);
