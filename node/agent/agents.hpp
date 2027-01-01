@@ -27,9 +27,24 @@ struct Message {
     uint8_t kind = 0;
 };
 
+struct InputVersion { uint64_t value = 0; };
+struct ModelConfig { Hash128 script; uint32_t parallel = 1; };
+struct Conversation { Hash128 head; uint64_t count = 0, revision = 0; uint8_t talking = 0; };
+struct ConversationEvent { Hash128 text; uint8_t speaker = 0, final = 0, talking = 0; };
+struct ModelOutput {
+    Id target;
+    Hash128 text, script;
+    uint64_t messages = 0, words = 0, call = 0;
+    uint8_t kind = 0;
+};
+struct CheckedOutput { ModelOutput output; };
+
 bool send(World& w, Id target, Id from, std::string_view text, uint64_t call = 0, uint8_t kind = 0);
+bool converse(World& w, Id interaction, std::string_view text, uint8_t speaker, bool final, bool talking);
+void loop(World& w, Id agent);
 void install(World& w);
 std::optional<std::vector<history_chain::Entry>> history(World& w, Id entity);
+std::optional<std::vector<history_chain::Entry>> conversation(World& w, Id entity);
 
 } // namespace dv::agents
 
@@ -38,3 +53,12 @@ DV_SPARSE_LOCAL_SAVED(dv::agents::Identity)
 DV_FIELDS(dv::agents::History, head, count)
 DV_SPARSE_LOCAL_SAVED(dv::agents::History)
 DV_FIELDS(dv::agents::Message, from, text, call, kind)
+DV_FIELDS(dv::agents::InputVersion, value)
+DV_SPARSE_LOCAL_SAVED(dv::agents::InputVersion)
+DV_FIELDS(dv::agents::ModelConfig, script, parallel)
+DV_SPARSE_LOCAL_SAVED(dv::agents::ModelConfig)
+DV_FIELDS(dv::agents::Conversation, head, count, revision, talking)
+DV_SPARSE_LOCAL_SAVED(dv::agents::Conversation)
+DV_FIELDS(dv::agents::ConversationEvent, text, speaker, final, talking)
+DV_FIELDS(dv::agents::ModelOutput, target, text, script, messages, words, call, kind)
+DV_FIELDS(dv::agents::CheckedOutput, output)

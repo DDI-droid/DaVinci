@@ -13,6 +13,7 @@
 #include <thread>
 #include <vector>
 
+#include "agent/agents.hpp"
 #include "agent/async_process.hpp"
 #include "agent/program.hpp"
 #include "agent/protocol.hpp"
@@ -192,10 +193,7 @@ void run(const RunRequest& what, const Systems& systems) {
             constexpr const char* prefix = "davinci.agent:";
             if (what.system.starts_with(prefix)) {
                 const Id entity{std::strtoull(what.system.c_str() + std::char_traits<char>::length(prefix), nullptr, 10)};
-                return [entity](World& w) {
-                    if (!pull(w)) return;
-                    while (wait(w, entity)) {}
-                };
+                return [entity](World& w) { agents::loop(w, entity); };
             }
             return systems.at(what.system);
         });

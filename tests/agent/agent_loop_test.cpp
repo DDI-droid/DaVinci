@@ -3,9 +3,36 @@
 
 #include "agent_board.hpp"
 #include "agent/agents.hpp"
+#include "agent/model.hpp"
 #include "davinci/lib/machines.hpp"
+#include "davinci/payloads.hpp"
 
 using namespace agent_board;
+
+TEST_CASE("agent loop: played model keeps snapshots and returns late pieces after cancellation") {
+    agents::ModelScript script;
+    script.late_after_cancel = true;
+    script.calls = {{{0, agents::ModelEventKind::Text, {}, "one"}}, {{0, agents::ModelEventKind::Speech, {}, "two"}}};
+    const auto bytes = agents::encode_script(script);
+    agents::ModelScript read;
+    REQUIRE(agents::decode_script(bytes, read));
+    auto model = agents::played_model(std::move(read));
+    agents::ModelRequest request;
+    request.messages = 1;
+    request.words = 3;
+    const uint64_t first = model->start(request);
+    const uint64_t second = model->start(request);
+    model->cancel(first);
+    const auto events = model->poll();
+    REQUIRE(events.size() == 4);
+    CHECK(events[0].call == first);
+    CHECK(events[0].request.messages == 1);
+    CHECK(events[0].request.words == 3);
+    CHECK(events[0].piece.text == "one");
+    CHECK(events[2].call == second);
+    CHECK(events[2].piece.text == "two");
+    CHECK_FALSE(model->active());
+}
 
 TEST_CASE("agent loop: opening a board starts the main agent only once") {
     AgentBoard b;
@@ -43,6 +70,27 @@ TEST_CASE("agent loop: messages in one step append to the agent history in order
     CHECK((*history)[1].text == "second");
     CHECK((*history)[1].from == b.other);
     CHECK((*history)[1].call == 5);
+}
+
+TEST_CASE("agent loop: a model answer reaches the agent history") {
+    AgentBoard b;
+    REQUIRE(b.attach());
+    Id agent;
+    b.world->query<const agents::Identity>().each([&](Id id, const agents::Identity& identity) { if (!identity.ipad) agent = id; });
+    REQUIRE(agent);
+    const agents::ModelScript script{{{{0, agents::ModelEventKind::Text, {}, "hello"}}}, false};
+    const auto bytes = agents::encode_script(script);
+    const Hash128 hash = b.world->payloads().put(bytes.data(), bytes.size(), b.world->step_number());
+    b.world->set(agent, agents::ModelConfig{hash, 1});
+    REQUIRE(agents::send(*b.world, agent, b.counted, "question"));
+    REQUIRE(b.step_until([&] {
+        const auto entries = agents::history(*b.world, agent);
+        return entries && entries->size() == 2;
+    }));
+    const auto entries = agents::history(*b.world, agent);
+    REQUIRE(entries);
+    CHECK((*entries)[0].text == "question");
+    CHECK((*entries)[1].text == "hello");
 }
 
 TEST_CASE("agent loop: reopening the agent process keeps one main agent") {

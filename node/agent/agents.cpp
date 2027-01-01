@@ -1,4 +1,5 @@
 #include "agent/agents.hpp"
+#include "agent/model.hpp"
 
 #include <algorithm>
 
@@ -9,6 +10,11 @@ namespace dv::agents {
 bool send(World& w, Id target, Id from, std::string_view text, uint64_t call, uint8_t kind) {
     const Hash128 bytes = w.payloads().put(text.data(), text.size(), w.step_number());
     return w.send(target, Message{from, bytes, call, kind});
+}
+
+bool converse(World& w, Id interaction, std::string_view text, uint8_t speaker, bool final, bool talking) {
+    const Hash128 bytes = w.payloads().put(text.data(), text.size(), w.step_number());
+    return w.send(interaction, ConversationEvent{bytes, speaker, uint8_t(final), uint8_t(talking)});
 }
 
 void install(World& w) {
@@ -23,13 +29,52 @@ void install(World& w) {
         const std::vector<std::byte> bytes = history_chain::encode(entry);
         const Hash128 head = world.payloads().put(bytes.data(), bytes.size(), world.step_number());
         world.set(target, History{head, before.count + 1});
+        if (message.from != target) {
+            const InputVersion* version = world.get<InputVersion>(target);
+            world.set(target, InputVersion{version ? version->value + 1 : 1});
+        }
+    });
+    w.on<ConversationEvent>("dv.agents.conversation", [](World& world, Id target, const ConversationEvent& event) {
+        const Identity* identity = world.get<Identity>(target);
+        if (!identity || !identity->ipad) return;
+        const Conversation* current = world.get<Conversation>(target);
+        Conversation next = current ? *current : Conversation{};
+        ++next.revision;
+        next.talking = event.talking;
+        if (event.final) {
+            const PayloadBytes* body = world.payloads().get(event.text);
+            if (!body) return world.report("conversation: its text is not here");
+            history_chain::Entry entry{next.head, {}, 0, event.speaker, {}};
+            if (!body->empty()) entry.text.assign(reinterpret_cast<const char*>(body->data()), body->size());
+            const auto bytes = history_chain::encode(entry);
+            next.head = world.payloads().put(bytes.data(), bytes.size(), world.step_number());
+            ++next.count;
+        }
+        world.set(target, next);
+    });
+    w.on<ModelOutput>("dv.agents.output", [](World& world, Id agent, const ModelOutput& output) {
+        world.send(agent, CheckedOutput{output});
+    });
+    w.on<CheckedOutput>("dv.agents.checked_output", [](World& world, Id agent, const CheckedOutput& checked) {
+        const ModelOutput& output = checked.output;
+        if (!world.has<Identity>(agent)) return;
+        const InputVersion* input = world.get<InputVersion>(agent);
+        const Conversation* conversation = world.get<Conversation>(agent);
+        const ModelConfig* config = world.get<ModelConfig>(agent);
+        if (!config || config->script != output.script) return;
+        if ((input ? input->value : 0) != output.messages || (conversation ? conversation->revision : 0) != output.words) return;
+        if (conversation && conversation->talking) return;
+        const uint8_t kind = output.kind;
+        if (kind == uint8_t(ModelEventKind::End)) return;
+        world.send(agent, Message{agent, output.text, output.call, kind});
+        if (kind == uint8_t(ModelEventKind::Message) && output.target)
+            world.send(output.target, Message{agent, output.text, output.call, kind});
     });
 }
 
-std::optional<std::vector<history_chain::Entry>> history(World& w, Id entity) {
-    const History* h = w.get<History>(entity);
-    if (!h) return std::vector<history_chain::Entry>{};
-    const History snapshot = *h;
+namespace {
+
+std::optional<std::vector<history_chain::Entry>> read_chain(World& w, Id entity, History snapshot) {
     std::vector<history_chain::Entry> entries;
     Payloads::For needed(w.payloads(), entity);
     Hash128 head = snapshot.head;
@@ -44,6 +89,18 @@ std::optional<std::vector<history_chain::Entry>> history(World& w, Id entity) {
     if (head) return {};
     std::reverse(entries.begin(), entries.end());
     return entries;
+}
+
+} // namespace
+
+std::optional<std::vector<history_chain::Entry>> history(World& w, Id entity) {
+    const History* h = w.get<History>(entity);
+    return read_chain(w, entity, h ? *h : History{});
+}
+
+std::optional<std::vector<history_chain::Entry>> conversation(World& w, Id entity) {
+    const Conversation* c = w.get<Conversation>(entity);
+    return read_chain(w, entity, c ? History{c->head, c->count} : History{});
 }
 
 } // namespace dv::agents
