@@ -638,13 +638,17 @@ dv::code_process::once([](dv::World& w) {
     REQUIRE_MESSAGE(put.code == 0, put.output);
     const std::string look = R"cpp(
     bool done = false, gone = false, failed = false;
-    w.query<const RemoteOnce>().each([&](dv::Id, const RemoteOnce& v) { done = v.first == 1 && v.later == 1; });
+    w.query<const RemoteOnce>().each([&](dv::Id, const RemoteOnce& v) {
+        done = v.first == 1 && v.later == 1;
+        dv::code_process::print("once values=" + std::to_string(v.first) + "," + std::to_string(v.later));
+    });
     w.query<const dv::Node>().each([&](dv::Id id, const dv::Node&) {
         bool first = false, later = false;
         for (const auto& s : dv::tree_systems::list(w, id).value_or(std::vector<dv::tree_systems::Listed>{})) {
+            if (s.name.starts_with("remote once")) dv::code_process::print(s.name + ": " + s.why + " crashed=" + std::to_string(s.crashed));
             if (s.name == "remote once") first = true;
             if (s.name == "remote once later") later = true;
-            if (s.name == "remote once failed" && s.why.find("once deliberate failure") != std::string::npos) failed = true;
+            if (s.name == "remote once failed" && s.crashed && s.why.find("once deliberate failure") != std::string::npos) failed = true;
         }
         gone = !first && !later;
     });
