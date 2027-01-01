@@ -272,6 +272,7 @@ private:
     struct Check {
         Hash128 payload;
         Payloads::NewBytes bytes;
+        uint64_t source_run = 0;
         bool sound = false;
         std::atomic<bool> done{false};
     };
