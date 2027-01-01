@@ -172,6 +172,29 @@ TEST_CASE("code process: a wrong-build remote successor ends without stopping th
     REQUIRE(b.step_until([&] { return b.host->attached() && !b.host->retiring() && b.host->pid() != running; }));
 }
 
+TEST_CASE("code process: an agentless session keeps known behaviors only for identical snippet code") {
+    HostSettings settings = test_settings();
+    settings.with_agent = false;
+    Board b(settings);
+    SessionState original;
+    original.snippets.push_back(KeptSnippet{.code = {std::byte{1}}, .id = 7, .behaviors = {11}, .functions = {12}});
+    original.snippets.push_back(KeptSnippet{.code = {std::byte{2}}, .id = 8, .behaviors = {21}, .functions = {22}});
+    b.host->set_session(original);
+    SessionState updated;
+    updated.snippets.push_back(KeptSnippet{.code = {std::byte{1}}, .id = 7});
+    updated.snippets.push_back(KeptSnippet{.code = {std::byte{3}}, .id = 8});
+    updated.snippets.push_back(KeptSnippet{.code = {std::byte{1}}, .id = 9});
+    b.host->set_session(updated);
+    const auto& snippets = b.host->session().snippets;
+    REQUIRE(snippets.size() == 3);
+    CHECK(snippets[0].behaviors == std::vector<uint64_t>{11});
+    CHECK(snippets[0].functions == std::vector<uint64_t>{12});
+    CHECK(snippets[1].behaviors.empty());
+    CHECK(snippets[1].functions.empty());
+    CHECK(snippets[2].behaviors.empty());
+    CHECK(snippets[2].functions.empty());
+}
+
 TEST_CASE("code process: a host without an agent attaches and takes turns") {
     HostSettings settings = test_settings();
     settings.with_agent = false;
