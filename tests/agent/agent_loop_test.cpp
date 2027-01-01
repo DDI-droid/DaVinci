@@ -2,6 +2,7 @@
 #include <cstdio>
 #include <ctime>
 #include <fstream>
+#include <optional>
 #include <sstream>
 #include <doctest/doctest.h>
 #include <signal.h>
@@ -15,6 +16,39 @@
 #include "davinci/payloads.hpp"
 
 using namespace agent_board;
+
+namespace dv::agents {
+
+static std::optional<std::vector<Line>> history(World& w, Id entity) {
+    const History* value = w.get<History>(entity);
+    const History snapshot = value ? *value : History{};
+    std::vector<Line> entries;
+    Payloads::For needed(w.payloads(), entity);
+    Id next = snapshot.last;
+    for (uint64_t i = 0; i < snapshot.count; ++i) {
+        const Entry* value = w.get<Entry>(next);
+        if (!value) return {};
+        const Entry entry = *value;
+        const PayloadBytes* bytes = w.payloads().fetch(entry.text, w.step_number());
+        if (!bytes) return {};
+        Line line{entry.previous, entry.from, entry.call, entry.kind, {}};
+        if (!bytes->empty()) line.text.assign(reinterpret_cast<const char*>(bytes->data()), bytes->size());
+        entries.push_back(std::move(line));
+        next = entry.previous;
+    }
+    if (next) return {};
+    std::reverse(entries.begin(), entries.end());
+    return entries;
+}
+
+static std::optional<std::vector<Line>> conversation(World& w, Id entity) {
+    auto entries = history(w, entity);
+    if (!entries) return {};
+    std::erase_if(*entries, [](const auto& entry) { return entry.kind != uint8_t(Kind::Said) && entry.kind != uint8_t(Kind::Heard); });
+    return entries;
+}
+
+} // namespace dv::agents
 
 namespace {
 HostSettings fake_settings() {

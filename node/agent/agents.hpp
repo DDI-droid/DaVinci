@@ -1,8 +1,6 @@
 #pragma once
 
-#include <optional>
 #include <string_view>
-#include <vector>
 
 #include "agent/model.hpp"
 #include "davinci/world.hpp"
@@ -42,8 +40,6 @@ bool send(World& w, Id target, Id from, std::string_view text, uint64_t call = 0
 bool converse(World& w, Id interaction, std::string_view text, uint8_t speaker, bool final, bool talking);
 void loop(World& w, Id agent, const ModelFactory& model);
 void install(World& w);
-std::optional<std::vector<Line>> history(World& w, Id entity);
-std::optional<std::vector<Line>> conversation(World& w, Id entity);
 
 } // namespace dv::agents
 
