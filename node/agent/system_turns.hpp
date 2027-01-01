@@ -108,6 +108,7 @@ private:
     std::map<std::string, Entry> systems_;
     // The agents' own, in the agent process.
     std::set<std::string> agents_own_;
+    std::set<std::string> library_agents_;
     // DaVinci's own that agents' code changed and left DaVinci's.
     std::map<std::string, KeptSystem> settings_;
 };
