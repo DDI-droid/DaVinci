@@ -1,5 +1,7 @@
 add_executable(dv_tests
   main.cpp
+  agent_loop_portable_test.cpp
+  ../node/agent/model.cpp
   arena_test.cpp
   bulk_test.cpp
   create_test.cpp
@@ -55,6 +57,7 @@ add_executable(dv_tests
   world_test.cpp
 )
 target_link_libraries(dv_tests PRIVATE dv_core dv_harfbuzz dv_doctest dv_warnings)
+target_include_directories(dv_tests PRIVATE ${PROJECT_SOURCE_DIR}/node)
 target_include_directories(dv_tests SYSTEM PRIVATE ${PROJECT_SOURCE_DIR}/third_party/stb)
 target_compile_definitions(dv_tests PRIVATE DV_ASSETS_DIR="${PROJECT_SOURCE_DIR}/assets" DV_TESTS_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
 add_test(NAME dv_tests COMMAND dv_tests)
