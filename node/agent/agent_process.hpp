@@ -39,7 +39,9 @@ public:
     // This snippet's code is another now, or it has no library any more.
     void know(const std::vector<std::byte>& code);
     // Whether something is compiled now, or not known to have started yet.
-    bool at_work() const { return starting_ || (asked_ && asked_->what.id); }
+    bool at_work() const { return starting_ || (asked_ && asked_->what.id) || target_ != 0; }
+    // Compiles the live session for another processor without starting it here.
+    bool compile_for(uint8_t processor);
     // Whether the code compiled last has started: only then can later code use its names.
     void started(bool ok);
 
@@ -53,6 +55,7 @@ public:
     std::function<void(CompiledCode)> on_compiled;
     // The snippets are its `users`.
     std::function<void(CompiledCode)> on_recompiled;
+    std::function<void(uint8_t, CompiledCode)> on_target_compiled;
     // It ended, and how.
     std::function<void(const std::string&)> on_crash;
 
@@ -63,6 +66,7 @@ private:
         bool again = false;
     };
     void send_session();
+    void cancel_target();
     void ask();
     // The number of the answer that comes next; 0 when none does.
     uint64_t awaited() const;
@@ -86,6 +90,7 @@ private:
     uint64_t compiles_ = 0, again_ = 0;
     // The compiler's own number for its next compile, from which another agent process goes on.
     uint32_t next_number_ = 1;
+    uint8_t target_ = 0;
     // When it was last asked, answered, began a compile, or took in more of what it was sent, and how much of that was left then.
     Clock::time_point went_on_{};
     size_t unsent_ = 0;
