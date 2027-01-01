@@ -41,10 +41,9 @@ std::vector<std::byte> native_metadata(compiler::Code code) {
     code.declares.clear();
     code.lines.clear();
     code.names.clear();
-    code.shaders.clear();
-    code.used_shaders.clear();
-    for (auto& r : code.records) r.desc.source.clear();
-    for (auto& r : code.used_records) r.desc.source.clear();
+    code.shaders.clear(); code.used_shaders.clear();
+    for (auto* records : {&code.records, &code.used_records})
+        for (auto& r : *records) r.desc.source.clear();
     return compiler::encode(code);
 }
 
@@ -192,10 +191,8 @@ Hash128 MachineSystems::store(const compiler::Code& code, Id machine) {
         if (!processor) return {};
         const auto library = library_for(code, *processor);
         if (library.empty()) return {};
-        for (const auto& record : code.records)
-            if (bring_type(w_, record.desc) == kNoType) return {};
-        for (const auto& record : code.used_records)
-            if (bring_type(w_, record.desc) == kNoType) return {};
+        for (const auto* records : {&code.records, &code.used_records})
+            for (const auto& record : *records) if (bring_type(w_, record.desc) == kNoType) return {};
         return w_.payloads().put(library.data(), library.size(), w_.step_number());
     }
     for (const TypeDesc& d : code.ipad.components)
