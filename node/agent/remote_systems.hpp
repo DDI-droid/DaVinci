@@ -91,6 +91,8 @@ public:
             systems_.add({entry}, author.agent);
         }
         ended_[name] = std::move(ended);
+        if (wanted->asynchronous) asynchronous_[name] = {wanted->code, wanted->since};
+        else asynchronous_.erase(name);
         return {};
     }
 
@@ -99,6 +101,20 @@ public:
         host_.wake();
         host_.poll();
         telling_.tell();
+        std::erase_if(asynchronous_, [&](const auto& each) {
+            if (w_.has_system(each.first)) return false;
+            auto list = tree_systems::list(w_, machine_);
+            if (!list) return false;
+            const auto found = std::find_if(list->begin(), list->end(), [&](const auto& s) {
+                return s.name == each.first && s.code == each.second.first && s.since == each.second.second && s.runs();
+            });
+            if (found != list->end()) {
+                list->erase(found);
+                tree_systems::set_list(w_, machine_, *list);
+            }
+            ended_.erase(each.first);
+            return true;
+        });
         if (!reasons_.empty()) {
             if (auto list = tree_systems::list(w_, machine_)) {
                 for (auto& s : *list)
@@ -131,6 +147,7 @@ private:
     ObserverTurns observers_;
     std::map<std::string, std::function<void(const std::string&)>> ended_;
     std::map<std::string, std::string> reasons_;
+    std::map<std::string, std::pair<Hash128, uint64_t>> asynchronous_;
     Id machine_;
     bool started_ = false;
 };
