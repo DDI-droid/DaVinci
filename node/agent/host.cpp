@@ -227,10 +227,6 @@ void Host::pump_running() {
 
 // It takes over once loaded, or is ended if it died or hung while loading.
 void Host::pump_successor() {
-    if (!settings_.with_agent && next_->code_file < 0 && next_->session_version != session_version_) {
-        next_.reset();
-        return;
-    }
     bool open = next_->child->pump();
     read(*next_);
     // It may have taken over already, to load code the running one can't go on from.

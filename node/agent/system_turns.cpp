@@ -365,7 +365,12 @@ void SystemTurns::run(std::span<QuerySystem* const> group, const Needs& needs) {
     uint64_t all = 0, longest = 0, longest_chain = 0;
     for (uint32_t i = 0; i < group.size(); ++i) {
         // One that has other code since the step planned this group waits for the next.
-        if (!group[i] || systems_.at(system(i)->name).known.get() != system(i) || !host_.ready_for_system(systems_.at(system(i)->name).behavior)) {
+        if (!group[i]) {
+            at[i] = kDone;
+            continue;
+        }
+        const Entry& entry = systems_.at(system(i)->name);
+        if (entry.known.get() != system(i) || !host_.ready_for_system(entry.behavior)) {
             at[i] = kDone;
             continue;
         }
