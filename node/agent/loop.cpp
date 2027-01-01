@@ -43,13 +43,15 @@ void loop(World& w, Id agent) {
     std::unique_ptr<Model> model;
     std::vector<Active> active;
     uint64_t seen_messages = 0, seen_words = 0;
-    bool retry = false;
+    bool bad_script = false;
     while (w.alive(agent)) {
+        bool retry = false, pushed = false;
         const ModelConfig* value = w.get<ModelConfig>(agent);
         const ModelConfig config = value ? *value : ModelConfig{};
         if (config.script != script_hash) {
             script_hash = config.script;
             model.reset();
+            bad_script = false;
             active.clear();
             seen_messages = seen_words = 0;
             if (const Completed* done = w.get<Completed>(agent); done && done->script == script_hash) {
@@ -57,21 +59,22 @@ void loop(World& w, Id agent) {
                 seen_words = done->words;
             }
         }
-        if (script_hash && !model) {
+        if (script_hash && !model && !bad_script) {
             Payloads::For needed(w.payloads(), agent);
             if (const PayloadBytes* bytes = w.payloads().fetch(script_hash, w.step_number())) {
                 ModelScript script;
                 if (decode_script(*bytes, script)) model = played_model(std::move(script));
-                else tell_author(w, "the played model script is invalid");
-            }
+                else {
+                    tell_author(w, "the played model script is invalid");
+                    bad_script = pushed = true;
+                }
+            } else retry = true;
         }
         const InputVersion* input = w.get<InputVersion>(agent);
         const Conversation* current = w.get<Conversation>(agent);
         const uint64_t messages = input ? input->value : 0;
         const uint64_t words = current ? current->revision : 0;
         const bool talking = current && current->talking;
-        retry = false;
-        bool pushed = false;
         if (model && (messages != seen_messages || words != seen_words)) {
             for (const Active& call : active) model->cancel(call.id);
             if (!talking || words != seen_words) {
