@@ -79,6 +79,8 @@ public:
     // Whether it takes turns now: not once one of those that are out has failed.
     bool attached() const { return state_ == CodeProcessState::Attached && !failed_; }
     bool ready_for_turns() const { return attached() && (settings_.with_agent || !retiring_); }
+    // Existing systems can run while a remote successor loads; new code waits for it.
+    bool ready_for_system(uint64_t behavior) const;
     pid_t pid() const;
     size_t starts() const { return starts_; }
     const AgentProcess& agent_process() const { return agent_; }
@@ -232,6 +234,7 @@ private:
     std::vector<std::unique_ptr<Process>> dying_;
     Restarts restarts_;
     bool retiring_ = false;
+    uint64_t session_version_ = 0;
     SessionState session_;
     AgentProcess agent_;
     AgentComponents* components_ = nullptr;
