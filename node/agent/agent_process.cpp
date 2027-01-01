@@ -187,7 +187,7 @@ void AgentProcess::ended(const std::string& how) {
     on_crash(how);
     if (target_) {
         const uint8_t processor = std::exchange(target_, 0);
-        if (on_target_compiled) on_target_compiled(processor, CompiledCode{0, false, "the agent process " + how, {}, true});
+        if (on_target_compiled) on_target_compiled(processor, CompiledCode{0, false, "the agent process " + how});
     }
     if (!asked_ || !asked_->what.id || !std::exchange(asked_->again, true)) return;
     asked_.reset();
