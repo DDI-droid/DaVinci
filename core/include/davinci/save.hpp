@@ -100,7 +100,7 @@ private:
     };
 
     void publish(std::span<const Change> changes, std::span<const LoggedOp> ops);
-    void record(uint64_t label, std::span<const Change> changes, std::span<const LoggedOp> ops, bool last);
+    void record(uint64_t label, std::span<const Change> changes, std::span<const LoggedOp> ops, bool last, std::span<const Hash128> histories = {});
     uint64_t interval_of(TypeId t);
     bool hold(const Change& c, uint64_t label, bool first);
     void release_held(uint64_t label, bool all, const std::function<void(Id, TypeId, Author)>& write_set);

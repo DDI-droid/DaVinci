@@ -1,4 +1,5 @@
 #include "davinci/save.hpp"
+#include "davinci/history_chain.hpp"
 
 #include <dirent.h>
 #include <fcntl.h>
@@ -15,6 +16,7 @@
 #include <mutex>
 #include <optional>
 #include <thread>
+#include <unordered_set>
 
 #include "davinci/bytes.hpp"
 #include "davinci/render/shader.hpp"
@@ -739,6 +741,7 @@ struct Saver::Disk {
         std::vector<std::byte> bytes;
         // Payloads the record names, and those of them this board does not hold, so never writes.
         std::vector<Hash128> refs, unheld;
+        std::vector<std::pair<Hash128, Hash128>> histories;
     };
 
     std::string dir;
@@ -758,7 +761,8 @@ struct Saver::Disk {
     int journal = -1;
     uint64_t journal_start = 0;
     size_t journal_len = 0;
-    bool collecting = false, stopped = false;
+    bool collecting = false, stopped = false, history_busy = false;
+    uint64_t history_epoch = 0;
     // Under m, which a change holds only for a few buckets' work, never a whole rehash.
     SteadySet<Hash128, Hash128Hash> recent, unrecorded;
     std::vector<Hash128> inflight;
@@ -892,8 +896,10 @@ struct Saver::Disk {
     void write_payload(Job& j) {
         if (!packs->append(j.hash, *j.payload, j.base, j.base_len)) return fail("cannot write a payload", packs->error);
         lost.erase(j.hash);
+        const auto history = history_chain::decode(*j.payload);
         std::lock_guard<std::mutex> g(m);
         unrecorded.insert(j.hash);
+        if (collecting && history && history->previous && !journal_refs->count(history->previous)) ++history_epoch;
     }
 
     // Records and rotations keep their order; a record waits until its payloads are in a pack.
@@ -947,15 +953,66 @@ struct Saver::Disk {
         release();
     }
 
+    // History ancestry is found on the writer, never in a board step.
+    bool expand_histories(Job& j, std::vector<Hash128> pending) {
+        if (pending.empty()) return true;
+        const auto done = [&](bool ok) {
+            std::lock_guard<std::mutex> g(m);
+            history_busy = false;
+            return ok;
+        };
+        std::unordered_set<Hash128, Hash128Hash> listed(j.refs.begin(), j.refs.end()), visited;
+        while (!pending.empty()) {
+            const Hash128 head = pending.back();
+            pending.pop_back();
+            if (!visited.insert(head).second) continue;
+            {
+                std::lock_guard<std::mutex> g(m);
+                if (journal_refs->count(head)) continue;
+            }
+            if (!packs->has(head)) continue;
+            std::vector<std::byte> bytes;
+            if (!packs->get(head, bytes)) { fail("cannot read history payload", EIO); return done(false); }
+            const auto entry = history_chain::decode(bytes);
+            if (!entry) { fail("history payload is malformed", EINVAL); return done(false); }
+            if (entry->previous) {
+                if (listed.insert(entry->previous).second) j.refs.push_back(entry->previous);
+                pending.push_back(entry->previous);
+            }
+        }
+        return true;
+    }
+
     // Named before looked up, so a collection either keeps them or is seen to drop them.
     bool write_record(Job& j) {
         if (world) world->wait_session_step(j.step);
+        std::vector<Hash128> pending_histories;
+        {
+            std::lock_guard<std::mutex> g(m);
+            inflight = j.refs;
+            for (const auto& [head, previous] : j.histories) {
+                (void)head;
+                if (previous && !journal_refs->count(previous)) pending_histories.push_back(previous);
+            }
+            if (!pending_histories.empty()) {
+                history_busy = true;
+                if (collecting) ++history_epoch;
+            }
+            if (collecting) insert_all(recent, j.refs);
+        }
+        std::vector<Hash128> missing = missing_payloads(j);
+        if (!missing.empty()) {
+            wait_for(missing);
+            return false;
+        }
+        if (!expand_histories(j, std::move(pending_histories))) return false;
         {
             std::lock_guard<std::mutex> g(m);
             inflight = j.refs;
             if (collecting) insert_all(recent, j.refs);
+            history_busy = false;
         }
-        std::vector<Hash128> missing = missing_payloads(j);
+        missing = missing_payloads(j);
         if (!missing.empty()) {
             wait_for(missing);
             return false;
@@ -1031,12 +1088,14 @@ struct Saver::Disk {
 
     // Rewrites packs of payloads nothing on disk names; records written meanwhile protect theirs.
     void collect() {
-        uint64_t cut_start;
+        uint64_t cut_start, epoch;
         size_t cut_len;
         bool open_listed;
         {
             std::lock_guard<std::mutex> g(m);
+            if (history_busy) return;
             collecting = true;
+            epoch = history_epoch;
             recent.clear();
             insert_all(recent, inflight);
             cut_start = journal_start;
@@ -1048,6 +1107,7 @@ struct Saver::Disk {
             Packs::Collected c = packs->collect(keep, [&](const std::vector<Hash128>& dropped, const std::function<void()>& swap) {
                 {
                     std::lock_guard<std::mutex> g(m);
+                    if (history_busy || history_epoch != epoch) return false;
                     if (std::any_of(dropped.begin(), dropped.end(), [&](Hash128 h) { return recent.count(h) || unrecorded.count(h); })) return false;
                     swap();
                 }
@@ -1331,6 +1391,7 @@ void Saver::report_lost(Hash128 h, const char* why) { w_.report("save: payload %
 void Saver::publish(std::span<const Change> changes, std::span<const LoggedOp> ops) {
     take_disk_news();
     bind_types();
+    std::vector<Hash128> histories;
     if (!awaited_.empty()) {
         std::vector<Hash128> arrived;
         awaited_.for_each([&](Hash128 h) {
@@ -1338,12 +1399,15 @@ void Saver::publish(std::span<const Change> changes, std::span<const LoggedOp> o
         });
         for (Hash128 h : arrived) {
             awaited_.erase(h);
-            if (w_.payloads().refs(h)) for_each_named(w_.payloads(), h, [&](Hash128 named) { store_payload(named); });
+            if (!w_.payloads().refs(h)) continue;
+            const PayloadBytes* bytes = w_.payloads().get(h);
+            if (bytes && history_chain::decode(*bytes)) histories.push_back(h);
+            else for_each_named(w_.payloads(), h, [&](Hash128 named) { store_payload(named); });
         }
     }
     stored_.settle(kSettleBuckets);
     awaited_.settle(kSettleBuckets);
-    record(w_.store().step + 1, changes, ops, false);
+    record(w_.store().step + 1, changes, ops, false, histories);
 }
 
 // Steps between saves of t's values while they change; 0 or 1 saves every change.
@@ -1387,7 +1451,7 @@ void Saver::release_held(uint64_t label, bool all, const std::function<void(Id, 
 }
 
 // One step's record; the last, at a clean stop, carries what the save rate still held, labelled with the last step.
-void Saver::record(uint64_t label, std::span<const Change> changes, std::span<const LoggedOp> ops, bool last) {
+void Saver::record(uint64_t label, std::span<const Change> changes, std::span<const LoggedOp> ops, bool last, std::span<const Hash128> arrived_histories) {
     Store& s = w_.store();
     Writer rec;
     rec.u64(label);
@@ -1487,11 +1551,20 @@ void Saver::record(uint64_t label, std::span<const Change> changes, std::span<co
     size_t nsets_at = rec.mark_u32();
     uint32_t nsets = 0;
     std::vector<Hash128> refs, unheld;
+    std::vector<std::pair<Hash128, Hash128>> histories;
     auto write_payload = [&](Hash128 h) {
         store_payload(h);
         refs.push_back(h);
         if (awaited_.count(h)) unheld.push_back(h);
     };
+    for (Hash128 h : arrived_histories) {
+        const PayloadBytes* bytes = w_.payloads().get(h);
+        const auto entry = bytes ? history_chain::decode(*bytes) : std::nullopt;
+        if (!entry) continue;
+        write_payload(h);
+        if (entry->previous) write_payload(entry->previous);
+        histories.emplace_back(h, entry->previous);
+    }
     Marked seen;
     auto write_set = [&](Id id, TypeId t, Author a) {
         const void* v = s.get(id, t);
@@ -1502,7 +1575,14 @@ void Saver::record(uint64_t label, std::span<const Change> changes, std::span<co
         rec.bytes(v, s.meta[t].size);
         for_each_hash(s, id, t, [&](Hash128 h) {
             // Looked into once, however many entities name it.
-            if (seen.insert(h).second) for_each_named(w_.payloads(), h, write_payload);
+            if (!seen.insert(h).second) return;
+            const PayloadBytes* bytes = w_.payloads().get(h);
+            const auto entry = bytes ? history_chain::decode(*bytes) : std::nullopt;
+            if (entry) {
+                write_payload(h);
+                if (entry->previous) write_payload(entry->previous);
+                histories.emplace_back(h, entry->previous);
+            } else for_each_named(w_.payloads(), h, write_payload);
         });
         ++nsets;
     };
@@ -1521,6 +1601,7 @@ void Saver::record(uint64_t label, std::span<const Change> changes, std::span<co
     j.bytes = std::move(rec.buf());
     j.refs = std::move(refs);
     j.unheld = std::move(unheld);
+    j.histories = std::move(histories);
     j.sync = last || (cfg_.sync_every && label - last_sync_ >= cfg_.sync_every);
     if (j.sync) last_sync_ = label;
     journal_bytes_ += j.bytes.size();
