@@ -3,6 +3,7 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
@@ -135,6 +136,48 @@ static void cross_node(dv::World& w) { w.query<dv::StepRate>().each([](dv::Id, d
     for (int i = 0; i < 1000; ++i) board.step();
     CHECK(board.code_process_controller->host().agent_process().compiles() == requests);
     CHECK(listed(second).code == b.code);
+}
+
+TEST_CASE("cross processor placement shares one target compile across 64 node lists") {
+    AgentBoard board;
+    REQUIRE(board.attach());
+    World& w = *board.world;
+#if defined(__aarch64__)
+    constexpr ProcessorType foreign = ProcessorType::X64;
+#else
+    constexpr ProcessorType foreign = ProcessorType::Arm64;
+#endif
+    std::vector<Id> nodes;
+    for (int i = 0; i < 64; ++i) {
+        const Id id = w.create(board.root);
+        w.set(id, Node{});
+        w.set(id, Processor{foreign});
+        w.set(id, TreeSystems{});
+        nodes.push_back(id);
+    }
+    board.step();
+    const uint64_t before = board.code_process_controller->host().agent_process().compiles();
+    const std::string source = std::string(kHeaders) + R"cpp(
+static void many_nodes(dv::World&) {}
+dv::code_process::once([](dv::World& w) {
+    w.query<const dv::Node>().each([&](dv::Id id, const dv::Node&) { w.system(dv::Machine{id}, "many nodes", many_nodes); });
+});
+)cpp";
+    const CompileResult put = board.compile(source);
+    REQUIRE_MESSAGE(put.ok, put.diagnostics);
+    const auto listed = [&](Id id) {
+        for (const auto& s : tree_systems::list(w, id).value_or(std::vector<tree_systems::Listed>{}))
+            if (s.name == "many nodes") return s;
+        return tree_systems::Listed{};
+    };
+    REQUIRE(board.step_until([&] { const auto s = listed(nodes.front()); return bool(s.code) || s.crashed; }));
+    REQUIRE_MESSAGE(!listed(nodes.front()).crashed, listed(nodes.front()).why);
+    REQUIRE(board.step_until([&] {
+        return std::all_of(nodes.begin(), nodes.end(), [&](Id id) { return bool(listed(id).code); });
+    }));
+    const Hash128 library = listed(nodes.front()).code;
+    for (Id id : nodes) CHECK(listed(id).code == library);
+    CHECK(board.code_process_controller->host().agent_process().compiles() == before + 2);
 }
 
 TEST_CASE("cross processor placement keeps a target compile error on that system") {
