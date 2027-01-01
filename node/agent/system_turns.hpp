@@ -14,6 +14,15 @@
 
 namespace dv::code_process {
 
+class ShownSystems {
+public:
+    void show(World& w, Host& host, const std::vector<std::string>& observers, bool active, uint16_t agent);
+private:
+    std::pair<pid_t, uint64_t> shown_;
+    std::vector<std::byte> list_;
+    bool too_long_ = false;
+};
+
 // The board process's side of agent systems: each is a board system that runs in a turn of the code process, or an asynchronous one in a process of its own.
 class SystemTurns final : Elsewhere {
 public:

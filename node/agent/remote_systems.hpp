@@ -100,6 +100,7 @@ public:
         if (!started_) return;
         host_.wake();
         host_.poll();
+        shown_.show(w_, host_, observers_.names(), !systems_.empty() || !observers_.empty(), 0);
         telling_.tell();
         std::erase_if(asynchronous_, [&](const auto& each) {
             if (w_.has_system(each.first)) return false;
@@ -145,6 +146,7 @@ private:
     Telling telling_;
     SystemTurns systems_;
     ObserverTurns observers_;
+    ShownSystems shown_;
     std::map<std::string, std::function<void(const std::string&)>> ended_;
     std::map<std::string, std::string> reasons_;
     std::map<std::string, std::pair<Hash128, uint64_t>> asynchronous_;
