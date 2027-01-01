@@ -1467,7 +1467,7 @@ dv::code_process::once([](dv::World& w) {
     CHECK_MESSAGE(advances(main, board, "RemoteUnsupported"), text_of(other.log));
 }
 
-TEST_CASE("other node code: a different processor leaves its reason on the system list") {
+TEST_CASE("other node code: an unknown processor leaves its reason on the system list") {
     MainNode main;
     Asking pad(main.pairing());
     const std::uint64_t board = open_new(pad, "First");
@@ -1481,11 +1481,7 @@ TEST_CASE("other node code: a different processor leaves its reason on the syste
 static void other_processor(dv::World&) {}
 dv::code_process::once([](dv::World& w) {
     w.query<const dv::Node>().each([&](dv::Id id, const dv::Node&) {
-#if defined(__aarch64__)
-        w.set(id, dv::Processor{dv::ProcessorType::X64});
-#else
-        w.set(id, dv::Processor{dv::ProcessorType::Arm64});
-#endif
+        w.set(id, dv::Processor{static_cast<dv::ProcessorType>(255)});
         w.system(dv::Machine{id}, "other processor", other_processor);
     });
 });

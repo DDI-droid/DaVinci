@@ -91,7 +91,9 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: cross-${{ matrix.target }}
-          path: ${{ runner.temp }}/cross.bin
+          path: |
+            ${{ runner.temp }}/cross.bin
+            ${{ runner.temp }}/cross.bin.build
           if-no-files-found: error
 
   run:

@@ -89,6 +89,10 @@ int main(int argc, char** argv) {
         std::ofstream out(argv[3], std::ios::binary);
         out.write(reinterpret_cast<const char*>(made.code.data()), std::streamsize(made.code.size()));
         if (!out) throw std::runtime_error("cannot write code");
+        if (made.target_build.empty()) throw std::runtime_error("missing target code-process build identity");
+        std::ofstream build(std::string(argv[3]) + ".build");
+        build << made.target_build << '\n';
+        if (!build) throw std::runtime_error("cannot write target build identity");
         std::cout << "wrote " << made.code.size() << " bytes; diagnostics match\n";
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
