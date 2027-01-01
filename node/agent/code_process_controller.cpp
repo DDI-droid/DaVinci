@@ -96,8 +96,13 @@ void CodeProcessController::add_agent(Id ipad) {
     w_.query<const agents::Identity>().each([&](Id id, const agents::Identity& identity) {
         if (identity.ipad == ipad) entity = id;
     });
-    if (!entity) entity = w_.create(board_, agents::Identity{ipad});
-    const std::string name = ipad ? "system_ipad_" + std::to_string(ipad.device()) + "_interaction_agent" : "system_main_board_agent";
+    const std::string agent_name = ipad ? "ipad_" + std::to_string(ipad.device()) + "_interaction_agent" : "main_board_agent";
+    if (!entity) {
+        agents::Identity identity{ipad};
+        std::snprintf(identity.name, sizeof(identity.name), "%s", agent_name.c_str());
+        entity = w_.create(board_, identity);
+    }
+    const std::string name = "system_" + agent_name;
     if (!w_.has_system(name)) systems_.run_library_in_agent_process(name, "davinci.agent:" + std::to_string(entity.v));
 }
 
