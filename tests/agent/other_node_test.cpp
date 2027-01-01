@@ -1427,11 +1427,7 @@ dv::code_process::once([](dv::World& w) {
 void unsupported_new(dv::World& w) { w.query<RemoteUnsupported>().each([](dv::Id, RemoteUnsupported& v) { v.value = -1; }); }
 dv::code_process::once([](dv::World& w) {
     w.query<const dv::Node>().each([&](dv::Id id, const dv::Node&) {
-#if defined(__aarch64__)
-        w.set(id, dv::Processor{dv::ProcessorType::X64});
-#else
-        w.set(id, dv::Processor{dv::ProcessorType::Arm64});
-#endif
+        w.set(id, dv::Processor{static_cast<dv::ProcessorType>(255)});
         w.replace_system(dv::Machine{id}, "unsupported replacement", unsupported_new);
     });
 });
