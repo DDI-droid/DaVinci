@@ -10,6 +10,8 @@
 
 #include "agent_board.hpp"
 #include "agent/wire.hpp"
+#include "davinci/lib/tree_systems.hpp"
+#include "davinci/payloads.hpp"
 #include "cross_source.hpp"
 
 using namespace agent_board;
@@ -69,6 +71,93 @@ private:
 };
 
 } // namespace
+
+TEST_CASE("cross processor placement gives each node its own library") {
+    AgentBoard board;
+    REQUIRE(board.attach());
+    World& w = *board.world;
+#if defined(__aarch64__)
+    constexpr ProcessorType host = ProcessorType::Arm64, foreign = ProcessorType::X64;
+    constexpr unsigned host_machine = 183, foreign_machine = 62;
+#else
+    constexpr ProcessorType host = ProcessorType::X64, foreign = ProcessorType::Arm64;
+    constexpr unsigned host_machine = 62, foreign_machine = 183;
+#endif
+    const auto machine = [&](ProcessorType processor) {
+        const Id id = w.create(board.root);
+        w.set(id, Node{});
+        w.set(id, Processor{processor});
+        w.set(id, TreeSystems{});
+        return id;
+    };
+    const Id first = machine(host), second = machine(foreign);
+    board.step();
+    const std::string source = std::string(kHeaders) + R"cpp(
+static void cross_node(dv::World& w) { w.query<dv::StepRate>().each([](dv::Id, dv::StepRate& rate) { rate.hz += 1; }); }
+)cpp" + "dv::code_process::system(dv::Machine{" + id_of(first) + "}, \"same cross system\", cross_node);\n" +
+                               "dv::code_process::system(dv::Machine{" + id_of(second) + "}, \"same cross system\", cross_node);\n";
+    const CompileResult put = board.compile(source);
+    REQUIRE_MESSAGE(put.ok, put.diagnostics);
+    const auto listed = [&](Id id) {
+        for (const auto& s : tree_systems::list(w, id).value_or(std::vector<tree_systems::Listed>{}))
+            if (s.name == "same cross system") return s;
+        return tree_systems::Listed{};
+    };
+    REQUIRE(board.step_until([&] { const auto s = listed(second); return bool(s.code) || s.crashed; }));
+    const auto a = listed(first), b = listed(second);
+    REQUIRE_MESSAGE(!b.crashed, b.why);
+    REQUIRE(a.code);
+    REQUIRE(b.code);
+    CHECK(a.code != b.code);
+    const auto elf_machine = [&](Hash128 hash) {
+        const PayloadBytes* bytes = w.payloads().fetch(hash, w.step_number());
+        REQUIRE(bytes);
+        REQUIRE(bytes->size() >= 20);
+        const auto* p = reinterpret_cast<const unsigned char*>(bytes->data());
+        REQUIRE(p[0] == 0x7f && p[1] == 'E' && p[2] == 'L' && p[3] == 'F');
+        return unsigned(p[18]) | (unsigned(p[19]) << 8);
+    };
+    CHECK(elf_machine(a.code) == host_machine);
+    CHECK(elf_machine(b.code) == foreign_machine);
+}
+
+TEST_CASE("cross processor placement keeps a target compile error on that system") {
+    AgentBoard board;
+    REQUIRE(board.attach());
+    World& w = *board.world;
+#if defined(__aarch64__)
+    constexpr ProcessorType host = ProcessorType::Arm64, foreign = ProcessorType::X64;
+    const std::string fail_target = "#if defined(__x86_64__)\n#error deliberate_target_error\n#endif\n";
+#else
+    constexpr ProcessorType host = ProcessorType::X64, foreign = ProcessorType::Arm64;
+    const std::string fail_target = "#if defined(__aarch64__)\n#error deliberate_target_error\n#endif\n";
+#endif
+    const auto machine = [&](ProcessorType processor) {
+        const Id id = w.create(board.root);
+        w.set(id, Node{});
+        w.set(id, Processor{processor});
+        w.set(id, TreeSystems{});
+        return id;
+    };
+    const Id first = machine(host), second = machine(foreign);
+    board.step();
+    const std::string source = fail_target + kHeaders + R"cpp(
+static void error_node(dv::World& w) { w.query<dv::StepRate>().each([](dv::Id, dv::StepRate& r) { r.hz += 1; }); }
+)cpp" + "dv::code_process::system(dv::Machine{" + id_of(first) + "}, \"cross error\", error_node);\n" +
+                               "dv::code_process::system(dv::Machine{" + id_of(second) + "}, \"cross error\", error_node);\n";
+    const CompileResult put = board.compile(source);
+    REQUIRE_MESSAGE(put.ok, put.diagnostics);
+    const auto listed = [&](Id id) {
+        for (const auto& s : tree_systems::list(w, id).value_or(std::vector<tree_systems::Listed>{}))
+            if (s.name == "cross error") return s;
+        return tree_systems::Listed{};
+    };
+    REQUIRE(board.step_until([&] { return listed(second).crashed; }));
+    const auto local = listed(first), target = listed(second);
+    CHECK(local.code);
+    CHECK_FALSE(local.crashed);
+    CHECK_MESSAGE(target.why.find("deliberate_target_error") != std::string::npos, target.why);
+}
 
 TEST_CASE("cross processor sessions stay warm and keep names apart") {
     AgentChild process;
