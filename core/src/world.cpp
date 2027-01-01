@@ -958,10 +958,10 @@ void World::ask_observe(Hears what, TypeId t, const std::string& name, PlainCode
     a.existing = settings.existing;
 }
 
-void World::remove_observer(const std::string& name) {
+void World::remove_observer(const std::string& name, bool agents_only) {
     if (asks_to_remove(name)) return stop_observer(name);
     each_observer(*this, [&](Observer& o) {
-        if (o.name == name) o.ended = to_tidy_ = true;
+        if (o.name == name && (!agents_only || o.settings.agents)) o.ended = to_tidy_ = true;
     });
     ++systems_version_;
 }
