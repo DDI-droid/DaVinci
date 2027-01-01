@@ -5,6 +5,7 @@
 #include <xxhash.h>
 
 #include "agent/agent_components.hpp"
+#include "agent/target_metadata.hpp"
 #include "davinci/bytes.hpp"
 #include "davinci/payloads.hpp"
 
@@ -135,15 +136,27 @@ std::string MachineSystems::put(const New& n, uint16_t agent) {
                 native.why = why;
                 native.crashed = !waiting;
                 list->push_back(std::move(native));
-                tree_systems::set_list(w_, n.machine, *list);
-                if (waiting) behind_.insert(n.machine.v);
-            } else if (!waiting) {
+            } else if (s->code) {
+                TargetMetadata state;
+                size_t prefix = 0;
+                if (!target_metadata(*s, state, prefix)) return "its existing native metadata cannot be read";
+                state.pending = waiting ? code->first : 0;
+                state.behavior = waiting ? n.behavior : 0;
+                state.observer = waiting ? std::move(native.observer) : std::vector<std::byte>{};
+                if (!set_target_metadata(*s, state)) return "its existing native metadata cannot be read";
                 s->why = why;
-                tree_systems::set_list(w_, n.machine, *list);
+            } else {
+                s->snippet = code->first;
+                s->behavior = n.behavior;
+                s->observer = std::move(native.observer);
+                s->why = why;
+                s->crashed = !waiting;
             }
+            tree_systems::set_list(w_, n.machine, *list);
+            if (waiting) behind_.insert(n.machine.v);
             return waiting ? std::string() : why;
         }
-        if (!native_bundle(code->second, n.machine, native)) return "a library that its code needs is not available";
+        if (!native_bundle(code->second, n.machine, native, &problem)) return problem.empty() ? "a library that its code needs is not available" : problem;
     }
     const Hash128 stored = store(code->second, n.machine);
     if (!stored) return "the board can't have a component that it uses";
@@ -202,7 +215,7 @@ Hash128 MachineSystems::store(const compiler::Code& code, Id machine) {
     return w_.payloads().put(code.ipad.module.data(), code.ipad.module.size(), w_.step_number());
 }
 
-bool MachineSystems::native_bundle(const compiler::Code& code, Id machine, Listed& system) {
+bool MachineSystems::native_bundle(const compiler::Code& code, Id machine, Listed& system, std::string* why) {
     Writer out;
     const std::string build = code.processor == compiler::kHostProcessor ? host_.session().build : host_.target_build(code.processor);
     if (build.empty()) return false;
@@ -218,7 +231,10 @@ bool MachineSystems::native_bundle(const compiler::Code& code, Id machine, Liste
             if (needed.processor != each.processor) {
                 std::string problem;
                 const auto* bytes = host_.target_code(each.processor, id, problem);
-                if (!bytes || !compiler::decode(*bytes, needed)) return false;
+                if (!bytes || !compiler::decode(*bytes, needed)) {
+                    if (why) *why = problem;
+                    return false;
+                }
             }
             if (!add(needed)) return false;
         }
@@ -231,6 +247,11 @@ bool MachineSystems::native_bundle(const compiler::Code& code, Id machine, Liste
     };
     if (!add(code)) return false;
     system.native = std::move(out.buf());
+    if (code.processor != compiler::kHostProcessor) {
+        const auto original = std::find_if(snippets.begin(), snippets.end(), [&](const KeptSnippet& s) { return s.id == code.id; });
+        compiler::Code host;
+        if (original == snippets.end() || !compiler::decode(original->code, host) || !set_target_metadata(system, TargetMetadata{.revision = host.number})) return false;
+    }
     return true;
 }
 
@@ -246,8 +267,14 @@ std::set<uint32_t> MachineSystems::snippets(const Registered& asked, uint16_t ag
         const std::optional<List> list = tree_systems::read(w_, systems.list);
         for (const KeptSnippet& s : host_.session().snippets)
             if (!list && !s.on_ipads.empty()) ids.insert(s.id);
-        for (const Listed& s : list.value_or(List{}))
+        for (const Listed& s : list.value_or(List{})) {
             if ((s.code || s.snippet) && !s.crashed && !replaced(s)) ids.insert(s.snippet);
+            if (s.code && w_.has<Node>(machine)) {
+                TargetMetadata state;
+                size_t prefix = 0;
+                if (target_metadata(s, state, prefix) && state.pending) ids.insert(state.pending);
+            }
+        }
     });
     return ids;
 }
@@ -275,36 +302,57 @@ bool MachineSystems::follow(Id machine) {
     bool ready = true;
     for (Listed& s : now) {
         if (!s.code && (!s.snippet || s.crashed)) continue;
-        const Processor* processor = w_.has<Node>(machine) ? w_.get<Processor>(machine) : nullptr;
-        if (w_.has<Node>(machine) && (!processor || processor->type == ProcessorType::None)) { ready = false; continue; }
+        const bool node = w_.has<Node>(machine);
+        const Processor* processor = node ? w_.get<Processor>(machine) : nullptr;
+        if (node && (!processor || processor->type == ProcessorType::None)) { ready = false; continue; }
         s.author_on = w_.author_enabled(s.author.agent);
-        const auto from = std::find_if(all.begin(), all.end(), [&](const KeptSnippet& each) { return each.id == s.snippet; });
+        TargetMetadata target;
+        size_t prefix = 0;
+        if (node && s.code && !target_metadata(s, target, prefix)) continue;
+        const uint32_t wanted = target.pending ? target.pending : s.snippet;
+        const auto from = std::find_if(all.begin(), all.end(), [&](const KeptSnippet& each) { return each.id == wanted; });
         compiler::Code code;
         if (from == all.end() || !compiler::decode(from->code, code)) continue;
         if (processor && library_for(code, *processor).empty()) {
+            if (s.code && !target.pending && target.revision == code.number) continue;
             std::string problem;
-            const auto* bytes = host_.target_code(uint8_t(processor->type), s.snippet, problem);
-            if (!bytes) {
-                if (problem.empty()) ready = false;
-                else { s.why = problem; s.crashed = true; }
-                continue;
-            }
-            if (!compiler::decode(*bytes, code) || library_for(code, *processor).empty()) {
-                s.why = "the target compiler returned no usable library";
-                s.crashed = true;
+            const auto* bytes = host_.target_code(uint8_t(processor->type), wanted, problem);
+            if (!bytes && problem.empty()) { ready = false; continue; }
+            if (bytes && (!compiler::decode(*bytes, code) || library_for(code, *processor).empty())) problem = "the target compiler returned no usable library";
+            if (!problem.empty()) {
+                s.why = problem;
+                if (target.pending && s.code) {
+                    target.pending = 0;
+                    target.behavior = 0;
+                    target.observer.clear();
+                    set_target_metadata(s, target);
+                } else s.crashed = true;
                 continue;
             }
         }
         if (const Hash128 stored = store(code, machine)) {
-            if (w_.has<Node>(machine)) {
+            if (node) {
                 Listed native;
-                if (!native_bundle(code, machine, native)) continue;
+                std::string problem;
+                if (!native_bundle(code, machine, native, &problem)) {
+                    if (problem.empty()) ready = false;
+                    else { s.why = problem; if (!s.code) s.crashed = true; }
+                    continue;
+                }
                 s.native = std::move(native.native);
                 s.libraries = std::move(native.libraries);
-                const auto behavior = std::find_if(from->on_ipads.begin(), from->on_ipads.end(), [&](const auto& one) { return one.first == s.name; });
-                if (behavior != from->on_ipads.end() && behavior->second) s.behavior = behavior->second;
+                if (target.pending) {
+                    s.snippet = target.pending;
+                    s.behavior = target.behavior;
+                    if (!target.observer.empty()) s.observer = std::move(target.observer);
+                    s.since = w_.step_number();
+                    s.crashed = false;
+                } else {
+                    const auto behavior = std::find_if(from->on_ipads.begin(), from->on_ipads.end(), [&](const auto& one) { return one.first == s.name; });
+                    if (behavior != from->on_ipads.end() && behavior->second) s.behavior = behavior->second;
+                }
             }
-            if (!s.code) s.why.clear();
+            if (!s.code || target.pending) s.why.clear();
             s.code = stored;
         }
     }
