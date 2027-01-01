@@ -609,6 +609,54 @@ dv::code_process::once([](dv::World& w) {
     CHECK_MESSAGE(main.tells(board, look(143), "order arrived"), (replace.output + text_of(other.log)));
 }
 
+TEST_CASE("other node code: run-once systems leave the list after running and stay gone after restart") {
+    MainNode main;
+    Asking pad(main.pairing());
+    const std::uint64_t board = open_new(pad, "First");
+    OtherNode other;
+    other.join(main);
+    REQUIRE_MESSAGE(main.tells(board, kNodes, kUp), text_of(other.log));
+    const Run put = clang(main.board(board), "", R"cpp(
+#include <stdexcept>
+#include "agent/api.hpp"
+#include "davinci/framework.hpp"
+#include "davinci/lib/tree_systems.hpp"
+struct RemoteOnce { int first = 0, later = 0; };
+static void once_remote(dv::World& w) { w.query<RemoteOnce>().each([](dv::Id, RemoteOnce& v) { ++v.first; }); }
+static void later_remote(dv::World& w) { w.query<RemoteOnce>().each([](dv::Id, RemoteOnce& v) { ++v.later; }); }
+static void failed_remote(dv::World&) { throw std::runtime_error("once deliberate failure"); }
+dv::code_process::once([](dv::World& w) {
+    w.query<const dv::Node>().each([&](dv::Id id, const dv::Node&) {
+        w.set(w.create(id), RemoteOnce{});
+        w.system(dv::Machine{id}, "remote once", once_remote, dv::once());
+        w.system(dv::Machine{id}, "remote once later", later_remote, dv::once_after(0.3));
+        w.system(dv::Machine{id}, "remote once failed", failed_remote, dv::once());
+        w.system(dv::Machine{id}, "remote once pending", later_remote, dv::once_after(3600));
+    });
+});
+)cpp");
+    REQUIRE_MESSAGE(put.code == 0, put.output);
+    const std::string look = R"cpp(
+    bool done = false, gone = false, failed = false;
+    w.query<const RemoteOnce>().each([&](dv::Id, const RemoteOnce& v) { done = v.first == 1 && v.later == 1; });
+    w.query<const dv::Node>().each([&](dv::Id id, const dv::Node&) {
+        bool first = false, later = false;
+        for (const auto& s : dv::tree_systems::list(w, id).value_or(std::vector<dv::tree_systems::Listed>{})) {
+            if (s.name == "remote once") first = true;
+            if (s.name == "remote once later") later = true;
+            if (s.name == "remote once failed" && s.why.find("once deliberate failure") != std::string::npos) failed = true;
+        }
+        gone = !first && !later;
+    });
+    if (done && gone && failed) dv::code_process::print("once finished and failure kept");
+)cpp";
+    REQUIRE_MESSAGE(main.tells(board, look, "once finished and failure kept"), (put.output + text_of(other.log)));
+    CHECK(other.node->stop() == 0);
+    other.start({});
+    REQUIRE_MESSAGE(main.tells(board, kNodes, kUp), text_of(other.log));
+    CHECK_MESSAGE(main.tells(board, look, "once finished and failure kept"), text_of(other.log));
+}
+
 TEST_CASE("other node code: an iPad still refuses code that only compiles natively") {
     MainNode main;
     Asking asking(main.pairing());
@@ -827,6 +875,116 @@ dv::code_process::once([](dv::World& w) {
     CHECK_MESSAGE(main.tells(board, reason, "observer error arrived"), (put.output + text_of(other.log)));
 }
 
+TEST_CASE("other node code: an observer missing from loaded code leaves its reason in the list") {
+    MainNode main;
+    Asking pad(main.pairing());
+    const std::uint64_t board = open_new(pad, "First");
+    OtherNode other;
+    other.join(main);
+    REQUIRE_MESSAGE(main.tells(board, kNodes, kUp), text_of(other.log));
+    const Run put = clang(main.board(board), "", R"cpp(
+#include "agent/api.hpp"
+#include "davinci/framework.hpp"
+#include "davinci/lib/routing.hpp"
+#include "davinci/lib/tree_systems.hpp"
+static void missing_observer(dv::World&, dv::Id, const dv::input::Tap&) {}
+dv::code_process::once([](dv::World& w) {
+    w.query<const dv::Node>().each([&](dv::Id id, const dv::Node&) { w.on<dv::input::Tap>(dv::Machine{id}, "missing remote observer", missing_observer); });
+});
+)cpp");
+    REQUIRE_MESSAGE(put.code == 0, put.output);
+    const Run corrupt = clang(main.board(board), "", R"cpp(
+dv::code_process::once([](dv::World& w) {
+    w.query<const dv::Node>().each([&](dv::Id id, const dv::Node&) {
+        auto list = dv::tree_systems::list(w, id);
+        if (!list) return;
+        for (auto& s : *list) if (s.name == "missing remote observer") { s.behavior = UINT64_MAX; ++s.since; }
+        dv::tree_systems::set_list(w, id, *list);
+    });
+});
+)cpp");
+    REQUIRE_MESSAGE(corrupt.code == 0, corrupt.output);
+    const std::string reason = R"cpp(
+    w.query<const dv::Node>().each([&](dv::Id id, const dv::Node&) {
+        for (const auto& s : dv::tree_systems::list(w, id).value_or(std::vector<dv::tree_systems::Listed>{}))
+            if (s.name == "missing remote observer" && !s.why.empty()) dv::code_process::print("missing observer reason arrived");
+    });
+)cpp";
+    CHECK_MESSAGE(main.tells(board, reason, "missing observer reason arrived"), (corrupt.output + text_of(other.log)));
+}
+
+TEST_CASE("other node code: an already loaded observer hears events during a successor load") {
+    MainNode main;
+    Asking pad(main.pairing());
+    const std::uint64_t board = open_new(pad, "First");
+    OtherNode other;
+    other.join(main);
+    REQUIRE_MESSAGE(main.tells(board, kNodes, kUp), text_of(other.log));
+    const Run base = clang(main.board(board), "", R"cpp(
+#include "agent/api.hpp"
+#include "davinci/framework.hpp"
+#include "davinci/lib/routing.hpp"
+struct RemoteDuringLoad { int value = 0; };
+struct RemoteAsyncDuringLoad { int value = 0; };
+static void hear_during_load(dv::World& w, dv::Id id, const dv::input::Tap&) { if (auto v = w.try_write<RemoteDuringLoad>(id)) ++v->value; }
+static void emit_during_load(dv::World& w) { w.query<const RemoteDuringLoad>().each([&](dv::Id id, const RemoteDuringLoad&) { w.emit(id, dv::input::Tap{}); }); }
+static void async_during_load(dv::World& w) {
+    dv::pull(w);
+    w.query<RemoteAsyncDuringLoad>().each([](dv::Id, RemoteAsyncDuringLoad& v) { v.value = 1; });
+    dv::push(w);
+    while (dv::wait(w)) {}
+}
+dv::code_process::once([](dv::World& w) {
+    w.query<const dv::Node>().each([&](dv::Id id, const dv::Node&) {
+        const dv::Id entity = w.create(id);
+        w.set(entity, RemoteDuringLoad{});
+        w.set(entity, RemoteAsyncDuringLoad{});
+        w.on<dv::input::Tap>(dv::Machine{id}, "hear during load", hear_during_load);
+        w.system(dv::Machine{id}, "emit during load", emit_during_load);
+    });
+});
+)cpp");
+    REQUIRE_MESSAGE(base.code == 0, base.output);
+    REQUIRE_MESSAGE(advances(main, board, "RemoteDuringLoad"), text_of(other.log));
+    const std::string loading = other.dir.path + "/observer-loading", gate = other.dir.path + "/observer-gate";
+    const std::string slow = R"cpp(
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <unistd.h>
+static int observer_gate = [] {
+    const char* data = std::getenv("XDG_DATA_HOME");
+    if (data && std::strcmp(data, ")cpp" + other.dir.path + R"cpp(") == 0) {
+        if (FILE* f = std::fopen(")cpp" + loading + R"cpp(", "w")) std::fclose(f);
+        while (access(")cpp" + gate + R"cpp(", F_OK) != 0) usleep(1000);
+    }
+    return 0;
+}();
+void observer_slow(dv::World&) {}
+)cpp";
+    const Run compiled = clang(main.board(board), "", slow);
+    REQUIRE_MESSAGE(compiled.code == 0, compiled.output);
+    const Run put = clang(main.board(board), "", R"cpp(
+dv::code_process::once([](dv::World& w) {
+    w.query<const dv::Node>().each([&](dv::Id id, const dv::Node&) { w.system(dv::Machine{id}, "observer slow", observer_slow); });
+});
+)cpp");
+    REQUIRE_MESSAGE(put.code == 0, put.output);
+    const bool started = within(kPatience, [&] { return std::filesystem::exists(loading); });
+    const Run async = started ? clang(main.board(board), "", R"cpp(
+dv::code_process::once([](dv::World& w) {
+    w.query<const dv::Node>().each([&](dv::Id id, const dv::Node&) { w.system(dv::Machine{id}, "async during load", async_during_load, dv::asynchronous); });
+});
+)cpp") : Run{};
+    const bool heard = started && advances(main, board, "RemoteDuringLoad");
+    const bool async_ran = started && main.tells(board, R"cpp(w.query<const RemoteAsyncDuringLoad>().each([](dv::Id, const RemoteAsyncDuringLoad& v) { if (v.value == 1) dv::code_process::print("async ran while loading"); });)cpp", "async ran while loading");
+    std::ofstream(gate) << "go";
+    REQUIRE_MESSAGE(started, text_of(other.log));
+    REQUIRE_MESSAGE(async.code == 0, async.output);
+    CHECK_MESSAGE(heard, text_of(other.log));
+    CHECK_MESSAGE(async_ran, text_of(other.log));
+}
+
 TEST_CASE("other node code: an observer hears events in its tree") {
     MainNode main;
     Asking pad(main.pairing());
@@ -1035,6 +1193,74 @@ dv::code_process::once([](dv::World& w) {
     REQUIRE(main.tells(board, look(3), "version arrived"));
     std::this_thread::sleep_for(1s);
     CHECK(main.told(board, look(3)).find("version arrived") != std::string::npos);
+}
+
+TEST_CASE("other node code: a newer system runs after a successor crashes on load") {
+    MainNode main;
+    Asking pad(main.pairing());
+    const std::uint64_t board = open_new(pad, "First");
+    OtherNode other;
+    other.join(main);
+    REQUIRE_MESSAGE(main.tells(board, kNodes, kUp), text_of(other.log));
+    const Run base = clang(main.board(board), "", R"cpp(
+#include "agent/api.hpp"
+#include "davinci/framework.hpp"
+#include "davinci/lib/tree_systems.hpp"
+struct RemoteAfterLoadCrash { int value = 0; };
+dv::code_process::once([](dv::World& w) {
+    w.query<const dv::Node>().each([&](dv::Id id, const dv::Node&) { w.set(w.create(id), RemoteAfterLoadCrash{}); });
+});
+)cpp");
+    REQUIRE_MESSAGE(base.code == 0, base.output);
+    const std::string loading = other.dir.path + "/crash-loading", gate = other.dir.path + "/crash-gate";
+    const std::string bad = R"cpp(
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <unistd.h>
+static int crash_on_remote_load = [] {
+    const char* data = std::getenv("XDG_DATA_HOME");
+    if (data && std::strcmp(data, ")cpp" + other.dir.path + R"cpp(") == 0) {
+        if (FILE* f = std::fopen(")cpp" + loading + R"cpp(", "w")) std::fclose(f);
+        while (access(")cpp" + gate + R"cpp(", F_OK) != 0) usleep(1000);
+        std::abort();
+    }
+    return 0;
+}();
+void load_crasher(dv::World&) {}
+)cpp";
+    const Run first = clang(main.board(board), "", bad);
+    REQUIRE_MESSAGE(first.code == 0, first.output);
+    const Run second = clang(main.board(board), "", R"cpp(
+void after_load_crash(dv::World& w) { w.query<RemoteAfterLoadCrash>().each([](dv::Id, RemoteAfterLoadCrash& v) { v.value = 1; }); }
+)cpp");
+    REQUIRE_MESSAGE(second.code == 0, second.output);
+    const Run start = clang(main.board(board), "", R"cpp(
+dv::code_process::once([](dv::World& w) {
+    w.query<const dv::Node>().each([&](dv::Id id, const dv::Node&) { w.system(dv::Machine{id}, "load crasher", load_crasher); });
+});
+)cpp");
+    REQUIRE_MESSAGE(start.code == 0, start.output);
+    const bool started = within(kPatience, [&] { return std::filesystem::exists(loading); });
+    if (!started) { std::ofstream(gate) << "go"; }
+    REQUIRE_MESSAGE(started, text_of(other.log));
+    const Run newer = clang(main.board(board), "", R"cpp(
+dv::code_process::once([](dv::World& w) {
+    w.query<const dv::Node>().each([&](dv::Id id, const dv::Node&) { w.system(dv::Machine{id}, "after load crash", after_load_crash); });
+});
+)cpp");
+    std::ofstream(gate) << "go";
+    REQUIRE_MESSAGE(newer.code == 0, newer.output);
+    const std::string look = R"cpp(
+    bool ran = false, reason = false;
+    w.query<const RemoteAfterLoadCrash>().each([&](dv::Id, const RemoteAfterLoadCrash& v) { ran = v.value == 1; });
+    w.query<const dv::Node>().each([&](dv::Id id, const dv::Node&) {
+        for (const auto& s : dv::tree_systems::list(w, id).value_or(std::vector<dv::tree_systems::Listed>{}))
+            if (s.name == "load crasher" && !s.why.empty()) reason = true;
+    });
+    if (ran && reason) dv::code_process::print("newer ran and crash was reported");
+)cpp";
+    CHECK_MESSAGE(main.tells(board, look, "newer ran and crash was reported"), (newer.output + text_of(other.log)));
 }
 
 TEST_CASE("other node code: successive systems run as each overlapping load finishes") {
