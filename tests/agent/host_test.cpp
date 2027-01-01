@@ -172,18 +172,19 @@ TEST_CASE("code process: a wrong-build remote successor ends without stopping th
     REQUIRE(b.step_until([&] { return b.host->attached() && !b.host->retiring() && b.host->pid() != running; }));
 }
 
-TEST_CASE("code process: an agentless session keeps known behaviors only for identical snippet code") {
+TEST_CASE("code process: an agentless session keeps known behaviors only for the same snippet ID and source") {
     HostSettings settings = test_settings();
     settings.with_agent = false;
     Board b(settings);
+    const std::string first("\0abcdefgh", 9), second("\0ijklmnop", 9), changed("\0qrstuvwx", 9);
     SessionState original;
-    original.snippets.push_back(KeptSnippet{.code = {std::byte{1}}, .id = 7, .behaviors = {11}, .functions = {12}});
-    original.snippets.push_back(KeptSnippet{.code = {std::byte{2}}, .id = 8, .behaviors = {21}, .functions = {22}});
+    original.snippets.push_back(KeptSnippet{.source = first, .code = {std::byte{1}}, .id = 7, .behaviors = {11}, .functions = {12}});
+    original.snippets.push_back(KeptSnippet{.source = second, .code = {std::byte{2}}, .id = 8, .behaviors = {21}, .functions = {22}});
     b.host->set_session(original);
     SessionState updated;
-    updated.snippets.push_back(KeptSnippet{.code = {std::byte{1}}, .id = 7});
-    updated.snippets.push_back(KeptSnippet{.code = {std::byte{3}}, .id = 8});
-    updated.snippets.push_back(KeptSnippet{.code = {std::byte{1}}, .id = 9});
+    updated.snippets.push_back(KeptSnippet{.source = first, .code = {std::byte{3}}, .id = 7});
+    updated.snippets.push_back(KeptSnippet{.source = changed, .code = {std::byte{2}}, .id = 8});
+    updated.snippets.push_back(KeptSnippet{.source = first, .code = {std::byte{1}}, .id = 9});
     b.host->set_session(updated);
     const auto& snippets = b.host->session().snippets;
     REQUIRE(snippets.size() == 3);
