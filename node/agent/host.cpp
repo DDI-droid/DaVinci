@@ -562,7 +562,18 @@ std::string Host::misfits(const std::vector<compiler::Unfit>& unfit) const {
 }
 
 void Host::set_session(SessionState s) {
-    if (!settings_.with_agent) ++session_version_;
+    if (!settings_.with_agent) {
+        ++session_version_;
+        for (KeptSnippet& next : s.snippets) {
+            if (!next.id) continue;
+            const auto old = std::find_if(session_.snippets.begin(), session_.snippets.end(), [&](const KeptSnippet& k) {
+                return k.id == next.id && k.code == next.code;
+            });
+            if (old == session_.snippets.end()) continue;
+            if (next.behaviors.empty()) next.behaviors = old->behaviors;
+            if (next.functions.empty()) next.functions = old->functions;
+        }
+    }
     session_ = std::move(s);
     uint32_t last = 0;
     for (const KeptSnippet& k : session_.snippets) last = std::max(last, k.id);
@@ -737,8 +748,9 @@ void Host::successor_ended(bool overdue) {
     c.load_overdue = overdue && c.faulted == Faulted::None;
     c.what = finish(next_, c.faulted, c.status);
     if (c.load_overdue) c.what = describe(Ending::LoadOverdue, c.status);
+    const size_t snippets_before = session_.snippets.size();
     blame(c, loading);
-    retiring_ = !settings_.with_agent && loaded_version != session_version_;
+    retiring_ = !settings_.with_agent && (loaded_version != session_version_ || session_.snippets.size() < snippets_before);
     if (on_crash) on_crash(c);
 }
 
