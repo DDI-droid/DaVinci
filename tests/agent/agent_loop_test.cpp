@@ -522,6 +522,56 @@ TEST_CASE("agent loop: a crash reports every outstanding parallel tool as unknow
     CHECK(std::count_if(entries->begin(), entries->end(), [](const auto& entry) { return entry.text == "tool one" || entry.text == "tool two"; }) == 2);
 }
 
+TEST_CASE("agent loop: a completed parallel tool is not reported unknown") {
+    AgentBoard b;
+    REQUIRE(b.attach());
+    const Id agent = agent_for(b);
+    REQUIRE(agent);
+    agents::ModelScript script;
+    script.calls = {{{0, agents::ModelEventKind::Tool, {}, "finished tool"}}, {{0, agents::ModelEventKind::Tool, {}, "unfinished tool"}}};
+    play(b, agent, script, 2);
+    REQUIRE(agents::send(*b.world, agent, b.counted, "start"));
+    REQUIRE(b.step_until([&] { return has_text(b, agent, "finished tool") && has_text(b, agent, "unfinished tool"); }));
+    const auto entries = agents::history(*b.world, agent);
+    REQUIRE(entries);
+    const auto finished = std::find_if(entries->begin(), entries->end(), [](const auto& entry) { return entry.text == "finished tool"; });
+    REQUIRE(finished != entries->end());
+    const auto config = *b.world->get<agents::ModelConfig>(agent);
+    b.world->set(agent, agents::ModelConfig{config.script, 0});
+    REQUIRE(agents::send(*b.world, agent, b.other, "result", finished->call, 255));
+    b.step();
+    const pid_t process = b.code_process_controller->host().agent_process().pid();
+    REQUIRE(process > 0);
+    REQUIRE(kill(process, SIGKILL) == 0);
+    REQUIRE(b.step_until([&] { return has_text(b, agent, "previous tool outcome unknown"); }));
+    const auto after = agents::history(*b.world, agent);
+    REQUIRE(after);
+    CHECK(std::count_if(after->begin(), after->end(), [](const auto& entry) { return entry.text == "previous tool outcome unknown"; }) == 1);
+}
+
+TEST_CASE("agent loop: changing the model keeps outstanding tool calls distinct") {
+    AgentBoard b;
+    REQUIRE(b.attach());
+    const Id agent = agent_for(b);
+    REQUIRE(agent);
+    agents::ModelScript first, second;
+    first.calls = {{{0, agents::ModelEventKind::Tool, {}, "first tool"}}};
+    second.calls = {{}, {{0, agents::ModelEventKind::Tool, {}, "second tool"}}, {}, {{0, agents::ModelEventKind::Text, {}, "after both"}}};
+    play(b, agent, first);
+    REQUIRE(agents::send(*b.world, agent, b.counted, "one"));
+    REQUIRE(b.step_until([&] { return has_text(b, agent, "first tool"); }));
+    play(b, agent, second);
+    REQUIRE(agents::send(*b.world, agent, b.counted, "two"));
+    REQUIRE(b.step_until([&] { return has_text(b, agent, "second tool"); }));
+    const pid_t process = b.code_process_controller->host().agent_process().pid();
+    REQUIRE(process > 0);
+    REQUIRE(kill(process, SIGKILL) == 0);
+    REQUIRE(b.step_until([&] { return has_text(b, agent, "after both"); }));
+    const auto entries = agents::history(*b.world, agent);
+    REQUIRE(entries);
+    CHECK(std::count_if(entries->begin(), entries->end(), [](const auto& entry) { return entry.text == "previous tool outcome unknown"; }) == 2);
+}
+
 TEST_CASE("agent loop: the agents' process starts again without making a new agent") {
     AgentBoard b;
     REQUIRE(b.attach());

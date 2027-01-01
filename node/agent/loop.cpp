@@ -38,7 +38,8 @@ void loop(World& w, Id agent) {
         push(w);
         if (!wait(w, agent, 0.1)) return;
     }
-    struct Active { uint64_t id; ModelRequest request; };
+    struct Active { uint64_t id, token; ModelRequest request; };
+    uint64_t next_token = 0;
     Hash128 script_hash;
     std::unique_ptr<Model> model;
     std::vector<Active> active;
@@ -86,7 +87,7 @@ void loop(World& w, Id agent) {
                         request.slot = i;
                         const uint64_t id = model->start(request);
                         if (id) {
-                            active.push_back({id, request});
+                            active.push_back({id, ++next_token, request});
                             const auto ns = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
                             w.send(agent, ModelStarted{uint64_t(ns), messages, words, i, uint32_t(request.conversations.size())});
                             pushed = true;
@@ -100,6 +101,9 @@ void loop(World& w, Id agent) {
             model->release(gate ? gate->value : 0);
         }
         if (model) for (const ModelEvent& event : model->poll()) {
+            const auto found = std::find_if(active.begin(), active.end(), [&](const Active& call) { return call.id == event.call; });
+            if (found == active.end()) continue;
+            const uint64_t token = found->token;
             if (event.piece.kind == ModelEventKind::End) {
                 std::erase_if(active, [&](const Active& call) { return call.id == event.call; });
                 const bool remains = std::any_of(active.begin(), active.end(), [&](const Active& call) {
@@ -109,7 +113,7 @@ void loop(World& w, Id agent) {
             }
             const Hash128 text = w.payloads().put(event.piece.text.data(), event.piece.text.size(), w.step_number());
             w.send(agent, ModelOutput{event.piece.target, text, script_hash, event.request.messages, event.request.words,
-                                     event.call, event.request.slot, event.index, uint8_t(event.piece.kind)});
+                                     token, event.request.slot, event.index, uint8_t(event.piece.kind)});
             pushed = true;
         }
         if (pushed) push(w);
