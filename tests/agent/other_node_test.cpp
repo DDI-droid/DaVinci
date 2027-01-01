@@ -987,6 +987,124 @@ dv::code_process::once([](dv::World& w) {
     CHECK(main.told(board, look(3)).find("version arrived") != std::string::npos);
 }
 
+TEST_CASE("other node code: systems sent while a successor loads both run without stopping the old one") {
+    MainNode main;
+    Asking pad(main.pairing());
+    const std::uint64_t board = open_new(pad, "First");
+    OtherNode other;
+    other.join(main);
+    REQUIRE_MESSAGE(main.tells(board, kNodes, kUp), text_of(other.log));
+    const Run base = clang(main.board(board), "", R"cpp(
+#include "agent/api.hpp"
+#include "davinci/framework.hpp"
+struct RemoteOverlap { int value = 0, first = 0, second = 0; };
+void overlap_old(dv::World& w) { w.query<RemoteOverlap>().each([](dv::Id, RemoteOverlap& v) { ++v.value; }); }
+dv::code_process::once([](dv::World& w) {
+    w.query<const dv::Node>().each([&](dv::Id id, const dv::Node&) {
+        w.set(w.create(id), RemoteOverlap{});
+        w.system(dv::Machine{id}, "overlap old", overlap_old);
+    });
+});
+)cpp");
+    REQUIRE_MESSAGE(base.code == 0, base.output);
+    REQUIRE_MESSAGE(main.tells(board, R"cpp(w.query<const RemoteOverlap>().each([](dv::Id, const RemoteOverlap& v) { if (v.value > 20) dv::code_process::print("old runs"); });)cpp", "old runs"), text_of(other.log));
+    const std::string loading = other.dir.path + "/loading", release = other.dir.path + "/release", submitted = main.dir.path + "/submitted";
+    const std::string first = R"cpp(
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <unistd.h>
+static int overlap_loading = [] {
+    const char* data = std::getenv("XDG_DATA_HOME");
+    if (data && std::strcmp(data, ")cpp" + other.dir.path + R"cpp(") == 0) {
+        if (FILE* f = std::fopen(")cpp" + loading + R"cpp(", "w")) std::fclose(f);
+        usleep(300000);
+        while (access(")cpp" + release + R"cpp(", F_OK) != 0) usleep(1000);
+    }
+    return 0;
+}();
+void overlap_first(dv::World& w) { w.query<RemoteOverlap>().each([](dv::Id, RemoteOverlap& v) { v.first = 1; }); }
+)cpp";
+    const Run one = clang(main.board(board), "", first);
+    REQUIRE_MESSAGE(one.code == 0, one.output);
+    const Run two = clang(main.board(board), "", R"cpp(
+void overlap_second(dv::World& w) { w.query<RemoteOverlap>().each([](dv::Id, RemoteOverlap& v) { v.second = 1; }); }
+)cpp");
+    REQUIRE_MESSAGE(two.code == 0, two.output);
+    const std::string send = R"cpp(
+#include <chrono>
+#include <cstdio>
+#include <unistd.h>
+dv::code_process::once([](dv::World& w) {
+    w.query<const dv::Node>().each([&](dv::Id id, const dv::Node&) { w.system(dv::Machine{id}, "overlap first", overlap_first); });
+});
+dv::code_process::system("queue overlap second", [](dv::World& w) {
+    static auto seen = std::chrono::steady_clock::time_point{};
+    if (access(")cpp" + loading + R"cpp(", F_OK) != 0) return;
+    if (seen == std::chrono::steady_clock::time_point{}) seen = std::chrono::steady_clock::now();
+    if (std::chrono::steady_clock::now() - seen < std::chrono::milliseconds(100)) return;
+    w.query<const dv::Node>().each([&](dv::Id id, const dv::Node&) { w.system(dv::Machine{id}, "overlap second", overlap_second); });
+    if (FILE* f = std::fopen(")cpp" + submitted + R"cpp(", "w")) std::fclose(f);
+    w.remove_system("queue overlap second");
+});
+)cpp";
+    const Run trigger = clang(main.board(board), "", send);
+    REQUIRE_MESSAGE(trigger.code == 0, trigger.output);
+    const bool queued = within(kPatience, [&] { return std::filesystem::exists(submitted); });
+    const bool went_on = queued && advances(main, board, "RemoteOverlap");
+    std::ofstream(release) << "go";
+    REQUIRE_MESSAGE(queued, text_of(other.log));
+    CHECK_MESSAGE(went_on, text_of(other.log));
+    const std::string both = R"cpp(w.query<const RemoteOverlap>().each([](dv::Id, const RemoteOverlap& v) { if (v.first && v.second) dv::code_process::print("overlap both ran"); });)cpp";
+    CHECK_MESSAGE(main.tells(board, both, "overlap both ran"), text_of(other.log));
+}
+
+TEST_CASE("other node code: an unsupported replacement leaves its reason without stopping the old system") {
+    MainNode main;
+    Asking pad(main.pairing());
+    const std::uint64_t board = open_new(pad, "First");
+    OtherNode other;
+    other.join(main);
+    REQUIRE_MESSAGE(main.tells(board, kNodes, kUp), text_of(other.log));
+    const Run first = clang(main.board(board), "", R"cpp(
+#include "agent/api.hpp"
+#include "davinci/framework.hpp"
+#include "davinci/lib/tree_systems.hpp"
+struct RemoteUnsupported { int value = 0; };
+void unsupported_old(dv::World& w) { w.query<RemoteUnsupported>().each([](dv::Id, RemoteUnsupported& v) { ++v.value; }); }
+dv::code_process::once([](dv::World& w) {
+    w.query<const dv::Node>().each([&](dv::Id id, const dv::Node&) {
+        w.set(w.create(id), RemoteUnsupported{});
+        w.system(dv::Machine{id}, "unsupported replacement", unsupported_old);
+    });
+});
+)cpp");
+    REQUIRE_MESSAGE(first.code == 0, first.output);
+    REQUIRE_MESSAGE(advances(main, board, "RemoteUnsupported"), text_of(other.log));
+    const Run replace = clang(main.board(board), "", R"cpp(
+void unsupported_new(dv::World& w) { w.query<RemoteUnsupported>().each([](dv::Id, RemoteUnsupported& v) { v.value = -1; }); }
+dv::code_process::once([](dv::World& w) {
+    w.query<const dv::Node>().each([&](dv::Id id, const dv::Node&) {
+#if defined(__aarch64__)
+        w.set(id, dv::Processor{dv::ProcessorType::X64});
+#else
+        w.set(id, dv::Processor{dv::ProcessorType::Arm64});
+#endif
+        w.replace_system(dv::Machine{id}, "unsupported replacement", unsupported_new);
+    });
+});
+)cpp");
+    REQUIRE_MESSAGE(replace.code == 0, replace.output);
+    const std::string reason = R"cpp(
+    w.query<const dv::Node>().each([&](dv::Id id, const dv::Node&) {
+        for (const auto& s : dv::tree_systems::list(w, id).value_or(std::vector<dv::tree_systems::Listed>{}))
+            if (s.name == "unsupported replacement" && s.why.find("processor") != std::string::npos && !s.crashed) dv::code_process::print("replacement reason arrived");
+    });
+)cpp";
+    CHECK_MESSAGE(main.tells(board, reason, "replacement reason arrived"), (replace.output + text_of(other.log)));
+    CHECK_MESSAGE(advances(main, board, "RemoteUnsupported"), text_of(other.log));
+}
+
 TEST_CASE("other node code: a different processor leaves its reason on the system list") {
     MainNode main;
     Asking pad(main.pairing());
