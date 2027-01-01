@@ -668,11 +668,14 @@ jobs:
         run: |
           cmake -S . -B build -G Ninja -DCMAKE_TOOLCHAIN_FILE=cmake/any-linux.cmake "-DDV_BASE=$RUNNER_TEMP/base" "-DDV_BASE_OPENSSL=$RUNNER_TEMP/openssl" -DCMAKE_BUILD_TYPE=RelWithDebInfo -DDV_WERROR=ON -DDV_BUILD_BENCH=OFF -DDV_BUILD_CODE_PROCESS=ON
           cmake --build build -j 4 --target davinci-code-process
-          { echo DV_EXPORTS_V1; nm -D --defined-only --format=just-symbols build/node/agent/davinci-code-process | sed 's/@.*//' | sort -u; } > "$RUNNER_TEMP/exports"
+          mkdir -p "$RUNNER_TEMP/node-exports"
+          { echo DV_EXPORTS_V1; nm -D --defined-only --format=just-symbols build/node/agent/davinci-code-process | sed 's/@.*//' | sort -u; } > "$RUNNER_TEMP/node-exports/exports"
+          readelf -n build/node/agent/davinci-code-process | awk '/Build ID:/ {print $3}' > "$RUNNER_TEMP/node-exports/code-build"
+          test -s "$RUNNER_TEMP/node-exports/code-build"
       - uses: actions/upload-artifact@v4
         with:
           name: node-exports-${{ matrix.arch }}
-          path: ${{ runner.temp }}/exports
+          path: ${{ runner.temp }}/node-exports/
           if-no-files-found: error
 
   # The programs the user runs, for x64 and arm64: built on glibc 2.28, tried here as the user runs them on clean systems, and kept as one archive each.
@@ -773,10 +776,13 @@ jobs:
           cp -r "$RUNNER_TEMP/base/headers" "$PROGRAMS"
           for arch in x64 arm64; do
             cp "target-exports/node-exports-$arch/exports" "$PROGRAMS/headers/targets/$arch/exports"
+            cp "target-exports/node-exports-$arch/code-build" "$PROGRAMS/headers/targets/$arch/code-build"
             cp "$PROGRAMS/headers/targets/$arch/packages.txt" "$PROGRAMS/licenses/target-packages-$arch.txt"
           done
           { echo DV_EXPORTS_V1; nm -D --defined-only --format=just-symbols "$PROGRAMS/davinci-code-process" | sed 's/@.*//' | sort -u; } > "$RUNNER_TEMP/actual-exports"
           diff -u "$PROGRAMS/headers/targets/${{ matrix.arch }}/exports" "$RUNNER_TEMP/actual-exports"
+          readelf -n "$PROGRAMS/davinci-code-process" | awk '/Build ID:/ {print $3}' > "$RUNNER_TEMP/actual-build"
+          diff -u "$PROGRAMS/headers/targets/${{ matrix.arch }}/code-build" "$RUNNER_TEMP/actual-build"
           printf '%s\n' 'Both target package lists are from conda-forge; paths and checksums name the binary packages.' 'GCC libraries: gcc-libraries-COPYING3 and gcc-libraries-RUNTIME.LIBRARY.EXCEPTION.' 'glibc headers and libraries: glibc-headers-COPYING.LIB; Linux headers: linux-headers-COPYING.' > "$PROGRAMS/licenses/target-licenses.txt"
           cp -r build/node/shaders "$PROGRAMS"
           cp -r build/node/python/davinci "$PROGRAMS/python"

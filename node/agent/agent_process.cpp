@@ -129,7 +129,8 @@ bool AgentProcess::compile_for(uint8_t processor) {
         if (!s.rests) again.snippets.push_back(s.id);
     if (again.snippets.empty()) return false;
     target_ = processor;
-    process_->send(Msg::Open, encode(OpenRequest{exports_, uint32_t(deadline_.count()), 1, processor, true}));
+    last_target_request_ = OpenRequest{exports_, uint32_t(deadline_.count()), 1, processor, true};
+    process_->send(Msg::Open, encode(*last_target_request_));
     for (const KeptSnippet& s : session_.snippets) {
         compiler::Code code;
         if (!compiler::decode(without_library(s), code)) continue;

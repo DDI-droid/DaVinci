@@ -204,7 +204,9 @@ Hash128 MachineSystems::store(const compiler::Code& code, Id machine) {
 
 bool MachineSystems::native_bundle(const compiler::Code& code, Id machine, Listed& system) {
     Writer out;
-    out.str(host_.session().build);
+    const std::string build = code.processor == compiler::kHostProcessor ? host_.session().build : host_.target_build(code.processor);
+    if (build.empty()) return false;
+    out.str(build);
     std::set<uint32_t> seen;
     const auto& snippets = host_.session().snippets;
     const std::function<bool(const compiler::Code&)> add = [&](const compiler::Code& each) {

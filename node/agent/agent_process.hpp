@@ -51,6 +51,7 @@ public:
     pid_t pid() const { return process_ ? process_->pid() : 0; }
     // How many compiles it was ever asked for.
     uint64_t compiles() const { return compiles_; }
+    const std::optional<OpenRequest>& last_target_request() const { return last_target_request_; }
 
     std::function<void(CompiledCode)> on_compiled;
     // The snippets are its `users`.
@@ -91,6 +92,7 @@ private:
     // The compiler's own number for its next compile, from which another agent process goes on.
     uint32_t next_number_ = 1;
     uint8_t target_ = 0;
+    std::optional<OpenRequest> last_target_request_;
     // When it was last asked, answered, began a compile, or took in more of what it was sent, and how much of that was left then.
     Clock::time_point went_on_{};
     size_t unsent_ = 0;

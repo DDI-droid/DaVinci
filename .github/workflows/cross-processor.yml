@@ -35,12 +35,15 @@ jobs:
         run: |
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DDV_WERROR=ON -DDV_BUILD_BENCH=OFF
           cmake --build build --target davinci-code-process dv_cross_layout -- -k 0
-          { echo DV_EXPORTS_V1; nm -D --defined-only --format=just-symbols build/node/agent/davinci-code-process | sed 's/@.*//' | sort -u; } > "$RUNNER_TEMP/exports"
+          mkdir -p "$RUNNER_TEMP/node-exports"
+          { echo DV_EXPORTS_V1; nm -D --defined-only --format=just-symbols build/node/agent/davinci-code-process | sed 's/@.*//' | sort -u; } > "$RUNNER_TEMP/node-exports/exports"
+          readelf -n build/node/agent/davinci-code-process | awk '/Build ID:/ {print $3}' > "$RUNNER_TEMP/node-exports/code-build"
+          test -s "$RUNNER_TEMP/node-exports/code-build"
           ./build/tests/compiler/dv_cross_layout | tee "$RUNNER_TEMP/layout.txt"
       - uses: actions/upload-artifact@v4
         with:
           name: target-exports-${{ matrix.arch }}
-          path: ${{ runner.temp }}/exports
+          path: ${{ runner.temp }}/node-exports/
           if-no-files-found: error
       - uses: actions/upload-artifact@v4
         with:
@@ -124,6 +127,7 @@ jobs:
           cmake --build build --target dv_cross_run -- -k 0
           for arch in x64 arm64; do
             { echo DV_EXPORTS_V1; nm -D --defined-only --format=just-symbols build/node/agent/davinci-code-process | sed 's/@.*//' | sort -u; } > "$DV_TEST_TARGETS/$arch/exports"
+            readelf -n build/node/agent/davinci-code-process | awk '/Build ID:/ {print $3}' > "$DV_TEST_TARGETS/$arch/code-build"
           done
       - name: Load and run the system in the real code process
         env:
