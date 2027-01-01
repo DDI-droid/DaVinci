@@ -383,6 +383,34 @@ TEST_CASE("compiled code: a board that opens again runs from the saved code, and
     all_run(b, 4);
 }
 
+TEST_CASE("compiled code: a saved session from another processor is recompiled and runs") {
+    AgentBoard b;
+    REQUIRE(b.attach());
+    fill(b, 2);
+    all_run(b, 2);
+    SessionState saved = host(b).session();
+    saved.processor = dv::compiler::kHostProcessor == 1 ? 2 : 1;
+    for (KeptSnippet& snippet : saved.snippets) {
+        dv::compiler::Code code;
+        REQUIRE(dv::compiler::decode(snippet.code, code));
+        code.processor = saved.processor;
+        snippet.code = dv::compiler::encode(code);
+    }
+    b.code_process_controller.reset();
+    SessionRecord(*b.world, b.root).write(saved, SessionPart::Snippets);
+    b.open();
+    REQUIRE(b.attach());
+    CHECK(host(b).agent_process().compiles() == 2);
+    REQUIRE(host(b).session().processor == dv::compiler::kHostProcessor);
+    for (const KeptSnippet& snippet : host(b).session().snippets) {
+        dv::compiler::Code code;
+        REQUIRE(dv::compiler::decode(snippet.code, code));
+        REQUIRE(code.processor == dv::compiler::kHostProcessor);
+        REQUIRE_FALSE(code.library.empty());
+    }
+    all_run(b, 2);
+}
+
 TEST_CASE("compiled code: compiles go through beside threads that wait for, read and write agents' replies all the time") {
     HostSettings settings = test_settings();
     settings.agent_program = DV_TEST_AGENT_PROCESS;
