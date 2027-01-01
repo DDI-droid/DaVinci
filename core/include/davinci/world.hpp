@@ -689,7 +689,7 @@ public:
         on_remove<T>(Id{}, std::move(name), std::forward<F>(fn), author);
     }
     template <class T, class F> void on_remove(F&& fn, Author author = {}) { on_remove<T>(Id{}, {}, std::forward<F>(fn), author); }
-    void remove_observer(const std::string& name);
+    void remove_observer(const std::string& name, bool agents_only = false);
     bool has_observer(const std::string& name) const;
 
     // What a turn of agents' code, or an asynchronous system on its copy, asks of the systems and observers, for the process that runs them.
