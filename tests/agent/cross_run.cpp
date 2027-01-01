@@ -118,7 +118,7 @@ static void cross_node(dv::World& w) { w.query<dv::StepRate>().each([](dv::Id, d
         REQUIRE(bytes);
         REQUIRE(bytes->size() >= 20);
         const auto* p = reinterpret_cast<const unsigned char*>(bytes->data());
-        REQUIRE(p[0] == 0x7f && p[1] == 'E' && p[2] == 'L' && p[3] == 'F');
+        REQUIRE((p[0] == 0x7f && p[1] == 'E' && p[2] == 'L' && p[3] == 'F'));
         return unsigned(p[18]) | (unsigned(p[19]) << 8);
     };
     CHECK(elf_machine(a.code) == host_machine);
