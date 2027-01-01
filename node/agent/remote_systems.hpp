@@ -91,7 +91,7 @@ public:
         host_.poll();
         shown_.show(w_, host_, observers_.names(), !systems_.empty() || !observers_.empty(), 0);
         telling_.tell();
-        if (auto list = tree_systems::list(w_, machine_))
+        if (auto list = machine_ && w_.alive(machine_) ? tree_systems::list(w_, machine_) : std::nullopt)
             for (const auto& s : *list)
                 if (s.code && s.runs() && s.how_often.once && ended_.contains(s.name)) asynchronous_[s.name] = {s.code, s.since};
         std::erase_if(asynchronous_, [&](const auto& each) {
