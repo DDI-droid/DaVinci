@@ -83,7 +83,7 @@ DV_FIELDS(host_probe::Probe, f, d3, live, tag, big, name, raw, who, shape, at, u
 TEST_CASE("compile: an exports manifest supplies code process names") {
     const ScratchDir dir;
     const std::string manifest = dir.path + "/exports";
-    std::ofstream(manifest) << "DV_EXPORTS_V1\nmanifest_function\n";
+    std::ofstream(manifest) << "DV_EXPORTS_V2\nbuild " << std::string(40, 'a') << "\nmanifest_function\n";
     Settings s = settings();
     s.exports.push_back(manifest);
     std::string error;
