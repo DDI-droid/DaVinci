@@ -226,6 +226,7 @@ TEST_CASE("agent loop: a newer message fences late text, tools and speech withou
     CHECK_FALSE(has_text(b, agent, "stale text"));
     CHECK_FALSE(has_text(b, agent, "stale tool"));
     CHECK_FALSE(has_text(b, agent, "stale speech"));
+    CHECK_FALSE(b.world->has<agents::Receipts>(agent));
     CHECK(has_text(b, worker, "handed off"));
 }
 
@@ -425,6 +426,28 @@ TEST_CASE("agent loop: a tool interrupted by a process crash is unknown and not 
     CHECK_FALSE(b.world->has<agents::PendingTool>(agent));
 }
 
+TEST_CASE("agent loop: a saved board reports an unfinished tool as unknown after restart") {
+    AgentBoard b;
+    ScratchDir disk;
+    auto saver = std::make_unique<save::Saver>(*b.world, disk.path, 1);
+    REQUIRE(b.attach());
+    const Id agent = agent_for(b);
+    REQUIRE(agent);
+    agents::ModelScript script;
+    script.calls = {{{0, agents::ModelEventKind::Tool, {}, "once only"}}, {{0, agents::ModelEventKind::Text, {}, "saw unknown"}}};
+    play(b, agent, script);
+    REQUIRE(agents::send(*b.world, agent, b.counted, "start"));
+    REQUIRE(b.step_until([&] { return b.world->has<agents::PendingTool>(agent) && has_text(b, agent, "once only"); }));
+    b.step();
+    restart_from_disk(b, saver, disk.path);
+    REQUIRE(b.attach());
+    REQUIRE(b.step_until([&] { return has_text(b, agent, "previous tool outcome unknown"); }));
+    REQUIRE(b.step_until([&] { return has_text(b, agent, "saw unknown"); }));
+    const auto entries = agents::history(*b.world, agent);
+    REQUIRE(entries);
+    CHECK(std::count_if(entries->begin(), entries->end(), [](const auto& entry) { return entry.text == "once only"; }) == 1);
+}
+
 TEST_CASE("agent loop: a crash reports every outstanding parallel tool as unknown") {
     AgentBoard b;
     REQUIRE(b.attach());
@@ -473,6 +496,18 @@ TEST_CASE("agent loop: an iPad gets its agent when its board arrives later") {
     const std::string name = "system_ipad_" + std::to_string(ipad.device()) + "_interaction_agent";
     CHECK_FALSE(b.world->has_system(name));
     b.world->create(ipad, machines::Board{});
+    CHECK(b.step_until([&] { return b.world->has_system(name); }));
+}
+
+TEST_CASE("agent loop: a board gets its interaction agent when its iPad arrives later") {
+    AgentBoard b;
+    REQUIRE(b.attach());
+    const Id ipad = b.world->create();
+    b.world->create(ipad, machines::Board{});
+    b.step();
+    const std::string name = "system_ipad_" + std::to_string(ipad.device()) + "_interaction_agent";
+    CHECK_FALSE(b.world->has_system(name));
+    b.world->set(ipad, IPad{});
     CHECK(b.step_until([&] { return b.world->has_system(name); }));
 }
 

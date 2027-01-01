@@ -59,6 +59,7 @@ std::unique_ptr<CodeProcessController> CodeProcessController::open(SharedWorld& 
 
 CodeProcessController::~CodeProcessController() {
     w_.remove_observer("dv.agents.board");
+    w_.remove_observer("dv.agents.ipad");
     for (const char* name : {"dv.agents.message", "dv.agents.conversation", "dv.agents.started", "dv.agents.recover_tool", "dv.agents.output", "dv.agents.checked_output"}) w_.remove_observer(name);
     for (const char* name : {"dv.code_process", "dv.code_process.observers"}) w_.remove_system(name);
 }
@@ -86,14 +87,14 @@ void CodeProcessController::open_systems() {
 void CodeProcessController::open_agents() {
     agents::install(w_);
     add_agent({});
-    const auto board_added = [this](World& w, Id board) {
-        const Id ipad = w.parent(board);
-        if (ipad && w.has<IPad>(ipad)) add_agent(ipad);
+    const auto check_ipad = [this](World& w, Id ipad) {
+        if (ipad && w.has<IPad>(ipad) && machines::board_of(w, ipad)) add_agent(ipad);
     };
     std::vector<Id> boards;
     w_.query<const machines::Board>().each([&](Id id, const machines::Board&) { boards.push_back(id); });
-    for (Id board : boards) board_added(w_, board);
-    w_.on_add<machines::Board>("dv.agents.board", board_added);
+    for (Id board : boards) check_ipad(w_, w_.parent(board));
+    w_.on_add<machines::Board>("dv.agents.board", [check_ipad](World& w, Id board) { check_ipad(w, w.parent(board)); });
+    w_.on_add<IPad>("dv.agents.ipad", check_ipad);
 }
 
 void CodeProcessController::add_agent(Id ipad) {
