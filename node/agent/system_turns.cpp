@@ -60,6 +60,25 @@ struct SystemTurns::Known final : QuerySystem {
     std::optional<SystemOutcome> out;
 };
 
+void ShownSystems::show(World& w, Host& host, const std::vector<std::string>& observers, bool active, uint16_t agent) {
+    if (!host.attached() || !active) return;
+    const std::pair<pid_t, uint64_t> now{host.pid(), w.systems_version()}, last = std::exchange(shown_, now);
+    if (last == now) return;
+    std::vector<std::byte> list = encode(World::Mirrored{w.systems(), w.library(), observers, w.authors_off()});
+    if (last.first == now.first && list == list_) return;
+    const std::span<std::byte> message = host.message();
+    if (list.size() > message.size()) {
+        if (!std::exchange(too_long_, true))
+            host.tell(agent, "the list of systems is too long to show agents' code, which goes on seeing the last one that fitted: " + std::to_string(list.size()) +
+                                 " bytes, and " + std::to_string(message.size()) + " fit");
+        return;
+    }
+    too_long_ = false;
+    std::memcpy(message.data(), list.data(), list.size());
+    list_ = std::move(list);
+    host.call(kShowSystems, list_.size());
+}
+
 SystemTurns::SystemTurns(World& w, Host& host, Telling& telling) : w_(w), host_(host), telling_(telling) {
     on_async_news(
         w_, [this](const std::string& system, Author author, const std::string& what, bool ended) { heard(system, author.agent, what, ended); },

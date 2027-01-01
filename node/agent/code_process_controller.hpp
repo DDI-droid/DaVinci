@@ -36,7 +36,6 @@ private:
     // What agents' code asked of the systems and observers.
     void carry_out(const Registered& asked, uint16_t agent);
     void keep_session();
-    void show_systems();
 
     World& w_;
     SessionRecord record_;
@@ -48,11 +47,10 @@ private:
     ObserverTurns observers_;
     DrawingFailures drawing_failures_;
     std::unique_ptr<CliServer> cli_;
-    // World::systems_version() as the session last kept the list, and as which code process was last shown it, with what it was shown.
+    // World::systems_version() as the session last kept the list.
     std::optional<uint64_t> kept_;
-    std::pair<pid_t, uint64_t> shown_;
-    std::vector<std::byte> shown_list_;
-    bool opened_ = false, list_too_long_ = false;
+    ShownSystems shown_;
+    bool opened_ = false;
     // Whose snippet compiled last.
     uint16_t last_agent_ = 0;
 };
