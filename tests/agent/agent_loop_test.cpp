@@ -45,6 +45,19 @@ TEST_CASE("agent loop: reopening the agent process keeps one main agent") {
     CHECK(found == 1);
 }
 
+TEST_CASE("agent loop: stopping the library agent remains stopped on reopen") {
+    AgentBoard b;
+    REQUIRE(b.attach());
+    b.world->stop_system("system_main_board_agent");
+    b.code_process_controller.reset();
+    b.open();
+    REQUIRE(b.attach());
+    bool running = false;
+    for (const auto& system : b.world->systems()) running |= system.name == "system_main_board_agent";
+    CHECK_FALSE(running);
+    CHECK(b.world->in_library("system_main_board_agent"));
+}
+
 TEST_CASE("agent loop: the agents' process starts again without making a new agent") {
     AgentBoard b;
     REQUIRE(b.attach());
@@ -62,6 +75,17 @@ TEST_CASE("agent loop: the agents' process starts again without making a new age
     }));
     CHECK(b.world->alive(entity));
     CHECK(b.world->has_system("system_main_board_agent"));
+}
+
+TEST_CASE("agent loop: an iPad gets its agent when its board arrives later") {
+    AgentBoard b;
+    REQUIRE(b.attach());
+    const Id ipad = b.world->create({}, IPad{});
+    b.step();
+    const std::string name = "system_ipad_" + std::to_string(ipad.device()) + "_interaction_agent";
+    CHECK_FALSE(b.world->has_system(name));
+    b.world->create(ipad, machines::Board{});
+    CHECK(b.step_until([&] { return b.world->has_system(name); }));
 }
 
 TEST_CASE("agent loop: an iPad on the board has its own waiting interaction agent") {
