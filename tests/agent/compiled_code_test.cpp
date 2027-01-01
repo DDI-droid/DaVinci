@@ -7,6 +7,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <utility>
 
 #include "agent_board.hpp"
@@ -381,6 +382,10 @@ TEST_CASE("compiled code: a board that opens again runs from the saved code, and
     const CompileResult next = b.compile(nth(b, 3));
     CHECK_MESSAGE(next.ok, next.diagnostics);
     all_run(b, 4);
+}
+
+TEST_CASE("compiled code: the native program has signed char") {
+    CHECK(std::numeric_limits<char>::is_signed);
 }
 
 TEST_CASE("compiled code: a saved session from another processor is recompiled and runs") {
