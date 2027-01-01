@@ -138,6 +138,14 @@ void unsaved_photo_survives_restart(bool with_second) {
                 copy = dv::share::in_tree(w, photo, second_machine);
                 return copy && second.world->alive(copy) && second.world->has<dv::image::Image>(copy);
             }));
+            const Id end = dv::machines::end_to(*second.world, second.network->machine(), dv::kMainMachine);
+            REQUIRE(end);
+            const dv::ConnectionState* state = second.world->get<dv::ConnectionState>(end);
+            REQUIRE(state);
+            dv::ConnectionState changed = *state;
+            ++changed.rtt_us;
+            second.world->set(end, changed);
+            REQUIRE(forest.until([&] { return second.sync->outbox() > 0; }));
             second.world->payloads().fetch(file, second.world->step_number());
             REQUIRE(forest.until([&] { return second.world->payloads().has(file); }));
         }
