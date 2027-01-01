@@ -1,0 +1,23 @@
+name: other node review red
+on: [push, workflow_dispatch]
+jobs:
+  probe:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: Toolchain
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
+          sudo apt-get update -qq -o Acquire::Retries=3
+          sudo apt-get install -y -qq ninja-build libssl-dev llvm-18-dev libclang-18-dev libclang-cpp18-dev libclang-common-18-dev liblld-18-dev zlib1g-dev libzstd-dev
+      - name: Configure
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DDV_WERROR=ON -DDV_BUILD_BENCH=OFF -DDV_BUILD_CODE_PROCESS=ON -DDV_BUILD_QUIC=ON
+      - name: Build
+        run: cmake --build build --target dv_code_process_tests
+      - name: New tests before fix
+        run: |
+          ulimit -c 0
+          timeout 1200 stdbuf -oL ./build/tests/agent/dv_code_process_tests --duration=true '-tc=code process: an agentless session keeps*,other node code: a latest-session load crash*'
