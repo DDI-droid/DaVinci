@@ -10,7 +10,7 @@ permissions:
 
 jobs:
   apple-probe:
-    if: github.ref == 'refs/heads/probe/experience-apple'
+    if: startsWith(github.ref, 'refs/heads/probe/experience-apple')
     runs-on: macos-latest
     timeout-minutes: 8
     steps:
