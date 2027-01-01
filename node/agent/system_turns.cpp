@@ -223,10 +223,12 @@ void SystemTurns::start_own(const std::string& name, uint16_t agent) {
 void SystemTurns::replace(const SystemEntry& s, uint16_t agent) {
     if (!replaceable(s.name)) return;
     if (!s.behavior) return refuse("system " + s.name + " is not replaced: its code is no function that a snippet defines");
+    if (library_agents_.contains(s.name) && s.queries) return refuse("system " + s.name + " is asynchronous and takes the World, not queries");
     host_.allow(s.behavior);
     Entry& e = systems_[s.name];
     if (e.awaited) host_.once_ran(e.behavior, "system " + s.name + " was replaced before it ran\n");
-    e = Entry{.behavior = s.behavior, .queries = s.queries, .agent = agent, .entity = e.entity, .placed = e.placed, .asynchronous = e.asynchronous};
+    const bool asynchronous = e.asynchronous || library_agents_.contains(s.name);
+    e = Entry{.behavior = s.behavior, .queries = s.queries, .agent = agent, .entity = e.entity, .placed = e.placed, .asynchronous = asynchronous};
     if (e.asynchronous) return run_beside(s.name);
     settings_.erase(s.name);
     w_.replace_system(s.name, turn_of(s.name), agent_author(agent));
@@ -260,7 +262,8 @@ bool SystemTurns::changeable(const std::string& name) {
 bool SystemTurns::replaceable(const std::string& name) {
     if (!changeable(name)) return false;
     const std::vector<World::SystemInfo> all = w_.systems();
-    const bool asynchronous = !systems_.contains(name) && std::any_of(all.begin(), all.end(), [&](const World::SystemInfo& s) { return s.name == name && s.asynchronous; });
+    const bool asynchronous = !systems_.contains(name) && !library_agents_.contains(name) &&
+                              std::any_of(all.begin(), all.end(), [&](const World::SystemInfo& s) { return s.name == name && s.asynchronous; });
     if (asynchronous) refuse("agents' code can't change system " + name + ": it is one of DaVinci's own asynchronous ones");
     return !asynchronous;
 }
