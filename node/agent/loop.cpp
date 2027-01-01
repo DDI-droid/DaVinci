@@ -33,10 +33,10 @@ bool snapshot(World& w, Id agent, uint64_t messages, uint64_t words, ModelReques
 
 void loop(World& w, Id agent) {
     if (!pull(w)) return;
-    if (w.has<PendingTool>(agent)) {
+    while (w.has<PendingTool>(agent)) {
         w.send(agent, RecoverTool{});
         push(w);
-        while (w.has<PendingTool>(agent)) if (!wait(w, agent)) return;
+        if (!wait(w, agent, 0.1)) return;
     }
     struct Active { uint64_t id; ModelRequest request; };
     Hash128 script_hash;
@@ -106,7 +106,7 @@ void loop(World& w, Id agent) {
             }
             const Hash128 text = w.payloads().put(event.piece.text.data(), event.piece.text.size(), w.step_number());
             w.send(agent, ModelOutput{event.piece.target, text, script_hash, event.request.messages, event.request.words,
-                                     event.request.slot, event.index, uint8_t(event.piece.kind)});
+                                     event.call, event.request.slot, event.index, uint8_t(event.piece.kind)});
             pushed = true;
         }
         if (pushed) push(w);

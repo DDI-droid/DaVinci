@@ -213,7 +213,7 @@ TEST_CASE("agent loop: a newer message fences late text, tools and speech withou
     b.step();
     const auto event = [&](const char* text, agents::ModelEventKind kind, Id target = {}) {
         const Hash128 bytes = b.world->payloads().put(text, std::char_traits<char>::length(text), b.world->step_number());
-        return agents::ModelOutput{target, bytes, script, 1, 0, 0, uint32_t(kind), uint8_t(kind)};
+        return agents::ModelOutput{target, bytes, script, 1, 0, 0, 0, uint32_t(kind), uint8_t(kind)};
     };
     REQUIRE(b.world->send(agent, event("handed off", agents::ModelEventKind::Message, worker)));
     b.step();
@@ -293,7 +293,7 @@ TEST_CASE("agent loop: spoken and heard conversation is shared and partial words
     REQUIRE(agents::converse(*b.world, interaction, "make this", 0, false, true));
     b.step();
     const Hash128 stale = b.world->payloads().put("old", 3, b.world->step_number());
-    REQUIRE(b.world->send(interaction, agents::ModelOutput{{}, stale, script, 0, 1, 0, 0, uint8_t(agents::ModelEventKind::Speech)}));
+    REQUIRE(b.world->send(interaction, agents::ModelOutput{{}, stale, script, 0, 1, 0, 0, 0, uint8_t(agents::ModelEventKind::Speech)}));
     REQUIRE(agents::converse(*b.world, interaction, "make this a sun", 0, true, false));
     b.step();
     CHECK_FALSE(has_text(b, interaction, "old"));
@@ -423,6 +423,27 @@ TEST_CASE("agent loop: a tool interrupted by a process crash is unknown and not 
     REQUIRE(entries);
     CHECK(std::count_if(entries->begin(), entries->end(), [](const auto& entry) { return entry.text == "external action"; }) == 1);
     CHECK_FALSE(b.world->has<agents::PendingTool>(agent));
+}
+
+TEST_CASE("agent loop: a crash reports every outstanding parallel tool as unknown") {
+    AgentBoard b;
+    REQUIRE(b.attach());
+    const Id agent = agent_for(b);
+    REQUIRE(agent);
+    agents::ModelScript script;
+    script.calls = {{{0, agents::ModelEventKind::Tool, {}, "tool one"}}, {{0, agents::ModelEventKind::Tool, {}, "tool two"}},
+                    {{0, agents::ModelEventKind::Text, {}, "ack one"}}, {{0, agents::ModelEventKind::Text, {}, "ack two"}}};
+    play(b, agent, script, 2);
+    REQUIRE(agents::send(*b.world, agent, b.counted, "start"));
+    REQUIRE(b.step_until([&] { return has_text(b, agent, "tool one") && has_text(b, agent, "tool two"); }));
+    const pid_t first = b.code_process_controller->host().agent_process().pid();
+    REQUIRE(first > 0);
+    REQUIRE(kill(first, SIGKILL) == 0);
+    REQUIRE(b.step_until([&] { return has_text(b, agent, "ack one") && has_text(b, agent, "ack two"); }));
+    const auto entries = agents::history(*b.world, agent);
+    REQUIRE(entries);
+    CHECK(std::count_if(entries->begin(), entries->end(), [](const auto& entry) { return entry.text == "previous tool outcome unknown"; }) == 2);
+    CHECK(std::count_if(entries->begin(), entries->end(), [](const auto& entry) { return entry.text == "tool one" || entry.text == "tool two"; }) == 2);
 }
 
 TEST_CASE("agent loop: the agents' process starts again without making a new agent") {
