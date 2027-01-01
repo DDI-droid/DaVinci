@@ -379,14 +379,7 @@ void World::remove_system(Machine machine, const std::string& name) {
         ask(machine, SystemAsk::Kind::Remove, name);
         return;
     }
-    change_one(*this, machine.id, name, [](List& list, Listed& s) {
-        if (s.code && own_named(s.name)) {
-            const std::string name = s.name;
-            s = Listed{};
-            s.name = name;
-            s.phase = own_named(name)->phase;
-        } else list.erase(list.begin() + (&s - list.data()));
-    });
+    change_one(*this, machine.id, name, [](List& list, Listed& s) { list.erase(list.begin() + (&s - list.data())); });
 }
 
 std::vector<World::SystemInfo> World::systems(Machine machine) {
