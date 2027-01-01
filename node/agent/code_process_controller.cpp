@@ -3,6 +3,7 @@
 #include "agent/agents.hpp"
 #include "davinci/lib/machines.hpp"
 
+#include <algorithm>
 #include <cstdio>
 #include <cstring>
 
@@ -57,7 +58,7 @@ std::unique_ptr<CodeProcessController> CodeProcessController::open(SharedWorld& 
 }
 
 CodeProcessController::~CodeProcessController() {
-    w_.remove_observer("dv.agents.ipad");
+    w_.remove_observer("dv.agents.board");
     for (const char* name : {"dv.code_process", "dv.code_process.observers"}) w_.remove_system(name);
 }
 
@@ -83,12 +84,11 @@ void CodeProcessController::open_systems() {
 
 void CodeProcessController::open_agents() {
     add_agent({});
-    std::vector<Id> ipads;
-    w_.query<const IPad>().each([&](Id ipad, const IPad&) { ipads.push_back(ipad); });
-    for (Id ipad : ipads) if (machines::board_of(w_, ipad)) add_agent(ipad);
-    w_.on_add<IPad>("dv.agents.ipad", [this](World&, Id ipad) {
-        if (machines::board_of(w_, ipad)) add_agent(ipad);
-    });
+    const auto board_added = [this](World& w, Id board) {
+        const Id ipad = w.parent(board);
+        if (ipad && w.has<IPad>(ipad)) add_agent(ipad);
+    };
+    w_.on_add<machines::Board>("dv.agents.board", board_added, Existing::Hear);
 }
 
 void CodeProcessController::add_agent(Id ipad) {
@@ -103,7 +103,11 @@ void CodeProcessController::add_agent(Id ipad) {
         entity = w_.create(board_, identity);
     }
     const std::string name = "system_" + agent_name;
-    if (!w_.has_system(name)) systems_.run_library_in_agent_process(name, "davinci.agent:" + std::to_string(entity.v));
+    if (!w_.has_system(name)) {
+        const bool stopped = std::find(w_.stopped_systems().begin(), w_.stopped_systems().end(), name) != w_.stopped_systems().end();
+        systems_.run_library_in_agent_process(name, "davinci.agent:" + std::to_string(entity.v));
+        if (stopped) w_.stop_system(name);
+    }
 }
 
 void CodeProcessController::carry_out(const Registered& asked, uint16_t agent) {
