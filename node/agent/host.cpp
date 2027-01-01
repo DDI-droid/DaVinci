@@ -54,7 +54,7 @@ struct Host::Process {
     int code_file = -1;
     // Which build it is, once it said so.
     std::string build;
-    bool ready = false;
+    bool ready = false, wrong_build = false;
     uint64_t session_version = 0;
     LoadResult loaded;
     std::set<uint64_t> behaviors;
@@ -134,7 +134,9 @@ void Host::meet(Process& p, const Hello& hello) {
     p.build = hello.build;
     rest_finished();
     if (!settings_.with_agent) {
+        p.session_version = session_version_;
         if (!session_.build.empty() && p.build != session_.build) {
+            p.wrong_build = true;
             const std::string why = "this node runs another version of DaVinci";
             notice(why);
             if (on_wrong_build) on_wrong_build(why);
@@ -231,6 +233,11 @@ void Host::pump_successor() {
     read(*next_);
     // It may have taken over already, to load code the running one can't go on from.
     if (!next_) return;
+    if (next_->wrong_build) {
+        retiring_ = next_->session_version != session_version_;
+        next_.reset();
+        return;
+    }
     bool alive = open && next_->alive();
     bool overdue = alive && load_overdue(*next_);
     if (!alive || overdue) successor_ended(overdue);
@@ -315,7 +322,7 @@ void Host::disable(uint64_t behavior) {
 AsyncStart Host::asynchronous(uint64_t behavior) {
     return [this, behavior](const CopyStart& copy) -> std::unique_ptr<AsyncRun> {
         // An attached code process means that the code was compiled for this build of the program.
-        if (!ready_for_turns()) return nullptr;
+        if (!ready_for_system(behavior)) return nullptr;
         const std::vector<std::byte> code = code_of(with_needs([&](const KeptSnippet& s) { return runs(s, {behavior}); }));
         return run_in_own_process(world_, settings_.program, std::to_string(behavior), copy, code);
     };
@@ -720,6 +727,7 @@ Waited Host::ended(bool in_turn, Ending why, uint32_t thread) {
 }
 
 void Host::successor_ended(bool overdue) {
+    const uint64_t loaded_version = next_->session_version;
     Crash c;
     c.successor = true;
     c.running = next_->turns->running();
@@ -730,7 +738,7 @@ void Host::successor_ended(bool overdue) {
     c.what = finish(next_, c.faulted, c.status);
     if (c.load_overdue) c.what = describe(Ending::LoadOverdue, c.status);
     blame(c, loading);
-    retiring_ = false;
+    retiring_ = !settings_.with_agent && loaded_version != session_version_;
     if (on_crash) on_crash(c);
 }
 

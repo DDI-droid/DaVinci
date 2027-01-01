@@ -162,7 +162,7 @@ void ObserverTurns::loaded(const Registered& loaded) {
     const std::vector<std::shared_ptr<Observer>> had = observers_;
     for (const auto& o : had) {
         if (here.contains(o->entry.behavior)) continue;
-        host_.tell(o->agent, "observer " + o->entry.name + ": its code no longer loads, so it is gone");
+        telling_.say(o->agent, "observer " + o->entry.name, "its code no longer loads, so it is gone");
         remove(o->entry.name);
     }
 }
@@ -184,11 +184,13 @@ bool ObserverTurns::too_late(const Heard& h) const {
 
 // What an agent's observers leave is written as that agent. What can't be told while there is no code process waits for the next one.
 void ObserverTurns::round() {
-    if (heard_.empty() || !host_.ready_for_turns()) return;
+    if (heard_.empty() || !host_.attached()) return;
     const Author own = w_.author();
     w_.collect(own);
-    while (!heard_.empty() && host_.ready_for_turns()) {
-        const Author author{kLocalDevice, heard_.front().by->agent};
+    while (host_.attached()) {
+        const auto ready = std::find_if(heard_.begin(), heard_.end(), [&](const Heard& h) { return host_.ready_for_system(h.event.behavior); });
+        if (ready == heard_.end()) break;
+        const Author author{kLocalDevice, ready->by->agent};
         w_.set_author(author);
         turn(next(author.agent), author.agent);
         w_.collect(author);
@@ -202,7 +204,7 @@ std::vector<ObserverTurns::Heard> ObserverTurns::next(uint16_t agent) {
     size_t bytes = kRoundOverhead;
     bool full = false;
     for (Heard& h : heard_) {
-        const bool theirs = h.by->agent == agent;
+        const bool theirs = h.by->agent == agent && host_.ready_for_system(h.event.behavior);
         if (theirs && too_late(h)) continue;
         full = full || (theirs && !told.empty() && bytes + wire_size(h.event) > host_.message().size());
         if (theirs && !full) bytes += wire_size(h.event);

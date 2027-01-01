@@ -106,7 +106,7 @@ struct SystemEntry {
     uint64_t queries = 0;
     bool operator==(const SystemEntry&) const = default;
     // Whether the answer to its snippet waits for it: code that runs once, now.
-    bool awaited() const { return ask == Ask::Add && how_often == dv::once(); }
+    bool awaited() const { return !machine && ask == Ask::Add && how_often == dv::once(); }
 };
 
 // An observer agent code registered: its name, the behavior its current code is, and what it hears, of which type and entity.

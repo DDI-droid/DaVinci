@@ -90,6 +90,7 @@ List decoded(std::span<const std::byte> bytes) {
         Listed& s = list.emplace_back();
         s.name = in.str();
         s.on = in.u8() != 0;
+        s.how_often.once = in.u8() != 0;
         s.how_often.seconds = in.get<double>();
         s.phase = Phase(in.u8());
         s.asynchronous = in.u8() != 0;
@@ -201,6 +202,7 @@ void set_list(World& w, Id machine, const List& list) {
     for (const Listed& s : list) {
         out.str(s.name);
         out.u8(s.on);
+        out.u8(s.how_often.once);
         out.put(s.how_often.seconds);
         out.u8(uint8_t(s.phase));
         out.u8(s.asynchronous);
@@ -360,7 +362,7 @@ void World::set_how_often(Machine machine, const std::string& name, HowOften how
         ask(machine, SystemAsk::Kind::SetHowOften, name).how_often = how_often;
         return;
     }
-    if (how_often.once) return report("system %s goes on running in that machine's tree, so it can't be told to run once", name.c_str());
+    if (how_often.once && !has<Node>(machine.id)) return report("system %s goes on running in that machine's tree, so it can't be told to run once", name.c_str());
     change_one(*this, machine.id, name, [&](List&, Listed& s) { s.how_often = how_often; });
 }
 
