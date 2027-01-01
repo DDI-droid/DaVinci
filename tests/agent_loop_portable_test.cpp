@@ -35,18 +35,27 @@ TEST_CASE("agent history: a long payload chain survives board saving") {
     auto world = test_world(0);
     Hash128 head;
     constexpr int count = 4096;
+    for (int i = 0; i < count; ++i) {
+        const auto bytes = history_chain::encode({head, {}, uint64_t(i), 0, "entry"});
+        head = world->payloads().put(bytes.data(), bytes.size(), world->step_number());
+    }
+    const Id root = world->create({}, AgentChainRoot{head});
     {
-        save::Saver saver(*world, dir.path, 1);
-        for (int i = 0; i < count; ++i) {
-            const auto bytes = history_chain::encode({head, {}, uint64_t(i), 0, "entry"});
+        save::Config config;
+        config.snapshot_every = 2;
+        config.keep_snapshots = 1;
+        config.sync_every = 1;
+        save::Saver saver(*world, dir.path, 1, config);
+        for (int i = 0; i < 3; ++i) {
+            const auto bytes = history_chain::encode({head, {}, uint64_t(count + i), 0, "entry"});
             head = world->payloads().put(bytes.data(), bytes.size(), world->step_number());
+            world->set(root, AgentChainRoot{head});
+            world->step();
+            saver.flush();
         }
-        world->create({}, AgentChainRoot{head});
-        world->step();
-        saver.flush();
     }
     const auto load = save::payload_reader(dir.path);
-    for (int i = count - 1; i >= 0; --i) {
+    for (int i = count + 2; i >= 0; --i) {
         std::vector<std::byte> bytes;
         REQUIRE(load(head, bytes));
         const auto entry = history_chain::decode(bytes);
@@ -66,17 +75,17 @@ TEST_CASE("agent model: concurrent snapshots and cancelled late pieces") {
     REQUIRE(agents::decode_script(bytes, decoded));
     auto model = agents::played_model(std::move(decoded));
     agents::ModelRequest first;
-    first.turn = 1;
+    first.input = 1;
     first.history = {3, 4};
     const uint64_t a = model->start(first);
-    first.slot = 1;
+    first.input = 2;
     const uint64_t b = model->start(first);
     model->cancel(a);
     const auto early = model->poll();
     REQUIRE(early.size() == 2);
     CHECK(early[0].call == b);
     CHECK(early[0].piece.kind == agents::ModelEventKind::Error);
-    CHECK(early[0].request.history == (Hash128{3, 4}));
+    CHECK(early[0].request->history == (Hash128{3, 4}));
     agents::release(*model, 1);
     const auto late = model->poll();
     REQUIRE(late.size() == 2);

@@ -13,15 +13,15 @@ namespace dv::agents {
 
 enum class ModelEventKind : uint8_t { Text, Tool, Speech, Message, Error, End };
 struct ModelPiece { ModelEventKind kind = ModelEventKind::Text; Id target; std::string text; };
-struct ConversationSnapshot { Id interaction; Hash128 history; uint64_t count = 0; std::vector<history_chain::Entry> entries; };
+struct ConversationSnapshot { Id interaction; Hash128 history; std::vector<history_chain::Entry> entries; std::string words; bool talking = false; };
 struct ModelRequest {
-    uint64_t basis = 0, turn = 0;
-    uint32_t slot = 0;
+    uint64_t input = 0;
     Hash128 history;
     std::vector<history_chain::Entry> entries;
     std::vector<ConversationSnapshot> conversations;
+    std::string words;
 };
-struct ModelEvent { uint64_t call = 0; ModelRequest request; uint32_t index = 0; ModelPiece piece; };
+struct ModelEvent { uint64_t call = 0; std::shared_ptr<const ModelRequest> request; ModelPiece piece; };
 
 class Model {
 public:

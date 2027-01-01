@@ -36,12 +36,11 @@ Id agent_for(FakeBoard& b, Id ipad = {}) {
     return found;
 }
 
-void play(FakeBoard& b, Id agent, const agents::ModelScript& script, uint32_t parallel = 1) {
+void play(FakeBoard& b, Id agent, const agents::ModelScript& script) {
     const auto bytes = agents::encode_script(script);
     const Hash128 hash = b.world->payloads().put(bytes.data(), bytes.size(), b.world->step_number());
     auto identity = *b.world->get<agents::Identity>(agent);
     identity.script = hash;
-    identity.parallel = parallel;
     b.world->set(agent, identity);
 }
 
@@ -70,6 +69,25 @@ bool trace(const std::string& path, uint64_t turn, uint64_t& ns, size_t& convers
         }
     }
     return false;
+}
+
+size_t trace_count(const std::string& path, const std::string& kind, uint64_t input, uint64_t field = 0) {
+    std::ifstream in(path);
+    std::string line;
+    size_t count = 0;
+    while (std::getline(in, line)) {
+        std::istringstream row(line);
+        std::string tag;
+        uint64_t a = 0, b = 0;
+        if (!(row >> tag >> a >> b) || tag != kind) continue;
+        if (kind == "start" ? b == input : a == input && b == field) ++count;
+    }
+    return count;
+}
+
+uint64_t last_push(World& w, const std::string& name) {
+    for (const auto& system : w.systems()) if (system.name == name) return system.last_push;
+    return 0;
 }
 
 #if defined(__linux__)
@@ -105,17 +123,16 @@ TEST_CASE("agent loop: played model keeps snapshots and returns late pieces afte
     REQUIRE(agents::decode_script(bytes, read));
     auto model = agents::played_model(std::move(read));
     agents::ModelRequest request;
-    request.basis = 1;
-    request.turn = 1;
+    request.input = 1;
     const uint64_t first = model->start(request);
-    request.slot = 1;
+    request.input = 2;
     const uint64_t second = model->start(request);
     model->cancel(first);
     const auto events = model->poll();
     REQUIRE(events.size() == 4);
     CHECK(events[0].call == first);
-    CHECK(events[0].request.basis == 1);
-    CHECK(events[0].request.turn == 1);
+    CHECK(events[0].request->input == 1);
+    CHECK(events[2].request->input == 2);
     CHECK(events[0].piece.text == "one");
     CHECK(events[2].call == second);
     CHECK(events[2].piece.text == "two");
@@ -192,6 +209,66 @@ TEST_CASE("agent loop: print idle board costs and send to model start") {
     std::printf("agent send_to_model_start_ms=%.3f\n", (double(started) - double(sent_ns)) / 1e6);
 }
 
+TEST_CASE("agent loop: print normal-use costs with ten thousand history entries") {
+    FakeBoard b;
+    REQUIRE(b.attach());
+    const Id agent = agent_for(b);
+    REQUIRE(agent);
+    Hash128 head;
+    for (uint64_t i = 0; i < 10000; ++i) {
+        const auto bytes = history_chain::encode({head, agent, i + 1, uint8_t(agents::Kind::Answer), "earlier"});
+        head = b.world->payloads().put(bytes.data(), bytes.size(), b.world->step_number());
+    }
+    b.world->set(agent, agents::History{head, 10000});
+    b.world->step();
+    ScratchDir disk;
+    auto saver = std::make_unique<save::Saver>(*b.world, disk.path, 1);
+    agents::ModelScript script;
+    script.trace_file = b.dir.path + "/long-history-trace";
+    script.calls = {{{0, agents::ModelEventKind::Text, {}, "warm answer"}}};
+    play(b, agent, script);
+    REQUIRE(agents::send(*b.world, agent, b.counted, "warm up"));
+    REQUIRE(b.step_until([&] {
+        const agents::History* h = b.world->get<agents::History>(agent);
+        return h && h->answered == 1;
+    }));
+    saver->flush();
+    const auto state = *b.world->get<agents::History>(agent);
+    agents::Message piece;
+    piece.from = agent;
+    piece.text = b.world->payloads().put("piece", 5, b.world->step_number());
+    piece.input = state.input;
+    piece.kind = uint8_t(agents::Kind::Answer);
+    REQUIRE(b.world->send(agent, piece));
+    const auto piece_from = std::chrono::steady_clock::now();
+    b.world->step();
+    const double piece_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - piece_from).count();
+    REQUIRE(has_text(b, agent, "piece"));
+    saver->flush();
+    b.world->step();
+    saver->flush();
+    const uint64_t before = b.world->get<agents::History>(agent)->count;
+    const auto save_from = std::chrono::steady_clock::now();
+    b.world->step();
+    saver->flush();
+    const double save_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - save_from).count();
+    CHECK(b.world->get<agents::History>(agent)->count == before);
+    const auto sent = std::chrono::steady_clock::now().time_since_epoch();
+    REQUIRE(agents::send(*b.world, agent, b.counted, "next"));
+    uint64_t started = 0;
+    size_t conversations = 0;
+    REQUIRE(b.step_until([&] { return trace(script.trace_file, 2, started, conversations); }));
+    const auto sent_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(sent).count();
+#if defined(__linux__)
+    const uint64_t resident = usage(getpid()).resident;
+    REQUIRE(resident > 0);
+#else
+    const uint64_t resident = 0;
+#endif
+    std::printf("agent history_10000: entries=%llu piece_step_ms=%.3f next_model_ms=%.3f idle_save_ms=%.3f board_rss_bytes=%llu\n",
+                (unsigned long long)before, piece_ms, (double(started) - double(sent_ns)) / 1e6, save_ms, (unsigned long long)resident);
+}
+
 TEST_CASE("agent loop: opening a board starts the main agent only once") {
     FakeBoard b;
     REQUIRE(b.attach());
@@ -247,16 +324,27 @@ TEST_CASE("agent loop: a model answer reaches the agent history") {
     CHECK((*entries)[1].text == "hello");
 }
 
-TEST_CASE("agent loop: parallel calls answer from one history") {
+TEST_CASE("agent loop: a new message starts a second call while the first is pending") {
     FakeBoard b;
     REQUIRE(b.attach());
     const Id agent = agent_for(b);
     REQUIRE(agent);
     agents::ModelScript script;
-    script.calls = {{{0, agents::ModelEventKind::Text, {}, "first call"}}, {{0, agents::ModelEventKind::Text, {}, "second call"}}};
-    play(b, agent, script, 2);
-    REQUIRE(agents::send(*b.world, agent, b.counted, "both"));
-    CHECK(b.step_until([&] { return has_text(b, agent, "first call") && has_text(b, agent, "second call"); }));
+    script.late_after_cancel = true;
+    script.gate_file = b.dir.path + "/two-calls-gate";
+    script.trace_file = b.dir.path + "/two-calls-trace";
+    script.calls = {{{0, agents::ModelEventKind::Text, {}, "old answer", 1}},
+                    {{0, agents::ModelEventKind::Text, {}, "new answer"}, {0, agents::ModelEventKind::Text, {}, "after gate", 1}}};
+    play(b, agent, script);
+    REQUIRE(agents::send(*b.world, agent, b.counted, "first"));
+    uint64_t started = 0;
+    size_t conversations = 0;
+    REQUIRE(b.step_until([&] { return trace(script.trace_file, 1, started, conversations); }));
+    REQUIRE(agents::send(*b.world, agent, b.counted, "second"));
+    REQUIRE(b.step_until([&] { return has_text(b, agent, "new answer"); }));
+    std::ofstream(script.gate_file) << 1;
+    REQUIRE(b.step_until([&] { return has_text(b, agent, "after gate"); }));
+    CHECK_FALSE(has_text(b, agent, "old answer"));
 }
 
 TEST_CASE("agent loop: a newer message fences late text, tools and speech without undoing a handoff") {
@@ -272,8 +360,7 @@ TEST_CASE("agent loop: a newer message fences late text, tools and speech withou
         message.from = agent;
         message.target = target;
         message.text = b.world->payloads().put(text, std::char_traits<char>::length(text), b.world->step_number());
-        message.basis = 1;
-        message.index = uint32_t(kind);
+        message.input = 1;
         message.kind = uint8_t(kind);
         return message;
     };
@@ -352,7 +439,7 @@ TEST_CASE("agent loop: spoken and heard conversation is shared and partial words
     agents::Message stale;
     stale.from = interaction;
     stale.text = b.world->payloads().put("old", 3, b.world->step_number());
-    stale.basis = 1;
+    stale.input = 1;
     stale.kind = uint8_t(agents::Kind::Speech);
     REQUIRE(agents::converse(*b.world, interaction, "make this a sun", 0, true, false));
     REQUIRE(b.world->send(interaction, stale));
@@ -400,6 +487,91 @@ TEST_CASE("agent loop: every agent's model snapshot sees both iPads' conversatio
     CHECK(m_conversations == 2);
 }
 
+TEST_CASE("agent loop: a ready early answer is delivered next step when final words match") {
+    FakeBoard b;
+    REQUIRE(b.attach());
+    MachineArrived arrived{};
+    arrived.kind = MachineKind::IPad;
+    arrived.key[0] = 33;
+    const Id ipad = machines::pair(*b.world, arrived);
+    REQUIRE(ipad);
+    REQUIRE(b.step_until([&] { return bool(agent_for(b, ipad)); }));
+    const Id interaction = agent_for(b, ipad);
+    agents::ModelScript script;
+    script.trace_file = b.dir.path + "/same-words-trace";
+    script.calls = {{{0, agents::ModelEventKind::Text, {}, "early answer"}}};
+    play(b, interaction, script);
+    REQUIRE(agents::converse(*b.world, interaction, "make a sun", 0, false, true));
+    REQUIRE(b.step_until([&] { return trace_count(script.trace_file, "piece", 1, 0) == 1; }));
+    CHECK_FALSE(has_text(b, interaction, "early answer"));
+    REQUIRE(agents::converse(*b.world, interaction, "make a sun", 0, false, true));
+    b.world->step();
+    const auto before = *b.world->get<agents::History>(interaction);
+    CHECK(before.count == 0);
+    CHECK(before.input == 1);
+    const std::string name = "system_ipad_" + std::to_string(ipad.device()) + "_interaction_agent";
+    const uint64_t pushed = last_push(*b.world, name);
+    REQUIRE(agents::converse(*b.world, interaction, "make a sun", 0, true, false));
+    b.world->step();
+    REQUIRE(b.world->get<agents::History>(interaction));
+    CHECK(b.world->get<agents::History>(interaction)->input == 1);
+    const auto deadline = std::chrono::steady_clock::now() + kPatience;
+    while (last_push(*b.world, name) == pushed && std::chrono::steady_clock::now() < deadline)
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    REQUIRE(last_push(*b.world, name) != pushed);
+    b.world->step();
+    CHECK(has_text(b, interaction, "early answer"));
+    CHECK(trace_count(script.trace_file, "start", 1) == 1);
+}
+
+TEST_CASE("agent loop: early tool calls wait for final words even during a pause") {
+    FakeBoard b;
+    REQUIRE(b.attach());
+    MachineArrived arrived{};
+    arrived.kind = MachineKind::IPad;
+    arrived.key[0] = 35;
+    const Id ipad = machines::pair(*b.world, arrived);
+    REQUIRE(ipad);
+    REQUIRE(b.step_until([&] { return bool(agent_for(b, ipad)); }));
+    const Id interaction = agent_for(b, ipad);
+    agents::ModelScript script;
+    script.trace_file = b.dir.path + "/early-tool-trace";
+    script.calls = {{{0, agents::ModelEventKind::Text, {}, "early words"}, {0, agents::ModelEventKind::Tool, {}, "early tool"}}};
+    play(b, interaction, script);
+    REQUIRE(agents::converse(*b.world, interaction, "build it", 0, false, true));
+    REQUIRE(b.step_until([&] { return trace_count(script.trace_file, "piece", 1, 1) == 1; }));
+    REQUIRE(agents::converse(*b.world, interaction, "build it", 0, false, false));
+    REQUIRE(b.step_until([&] { return has_text(b, interaction, "early words"); }));
+    CHECK_FALSE(has_text(b, interaction, "early tool"));
+    REQUIRE(agents::converse(*b.world, interaction, "build it", 0, true, false));
+    CHECK(b.step_until([&] { return has_text(b, interaction, "early tool"); }));
+    CHECK(trace_count(script.trace_file, "start", 1) == 1);
+}
+
+TEST_CASE("agent loop: changed final words discard the early answer and ask again") {
+    FakeBoard b;
+    REQUIRE(b.attach());
+    MachineArrived arrived{};
+    arrived.kind = MachineKind::IPad;
+    arrived.key[0] = 34;
+    const Id ipad = machines::pair(*b.world, arrived);
+    REQUIRE(ipad);
+    REQUIRE(b.step_until([&] { return bool(agent_for(b, ipad)); }));
+    const Id interaction = agent_for(b, ipad);
+    agents::ModelScript script;
+    script.trace_file = b.dir.path + "/changed-words-trace";
+    script.calls = {{{0, agents::ModelEventKind::Text, {}, "obsolete"}}, {{0, agents::ModelEventKind::Text, {}, "corrected"}}};
+    play(b, interaction, script);
+    REQUIRE(agents::converse(*b.world, interaction, "make a sun", 0, false, true));
+    REQUIRE(b.step_until([&] { return trace_count(script.trace_file, "piece", 1, 0) == 1; }));
+    CHECK_FALSE(has_text(b, interaction, "obsolete"));
+    REQUIRE(agents::converse(*b.world, interaction, "make a moon", 0, true, false));
+    REQUIRE(b.step_until([&] { return has_text(b, interaction, "corrected"); }));
+    CHECK_FALSE(has_text(b, interaction, "obsolete"));
+    CHECK(trace_count(script.trace_file, "start", 1) == 1);
+    CHECK(trace_count(script.trace_file, "start", 2) == 1);
+}
+
 TEST_CASE("agent loop: worker messages wait while the person is talking") {
     FakeBoard b;
     REQUIRE(b.attach());
@@ -411,7 +583,7 @@ TEST_CASE("agent loop: worker messages wait while the person is talking") {
     REQUIRE(b.step_until([&] { return bool(agent_for(b, ipad)); }));
     const Id interaction = agent_for(b, ipad), worker = agent_for(b);
     agents::ModelScript script;
-    script.calls = {{}, {}, {{0, agents::ModelEventKind::Text, {}, "worker answer"}}};
+    script.calls = {{}, {{0, agents::ModelEventKind::Text, {}, "worker answer"}}};
     script.trace_file = b.dir.path + "/talking-trace";
     play(b, interaction, script);
     REQUIRE(agents::converse(*b.world, interaction, "hold on", 0, false, true));
@@ -497,6 +669,30 @@ TEST_CASE("agent loop: a saved board continues its conversation after a restart"
     CHECK(std::count_if(entries->begin(), entries->end(), [](const auto& entry) { return entry.text == "first answer"; }) == 1);
 }
 
+TEST_CASE("agent loop: an interrupted answer starts again from the whole saved history") {
+    FakeBoard b;
+    REQUIRE(b.attach());
+    const Id agent = agent_for(b);
+    REQUIRE(agent);
+    agents::ModelScript script;
+    script.gate_file = b.dir.path + "/unfinished-gate";
+    script.trace_file = b.dir.path + "/unfinished-trace";
+    script.resume_after = "part one";
+    script.resume_call = 1;
+    script.calls = {{{0, agents::ModelEventKind::Text, {}, "part one"}, {0, agents::ModelEventKind::Text, {}, "old continuation", 1}},
+                    {{0, agents::ModelEventKind::Text, {}, "new answer"}}};
+    play(b, agent, script);
+    REQUIRE(agents::send(*b.world, agent, b.counted, "question"));
+    REQUIRE(b.step_until([&] { return has_text(b, agent, "part one"); }));
+    const pid_t process = b.code_process_controller->host().agent_process().pid();
+    REQUIRE(process > 0);
+    REQUIRE(kill(process, SIGKILL) == 0);
+    REQUIRE(b.step_until([&] { return has_text(b, agent, "new answer"); }));
+    CHECK(has_text(b, agent, "part one"));
+    CHECK_FALSE(has_text(b, agent, "old continuation"));
+    CHECK(trace_count(script.trace_file, "start", 1) == 2);
+}
+
 TEST_CASE("agent loop: a tool interrupted by a process crash is unknown and not repeated") {
     FakeBoard b;
     REQUIRE(b.attach());
@@ -559,44 +755,44 @@ TEST_CASE("agent loop: multiple tools in one call have distinct unknown outcomes
     CHECK(std::count_if(entries->begin(), entries->end(), [](const auto& entry) { return entry.text == "previous tool outcome unknown"; }) == 2);
 }
 
-TEST_CASE("agent loop: a crash reports every outstanding parallel tool as unknown") {
+TEST_CASE("agent loop: multiple tool results start one new call on their shared history") {
     FakeBoard b;
     REQUIRE(b.attach());
     const Id agent = agent_for(b);
     REQUIRE(agent);
     agents::ModelScript script;
-    script.calls = {{{0, agents::ModelEventKind::Tool, {}, "tool one"}}, {{0, agents::ModelEventKind::Tool, {}, "tool two"}},
-                    {{0, agents::ModelEventKind::Text, {}, "ack one"}}, {{0, agents::ModelEventKind::Text, {}, "ack two"}}};
-    play(b, agent, script, 2);
+    script.trace_file = b.dir.path + "/tool-results-trace";
+    script.calls = {{{0, agents::ModelEventKind::Tool, {}, "tool one"}, {0, agents::ModelEventKind::Tool, {}, "tool two"}},
+                    {}, {{0, agents::ModelEventKind::Text, {}, "both finished"}}};
+    play(b, agent, script);
     REQUIRE(agents::send(*b.world, agent, b.counted, "start"));
     REQUIRE(b.step_until([&] { return has_text(b, agent, "tool one") && has_text(b, agent, "tool two"); }));
-    const pid_t first = b.code_process_controller->host().agent_process().pid();
-    REQUIRE(first > 0);
-    REQUIRE(kill(first, SIGKILL) == 0);
-    REQUIRE(b.step_until([&] { return has_text(b, agent, "ack one") && has_text(b, agent, "ack two"); }));
     const auto entries = agents::history(*b.world, agent);
     REQUIRE(entries);
-    CHECK(std::count_if(entries->begin(), entries->end(), [](const auto& entry) { return entry.text == "previous tool outcome unknown"; }) == 2);
-    CHECK(std::count_if(entries->begin(), entries->end(), [](const auto& entry) { return entry.text == "tool one" || entry.text == "tool two"; }) == 2);
+    std::vector<uint64_t> calls;
+    for (const auto& entry : *entries) if (entry.kind == uint8_t(agents::Kind::Tool)) calls.push_back(entry.call);
+    REQUIRE(calls.size() == 2);
+    CHECK(calls[0] != calls[1]);
+    REQUIRE(agents::send(*b.world, agent, b.other, "result one", calls[0], uint8_t(agents::Kind::Result)));
+    REQUIRE(agents::send(*b.world, agent, b.other, "result two", calls[1], uint8_t(agents::Kind::Result)));
+    REQUIRE(b.step_until([&] { return has_text(b, agent, "both finished"); }));
+    CHECK(trace_count(script.trace_file, "start", 3) == 1);
 }
 
-TEST_CASE("agent loop: a completed parallel tool is not reported unknown") {
+TEST_CASE("agent loop: a completed tool is not reported unknown") {
     FakeBoard b;
     REQUIRE(b.attach());
     const Id agent = agent_for(b);
     REQUIRE(agent);
     agents::ModelScript script;
-    script.calls = {{{0, agents::ModelEventKind::Tool, {}, "finished tool"}}, {{0, agents::ModelEventKind::Tool, {}, "unfinished tool"}}};
-    play(b, agent, script, 2);
+    script.calls = {{{0, agents::ModelEventKind::Tool, {}, "finished tool"}, {0, agents::ModelEventKind::Tool, {}, "unfinished tool"}}, {}, {}};
+    play(b, agent, script);
     REQUIRE(agents::send(*b.world, agent, b.counted, "start"));
     REQUIRE(b.step_until([&] { return has_text(b, agent, "finished tool") && has_text(b, agent, "unfinished tool"); }));
     const auto entries = agents::history(*b.world, agent);
     REQUIRE(entries);
     const auto finished = std::find_if(entries->begin(), entries->end(), [](const auto& entry) { return entry.text == "finished tool"; });
     REQUIRE(finished != entries->end());
-    auto config = *b.world->get<agents::Identity>(agent);
-    config.parallel = 0;
-    b.world->set(agent, config);
     REQUIRE(agents::send(*b.world, agent, b.other, "result", finished->call, uint8_t(agents::Kind::Result)));
     b.step();
     const pid_t process = b.code_process_controller->host().agent_process().pid();
