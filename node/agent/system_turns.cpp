@@ -325,8 +325,8 @@ uint64_t SystemTurns::behavior(const std::string& name) const {
 
 // While no code process is attached the board's step goes on without it. One that ran once has run, also when its turn ended the code process.
 void SystemTurns::run(const std::string& name) {
-    if (!host_.ready_for_turns()) return w_.still_due();
     Entry& e = systems_.at(name);
+    if (!host_.ready_for_system(e.behavior)) return w_.still_due();
     const bool once = w_.runs_once();
     const SystemToRun system{e.behavior, e.queries, e.entity, once, true};
     start(0, {&system, 1});
@@ -355,7 +355,7 @@ void SystemTurns::start(uint32_t thread, std::span<const SystemToRun> systems) {
 
 // A thread without a turn gets the first system that is ready. One that is worth a turn has it alone; to a shorter one come others that are ready, or need only those in it, until together they are worth one.
 void SystemTurns::run(std::span<QuerySystem* const> group, const Needs& needs) {
-    if (!host_.ready_for_turns()) return;
+    if (!host_.ready_for_system(0)) return;
     const auto system = [&](uint32_t i) { return static_cast<Known*>(group[i]); };
     // Where each is: with none of these, in the turn of that thread.
     constexpr uint32_t kWaits = ~0u, kDone = kWaits - 1;
@@ -365,7 +365,7 @@ void SystemTurns::run(std::span<QuerySystem* const> group, const Needs& needs) {
     uint64_t all = 0, longest = 0, longest_chain = 0;
     for (uint32_t i = 0; i < group.size(); ++i) {
         // One that has other code since the step planned this group waits for the next.
-        if (!group[i] || systems_.at(system(i)->name).known.get() != system(i)) {
+        if (!group[i] || systems_.at(system(i)->name).known.get() != system(i) || !host_.ready_for_system(systems_.at(system(i)->name).behavior)) {
             at[i] = kDone;
             continue;
         }
@@ -404,7 +404,7 @@ void SystemTurns::run(std::span<QuerySystem* const> group, const Needs& needs) {
     };
 
     for (;;) {
-        if (host_.ready_for_turns()) hand_out();
+        if (host_.ready_for_system(0)) hand_out();
         if (std::ranges::all_of(turns, [](const auto& t) { return t.empty(); })) return;
         uint32_t thread = 0;
         const bool answered = host_.wait(thread) == Waited::Answered;

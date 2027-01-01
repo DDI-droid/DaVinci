@@ -55,7 +55,9 @@ struct Host::Process {
     // Which build it is, once it said so.
     std::string build;
     bool ready = false;
+    uint64_t session_version = 0;
     LoadResult loaded;
+    std::set<uint64_t> behaviors;
     // The load marker last seen while it loads, and since when.
     uint64_t load_marker = 0;
     Clock::time_point load_since = Clock::now();
@@ -119,6 +121,7 @@ void Host::read(Process& p) {
         if (Hello hello; f.kind == uint32_t(Msg::Hello) && p.build.empty() && decode(f.body, hello)) meet(p, hello);
         if (f.kind == uint32_t(Msg::Ready)) {
             p.ready = decode(f.body, p.loaded);
+            if (p.ready) p.behaviors = p.loaded.registered.behaviors();
             if (p.ready && !p.loaded.diagnostics.empty()) notice("loading the session, " + std::to_string(p.loaded.failed) + " snippets failed:\n" + p.loaded.diagnostics);
             if (p.ready && &p == now_.get()) attach();
         }
@@ -152,6 +155,7 @@ void Host::meet(Process& p, const Hello& hello) {
 }
 
 void Host::load(Process& p) {
+    p.session_version = session_version_;
     p.loading.clear();
     const std::vector<KeptSnippet*> snippets = to_load(true);
     for (const KeptSnippet* s : snippets) p.loading.push_back(s->source);
@@ -223,6 +227,10 @@ void Host::pump_running() {
 
 // It takes over once loaded, or is ended if it died or hung while loading.
 void Host::pump_successor() {
+    if (!settings_.with_agent && next_->code_file < 0 && next_->session_version != session_version_) {
+        next_.reset();
+        return;
+    }
     bool open = next_->child->pump();
     read(*next_);
     // It may have taken over already, to load code the running one can't go on from.
@@ -267,6 +275,10 @@ void Host::answer_ran() {
     });
     for (const CompileResult& r : done)
         if (on_compiled) on_compiled(r);
+}
+
+bool Host::ready_for_system(uint64_t behavior) const {
+    return attached() && (settings_.with_agent || !behavior || now_->behaviors.contains(behavior));
 }
 
 pid_t Host::pid() const { return now_ ? now_->child->pid() : 0; }
@@ -376,7 +388,7 @@ bool Host::load_overdue(Process& p) {
 // A new running process; the one it replaces is killed.
 void Host::become_running(std::unique_ptr<Process> p) {
     now_ = std::move(p);
-    retiring_ = false;
+    retiring_ = !settings_.with_agent && now_->code_file < 0 && now_->session_version != session_version_;
     state_ = CodeProcessState::Starting;
     if (now_->ready) attach();
 }
@@ -547,6 +559,7 @@ std::string Host::misfits(const std::vector<compiler::Unfit>& unfit) const {
 }
 
 void Host::set_session(SessionState s) {
+    if (!settings_.with_agent) ++session_version_;
     session_ = std::move(s);
     uint32_t last = 0;
     for (const KeptSnippet& k : session_.snippets) last = std::max(last, k.id);
