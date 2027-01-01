@@ -567,7 +567,7 @@ void Host::set_session(SessionState s) {
         for (KeptSnippet& next : s.snippets) {
             if (!next.id) continue;
             const auto old = std::find_if(session_.snippets.begin(), session_.snippets.end(), [&](const KeptSnippet& k) {
-                return k.id == next.id && k.code == next.code;
+                return k.id == next.id && k.source == next.source;
             });
             if (old == session_.snippets.end()) continue;
             if (next.behaviors.empty()) next.behaviors = old->behaviors;
