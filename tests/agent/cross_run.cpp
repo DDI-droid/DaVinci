@@ -172,26 +172,28 @@ TEST_CASE("cross processor placement keeps the old version when a replacement fa
     };
     const std::string first = std::string(kHeaders) + "static void cross_first(dv::World&) {}\n" +
                               "dv::code_process::system(dv::Machine{" + id_of(node) + "}, \"cross version\", cross_first);\n";
-    const CompileResult put = board.compile(first);
+    const CompileResult put = board.compile(first, 7);
     REQUIRE_MESSAGE(put.ok, put.diagnostics);
     REQUIRE(board.step_until([&] { const auto s = listed(); return bool(s.code) || s.crashed; }));
     const auto previous = listed();
     REQUIRE_MESSAGE((!previous.crashed && bool(previous.code)), previous.why);
     const std::string next = std::string(kHeaders) + fail_target + "static void cross_next(dv::World&) {}\n" +
                              "dv::code_process::replace_system(dv::Machine{" + id_of(node) + "}, \"cross version\", cross_next);\n";
-    const CompileResult replace = board.compile(next);
+    const CompileResult replace = board.compile(next, 9);
     REQUIRE_MESSAGE(replace.ok, replace.diagnostics);
     REQUIRE(board.step_until([&] { return listed().why.find("deliberate_replacement_error") != std::string::npos; }));
     CHECK(listed().code == previous.code);
     CHECK_FALSE(listed().crashed);
+    CHECK(listed().author.agent == 7);
     const std::string corrected = std::string(kHeaders) + "static void cross_fixed(dv::World&) {}\n" +
                                   "dv::code_process::replace_system(dv::Machine{" + id_of(node) + "}, \"cross version\", cross_fixed);\n";
-    const CompileResult fixed = board.compile(corrected);
+    const CompileResult fixed = board.compile(corrected, 9);
     REQUIRE_MESSAGE(fixed.ok, fixed.diagnostics);
     REQUIRE(board.step_until([&] { const auto s = listed(); return (s.code && s.code != previous.code) || s.crashed; }));
     CHECK_FALSE(listed().crashed);
     CHECK(listed().why.empty());
     CHECK(listed().code != previous.code);
+    CHECK(listed().author.agent == 9);
 }
 
 TEST_CASE("cross processor placement shares one target compile across 64 node lists") {
