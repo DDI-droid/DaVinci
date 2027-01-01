@@ -248,6 +248,7 @@ private:
         bool requested = false;
         std::map<uint32_t, std::vector<std::byte>> code;
         std::map<uint32_t, std::string> errors;
+        std::set<uint32_t> attempted, compiling_ids;
         std::string error, build;
     };
     std::array<Target, 3> targets_;
