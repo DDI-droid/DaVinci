@@ -987,7 +987,7 @@ dv::code_process::once([](dv::World& w) {
     CHECK(main.told(board, look(3)).find("version arrived") != std::string::npos);
 }
 
-TEST_CASE("other node code: systems sent while a successor loads both run without stopping the old one") {
+TEST_CASE("other node code: successive systems run as each overlapping load finishes") {
     MainNode main;
     Asking pad(main.pairing());
     const std::uint64_t board = open_new(pad, "First");
@@ -997,7 +997,7 @@ TEST_CASE("other node code: systems sent while a successor loads both run withou
     const Run base = clang(main.board(board), "", R"cpp(
 #include "agent/api.hpp"
 #include "davinci/framework.hpp"
-struct RemoteOverlap { int value = 0, first = 0, second = 0; };
+struct RemoteOverlap { int value = 0, first = 0, second = 0, third = 0, fourth = 0; };
 void overlap_old(dv::World& w) { w.query<RemoteOverlap>().each([](dv::Id, RemoteOverlap& v) { ++v.value; }); }
 dv::code_process::once([](dv::World& w) {
     w.query<const dv::Node>().each([&](dv::Id id, const dv::Node&) {
@@ -1007,56 +1007,58 @@ dv::code_process::once([](dv::World& w) {
 });
 )cpp");
     REQUIRE_MESSAGE(base.code == 0, base.output);
-    REQUIRE_MESSAGE(main.tells(board, R"cpp(w.query<const RemoteOverlap>().each([](dv::Id, const RemoteOverlap& v) { if (v.value > 20) dv::code_process::print("old runs"); });)cpp", "old runs"), text_of(other.log));
-    const std::string loading = other.dir.path + "/loading", release = other.dir.path + "/release", submitted = main.dir.path + "/submitted";
-    const std::string first = R"cpp(
+    REQUIRE_MESSAGE(advances(main, board, "RemoteOverlap"), text_of(other.log));
+    const std::vector<std::string> names = {"first", "second", "third", "fourth"};
+    struct Release {
+        std::string path;
+        ~Release() { for (int i = 0; i < 4; ++i) std::ofstream(path + "/release" + std::to_string(i)) << "go"; }
+    } release{other.dir.path};
+    const auto marker = [&](size_t i) { return other.dir.path + "/loading" + std::to_string(i); };
+    const auto gate = [&](size_t i) { return other.dir.path + "/release" + std::to_string(i); };
+    for (size_t i = 0; i < names.size(); ++i) {
+        const std::string source = R"cpp(
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <unistd.h>
-static int overlap_loading = [] {
+static int overlap_init_)cpp" + names[i] + R"cpp( = [] {
     const char* data = std::getenv("XDG_DATA_HOME");
-    if (data && std::strcmp(data, ")cpp" + other.dir.path + R"cpp(") == 0) {
-        if (FILE* f = std::fopen(")cpp" + loading + R"cpp(", "w")) std::fclose(f);
+    if (data && std::strcmp(data, ")cpp" + other.dir.path + R"cpp(") == 0 && access(")cpp" + marker(i) + R"cpp(", F_OK) != 0) {
+        if (FILE* f = std::fopen(")cpp" + marker(i) + R"cpp(", "w")) std::fclose(f);
         usleep(300000);
-        while (access(")cpp" + release + R"cpp(", F_OK) != 0) usleep(1000);
+        while (access(")cpp" + gate(i) + R"cpp(", F_OK) != 0) usleep(1000);
     }
     return 0;
 }();
-void overlap_first(dv::World& w) { w.query<RemoteOverlap>().each([](dv::Id, RemoteOverlap& v) { v.first = 1; }); }
+void overlap_)cpp" + names[i] + R"cpp((dv::World& w) { w.query<RemoteOverlap>().each([](dv::Id, RemoteOverlap& v) { ++v.)cpp" + names[i] + R"cpp(; }); }
 )cpp";
-    const Run one = clang(main.board(board), "", first);
-    REQUIRE_MESSAGE(one.code == 0, one.output);
-    const Run two = clang(main.board(board), "", R"cpp(
-void overlap_second(dv::World& w) { w.query<RemoteOverlap>().each([](dv::Id, RemoteOverlap& v) { v.second = 1; }); }
-)cpp");
-    REQUIRE_MESSAGE(two.code == 0, two.output);
-    const std::string send = R"cpp(
-#include <chrono>
-#include <cstdio>
-#include <unistd.h>
-dv::code_process::once([](dv::World& w) {
-    w.query<const dv::Node>().each([&](dv::Id id, const dv::Node&) { w.system(dv::Machine{id}, "overlap first", overlap_first); });
-});
-dv::code_process::system("queue overlap second", [](dv::World& w) {
-    static auto seen = std::chrono::steady_clock::time_point{};
-    if (access(")cpp" + loading + R"cpp(", F_OK) != 0) return;
-    if (seen == std::chrono::steady_clock::time_point{}) seen = std::chrono::steady_clock::now();
-    if (std::chrono::steady_clock::now() - seen < std::chrono::milliseconds(100)) return;
-    w.query<const dv::Node>().each([&](dv::Id id, const dv::Node&) { w.system(dv::Machine{id}, "overlap second", overlap_second); });
-    if (FILE* f = std::fopen(")cpp" + submitted + R"cpp(", "w")) std::fclose(f);
-    w.remove_system("queue overlap second");
-});
-)cpp";
-    const Run trigger = clang(main.board(board), "", send);
-    REQUIRE_MESSAGE(trigger.code == 0, trigger.output);
-    const bool queued = within(kPatience, [&] { return std::filesystem::exists(submitted); });
-    const bool went_on = queued && advances(main, board, "RemoteOverlap");
-    std::ofstream(release) << "go";
-    REQUIRE_MESSAGE(queued, text_of(other.log));
-    CHECK_MESSAGE(went_on, text_of(other.log));
-    const std::string both = R"cpp(w.query<const RemoteOverlap>().each([](dv::Id, const RemoteOverlap& v) { if (v.first && v.second) dv::code_process::print("overlap both ran"); });)cpp";
-    CHECK_MESSAGE(main.tells(board, both, "overlap both ran"), text_of(other.log));
+        const Run compiled = clang(main.board(board), "", source);
+        REQUIRE_MESSAGE(compiled.code == 0, compiled.output);
+    }
+    const auto send = [&](size_t i) {
+        const std::string source = R"cpp(dv::code_process::once([](dv::World& w) {
+    w.query<const dv::Node>().each([&](dv::Id id, const dv::Node&) { w.system(dv::Machine{id}, "overlap )cpp" + names[i] + R"cpp(", overlap_)cpp" + names[i] + R"cpp(); });
+});)cpp";
+        return clang(main.board(board), "", source);
+    };
+    const auto ran = [&](size_t i) {
+        const std::string query = "w.query<const RemoteOverlap>().each([](dv::Id, const RemoteOverlap& v) { if (v." + names[i] +
+                                  " > 0) dv::code_process::print(\"overlap ran\"); });";
+        return main.tells(board, query, "overlap ran");
+    };
+    const Run first = send(0);
+    REQUIRE_MESSAGE(first.code == 0, first.output);
+    REQUIRE_MESSAGE(within(kPatience, [&] { return std::filesystem::exists(marker(0)); }), text_of(other.log));
+    for (size_t i = 1; i < names.size(); ++i) {
+        const Run next = send(i);
+        REQUIRE_MESSAGE(next.code == 0, next.output);
+        if (i == 1) CHECK_MESSAGE(advances(main, board, "RemoteOverlap"), text_of(other.log));
+        std::ofstream(gate(i - 1)) << "go";
+        REQUIRE_MESSAGE(within(kPatience, [&] { return std::filesystem::exists(marker(i)); }), text_of(other.log));
+        CHECK_MESSAGE(ran(i - 1), text_of(other.log));
+    }
+    std::ofstream(gate(3)) << "go";
+    for (size_t i = 0; i < names.size(); ++i) CHECK_MESSAGE(ran(i), text_of(other.log));
 }
 
 TEST_CASE("other node code: an unsupported replacement leaves its reason without stopping the old system") {
