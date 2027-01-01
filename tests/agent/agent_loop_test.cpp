@@ -84,6 +84,28 @@ TEST_CASE("agent loop: played model keeps snapshots and returns late pieces afte
     CHECK_FALSE(model->active());
 }
 
+TEST_CASE("agent loop: the played model streams delayed pieces and errors") {
+    agents::ModelScript script;
+    script.calls = {{{0, agents::ModelEventKind::Text, {}, "one"}, {20, agents::ModelEventKind::Error, {}, "failed"},
+                     {40, agents::ModelEventKind::Text, {}, "after"}}};
+    auto model = agents::played_model(std::move(script));
+    REQUIRE(model->start(agents::ModelRequest{}));
+    std::vector<agents::ModelEvent> events;
+    const auto until = std::chrono::steady_clock::now() + kPatience;
+    while (model->active() && std::chrono::steady_clock::now() < until) {
+        auto next = model->poll();
+        events.insert(events.end(), next.begin(), next.end());
+        if (model->active()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    REQUIRE_FALSE(model->active());
+    REQUIRE(events.size() == 4);
+    CHECK(events[0].piece.text == "one");
+    CHECK(events[1].piece.kind == agents::ModelEventKind::Error);
+    CHECK(events[1].piece.text == "failed");
+    CHECK(events[2].piece.text == "after");
+    CHECK(events[3].piece.kind == agents::ModelEventKind::End);
+}
+
 TEST_CASE("agent loop: print idle board costs and send to model start") {
     AgentBoard b;
     REQUIRE(b.attach());
