@@ -145,17 +145,19 @@ jobs:
         run: |
           sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
           sudo apt-get update -qq -o Acquire::Retries=3
-          sudo apt-get install -y -qq ninja-build libssl-dev llvm-18-dev libclang-18-dev libclang-cpp18-dev libclang-common-18-dev liblld-18-dev zlib1g-dev libzstd-dev
+          sudo apt-get install -y -qq ninja-build libssl-dev llvm-18-dev libclang-18-dev libclang-cpp18-dev libclang-common-18-dev liblld-18-dev zlib1g-dev libzstd-dev clang-20 libclang-rt-20-dev
       - name: Address randomness the thread sanitizer supports
         run: sudo sysctl -w vm.mmap_rnd_bits=28
+      # With GCC 13's and Clang 18's TSan, a child forked beside other threads can wait forever for a lock of its allocator.
       - name: Configure
         run: >
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DDV_BUILD_BENCH=OFF -DDV_BUILD_NODE=ON -DDV_BUILD_CODE_PROCESS=ON -DDV_BUILD_QUIC=ON
-          "-DCMAKE_CXX_FLAGS=-fsanitize=thread -fno-omit-frame-pointer"
+          -DCMAKE_C_COMPILER=clang-20 -DCMAKE_CXX_COMPILER=clang++-20
+          "-DCMAKE_CXX_FLAGS=-fsanitize=thread -D__SANITIZE_THREAD__ -fno-omit-frame-pointer"
           "-DCMAKE_C_FLAGS=-fsanitize=thread -fno-omit-frame-pointer"
-          "-DCMAKE_EXE_LINKER_FLAGS=-fsanitize=thread"
-          "-DCMAKE_SHARED_LINKER_FLAGS=-fsanitize=thread"
-          "-DCMAKE_MODULE_LINKER_FLAGS=-fsanitize=thread"
+          "-DCMAKE_EXE_LINKER_FLAGS=-fsanitize=thread -shared-libsan -Wl,-rpath,/usr/lib/llvm-20/lib/clang/20/lib/linux"
+          "-DCMAKE_SHARED_LINKER_FLAGS=-fsanitize=thread -shared-libsan -Wl,-rpath,/usr/lib/llvm-20/lib/clang/20/lib/linux"
+          "-DCMAKE_MODULE_LINKER_FLAGS=-fsanitize=thread -shared-libsan -Wl,-rpath,/usr/lib/llvm-20/lib/clang/20/lib/linux"
       - name: Build
         run: cmake --build build --target dv_tests dv_code_process_tests
       - name: Systems at the same time
