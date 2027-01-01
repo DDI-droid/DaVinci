@@ -48,7 +48,7 @@ std::string plus(Id e, const std::string& what) { return "{ w.write<dv::StepRate
 Names agents_order(World& w) {
     Names out;
     for (const World::SystemInfo& s : w.systems())
-        if (s.phase == World::Phase::Systems && !s.name.starts_with("dv.")) out.push_back(s.name);
+        if (s.phase == World::Phase::Systems && !s.name.starts_with("dv.") && s.name != "system_main_board_agent") out.push_back(s.name);
     return out;
 }
 

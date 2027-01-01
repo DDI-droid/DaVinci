@@ -8,6 +8,7 @@
 #include <filesystem>
 #include <fstream>
 #include <limits>
+#include <sstream>
 #include <utility>
 
 #include "agent_board.hpp"
@@ -157,7 +158,7 @@ TEST_CASE("compiled code: the code process holds neither Clang nor LLVM" * docte
     CHECK(host(b).look().resident < kWithoutLlvm);
 }
 
-TEST_CASE("compiled code: the agent process has nothing of the board, only its socket, and none of the code it compiled is loaded in it") {
+TEST_CASE("compiled code: the agent process maps the board read-only and loads none of the code it compiled") {
     HostSettings settings = test_settings();
     // The kernel shows what a process holds only where it may leave a core dump.
     settings.core_dumps = true;
@@ -175,13 +176,30 @@ TEST_CASE("compiled code: the agent process has nothing of the board, only its s
         const bool socket = held.starts_with("socket:"), watches_the_board_process = held.find("pidfd") != std::string::npos;
         // Clang keeps a header open that code only asked for with __has_include; the archive's are in headers.
         const bool header = held.find("/include/") != std::string::npos || held.find("/headers/") != std::string::npos;
-        CHECK_MESSAGE((socket || watches_the_board_process || header), held);
+        const bool board_or_copy = held.find("/memfd:davinci-world (deleted)") != std::string::npos || held.find("/memfd:davinci-copy (deleted)") != std::string::npos;
+        CHECK_MESSAGE((socket || watches_the_board_process || header || board_or_copy), held);
         sockets += socket;
     }
     CHECK(sockets == 1);
     const std::string mapped = node_run::text_of(place + "/maps");
     CHECK(mapped.find("davinci-agent-process") != std::string::npos);
-    CHECK(mapped.find("memfd:") == std::string::npos);
+    std::istringstream mappings(mapped);
+    std::string line;
+    int boards = 0;
+    while (std::getline(mappings, line)) {
+        if (line.find("memfd:") == std::string::npos) continue;
+        const bool board = line.find("memfd:davinci-world") != std::string::npos;
+        const bool copy = line.find("memfd:davinci-copy") != std::string::npos;
+        CHECK_MESSAGE((board || copy), line);
+        if (board) {
+            std::istringstream fields(line);
+            std::string range, permissions;
+            fields >> range >> permissions;
+            CHECK_MESSAGE(permissions.starts_with("r--"), line);
+            ++boards;
+        }
+    }
+    CHECK(boards > 0);
 }
 
 TEST_CASE("compiled code: a snippet that throws as it starts leaves nothing behind, and its author is told what it threw") {

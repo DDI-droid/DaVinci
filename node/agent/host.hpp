@@ -42,7 +42,7 @@ struct HostSettings {
     std::chrono::milliseconds compile_deadline{30000};
     // The largest whole answer one turn may give, in parts; past it the code process is ended.
     size_t answer_limit = size_t(1) << 30;
-    // Each one's data memory (RLIMIT_DATA, which the shared world does not count) in bytes; 0 for no limit.
+    // A code process's data memory (RLIMIT_DATA, which the shared world does not count) in bytes; 0 for no limit.
     uint64_t memory_limit = 0;
 };
 
