@@ -1,3 +1,4 @@
+#include <fcntl.h>
 #include <signal.h>
 #include <sys/socket.h>
 #include <sys/wait.h>
@@ -9,12 +10,14 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <memory>
 #include <string>
 #include <xxhash.h>
 
 #include "agent_board.hpp"
 #include "agent/wire.hpp"
 #include "agent/behaviors.hpp"
+#include "agent/program.hpp"
 #include "agent/remote_systems.hpp"
 #include "davinci/lib/tree_systems.hpp"
 #include "davinci/lib/media.hpp"
@@ -29,18 +32,17 @@ namespace {
 class AgentChild {
 public:
     AgentChild() {
+        REQUIRE(board_);
         int ends[2];
-        REQUIRE(socketpair(AF_UNIX, SOCK_STREAM, 0, ends) == 0);
-        const std::string parent = std::to_string(getpid());
+        REQUIRE(socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, ends) == 0);
+        const std::string parent = std::to_string(getpid()), place = world_arg(board_->place());
         pid_ = fork();
         REQUIRE(pid_ >= 0);
         if (!pid_) {
-            if (ends[0] != kAgentSocketFd) close(ends[0]);
-            if (ends[1] != kAgentSocketFd) {
-                if (dup2(ends[1], kAgentSocketFd) < 0) _exit(126);
-                close(ends[1]);
-            }
-            execl(DV_AGENT_PROCESS_BIN, DV_AGENT_PROCESS_BIN, "--parent", parent.c_str(), nullptr);
+            // Out of the way first, so that neither takes the other's number.
+            const int world = fcntl(board_->fd(), F_DUPFD_CLOEXEC, 16), wire = fcntl(ends[1], F_DUPFD_CLOEXEC, 16);
+            if (dup2(world, kWorldFd) < 0 || dup2(wire, kAgentSocketFd) < 0) _exit(126);
+            execl(DV_AGENT_PROCESS_BIN, DV_AGENT_PROCESS_BIN, "--parent", parent.c_str(), "--world", place.c_str(), nullptr);
             _exit(127);
         }
         close(ends[1]);
@@ -74,6 +76,8 @@ public:
         REQUIRE(send_frame(socket_, uint32_t(Msg::Started), yes));
     }
 private:
+    // An agent process always has a board; this one stays empty.
+    std::unique_ptr<SharedWorld> board_ = SharedWorld::create(0, test_place(), nullptr);
     pid_t pid_ = 0;
     int socket_ = -1;
 };

@@ -94,7 +94,8 @@ struct AgentBoard {
 };
 
 // The main node stops, and starts again from the disk; what it adds of its own is there before its agents' code opens.
-inline void restart_from_disk(AgentBoard& b, std::unique_ptr<save::Saver>& saver, const std::string& dir, const std::function<void()>& add_own = [] {}) {
+inline void restart_from_disk(AgentBoard& b, std::unique_ptr<save::Saver>& saver, const std::string& dir, const std::function<void()>& add_own = [] {},
+                              HostSettings settings = test_settings()) {
     b.code_process_controller.reset();
     saver.reset();
     b.library.reset();
@@ -112,7 +113,7 @@ inline void restart_from_disk(AgentBoard& b, std::unique_ptr<save::Saver>& saver
     b.root = b.library->open();
     saver = std::make_unique<save::Saver>(*b.world, dir, 1);
     add_own();
-    b.open();
+    b.open(std::move(settings));
 }
 
 inline constexpr const char* kHeaders = "#include \"davinci/framework.hpp\"\n#include \"agent/api.hpp\"\n";

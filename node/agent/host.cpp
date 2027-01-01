@@ -24,6 +24,12 @@ constexpr uint64_t kNsPerMs = 1000000;
 std::vector<std::string> command(const std::string& program, const HostSettings& settings, const SharedWorld& world) {
     std::vector<std::string> c = {program, "--parent", std::to_string(getpid()), "--world", world_arg(world.place())};
     if (settings.core_dumps) c.push_back("--core-dumps");
+    return c;
+}
+
+// Only what runs agents' code is limited: each agent's copy of the board counts with all the room it may ever take.
+std::vector<std::string> code_command(const HostSettings& settings, const SharedWorld& world) {
+    std::vector<std::string> c = command(settings.program, settings, world);
     if (settings.memory_limit) c.insert(c.end(), {"--memory", std::to_string(settings.memory_limit)});
     return c;
 }
@@ -108,7 +114,7 @@ std::unique_ptr<Host::Process> Host::spawn() {
     DV_CHECK(p->code_file >= 0, "code process: no file for its code (%s)", std::strerror(errno));
     const int files[] = {world_.fd(), p->turns->fd(), p->code_file};
     ++starts_;
-    p->child = ChildProcess::start(command(settings_.program, settings_, world_), files, &error);
+    p->child = ChildProcess::start(code_command(settings_, world_), files, &error);
     if (p->child) return p;
     Crash crash;
     crash.what = error;

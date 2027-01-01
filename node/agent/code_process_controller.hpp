@@ -33,11 +33,14 @@ public:
 private:
     CodeProcessController(SharedWorld& shared, World& w, Id board, HostSettings settings);
     void open_systems();
+    void open_agents();
+    void add_agent(Id ipad);
     // What agents' code asked of the systems and observers.
     void carry_out(const Registered& asked, uint16_t agent);
     void keep_session();
 
     World& w_;
+    Id board_;
     SessionRecord record_;
     AgentComponents components_;
     Host host_;
