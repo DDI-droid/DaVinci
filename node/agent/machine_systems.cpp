@@ -218,7 +218,7 @@ Hash128 MachineSystems::store(const compiler::Code& code, Id machine) {
 bool MachineSystems::native_bundle(const compiler::Code& code, Id machine, Listed& system, std::string* why) {
     Writer out;
     const std::string build = code.processor == compiler::kHostProcessor ? host_.session().build : host_.target_build(code.processor);
-    if (build.empty()) return false;
+    if (build.empty()) { if (why) *why = "the target code process's build identity is unavailable"; return false; }
     out.str(build);
     std::set<uint32_t> seen;
     const auto& snippets = host_.session().snippets;
@@ -227,7 +227,10 @@ bool MachineSystems::native_bundle(const compiler::Code& code, Id machine, Liste
         for (uint32_t id : each.needs) {
             const auto found = std::find_if(snippets.begin(), snippets.end(), [&](const KeptSnippet& s) { return s.id == id && !s.rests; });
             compiler::Code needed;
-            if (found == snippets.end() || !compiler::decode(found->code, needed)) return false;
+            if (found == snippets.end() || !compiler::decode(found->code, needed)) {
+                if (why) *why = "a library that this system needs is unavailable";
+                return false;
+            }
             if (needed.processor != each.processor) {
                 std::string problem;
                 const auto* bytes = host_.target_code(each.processor, id, problem);
@@ -239,7 +242,7 @@ bool MachineSystems::native_bundle(const compiler::Code& code, Id machine, Liste
             if (!add(needed)) return false;
         }
         const Hash128 stored = store(each, machine);
-        if (!stored) return false;
+        if (!stored) { if (why) *why = "the board can't have a component that the target code uses"; return false; }
         system.libraries.push_back(stored);
         const auto metadata = native_metadata(each);
         out.bytes(metadata.data(), metadata.size());
@@ -308,7 +311,20 @@ bool MachineSystems::follow(Id machine) {
         s.author_on = w_.author_enabled(s.author.agent);
         TargetMetadata target;
         size_t prefix = 0;
-        if (node && s.code && !target_metadata(s, target, prefix)) continue;
+        if (node && s.code && !target_metadata(s, target, prefix)) {
+            s.why = "its existing native metadata cannot be read";
+            s.crashed = true;
+            continue;
+        }
+        const auto failed = [&](const std::string& why) {
+            s.why = why;
+            if (target.pending && s.code) {
+                target.pending = 0;
+                target.behavior = 0;
+                target.observer.clear();
+                set_target_metadata(s, target);
+            } else s.crashed = true;
+        };
         const uint32_t wanted = target.pending ? target.pending : s.snippet;
         const auto from = std::find_if(all.begin(), all.end(), [&](const KeptSnippet& each) { return each.id == wanted; });
         compiler::Code code;
@@ -319,16 +335,7 @@ bool MachineSystems::follow(Id machine) {
             const auto* bytes = host_.target_code(uint8_t(processor->type), wanted, problem);
             if (!bytes && problem.empty()) { ready = false; continue; }
             if (bytes && (!compiler::decode(*bytes, code) || library_for(code, *processor).empty())) problem = "the target compiler returned no usable library";
-            if (!problem.empty()) {
-                s.why = problem;
-                if (target.pending && s.code) {
-                    target.pending = 0;
-                    target.behavior = 0;
-                    target.observer.clear();
-                    set_target_metadata(s, target);
-                } else s.crashed = true;
-                continue;
-            }
+            if (!problem.empty()) { failed(problem); continue; }
         }
         if (const Hash128 stored = store(code, machine)) {
             if (node) {
@@ -336,7 +343,7 @@ bool MachineSystems::follow(Id machine) {
                 std::string problem;
                 if (!native_bundle(code, machine, native, &problem)) {
                     if (problem.empty()) ready = false;
-                    else { s.why = problem; if (!s.code) s.crashed = true; }
+                    else failed(problem);
                     continue;
                 }
                 s.native = std::move(native.native);
@@ -354,7 +361,7 @@ bool MachineSystems::follow(Id machine) {
             }
             if (!s.code || target.pending) s.why.clear();
             s.code = stored;
-        }
+        } else if (node) failed("the board can't have a component that the target code uses");
     }
     if (now != *had) tree_systems::set_list(w_, machine, now);
     return ready;
