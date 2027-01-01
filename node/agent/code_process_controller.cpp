@@ -59,7 +59,7 @@ std::unique_ptr<CodeProcessController> CodeProcessController::open(SharedWorld& 
 
 CodeProcessController::~CodeProcessController() {
     w_.remove_observer("dv.agents.board");
-    for (const char* name : {"dv.agents.message", "dv.agents.conversation", "dv.agents.output", "dv.agents.checked_output"}) w_.remove_observer(name);
+    for (const char* name : {"dv.agents.message", "dv.agents.conversation", "dv.agents.started", "dv.agents.recover_tool", "dv.agents.output", "dv.agents.checked_output"}) w_.remove_observer(name);
     for (const char* name : {"dv.code_process", "dv.code_process.observers"}) w_.remove_system(name);
 }
 
@@ -77,10 +77,10 @@ void CodeProcessController::poll() {
 
 // In the first step, when all of DaVinci's own systems are there, also those added after this opened.
 void CodeProcessController::open_systems() {
+    if (w_.device() == 0) open_agents();
     systems_.open(host_.session());
     observers_.open(host_.session().observers);
     for (uint16_t agent : host_.session().authors_off) w_.enable_author(agent, false);
-    if (w_.device() == 0) open_agents();
 }
 
 void CodeProcessController::open_agents() {
@@ -90,7 +90,10 @@ void CodeProcessController::open_agents() {
         const Id ipad = w.parent(board);
         if (ipad && w.has<IPad>(ipad)) add_agent(ipad);
     };
-    w_.on_add<machines::Board>("dv.agents.board", board_added, Existing::Hear);
+    std::vector<Id> boards;
+    w_.query<const machines::Board>().each([&](Id id, const machines::Board&) { boards.push_back(id); });
+    for (Id board : boards) board_added(w_, board);
+    w_.on_add<machines::Board>("dv.agents.board", board_added);
 }
 
 void CodeProcessController::add_agent(Id ipad) {

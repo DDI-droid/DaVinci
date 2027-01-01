@@ -19,6 +19,7 @@ std::vector<std::byte> encode_script(const ModelScript& script) {
             out.u8(uint8_t(piece.kind));
             out.id(piece.target);
             out.str(piece.text);
+            out.u64(piece.gate);
         }
     }
     return out.buf();
@@ -44,6 +45,8 @@ bool decode_script(std::span<const std::byte> bytes, ModelScript& script) {
             if (in.failed() || kind > uint8_t(ModelEventKind::End)) return false;
             piece.kind = ModelEventKind(kind);
             if (size) piece.text.assign(reinterpret_cast<const char*>(text), size);
+            piece.gate = in.u64();
+            if (in.failed()) return false;
             call.push_back(std::move(piece));
         }
     }
@@ -68,22 +71,27 @@ public:
     uint64_t start(const ModelRequest& request) override {
         if (script_.calls.empty()) return 0;
         const uint64_t id = ++next_;
-        calls_.push_back({id, request, size_t((id - 1) % script_.calls.size()), 0, Clock::now(), false});
+        const uint64_t turn = request.messages + request.words;
+        const uint64_t index = (turn ? turn - 1 : 0) + request.slot;
+        calls_.push_back({id, request, size_t(index % script_.calls.size()), 0, Clock::now(), false});
         return id;
     }
     void cancel(uint64_t id) override {
         for (auto& call : calls_) if (call.id == id) call.cancelled = true;
     }
+    void release(uint64_t gate) override { gate_ = gate; }
     std::vector<ModelEvent> poll() override {
         std::vector<ModelEvent> events;
         const auto now = Clock::now();
         for (auto& call : calls_) {
             const auto& script = script_.calls[call.script];
             if (call.cancelled && !script_.late_after_cancel) call.next = script.size();
-            while (call.next < script.size() && now - call.began >= std::chrono::milliseconds(script[call.next].delay_ms))
-                events.push_back({call.id, call.request, script[call.next++]});
+            while (call.next < script.size() && script[call.next].gate <= gate_ && now - call.began >= std::chrono::milliseconds(script[call.next].delay_ms)) {
+                events.push_back({call.id, call.request, uint32_t(call.next), script[call.next]});
+                ++call.next;
+            }
             if (call.next == script.size()) {
-                events.push_back({call.id, call.request, ModelPiece{0, ModelEventKind::End, {}, {}}});
+                events.push_back({call.id, call.request, uint32_t(call.next), ModelPiece{0, ModelEventKind::End, {}, {}}});
                 ++call.next;
             }
         }
@@ -93,7 +101,7 @@ public:
     bool active() const override { return !calls_.empty(); }
 private:
     ModelScript script_;
-    uint64_t next_ = 0;
+    uint64_t next_ = 0, gate_ = 0;
     std::vector<Call> calls_;
 };
 

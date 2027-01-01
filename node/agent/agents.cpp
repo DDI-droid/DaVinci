@@ -7,6 +7,10 @@
 
 namespace dv::agents {
 
+namespace {
+std::optional<std::vector<history_chain::Entry>> read_chain(World& w, Id entity, History snapshot);
+}
+
 bool send(World& w, Id target, Id from, std::string_view text, uint64_t call, uint8_t kind) {
     const Hash128 bytes = w.payloads().put(text.data(), text.size(), w.step_number());
     return w.send(target, Message{from, bytes, call, kind});
@@ -30,6 +34,7 @@ void install(World& w) {
         const Hash128 head = world.payloads().put(bytes.data(), bytes.size(), world.step_number());
         world.set(target, History{head, before.count + 1});
         if (message.from != target) {
+            if (message.kind == 255) world.remove<PendingTool>(target);
             const InputVersion* version = world.get<InputVersion>(target);
             world.set(target, InputVersion{version ? version->value + 1 : 1});
         }
@@ -52,7 +57,16 @@ void install(World& w) {
         }
         world.set(target, next);
     });
+    w.on<ModelStarted>("dv.agents.started", [](World& world, Id agent, const ModelStarted& started) {
+        if (world.has<Identity>(agent)) world.set(agent, started);
+    });
+    w.on<RecoverTool>("dv.agents.recover_tool", [](World& world, Id agent, const RecoverTool&) {
+        if (const PendingTool* pending = world.get<PendingTool>(agent))
+            send(world, agent, {}, "previous tool outcome unknown", pending->call, 255);
+    });
     w.on<ModelOutput>("dv.agents.output", [](World& world, Id agent, const ModelOutput& output) {
+        if (!world.has<Identity>(agent)) return;
+        world.set(agent, ModelProduced{output.messages, output.words, output.index});
         world.send(agent, CheckedOutput{output});
     });
     w.on<CheckedOutput>("dv.agents.checked_output", [](World& world, Id agent, const CheckedOutput& checked) {
@@ -65,7 +79,21 @@ void install(World& w) {
         if ((input ? input->value : 0) != output.messages || (conversation ? conversation->revision : 0) != output.words) return;
         if (conversation && conversation->talking) return;
         const uint8_t kind = output.kind;
-        if (kind == uint8_t(ModelEventKind::End)) return;
+        if (kind == uint8_t(ModelEventKind::End)) {
+            world.set(agent, Completed{output.script, output.messages, output.words});
+            return;
+        }
+        const auto prior = receipts(world, agent);
+        if (!prior) return;
+        const std::string key = std::to_string(output.script.lo) + ":" + std::to_string(output.script.hi) + ":" + std::to_string(output.messages) + ":" +
+                                std::to_string(output.words) + ":" + std::to_string(output.call) + ":" + std::to_string(output.index);
+        if (std::any_of(prior->begin(), prior->end(), [&](const auto& entry) { return entry.text == key; })) return;
+        const Receipts* current = world.get<Receipts>(agent);
+        const Receipts before = current ? *current : Receipts{};
+        const auto bytes = history_chain::encode({before.head, {}, output.call, kind, key});
+        const Hash128 head = world.payloads().put(bytes.data(), bytes.size(), world.step_number());
+        world.set(agent, Receipts{head, before.count + 1});
+        if (kind == uint8_t(ModelEventKind::Tool)) world.set(agent, PendingTool{output.call});
         world.send(agent, Message{agent, output.text, output.call, kind});
         if (kind == uint8_t(ModelEventKind::Message) && output.target)
             world.send(output.target, Message{agent, output.text, output.call, kind});
@@ -101,6 +129,11 @@ std::optional<std::vector<history_chain::Entry>> history(World& w, Id entity) {
 std::optional<std::vector<history_chain::Entry>> conversation(World& w, Id entity) {
     const Conversation* c = w.get<Conversation>(entity);
     return read_chain(w, entity, c ? History{c->head, c->count} : History{});
+}
+
+std::optional<std::vector<history_chain::Entry>> receipts(World& w, Id entity) {
+    const Receipts* r = w.get<Receipts>(entity);
+    return read_chain(w, entity, r ? History{r->head, r->count} : History{});
 }
 
 } // namespace dv::agents

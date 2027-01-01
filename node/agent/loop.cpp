@@ -13,7 +13,7 @@ namespace {
 
 bool snapshot(World& w, Id agent, uint64_t messages, uint64_t words, ModelRequest& request) {
     const auto own = history(w, agent);
-    if (!own) return false;
+    if (!own || !receipts(w, agent)) return false;
     request.messages = messages;
     request.words = words;
     if (const History* h = w.get<History>(agent)) request.history = h->head;
@@ -33,9 +33,15 @@ bool snapshot(World& w, Id agent, uint64_t messages, uint64_t words, ModelReques
 
 void loop(World& w, Id agent) {
     if (!pull(w)) return;
+    if (w.has<PendingTool>(agent)) {
+        w.send(agent, RecoverTool{});
+        push(w);
+        while (w.has<PendingTool>(agent)) if (!wait(w, agent)) return;
+    }
+    struct Active { uint64_t id; ModelRequest request; };
     Hash128 script_hash;
     std::unique_ptr<Model> model;
-    std::vector<uint64_t> active;
+    std::vector<Active> active;
     uint64_t seen_messages = 0, seen_words = 0;
     bool retry = false;
     while (w.alive(agent)) {
@@ -46,6 +52,10 @@ void loop(World& w, Id agent) {
             model.reset();
             active.clear();
             seen_messages = seen_words = 0;
+            if (const Completed* done = w.get<Completed>(agent); done && done->script == script_hash) {
+                seen_messages = done->messages;
+                seen_words = done->words;
+            }
         }
         if (script_hash && !model) {
             Payloads::For needed(w.payloads(), agent);
@@ -61,28 +71,42 @@ void loop(World& w, Id agent) {
         const uint64_t words = current ? current->revision : 0;
         const bool talking = current && current->talking;
         retry = false;
+        bool pushed = false;
         if (model && (messages != seen_messages || words != seen_words)) {
-            for (uint64_t id : active) model->cancel(id);
+            for (const Active& call : active) model->cancel(call.id);
             if (!talking || words != seen_words) {
                 ModelRequest request;
                 if (snapshot(w, agent, messages, words, request)) {
                     seen_messages = messages;
                     seen_words = words;
                     for (uint32_t i = 0; i < config.parallel; ++i) {
+                        request.slot = i;
                         const uint64_t id = model->start(request);
-                        if (id) active.push_back(id);
+                        if (id) {
+                            active.push_back({id, request});
+                            const auto ns = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+                            w.send(agent, ModelStarted{uint64_t(ns), messages, words, i});
+                            pushed = true;
+                        }
                     }
                 } else retry = true;
             }
         }
-        bool pushed = false;
+        if (model) {
+            const ModelGate* gate = w.get<ModelGate>(agent);
+            model->release(gate ? gate->value : 0);
+        }
         if (model) for (const ModelEvent& event : model->poll()) {
             if (event.piece.kind == ModelEventKind::End) {
-                std::erase(active, event.call);
-                continue;
+                std::erase_if(active, [&](const Active& call) { return call.id == event.call; });
+                const bool remains = std::any_of(active.begin(), active.end(), [&](const Active& call) {
+                    return call.request.messages == event.request.messages && call.request.words == event.request.words;
+                });
+                if (remains) continue;
             }
             const Hash128 text = w.payloads().put(event.piece.text.data(), event.piece.text.size(), w.step_number());
-            w.send(agent, ModelOutput{event.piece.target, text, script_hash, event.request.messages, event.request.words, event.call, uint8_t(event.piece.kind)});
+            w.send(agent, ModelOutput{event.piece.target, text, script_hash, event.request.messages, event.request.words,
+                                     event.request.slot, event.index, uint8_t(event.piece.kind)});
             pushed = true;
         }
         if (pushed) push(w);

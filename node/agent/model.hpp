@@ -18,6 +18,7 @@ struct ModelPiece {
     ModelEventKind kind = ModelEventKind::Text;
     Id target;
     std::string text;
+    uint64_t gate = 0;
 };
 
 struct ModelScript {
@@ -30,6 +31,7 @@ struct ConversationSnapshot { Id interaction; Hash128 history; uint64_t count = 
 struct ModelRequest {
     uint64_t messages = 0;
     uint64_t words = 0;
+    uint32_t slot = 0;
     Hash128 history;
     std::vector<history_chain::Entry> entries;
     std::vector<ConversationSnapshot> conversations;
@@ -38,6 +40,7 @@ struct ModelRequest {
 struct ModelEvent {
     uint64_t call = 0;
     ModelRequest request;
+    uint32_t index = 0;
     ModelPiece piece;
 };
 
@@ -46,6 +49,7 @@ public:
     virtual ~Model() = default;
     virtual uint64_t start(const ModelRequest& request) = 0;
     virtual void cancel(uint64_t call) = 0;
+    virtual void release(uint64_t gate) = 0;
     virtual std::vector<ModelEvent> poll() = 0;
     virtual bool active() const = 0;
 };
