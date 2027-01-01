@@ -69,9 +69,12 @@ public:
         const compiler::Settings settings = settings_for(request);
         target_build_.clear();
         if (compiler::processor_of(settings.processor) != compiler::kHostProcessor) {
-            const std::string path = settings.resource_dir + "/../targets/" + compiler::target_for(settings.processor).directory + "/code-build";
+            const std::string path = settings.resource_dir + "/../targets/" + compiler::target_for(settings.processor).directory + "/exports";
             std::ifstream in(path);
-            std::getline(in, target_build_);
+            std::string magic, build;
+            std::getline(in, magic);
+            std::getline(in, build);
+            if (magic == "DV_EXPORTS_V2" && build.starts_with("build ")) target_build_ = build.substr(6);
             if (target_build_.size() != 40 || target_build_.find_first_not_of("0123456789abcdef") != std::string::npos) {
                 problem_ = "the target code process's build identity is unavailable";
                 compiler_.reset();
@@ -79,6 +82,10 @@ public:
             }
         }
         compiler_ = compiler::Compiler::open(settings, &error);
+        if (!compiler_ && compiler::processor_of(settings.processor) != compiler::kHostProcessor) {
+            problem_ = "cannot open the target compiler: " + error;
+            return;
+        }
         if (!compiler_) quit("no compiler: %s", error.c_str());
         compiler_->on_compile = [] { send_frame(kAgentSocketFd, uint32_t(Msg::Compiling), {}); };
     }
