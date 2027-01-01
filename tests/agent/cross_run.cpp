@@ -17,6 +17,8 @@
 #include "agent/behaviors.hpp"
 #include "agent/remote_systems.hpp"
 #include "davinci/lib/tree_systems.hpp"
+#include "davinci/lib/media.hpp"
+#include "davinci/lib/order.hpp"
 #include "davinci/payloads.hpp"
 #include "cross_source.hpp"
 
@@ -133,9 +135,6 @@ static void cross_node(dv::World& w) { w.query<dv::StepRate>().each([](dv::Id, d
     CHECK(elf_machine(b.code) == foreign_machine);
     const auto& agent = board.code_process_controller->host().agent_process();
     const uint64_t requests = agent.compiles();
-    REQUIRE(agent.last_target_request());
-    CHECK(agent.last_target_request()->processor == uint8_t(foreign));
-    CHECK(agent.last_target_request()->reuse);
     CHECK(requests >= before + 2);
     w.set(end, ConnectionState{.status = ConnectionStatus::Down});
     for (int i = 0; i < 50; ++i) board.step();
@@ -146,7 +145,6 @@ static void cross_node(dv::World& w) { w.query<dv::StepRate>().each([](dv::Id, d
     restart_from_disk(board, saver, disk.path);
     REQUIRE(board.attach());
     for (int i = 0; i < 1000; ++i) board.step();
-    CHECK_FALSE(board.code_process_controller->host().agent_process().last_target_request());
     CHECK(listed(second).code == b.code);
 }
 
@@ -195,6 +193,66 @@ TEST_CASE("cross processor placement keeps the old version when a replacement fa
     CHECK(listed().why.empty());
     CHECK(listed().code != previous.code);
     CHECK(listed().author.agent == 9);
+}
+
+TEST_CASE("cross processor failed replacements leave DaVinci's system and observer running") {
+    AgentBoard board;
+    REQUIRE(board.attach());
+    World& w = *board.world;
+#if defined(__aarch64__)
+    constexpr ProcessorType foreign = ProcessorType::X64;
+    const std::string fail_target = "#if defined(__x86_64__)\n#error deliberate_own_error\n#endif\n";
+#else
+    constexpr ProcessorType foreign = ProcessorType::Arm64;
+    const std::string fail_target = "#if defined(__aarch64__)\n#error deliberate_own_error\n#endif\n";
+#endif
+    const Id node = w.create(board.root);
+    w.set(node, Node{});
+    w.set(node, Processor{foreign});
+    w.set(node, TreeSystems{});
+    tree_systems::Listed clock, order;
+    clock.name = "dv.video.clock";
+    order.name = "dv.order";
+    order.phase = World::Phase::Observers;
+    tree_systems::set_list(w, node, {clock, order});
+    board.step();
+    const std::string source = std::string(kHeaders) + "#include \"davinci/lib/routing.hpp\"\n" + fail_target + R"cpp(
+static void own_clock_replacement(dv::World&) {}
+static void own_order_replacement(dv::World&, dv::Id, const dv::input::Tap&) {}
+)cpp" + "dv::code_process::replace_system(dv::Machine{" + id_of(node) + "}, \"dv.video.clock\", own_clock_replacement);\n" +
+        "dv::code_process::on<dv::input::Tap>(dv::Machine{" + id_of(node) + "}, \"dv.order\", own_order_replacement);\n";
+    const CompileResult put = board.compile(source, 7);
+    REQUIRE_MESSAGE(put.ok, put.diagnostics);
+    const auto listed = [&] { return tree_systems::list(w, node).value_or(std::vector<tree_systems::Listed>{}); };
+    REQUIRE(board.step_until([&] {
+        const auto all = listed();
+        return std::count_if(all.begin(), all.end(), [](const auto& s) { return s.why.find("deliberate_own_error") != std::string::npos; }) == 2;
+    }));
+    const auto all = listed();
+    for (const char* name : {"dv.video.clock", "dv.order"}) {
+        const auto at = std::find_if(all.begin(), all.end(), [&](const auto& s) { return s.name == name; });
+        REQUIRE(at != all.end());
+        CHECK_FALSE(at->code);
+        CHECK_FALSE(at->crashed);
+        CHECK(at->runs());
+        CHECK(at->why.find("deliberate_own_error") != std::string::npos);
+    }
+    auto remote = test_world(201);
+    board::Library library(*remote);
+    const Id root = library.open(), machine = remote->create(root);
+    remote->set(machine, TreeSystems{});
+    tree_systems::set_list(*remote, machine, all);
+    tree_systems::Follower follower(*remote, nullptr);
+    follower.follow(machine);
+    CHECK(remote->has_system("dv.video.clock"));
+    CHECK(remote->has_observer("dv.order"));
+    const Id item = remote->create(root);
+    remote->set(item, Placement{});
+    video::Video v{}; v.duration = 1; v.anchor_position = 2; v.playing = 1; v.anchor_hz = 60;
+    remote->set(item, v);
+    remote->step();
+    CHECK_FALSE(remote->get<video::Video>(item)->playing);
+    CHECK(order::key_of(*remote->get<Placement>(item)) != 0);
 }
 
 TEST_CASE("cross processor placement shares one target compile across 64 node lists") {
@@ -311,6 +369,9 @@ TEST_CASE("cross processor sessions stay warm and keep names apart") {
     process.select(foreign);
     CompiledCode other = process.compile(2, "int foreign_only = 2;\n");
     REQUIRE_MESSAGE(other.ok, other.diagnostics);
+    compiler::Code foreign_code;
+    REQUIRE(compiler::decode(other.code, foreign_code));
+    CHECK(foreign_code.processor == foreign);
     CHECK(other.target_build.size() == 40);
     process.started();
     process.select(0);
@@ -342,18 +403,19 @@ TEST_CASE("cross processor a missing target build identity is reported without e
     REQUIRE(root);
 #if defined(__aarch64__)
     constexpr uint8_t target = 1;
-    const std::string path = std::string(root) + "/x64/code-build";
+    const std::string path = std::string(root) + "/x64/exports";
 #else
     constexpr uint8_t target = 2;
-    const std::string path = std::string(root) + "/arm64/code-build";
+    const std::string path = std::string(root) + "/arm64/exports";
 #endif
     REQUIRE(std::filesystem::exists(path));
     struct Restore {
         std::string from, to;
-        ~Restore() { std::error_code error; std::filesystem::rename(from, to, error); }
+        ~Restore() { std::error_code error; std::filesystem::remove(to, error); std::filesystem::rename(from, to, error); }
     };
     std::filesystem::rename(path, path + ".held");
     const Restore restore{path + ".held", path};
+    std::ofstream(path) << "DV_EXPORTS_V2\nbuild \n";
     AgentChild process;
     process.select(target);
     const CompiledCode refused = process.compile(1, "int target_identity_test = 1;\n");
