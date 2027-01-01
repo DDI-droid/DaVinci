@@ -122,21 +122,14 @@ void AgentProcess::compile(CompileRequest what) {
     if (process_ && !exports_.empty()) ask();
 }
 
-bool AgentProcess::compile_for(uint8_t processor) {
-    if (!process_ || exports_.empty() || at_work() || recompiling_ || processor == 0 || processor > 2) return false;
+bool AgentProcess::compile_for(uint8_t processor, const std::vector<std::vector<std::byte>>& known, const std::vector<uint32_t>& snippets) {
+    if (!process_ || exports_.empty() || at_work() || recompiling_ || processor == 0 || processor > 2 || snippets.empty()) return false;
     AgainRequest again;
-    for (const KeptSnippet& s : session_.snippets)
-        if (!s.rests) again.snippets.push_back(s.id);
-    if (again.snippets.empty()) return false;
+    again.snippets = snippets;
     target_ = processor;
     last_target_request_ = OpenRequest{exports_, uint32_t(deadline_.count()), 1, processor, true};
     process_->send(Msg::Open, encode(*last_target_request_));
-    for (const KeptSnippet& s : session_.snippets) {
-        compiler::Code code;
-        if (!compiler::decode(without_library(s), code)) continue;
-        code.processor = processor;
-        process_->send(Msg::Know, compiler::encode(code));
-    }
+    for (const auto& code : known) process_->send(Msg::Know, code);
     compiles_ += again.snippets.size();
     again_ = again.id = compiles_;
     process_->send(Msg::Again, encode(again));

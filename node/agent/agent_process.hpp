@@ -41,7 +41,7 @@ public:
     // Whether something is compiled now, or not known to have started yet.
     bool at_work() const { return starting_ || (asked_ && asked_->what.id) || target_ != 0; }
     // Compiles the live session for another processor without starting it here.
-    bool compile_for(uint8_t processor);
+    bool compile_for(uint8_t processor, const std::vector<std::vector<std::byte>>& known, const std::vector<uint32_t>& snippets);
     // Whether the code compiled last has started: only then can later code use its names.
     void started(bool ok);
 
