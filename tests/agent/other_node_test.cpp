@@ -1145,6 +1145,66 @@ dv::code_process::once([](dv::World& w) {
     CHECK(main.told(board, look(3)).find("version arrived") != std::string::npos);
 }
 
+TEST_CASE("other node code: a latest-session load crash is reported while the old system continues") {
+    MainNode main;
+    Asking pad(main.pairing());
+    const std::uint64_t board = open_new(pad, "First");
+    OtherNode other;
+    other.join(main);
+    REQUIRE_MESSAGE(main.tells(board, kNodes, kUp), text_of(other.log));
+    const Run base = clang(main.board(board), "", R"cpp(
+#include "agent/api.hpp"
+#include "davinci/framework.hpp"
+#include "davinci/lib/tree_systems.hpp"
+struct RemoteLatestLoad { int value = 0; };
+static void latest_survivor(dv::World& w) { w.query<RemoteLatestLoad>().each([](dv::Id, RemoteLatestLoad& v) { ++v.value; }); }
+dv::code_process::once([](dv::World& w) {
+    w.query<const dv::Node>().each([&](dv::Id id, const dv::Node&) {
+        w.set(w.create(id), RemoteLatestLoad{});
+        w.system(dv::Machine{id}, "latest survivor", latest_survivor);
+    });
+});
+)cpp");
+    REQUIRE_MESSAGE(base.code == 0, base.output);
+    REQUIRE_MESSAGE(advances(main, board, "RemoteLatestLoad"), text_of(other.log));
+    const std::string loading = other.dir.path + "/latest-loading", gate = other.dir.path + "/latest-gate";
+    const std::string bad = R"cpp(
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <unistd.h>
+static int latest_load_crash = [] {
+    const char* data = std::getenv("XDG_DATA_HOME");
+    if (data && std::strcmp(data, ")cpp" + other.dir.path + R"cpp(") == 0) {
+        if (FILE* f = std::fopen(")cpp" + loading + R"cpp(", "w")) std::fclose(f);
+        while (access(")cpp" + gate + R"cpp(", F_OK) != 0) usleep(1000);
+        std::abort();
+    }
+    return 0;
+}();
+void latest_crasher(dv::World&) {}
+)cpp";
+    const Run compiled = clang(main.board(board), "", bad);
+    REQUIRE_MESSAGE(compiled.code == 0, compiled.output);
+    const Run put = clang(main.board(board), "", R"cpp(
+dv::code_process::once([](dv::World& w) {
+    w.query<const dv::Node>().each([&](dv::Id id, const dv::Node&) { w.system(dv::Machine{id}, "latest crasher", latest_crasher); });
+});
+)cpp");
+    const bool started = put.code == 0 && within(kPatience, [&] { return std::filesystem::exists(loading); });
+    std::ofstream(gate) << "go";
+    REQUIRE_MESSAGE(put.code == 0, put.output);
+    REQUIRE_MESSAGE(started, text_of(other.log));
+    const std::string reason = R"cpp(
+    w.query<const dv::Node>().each([&](dv::Id id, const dv::Node&) {
+        for (const auto& s : dv::tree_systems::list(w, id).value_or(std::vector<dv::tree_systems::Listed>{}))
+            if (s.name == "latest crasher" && s.crashed && !s.why.empty()) dv::code_process::print("latest load failure reported");
+    });
+)cpp";
+    CHECK_MESSAGE(main.tells(board, reason, "latest load failure reported"), (put.output + text_of(other.log)));
+    CHECK_MESSAGE(advances(main, board, "RemoteLatestLoad"), text_of(other.log));
+}
+
 TEST_CASE("other node code: a newer system runs after a successor crashes on load") {
     MainNode main;
     Asking pad(main.pairing());
