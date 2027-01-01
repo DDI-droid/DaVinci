@@ -590,7 +590,7 @@ void Host::set_session(SessionState s) {
 const std::vector<std::byte>* Host::target_code(uint8_t processor, uint32_t snippet, std::string& why) {
     if (!processor || processor >= targets_.size()) { why = "unknown processor"; return nullptr; }
     Target& target = targets_[processor];
-    if (target.generation != generation_) { target.requested = true; return nullptr; }
+    if (target.generation != generation_ || !target.attempted.contains(snippet)) { target.requested = true; return nullptr; }
     if (!target.error.empty()) { why = target.error; return nullptr; }
     if (const auto at = target.code.find(snippet); at != target.code.end()) return &at->second;
     if (const auto at = target.errors.find(snippet); at != target.errors.end()) why = at->second;
@@ -609,6 +609,9 @@ void Host::start_target() {
         if (!target.requested || target.generation == generation_) continue;
         if (agent_.compile_for(processor)) {
             target.compiling = generation_;
+            target.compiling_ids.clear();
+            for (const KeptSnippet& snippet : session_.snippets)
+                if (!snippet.rests) target.compiling_ids.insert(snippet.id);
             target.requested = false;
         }
         break;
@@ -620,6 +623,7 @@ void Host::target_compiled(uint8_t processor, CompiledCode all) {
     if (all.lost || target.compiling != generation_) { target.requested = true; return; }
     target.generation = generation_;
     target.requested = false;
+    target.attempted = std::move(target.compiling_ids);
     target.code.clear();
     target.errors.clear();
     target.error = all.ok ? std::string() : all.diagnostics;

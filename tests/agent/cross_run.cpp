@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <iterator>
 #include <string>
@@ -321,6 +322,33 @@ TEST_CASE("cross processor reused session honors a higher starting number") {
     const CompiledCode later = process.compile(2, "int later_number_test = 2;\n");
     REQUIRE_MESSAGE(later.ok, later.diagnostics);
     CHECK(later.next_number > 500);
+}
+
+TEST_CASE("cross processor a missing target build identity is reported without ending the agent") {
+    const char* root = std::getenv("DV_TEST_TARGETS");
+    REQUIRE(root);
+#if defined(__aarch64__)
+    constexpr uint8_t target = 1;
+    const std::string path = std::string(root) + "/x64/code-build";
+#else
+    constexpr uint8_t target = 2;
+    const std::string path = std::string(root) + "/arm64/code-build";
+#endif
+    REQUIRE(std::filesystem::exists(path));
+    struct Restore {
+        std::string from, to;
+        ~Restore() { std::error_code error; std::filesystem::rename(from, to, error); }
+    };
+    std::filesystem::rename(path, path + ".held");
+    const Restore restore{path + ".held", path};
+    AgentChild process;
+    process.select(target);
+    const CompiledCode refused = process.compile(1, "int target_identity_test = 1;\n");
+    CHECK_FALSE(refused.ok);
+    CHECK_MESSAGE(refused.diagnostics.find("build identity") != std::string::npos, refused.diagnostics);
+    process.select(0);
+    const CompiledCode native = process.compile(2, "int still_running = 1;\n");
+    CHECK_MESSAGE(native.ok, native.diagnostics);
 }
 
 TEST_CASE("cross processor session selection survives the wire") {
