@@ -1,0 +1,16 @@
+name: other node rest final macos
+on: [push, workflow_dispatch]
+jobs:
+  probe:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: Configure
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=RelWithDebInfo -DDV_BUILD_TESTS=ON -DDV_BUILD_BENCH=OFF
+      - name: Build
+        run: cmake --build build -j 4
+      - name: Test
+        run: ./build/tests/dv_tests
