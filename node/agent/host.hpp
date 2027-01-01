@@ -240,15 +240,14 @@ private:
     bool retiring_ = false;
     SessionState session_;
     struct Target {
-        uint64_t generation = 0, compiling = 0;
-        bool requested = false;
         std::map<uint32_t, std::vector<std::byte>> code;
         std::map<uint32_t, std::string> errors;
-        std::set<uint32_t> attempted, compiling_ids;
-        std::string error, build;
+        std::map<uint32_t, uint32_t> revisions, compiling_revisions;
+        std::set<uint32_t> requested, compiling_ids;
+        std::string build;
     };
     std::array<Target, 3> targets_;
-    uint64_t generation_ = 1;
+    std::map<uint32_t, uint32_t> revisions_;
     AgentProcess agent_;
     AgentComponents* components_ = nullptr;
     // The build the snippets are being compiled again for.

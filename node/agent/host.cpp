@@ -339,7 +339,6 @@ void Host::tell(uint16_t agent, const std::string& text) {
 }
 
 void Host::session_changed(SessionPart part) {
-    if (part == SessionPart::Snippets || part == SessionPart::LastSnippet) ++generation_;
     if (on_session) on_session(session_, part);
 }
 
@@ -553,21 +552,26 @@ std::string Host::misfits(const std::vector<compiler::Unfit>& unfit) const {
 
 void Host::set_session(SessionState s) {
     session_ = std::move(s);
-    ++generation_;
+    targets_ = {};
+    revisions_.clear();
     uint32_t last = 0;
     for (const KeptSnippet& k : session_.snippets) last = std::max(last, k.id);
-    for (KeptSnippet& k : session_.snippets)
+    for (KeptSnippet& k : session_.snippets) {
         if (!k.id) k.id = ++last;
+        compiler::Code code;
+        if (compiler::decode(k.code, code)) revisions_[k.id] = code.number;
+    }
 }
 
 const std::vector<std::byte>* Host::target_code(uint8_t processor, uint32_t snippet, std::string& why) {
     if (!processor || processor >= targets_.size()) { why = "unknown processor"; return nullptr; }
     Target& target = targets_[processor];
-    if (target.generation != generation_ || !target.attempted.contains(snippet)) { target.requested = true; return nullptr; }
-    if (!target.error.empty()) { why = target.error; return nullptr; }
+    const auto source = revisions_.find(snippet), compiled = target.revisions.find(snippet);
+    if (source == revisions_.end()) { why = "the source snippet is unavailable"; return nullptr; }
+    if (compiled == target.revisions.end() || compiled->second != source->second) { target.requested.insert(snippet); return nullptr; }
     if (const auto at = target.code.find(snippet); at != target.code.end()) return &at->second;
     if (const auto at = target.errors.find(snippet); at != target.errors.end()) why = at->second;
-    else why = target.error.empty() ? "the compiler did not produce this library" : target.error;
+    else why = "the compiler did not produce this library";
     return nullptr;
 }
 
@@ -579,13 +583,24 @@ void Host::start_target() {
     if (!settings_.with_agent || !attached() || retiring_ || under_way_ || !held_.empty() || agent_.at_work()) return;
     for (uint8_t processor = 1; processor < targets_.size(); ++processor) {
         Target& target = targets_[processor];
-        if (!target.requested || target.generation == generation_) continue;
-        if (agent_.compile_for(processor)) {
-            target.compiling = generation_;
-            target.compiling_ids.clear();
-            for (const KeptSnippet& snippet : session_.snippets)
-                if (!snippet.rests) target.compiling_ids.insert(snippet.id);
-            target.requested = false;
+        if (target.requested.empty()) continue;
+        std::vector<std::vector<std::byte>> known;
+        for (const KeptSnippet& snippet : session_.snippets) {
+            const auto previous = target.code.find(snippet.id);
+            const auto revision = target.revisions.find(snippet.id), source = revisions_.find(snippet.id);
+            if (previous != target.code.end() && revision != target.revisions.end() && source != revisions_.end() && revision->second == source->second) {
+                known.push_back(previous->second);
+            } else {
+                compiler::Code code;
+                if (!compiler::decode(without_library(snippet), code)) continue;
+                code.processor = processor;
+                known.push_back(compiler::encode(code));
+            }
+        }
+        const std::vector<uint32_t> requested(target.requested.begin(), target.requested.end());
+        if (agent_.compile_for(processor, known, requested)) {
+            target.compiling_ids = std::exchange(target.requested, {});
+            target.compiling_revisions = revisions_;
         }
         break;
     }
@@ -593,21 +608,39 @@ void Host::start_target() {
 
 void Host::target_compiled(uint8_t processor, CompiledCode all) {
     Target& target = targets_[processor];
-    if (all.lost || target.compiling != generation_) { target.requested = true; return; }
-    target.generation = generation_;
-    target.requested = false;
-    target.attempted = std::move(target.compiling_ids);
-    target.code.clear();
-    target.errors.clear();
-    target.error = all.ok ? std::string() : all.diagnostics;
-    target.build = all.target_build;
-    if (all.ok && target.build.empty()) target.error = "the target code process's build identity is unavailable";
-    for (const auto& unfit : all.unfit) target.errors[unfit.id] = unfit.diagnostics;
+    if (all.lost) { target.requested.insert(target.compiling_ids.begin(), target.compiling_ids.end()); return; }
+    if (!all.target_build.empty() && !target.build.empty() && target.build != all.target_build) {
+        target.code.clear();
+        target.errors.clear();
+        target.revisions.clear();
+    }
+    if (!all.target_build.empty()) target.build = all.target_build;
+    std::string error = all.ok ? std::string() : all.diagnostics;
+    if (all.ok && target.build.empty()) error = "the target code process's build identity is unavailable";
+    for (uint32_t id : target.compiling_ids) {
+        target.code.erase(id);
+        target.errors[id] = error.empty() ? "the compiler did not produce this library" : error;
+        target.revisions[id] = target.compiling_revisions[id];
+    }
+    for (const auto& unfit : all.unfit) {
+        target.code.erase(unfit.id);
+        target.errors[unfit.id] = unfit.diagnostics;
+        target.revisions[unfit.id] = target.compiling_revisions[unfit.id];
+    }
     for (auto& bytes : all.users) {
         compiler::Code code;
-        if (compiler::decode(bytes, code) && code.processor == processor && compiler::library_processor_problem(code).empty())
-            target.code[code.id] = std::move(bytes);
+        if (!compiler::decode(bytes, code) || code.processor != processor || !compiler::library_processor_problem(code).empty() || code.library.empty()) continue;
+        target.code[code.id] = std::move(bytes);
+        target.errors.erase(code.id);
+        target.revisions[code.id] = target.compiling_revisions[code.id];
     }
+    for (auto it = target.requested.begin(); it != target.requested.end();) {
+        const auto source = revisions_.find(*it), done = target.revisions.find(*it);
+        if (source != revisions_.end() && done != target.revisions.end() && source->second == done->second) it = target.requested.erase(it);
+        else ++it;
+    }
+    target.compiling_ids.clear();
+    target.compiling_revisions.clear();
 }
 
 // What the agent process compiles the snippet under way for.
@@ -646,6 +679,7 @@ std::set<uint64_t> Host::in_use(const Registered& asked, uint16_t agent) const {
 
 void Host::set_code(KeptSnippet& s, const compiler::Code& code, std::vector<std::byte> bytes) {
     s.id = code.id;
+    revisions_[s.id] = code.number;
     s.needs = code.needs;
     s.rests = code.library.empty();
     s.code = std::move(bytes);
