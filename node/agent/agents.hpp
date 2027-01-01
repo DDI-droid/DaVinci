@@ -29,7 +29,7 @@ struct Message {
 
 struct InputVersion { uint64_t value = 0; };
 struct ModelConfig { Hash128 script; uint32_t parallel = 1; };
-struct ModelStarted { uint64_t at_ns = 0, messages = 0, words = 0; uint32_t slot = 0; };
+struct ModelStarted { uint64_t at_ns = 0, messages = 0, words = 0; uint32_t slot = 0, conversations = 0; };
 struct ModelGate { uint64_t value = 0; };
 struct ModelProduced { uint64_t messages = 0, words = 0; uint32_t index = 0; };
 struct Completed { Hash128 script; uint64_t messages = 0, words = 0; };
@@ -66,7 +66,7 @@ DV_FIELDS(dv::agents::InputVersion, value)
 DV_SPARSE_LOCAL_SAVED(dv::agents::InputVersion)
 DV_FIELDS(dv::agents::ModelConfig, script, parallel)
 DV_SPARSE_LOCAL_SAVED(dv::agents::ModelConfig)
-DV_FIELDS(dv::agents::ModelStarted, at_ns, messages, words, slot)
+DV_FIELDS(dv::agents::ModelStarted, at_ns, messages, words, slot, conversations)
 DV_LOCAL(dv::agents::ModelStarted)
 DV_FIELDS(dv::agents::ModelGate, value)
 DV_LOCAL(dv::agents::ModelGate)

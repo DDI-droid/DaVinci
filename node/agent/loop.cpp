@@ -88,7 +88,7 @@ void loop(World& w, Id agent) {
                         if (id) {
                             active.push_back({id, request});
                             const auto ns = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
-                            w.send(agent, ModelStarted{uint64_t(ns), messages, words, i});
+                            w.send(agent, ModelStarted{uint64_t(ns), messages, words, i, uint32_t(request.conversations.size())});
                             pushed = true;
                         }
                     }

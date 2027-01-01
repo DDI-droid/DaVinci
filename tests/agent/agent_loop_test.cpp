@@ -330,6 +330,37 @@ TEST_CASE("agent loop: spoken and heard conversation is shared and partial words
     CHECK(agent_for(b));
 }
 
+TEST_CASE("agent loop: every agent's model snapshot sees both iPads' conversations") {
+    AgentBoard b;
+    REQUIRE(b.attach());
+    MachineArrived arrived{};
+    arrived.kind = MachineKind::IPad;
+    arrived.key[0] = 31;
+    const Id first = machines::pair(*b.world, arrived);
+    arrived.key[0] = 32;
+    const Id second = machines::pair(*b.world, arrived);
+    REQUIRE(first);
+    REQUIRE(second);
+    REQUIRE(b.step_until([&] { return bool(agent_for(b, first)) && bool(agent_for(b, second)); }));
+    const Id interaction = agent_for(b, first), other = agent_for(b, second), main = agent_for(b);
+    REQUIRE(agents::converse(*b.world, interaction, "first person", 0, true, false));
+    REQUIRE(agents::converse(*b.world, other, "second person", 0, true, false));
+    b.step();
+    agents::ModelScript script;
+    script.calls = {{{0, agents::ModelEventKind::Text, {}, "seen"}}};
+    play(b, interaction, script);
+    play(b, main, script);
+    REQUIRE(agents::send(*b.world, interaction, b.counted, "look"));
+    REQUIRE(agents::send(*b.world, main, b.counted, "look"));
+    REQUIRE(b.step_until([&] {
+        const auto* a = b.world->get<agents::ModelStarted>(interaction);
+        const auto* m = b.world->get<agents::ModelStarted>(main);
+        return a && m && a->messages == 1 && m->messages == 1;
+    }));
+    CHECK(b.world->get<agents::ModelStarted>(interaction)->conversations == 2);
+    CHECK(b.world->get<agents::ModelStarted>(main)->conversations == 2);
+}
+
 TEST_CASE("agent loop: worker messages wait while the person is talking") {
     AgentBoard b;
     REQUIRE(b.attach());
