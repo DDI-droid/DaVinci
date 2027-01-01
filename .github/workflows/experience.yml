@@ -23,9 +23,12 @@ jobs:
           cp tools/experience/probe-Info.plist /tmp/ExperienceProbe.app/Contents/Info.plist
           xcrun swiftc -parse-as-library tools/experience/apple-probe.swift -o /tmp/ExperienceProbe.app/Contents/MacOS/ExperienceProbe
           xcrun swiftc -parse-as-library tools/experience/voice-probe.swift -o /tmp/voice-probe
+          xcrun swiftc -parse-as-library tools/experience/playback-probe.swift -o /tmp/playback-probe
           codesign --force --sign - /tmp/ExperienceProbe.app
       - name: Probe unattended speech and voice
         run: |
           python3 -c 'import subprocess; p=subprocess.run(["/tmp/ExperienceProbe.app/Contents/MacOS/ExperienceProbe"], timeout=60); raise SystemExit(p.returncode)'
       - name: Synthetic voices and offline mixer
         run: /tmp/voice-probe
+      - name: Realtime output graph tap
+        run: python3 -c 'import subprocess; p=subprocess.run(["/tmp/playback-probe"], timeout=30); raise SystemExit(p.returncode)'
