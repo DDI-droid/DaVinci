@@ -150,6 +150,28 @@ TEST_CASE("code process: an agentless host refuses another build before loading"
     CHECK(b.loads.empty());
 }
 
+TEST_CASE("code process: a wrong-build remote successor ends without stopping the running process") {
+    HostSettings settings = test_settings();
+    settings.with_agent = false;
+    Board b(settings);
+    b.host->start();
+    REQUIRE(b.attach());
+    const pid_t running = b.host->pid();
+    bool refused = false;
+    b.host->on_wrong_build = [&](const std::string&) { refused = true; };
+    SessionState wrong;
+    wrong.build = "another build";
+    b.host->set_session(std::move(wrong));
+    b.host->retire();
+    REQUIRE(b.step_until([&] { return refused; }));
+    CHECK(b.host->pid() == running);
+    CHECK(b.write(7) == Waited::Answered);
+    REQUIRE(b.step_until([&] { return !b.host->retiring(); }));
+    b.host->set_session({});
+    b.host->retire();
+    REQUIRE(b.step_until([&] { return b.host->attached() && !b.host->retiring() && b.host->pid() != running; }));
+}
+
 TEST_CASE("code process: a host without an agent attaches and takes turns") {
     HostSettings settings = test_settings();
     settings.with_agent = false;
