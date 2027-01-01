@@ -27,7 +27,7 @@ bool heard_by(const ObserverRound& round, uint64_t behavior) {
 ObserverTurns::ObserverTurns(World& w, Host& host, Telling& telling, bool direct) : w_(w), host_(host), telling_(telling), direct_(direct) {}
 
 ObserverTurns::~ObserverTurns() {
-    for (const auto& o : observers_) w_.remove_observer(board_name(o->entry.name));
+    for (const auto& o : observers_) w_.remove_observer(board_name(o->entry.name), direct_);
 }
 
 const ObserverTurns::Observer* ObserverTurns::named(const std::string& name) const {
@@ -73,7 +73,7 @@ void ObserverTurns::add(const std::vector<ObserverEntry>& observers, uint16_t ag
         const Observer* had = named(e.name);
         if (e.removed) take_away(e.name);
         else if (e.name.empty()) refuse("an observer of agents' code needs a name, by which it is replaced and removed, so this one is not added");
-        else if (davincis(e.name)) refuse("an observer named " + e.name + " is in the library: it is DaVinci's own. This one is not added; give it another name");
+        else if (!direct_ && davincis(e.name)) refuse("an observer named " + e.name + " is in the library: it is DaVinci's own. This one is not added; give it another name");
         else if (had && had->agent != agent)
             refuse("an observer named " + e.name + " already runs on the board: it is agent " + std::to_string(had->agent) + "'s. This one is not added; give it another name");
         else if (!e.behavior) refuse("observer " + e.name + " is not added: its code is no function that a snippet defines");
@@ -93,7 +93,7 @@ bool ObserverTurns::ended(const Observer& o) const { return gone(o.entry.entity)
 void ObserverTurns::forget_ended() {
     std::erase_if(observers_, [&](const auto& o) {
         if (!ended(*o)) return false;
-        w_.remove_observer(board_name(o->entry.name));
+        w_.remove_observer(board_name(o->entry.name), direct_);
         return true;
     });
 }
@@ -146,13 +146,13 @@ void ObserverTurns::follow_types(const std::vector<TypeDesc>& changed) {
             if (o->entry.type.name != d.name || o->type == now) continue;
             o->entry.type = d;
             o->type = now;
-            w_.remove_observer(board_name(o->entry.name));
+            w_.remove_observer(board_name(o->entry.name), direct_);
             watch(o, Existing::Skip);
         }
 }
 
 void ObserverTurns::remove(const std::string& name) {
-    w_.remove_observer(board_name(name));
+    w_.remove_observer(board_name(name), direct_);
     std::erase_if(observers_, [&](const auto& o) { return o->entry.name == name; });
 }
 
