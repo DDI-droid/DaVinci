@@ -20,6 +20,7 @@
 #include "agent_process/shaders.hpp"
 #include "compiler/compiler.hpp"
 #include "compiler/target.hpp"
+#include "davinci/copy.hpp"
 
 namespace dv::agent_process {
 
@@ -186,7 +187,19 @@ private:
 
 // Each on a thread and a copy of its own, beside the compiler; how it ended is said beside the copy.
 void run(const RunRequest& what, const Systems& systems) {
-    std::thread([what, &systems] { run_agent_copy(what.place, [&] { return systems.at(what.system); }); }).detach();
+    std::thread([what, &systems] {
+        run_agent_copy(what.place, [&]() -> World::SystemFn {
+            constexpr const char* prefix = "davinci.agent:";
+            if (what.system.starts_with(prefix)) {
+                const Id entity{std::strtoull(what.system.c_str() + std::char_traits<char>::length(prefix), nullptr, 10)};
+                return [entity](World& w) {
+                    if (!pull(w)) return;
+                    while (wait(w, entity)) {}
+                };
+            }
+            return systems.at(what.system);
+        });
+    }).detach();
 }
 
 void answer(Sessions& sessions, const Systems& systems, const Frame& f) {
@@ -209,13 +222,7 @@ void answer(Sessions& sessions, const Systems& systems, const Frame& f) {
 
 void run_agent_process(int argc, char** argv, const Systems& systems) {
     const ProgramArgs args = parse_program_args(argc, argv);
-    if (!systems.empty()) {
-        map_board(args.place);
-    } else {
-        // What only compiles has nothing of the board.
-        close(kWorldFd);
-        close(kCopiesFd);
-    }
+    map_board(args.place);
     begin_program(args);
     Sessions sessions;
     for (Frame f; recv_frame(kAgentSocketFd, f);) answer(sessions, systems, f);

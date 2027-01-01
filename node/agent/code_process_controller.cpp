@@ -1,12 +1,15 @@
 #include "agent/code_process_controller.hpp"
 
+#include "agent/agents.hpp"
+#include "davinci/lib/machines.hpp"
+
 #include <cstdio>
 #include <cstring>
 
 namespace dv::code_process {
 
 CodeProcessController::CodeProcessController(SharedWorld& shared, World& w, Id board, HostSettings settings)
-    : w_(w), record_(w, board), components_(w), host_(shared, std::move(settings)), machines_(w, host_), telling_(w, host_), systems_(w, host_, telling_), observers_(w, host_, telling_) {
+    : w_(w), board_(board), record_(w, board), components_(w), host_(shared, std::move(settings)), machines_(w, host_), telling_(w, host_), systems_(w, host_, telling_), observers_(w, host_, telling_) {
     std::optional<SessionState> saved = record_.read();
     // A saved session this node cannot read stays as it is, for whoever can; this run's session is not saved over it.
     if (saved) host_.set_session(std::move(*saved));
@@ -54,6 +57,7 @@ std::unique_ptr<CodeProcessController> CodeProcessController::open(SharedWorld& 
 }
 
 CodeProcessController::~CodeProcessController() {
+    w_.remove_observer("dv.agents.ipad");
     for (const char* name : {"dv.code_process", "dv.code_process.observers"}) w_.remove_system(name);
 }
 
@@ -74,6 +78,27 @@ void CodeProcessController::open_systems() {
     systems_.open(host_.session());
     observers_.open(host_.session().observers);
     for (uint16_t agent : host_.session().authors_off) w_.enable_author(agent, false);
+    if (w_.device() == 0) open_agents();
+}
+
+void CodeProcessController::open_agents() {
+    add_agent({});
+    std::vector<Id> ipads;
+    w_.query<const IPad>().each([&](Id ipad, const IPad&) { ipads.push_back(ipad); });
+    for (Id ipad : ipads) if (machines::board_of(w_, ipad)) add_agent(ipad);
+    w_.on_add<IPad>("dv.agents.ipad", [this](World&, Id ipad) {
+        if (machines::board_of(w_, ipad)) add_agent(ipad);
+    });
+}
+
+void CodeProcessController::add_agent(Id ipad) {
+    Id entity;
+    w_.query<const agents::Identity>().each([&](Id id, const agents::Identity& identity) {
+        if (identity.ipad == ipad) entity = id;
+    });
+    if (!entity) entity = w_.create(board_, agents::Identity{ipad});
+    const std::string name = ipad ? "system_ipad_" + std::to_string(ipad.device()) + "_interaction_agent" : "system_main_board_agent";
+    if (!w_.has_system(name)) systems_.run_library_in_agent_process(name, "davinci.agent:" + std::to_string(entity.v));
 }
 
 void CodeProcessController::carry_out(const Registered& asked, uint16_t agent) {

@@ -39,6 +39,7 @@ public:
     void loaded(const Registered& loaded);
     // Adds one of the agents' own systems, which runs in the agent process.
     void run_in_agent_process(const std::string& name, const std::string& what, uint16_t agent);
+    void run_library_in_agent_process(const std::string& name, const std::string& what);
     // These behaviors have new code: an asynchronous system runs what it started with, so it starts again, and what the queries of any other take is asked again.
     void start_again(const std::set<uint64_t>& behaviors);
     // Before the session keeps them: those that ran once or were removed have left the board.
