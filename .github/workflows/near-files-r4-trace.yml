@@ -23,7 +23,7 @@ jobs:
           UBSAN_OPTIONS: print_stacktrace=1
           DV_TRACE_PHOTO: "1"
         run: |
-          for i in $(seq 1 50); do
+          for i in $(seq 1 200); do
             if ./build/tests/quic/dv_quic_tests --test-case="sync: an unsaved far photo survives*" > trace.log 2>&1; then
               echo "PASS $i"
             else
