@@ -142,6 +142,7 @@ public:
     // Every code process that becomes the running one, with what its load did.
     std::function<void(const LoadResult&)> on_loaded;
     std::function<void(const Crash&)> on_crash;
+    std::function<void(const std::string&)> on_wrong_build;
     // This part of the session changed, so whoever keeps it in the world writes it again.
     std::function<void(const SessionState&, SessionPart)> on_session;
 
