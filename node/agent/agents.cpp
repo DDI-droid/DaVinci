@@ -44,6 +44,7 @@ void install(World& w) {
         world.set(target, History{head, before.count + 1});
         if (message.from != target) {
             if (message.kind == 255 && world.has<PendingTool>(target)) pending(world, target, message.call, 1);
+            world.remove<Receipts>(target);
             const InputVersion* version = world.get<InputVersion>(target);
             world.set(target, InputVersion{version ? version->value + 1 : 1});
         }
@@ -55,6 +56,7 @@ void install(World& w) {
         Conversation next = current ? *current : Conversation{};
         ++next.revision;
         next.talking = event.talking;
+        world.remove<Receipts>(target);
         if (event.final) {
             const PayloadBytes* body = world.payloads().get(event.text);
             if (!body) return world.report("conversation: its text is not here");
