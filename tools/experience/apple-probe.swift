@@ -122,15 +122,23 @@ func stamp(_ message: String) {
         }
     }
 
-    static func legacyProbe(source: AVAudioFile) async {
+    @MainActor static func legacyProbe(source: AVAudioFile) async {
         let authorization = SFSpeechRecognizer.authorizationStatus()
         stamp("SFSpeech authorization before request=\(authorization.rawValue)")
-        let status: SFSpeechRecognizerAuthorizationStatus
+        var response: SFSpeechRecognizerAuthorizationStatus? = authorization == .notDetermined ? nil : authorization
         if authorization == .notDetermined {
-            status = await withCheckedContinuation { continuation in
-                SFSpeechRecognizer.requestAuthorization { continuation.resume(returning: $0) }
+            SFSpeechRecognizer.requestAuthorization { status in
+                Task { @MainActor in response = status }
             }
-        } else { status = authorization }
+            for _ in 0..<200 {
+                if response != nil { break }
+                try? await Task.sleep(nanoseconds: 50_000_000)
+            }
+        }
+        guard let status = response else {
+            stamp("SFSpeech authorization unanswered; unattended recognition closed")
+            return
+        }
         stamp("SFSpeech authorization=\(status.rawValue)")
         guard status == .authorized, let recognizer = SFSpeechRecognizer(locale: Locale(identifier: "en-US")) else { return }
         stamp("SFSpeech on-device=\(recognizer.supportsOnDeviceRecognition) available=\(recognizer.isAvailable)")
