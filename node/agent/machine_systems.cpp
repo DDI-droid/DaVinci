@@ -83,7 +83,7 @@ void MachineSystems::change(const Registered& asked, uint16_t agent) {
 
 void MachineSystems::put(const SystemEntry& s, uint16_t agent) {
     const std::string why = s.asynchronous && !w_.has<Node>(s.machine) ? kNoProcess
-                            : s.how_often.once                         ? kGoesOn
+                            : s.how_often.once && !w_.has<Node>(s.machine) ? kGoesOn
                             : put(New{s.machine, s.name, s.behavior, s.how_often, s.ask == SystemEntry::Ask::Replace, false, s.asynchronous}, agent);
     if (why.empty()) return;
     const std::string all = not_put("system " + s.name, s.machine, why);

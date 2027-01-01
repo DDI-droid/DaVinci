@@ -25,7 +25,10 @@ public:
             if (!host_.retiring()) { systems_.loaded(loaded.registered); observers_.loaded(loaded.registered); }
         };
         host_.on_wrong_build = [this](const std::string& why) {
-            for (const auto& each : ended_) each.second(why);
+            for (const auto& each : ended_) {
+                const uint64_t behavior = systems_.behavior(each.first) ? systems_.behavior(each.first) : observers_.behavior(each.first);
+                if (!behavior || !host_.ready_for_system(behavior)) each.second(why);
+            }
         };
         telling_.on_say = [this](const std::string& who, const std::string& text) {
             const size_t start = who.starts_with("system ") ? 7 : who.starts_with("observer ") ? 9 : 0;
@@ -55,7 +58,7 @@ public:
                 if (!library || !compiler::decode({bytes, size}, code)) { ready = false; break; }
                 code.library.assign(library->data(), library->data() + library->size());
                 if (std::none_of(session.snippets.begin(), session.snippets.end(), [&](const KeptSnippet& k) { return k.id == code.id; })) {
-                    session.snippets.push_back(KeptSnippet{.code = compiler::encode(code), .id = code.id, .needs = code.needs});
+                    session.snippets.push_back(KeptSnippet{.source = code.source, .code = compiler::encode(code), .id = code.id, .needs = code.needs});
                 }
             }
             if (ready && !metadata.failed() && metadata.done() && s.name == name) wanted = &s;
@@ -75,7 +78,7 @@ public:
             systems_.add({entry}, author.agent);
         }
         ended_[name] = std::move(ended);
-        if (wanted->asynchronous) asynchronous_[name] = {wanted->code, wanted->since};
+        if (wanted->asynchronous || wanted->how_often.once) asynchronous_[name] = {wanted->code, wanted->since};
         else asynchronous_.erase(name);
         return {};
     }
@@ -85,6 +88,9 @@ public:
         host_.poll();
         shown_.show(w_, host_, observers_.names(), !systems_.empty() || !observers_.empty(), 0);
         telling_.tell();
+        if (auto list = tree_systems::list(w_, machine_))
+            for (const auto& s : *list)
+                if (s.code && s.runs() && s.how_often.once && ended_.contains(s.name)) asynchronous_[s.name] = {s.code, s.since};
         std::erase_if(asynchronous_, [&](const auto& each) {
             if (w_.has_system(each.first)) return false;
             auto list = tree_systems::list(w_, machine_);
@@ -102,7 +108,10 @@ public:
         if (!reasons_.empty()) {
             if (auto list = tree_systems::list(w_, machine_)) {
                 for (auto& s : *list)
-                    if (const auto reason = reasons_.find(s.name); reason != reasons_.end()) s.why = reason->second;
+                    if (const auto reason = reasons_.find(s.name); reason != reasons_.end()) {
+                        s.why = reason->second;
+                        if (s.phase == World::Phase::Observers && s.why == "its code no longer loads, so it is gone") s.crashed = true;
+                    }
                 tree_systems::set_list(w_, machine_, *list);
                 reasons_.clear();
             }
