@@ -341,7 +341,11 @@ void SystemTurns::run(const std::string& name) {
     }
     if (once) {
         e.awaited = false;
-        if (!host_.once_failed(e.behavior)) host_.tell(e.agent, "system " + name + ": the code process ended while it ran, and it does not run again");
+        if (!host_.has_agent()) {
+            w_.set_crashed(name, true);
+            w_.still_due();
+            telling_.say(e.agent, "system " + name, "the code process ended while it ran");
+        } else if (!host_.once_failed(e.behavior)) host_.tell(e.agent, "system " + name + ": the code process ended while it ran, and it does not run again");
         return;
     }
     w_.still_due();
@@ -460,6 +464,12 @@ void SystemTurns::finish(const std::string& name, bool once, const SystemOutcome
     const CommandsApplied applied = apply_commands(w_, out.commands, [&](const Registered& asked) { host_.on_asked(asked, agent); });
     const std::string error = !applied.error.empty() && out.error.empty() ? "its commands stopped at " + applied.error : out.error;
     const std::string wrong = applied.reported + (error.empty() ? "" : error + "\n");
+    if (once && !wrong.empty() && !host_.has_agent()) {
+        w_.set_crashed(name, true);
+        w_.still_due();
+        telling_.say(agent, "system " + name, wrong);
+        return;
+    }
     if (ran_once) {
         const std::string said = out.output + wrong;
         if (!host_.once_ran(behavior, said)) telling_.say(agent, "system " + name + " ran once", said);
