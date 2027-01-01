@@ -25,6 +25,7 @@ std::vector<std::byte> without_library(const KeptSnippet& s) {
     code.id = s.id;
     code.source = s.source;
     compiler::put_to_rest(code);
+    code.processor = compiler::kHostProcessor;
     return compiler::encode(code);
 }
 
