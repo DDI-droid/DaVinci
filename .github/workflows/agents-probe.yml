@@ -1,7 +1,7 @@
-name: agents-probe
+name: agents-x64
 on: [push, workflow_dispatch]
 jobs:
-  agents:
+  all:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -12,12 +12,15 @@ jobs:
         run: |
           sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
           sudo apt-get update -qq -o Acquire::Retries=3
-          sudo apt-get install -y -qq ninja-build libssl-dev llvm-18-dev libclang-18-dev libclang-cpp18-dev libclang-common-18-dev liblld-18-dev zlib1g-dev libzstd-dev
+          sudo apt-get install -y -qq ninja-build libssl-dev llvm-18-dev libclang-18-dev libclang-cpp18-dev libclang-common-18-dev liblld-18-dev zlib1g-dev libzstd-dev libc++-18-dev-wasm32 libclang-rt-18-dev-wasm32 wasi-libc
+          command -v cargo || { curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none; echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"; }
       - name: Configure
-        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DDV_WERROR=ON -DDV_BUILD_BENCH=OFF -DDV_BUILD_CODE_PROCESS=ON -DDV_BUILD_QUIC=ON
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DDV_WERROR=ON -DDV_BUILD_BENCH=OFF -DDV_BUILD_CODE_PROCESS=ON -DDV_BUILD_QUIC=ON -DDV_BUILD_IPAD_CODE=ON
       - name: Build
-        run: cmake --build build --target dv_tests dv_code_process_tests
-      - name: Portable model and history
-        run: ./build/tests/dv_tests --duration=true '-tc=agent history:*,agent model:*'
-      - name: Agents
-        run: timeout 1200 stdbuf -oL ./build/tests/agent/dv_code_process_tests --duration=true '-tc=agent loop:*'
+        run: cmake --build build --target dv_tests dv_quic_tests dv_code_process_tests
+      - name: Core
+        run: ./build/tests/dv_tests --duration=true
+      - name: QUIC
+        run: ./build/tests/quic/dv_quic_tests --duration=true
+      - name: All agent tests
+        run: timeout 1200 stdbuf -oL ./build/tests/agent/dv_code_process_tests --duration=true
