@@ -2,9 +2,16 @@
 
 #include "agent/model.hpp"
 #include "davinci/history_chain.hpp"
+#include "davinci/payloads.hpp"
 #include "davinci/render/shader.hpp"
+#include "davinci/save.hpp"
+#include "scratch_dir.hpp"
+#include "test_world.hpp"
 
 using namespace dv;
+
+struct AgentChainRoot { Hash128 head; };
+DV_FIELDS(AgentChainRoot, head)
 
 TEST_CASE("agent history: chunks keep their previous payload and reject truncation") {
     const history_chain::Entry before{{1, 2}, Id{3}, 4, 5, "words"};
@@ -21,6 +28,33 @@ TEST_CASE("agent history: chunks keep their previous payload and reject truncati
     REQUIRE(named.size() == 1);
     CHECK(named[0] == before.previous);
     CHECK_FALSE(history_chain::decode({bytes.data(), bytes.size() - 1}));
+}
+
+TEST_CASE("agent history: a long payload chain survives board saving") {
+    ScratchDir dir;
+    auto world = test_world(0);
+    Hash128 head;
+    constexpr int count = 4096;
+    {
+        save::Saver saver(*world, dir.path, 1);
+        for (int i = 0; i < count; ++i) {
+            const auto bytes = history_chain::encode({head, {}, uint64_t(i), 0, "entry"});
+            head = world->payloads().put(bytes.data(), bytes.size(), world->step_number());
+        }
+        world->create({}, AgentChainRoot{head});
+        world->step();
+        saver.flush();
+    }
+    const auto load = save::payload_reader(dir.path);
+    for (int i = count - 1; i >= 0; --i) {
+        std::vector<std::byte> bytes;
+        REQUIRE(load(head, bytes));
+        const auto entry = history_chain::decode(bytes);
+        REQUIRE(entry);
+        CHECK(entry->call == uint64_t(i));
+        head = entry->previous;
+    }
+    CHECK_FALSE(bool(head));
 }
 
 TEST_CASE("agent model: concurrent snapshots and cancelled late pieces") {

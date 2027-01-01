@@ -190,9 +190,16 @@ using Marked = std::unordered_set<Hash128, Hash128Hash>;
 
 // Calls f for a payload, then for those its bytes name, such as a drawing's shader and its code, while f returns true.
 template <class Read, class F> void for_each_named(Hash128 h, const Read& read, const F& f) {
-    if (!f(h)) return;
-    if (const auto bytes = read(h))
-        for (Hash128 named : render::named_payloads(*bytes)) for_each_named(named, read, f);
+    std::vector<Hash128> pending{h};
+    while (!pending.empty()) {
+        const Hash128 next = pending.back();
+        pending.pop_back();
+        if (!f(next)) continue;
+        if (const auto bytes = read(next)) {
+            const std::vector<Hash128> named = render::named_payloads(*bytes);
+            pending.insert(pending.end(), named.rbegin(), named.rend());
+        }
+    }
 }
 
 // The same, as far as they are in memory.
