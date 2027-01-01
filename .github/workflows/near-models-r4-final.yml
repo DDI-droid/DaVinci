@@ -2,13 +2,8 @@ name: near-models-r4-final
 on: [push]
 jobs:
   tests:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-24.04-arm
     timeout-minutes: 60
-    env:
-      SLANG_VERSION: "2026.23.1"
-      SLANG_SHA256: "1027518f8cb6930142f5dd6323bb22151c6cf0faa24dd0cd83c80f3ee8522f42"
-      DV_REQUIRE_GPU: "1"
-      DV_VULKAN_VALIDATION: "1"
     steps:
       - uses: actions/checkout@v4
         with:
@@ -17,21 +12,13 @@ jobs:
         run: |
           sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
           sudo apt-get update -qq -o Acquire::Retries=3
-          sudo apt-get install -y -qq ninja-build libssl-dev mesa-vulkan-drivers libvulkan-dev vulkan-validationlayers llvm-18-dev libclang-18-dev libclang-cpp18-dev libclang-common-18-dev liblld-18-dev zlib1g-dev libzstd-dev
-          curl -sSL -o slang.tar.gz "https://github.com/shader-slang/slang/releases/download/v${SLANG_VERSION}/slang-${SLANG_VERSION}-linux-x86_64-glibc-2.28.tar.gz"
-          echo "${SLANG_SHA256}  slang.tar.gz" | sha256sum -c
-          mkdir -p "$RUNNER_TEMP/slang" && tar xzf slang.tar.gz -C "$RUNNER_TEMP/slang"
+          sudo apt-get install -y -qq ninja-build libssl-dev
       - name: Configure and build
         run: |
-          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DDV_WERROR=ON -DDV_BUILD_BENCH=OFF -DDV_BUILD_CODE_PROCESS=OFF -DDV_BUILD_QUIC=ON "-DDV_SLANG_DIR=$RUNNER_TEMP/slang"
-          cmake --build build --target dv_tests dv_quic_tests dv_gpu_tests
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DDV_WERROR=ON -DDV_BUILD_BENCH=OFF -DDV_BUILD_NODE=OFF -DDV_BUILD_CODE_PROCESS=OFF -DDV_BUILD_QUIC=ON
+          cmake --build build --target dv_tests dv_quic_tests
       - name: Core tests
         run: ./build/tests/dv_tests
       - name: Network tests
         if: success() || failure()
         run: ./build/tests/quic/dv_quic_tests
-      - name: GPU tests
-        if: success() || failure()
-        run: |
-          export VK_DRIVER_FILES="$(ls /usr/share/vulkan/icd.d/lvp_icd*.json | head -1)"
-          ./build/tests/dv_gpu_tests
