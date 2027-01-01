@@ -1,0 +1,67 @@
+name: asks-probe
+on: [push, workflow_dispatch]
+jobs:
+  asks:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: main
+            head: 37d6ff5af85ccde329a4cd588b194ee57980dba3
+          - name: pr150
+            head: 1d9fb41be22d89a21a44dbf0908ab10ea8082c77
+    name: asks-${{ matrix.name }}
+    runs-on: macos-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: probe
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ matrix.head }}
+          path: app
+          submodules: recursive
+      - name: Add diagnostics without changing assertions
+        run: python3 probe/bench/quic/asks_probe_patch.py
+      - name: Start the iPad simulator
+        working-directory: app
+        run: bash .github/apple/simulator.sh
+      - name: Toolchain
+        run: brew install ninja
+      - uses: actions/cache@v4
+        with:
+          path: ~/openssl-apple
+          key: openssl-3.5.10-apple-${{ runner.arch }}-${{ hashFiles('app/.github/apple/openssl.sh') }}
+      - name: OpenSSL for macOS and simulator
+        working-directory: app
+        run: |
+          bash .github/apple/openssl.sh macos "$HOME/openssl-apple/macos" OPENSSL_MACOS
+          bash .github/apple/openssl.sh ios-simulator "$HOME/openssl-apple/ios-simulator" OPENSSL_SIMULATOR
+      - name: Build macOS
+        working-directory: app
+        run: |
+          cmake -S . -B build-mac -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DDV_WERROR=ON -DDV_BUILD_TESTS=ON -DDV_BUILD_BENCH=OFF -DDV_BUILD_QUIC=ON $OPENSSL_MACOS
+          cmake --build build-mac --target dv_quic_tests -j 4 -- -k 0
+      - name: Build iOS simulator
+        working-directory: app
+        run: |
+          cmake -S . -B build-sim -G Ninja -DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_SYSROOT=iphonesimulator -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=17.0 -DCMAKE_MACOSX_BUNDLE=OFF -DCMAKE_BUILD_TYPE=RelWithDebInfo -DDV_WERROR=ON -DDV_BUILD_TESTS=ON -DDV_BUILD_BENCH=OFF -DDV_BUILD_QUIC=ON $OPENSSL_SIMULATOR
+          cmake --build build-sim --target dv_quic_tests -j 4 -- -k 0
+      - name: Socket buffers and loopback
+        working-directory: app
+        run: |
+          bash .github/apple/socket_buffers.sh
+          sudo ifconfig lo0 alias 127.0.0.2 up
+          sudo ifconfig lo0 alias 127.0.0.3 up
+      - name: Fifty simulator rounds
+        working-directory: app
+        run: bash ../probe/bench/quic/asks_probe.sh sim ${{ matrix.name }} 2>&1 | tee ../asks-sim-${{ matrix.name }}.log
+      - name: Fifty macOS rounds
+        working-directory: app
+        run: bash ../probe/bench/quic/asks_probe.sh mac ${{ matrix.name }} 2>&1 | tee ../asks-mac-${{ matrix.name }}.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: asks-${{ matrix.name }}
+          path: asks-*-${{ matrix.name }}.log
