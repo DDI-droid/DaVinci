@@ -27,7 +27,11 @@ std::string Names::add_exports(const std::string& file) {
     auto bytes = llvm::MemoryBuffer::getFile(file);
     if (!bytes) return file + ": " + bytes.getError().message();
     llvm::StringRef text = (*bytes)->getBuffer();
-    if (text.consume_front("DV_EXPORTS_V1\n")) {
+    if (text.consume_front("DV_EXPORTS_V2\n")) {
+        auto [build, rest] = text.split('\n');
+        if (!build.consume_front("build ") || build.size() != 40 || build.find_first_not_of("0123456789abcdef") != llvm::StringRef::npos)
+            return file + ": invalid build identity";
+        text = rest;
         if (text.empty()) return file + ": empty exports manifest";
         while (!text.empty()) {
             const auto [line, rest] = text.split('\n');

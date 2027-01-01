@@ -127,8 +127,7 @@ bool AgentProcess::compile_for(uint8_t processor, const std::vector<std::vector<
     AgainRequest again;
     again.snippets = snippets;
     target_ = processor;
-    last_target_request_ = OpenRequest{exports_, uint32_t(deadline_.count()), 1, processor, true};
-    process_->send(Msg::Open, encode(*last_target_request_));
+    process_->send(Msg::Open, encode(OpenRequest{exports_, uint32_t(deadline_.count()), 1, processor, true}));
     for (const auto& code : known) process_->send(Msg::Know, code);
     compiles_ += again.snippets.size();
     again_ = again.id = compiles_;
