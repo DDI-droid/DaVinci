@@ -187,20 +187,20 @@ private:
 };
 
 // Each on a thread and a copy of its own, beside the compiler; how it ended is said beside the copy.
-void run(const RunRequest& what, const Systems& systems) {
-    std::thread([what, &systems] {
+void run(const RunRequest& what, const Systems& systems, const agents::ModelFactory& model) {
+    std::thread([what, &systems, &model] {
         run_agent_copy(what.place, [&]() -> World::SystemFn {
             constexpr const char* prefix = "davinci.agent:";
             if (what.system.starts_with(prefix)) {
                 const Id entity{std::strtoull(what.system.c_str() + std::char_traits<char>::length(prefix), nullptr, 10)};
-                return [entity](World& w) { agents::loop(w, entity); };
+                return [entity, &model](World& w) { agents::loop(w, entity, model); };
             }
             return systems.at(what.system);
         });
     }).detach();
 }
 
-void answer(Sessions& sessions, const Systems& systems, const Frame& f) {
+void answer(Sessions& sessions, const Systems& systems, const agents::ModelFactory& model, const Frame& f) {
     Session& session = sessions.current();
     const std::span<const std::byte> body = f.body;
     OpenRequest open;
@@ -212,18 +212,18 @@ void answer(Sessions& sessions, const Systems& systems, const Frame& f) {
     else if (f.kind == uint32_t(Msg::Started) && body.size() == 1) session.started(body[0] != std::byte(0));
     else if (f.kind == uint32_t(Msg::Compile) && decode(body, compile)) send_frame(kAgentSocketFd, uint32_t(Msg::Code), encode(session.compile(compile)));
     else if (f.kind == uint32_t(Msg::Again) && decode(body, again)) send_frame(kAgentSocketFd, uint32_t(Msg::Code), encode(session.again(again)));
-    else if (f.kind == uint32_t(Msg::Run) && decode(body, what)) run(what, systems);
+    else if (f.kind == uint32_t(Msg::Run) && decode(body, what)) run(what, systems, model);
     else quit("unexpected frame %u", f.kind);
 }
 
 } // namespace
 
-void run_agent_process(int argc, char** argv, const Systems& systems) {
+void run_agent_process(int argc, char** argv, const Systems& systems, const agents::ModelFactory& model) {
     const ProgramArgs args = parse_program_args(argc, argv);
     map_board(args.place);
     begin_program(args);
     Sessions sessions;
-    for (Frame f; recv_frame(kAgentSocketFd, f);) answer(sessions, systems, f);
+    for (Frame f; recv_frame(kAgentSocketFd, f);) answer(sessions, systems, model, f);
     std::_Exit(0);
 }
 

@@ -60,7 +60,7 @@ std::unique_ptr<CodeProcessController> CodeProcessController::open(SharedWorld& 
 CodeProcessController::~CodeProcessController() {
     w_.remove_observer("dv.agents.board");
     w_.remove_observer("dv.agents.ipad");
-    for (const char* name : {"dv.agents.message", "dv.agents.conversation", "dv.agents.started", "dv.agents.recover_tool", "dv.agents.output", "dv.agents.checked_output"}) w_.remove_observer(name);
+    w_.remove_observer("dv.agents.message");
     for (const char* name : {"dv.code_process", "dv.code_process.observers"}) w_.remove_system(name);
 }
 

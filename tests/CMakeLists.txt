@@ -1,7 +1,7 @@
 add_executable(dv_tests
   main.cpp
   agent_loop_portable_test.cpp
-  ../node/agent/model.cpp
+  agent/played_model.cpp
   arena_test.cpp
   bulk_test.cpp
   create_test.cpp

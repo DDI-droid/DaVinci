@@ -1,6 +1,8 @@
-#include "agent/model.hpp"
+#include "played_model.hpp"
 
 #include <algorithm>
+#include <chrono>
+#include <fstream>
 #include <utility>
 
 #include "davinci/bytes.hpp"
@@ -11,6 +13,8 @@ std::vector<std::byte> encode_script(const ModelScript& script) {
     Writer out;
     out.u32(0x4d535644);
     out.u8(script.late_after_cancel);
+    out.str(script.gate_file);
+    out.str(script.trace_file);
     out.u32(uint32_t(script.calls.size()));
     for (const auto& call : script.calls) {
         out.u32(uint32_t(call.size()));
@@ -30,6 +34,12 @@ bool decode_script(std::span<const std::byte> bytes, ModelScript& script) {
     if (in.u32() != 0x4d535644) return false;
     ModelScript result;
     result.late_after_cancel = in.u8() != 0;
+    const auto read_string = [&](std::string& value) {
+        const auto [data, size] = in.bytes();
+        if (size) value.assign(reinterpret_cast<const char*>(data), size);
+    };
+    read_string(result.gate_file);
+    read_string(result.trace_file);
     const uint32_t calls = in.u32();
     if (in.failed() || calls > 1024) return false;
     result.calls.resize(calls);
@@ -37,16 +47,14 @@ bool decode_script(std::span<const std::byte> bytes, ModelScript& script) {
         const uint32_t pieces = in.u32();
         if (in.failed() || pieces > 65536) return false;
         for (uint32_t i = 0; i != pieces; ++i) {
-            ModelPiece piece;
+            ScriptPiece piece;
             piece.delay_ms = in.u32();
             const uint8_t kind = in.u8();
             piece.target = in.id();
-            const auto [text, size] = in.bytes();
+            read_string(piece.text);
+            piece.gate = in.u64();
             if (in.failed() || kind > uint8_t(ModelEventKind::End)) return false;
             piece.kind = ModelEventKind(kind);
-            if (size) piece.text.assign(reinterpret_cast<const char*>(text), size);
-            piece.gate = in.u64();
-            if (in.failed()) return false;
             call.push_back(std::move(piece));
         }
     }
@@ -59,39 +67,36 @@ namespace {
 
 class Played final : public Model {
     using Clock = std::chrono::steady_clock;
-    struct Call {
-        uint64_t id;
-        ModelRequest request;
-        size_t script, next = 0;
-        Clock::time_point began;
-        bool cancelled = false;
-    };
+    struct Call { uint64_t id; ModelRequest request; size_t script, next = 0; Clock::time_point began; bool cancelled = false; };
 public:
     explicit Played(ModelScript script) : script_(std::move(script)) {}
     uint64_t start(const ModelRequest& request) override {
         if (script_.calls.empty()) return 0;
         const uint64_t id = ++next_;
-        const uint64_t turn = request.messages + request.words;
-        const uint64_t index = (turn ? turn - 1 : 0) + request.slot;
-        calls_.push_back({id, request, size_t(index % script_.calls.size()), 0, Clock::now(), false});
+        const uint64_t index = (request.turn ? request.turn - 1 : 0) + request.slot;
+        const auto now = Clock::now();
+        calls_.push_back({id, request, size_t(index % script_.calls.size()), 0, now, false});
+        if (!script_.trace_file.empty()) std::ofstream(script_.trace_file, std::ios::app) << "start "
+            << std::chrono::duration_cast<std::chrono::nanoseconds>(now.time_since_epoch()).count() << ' ' << request.turn << ' ' << request.conversations.size() << '\n';
         return id;
     }
-    void cancel(uint64_t id) override {
-        for (auto& call : calls_) if (call.id == id) call.cancelled = true;
-    }
-    void release(uint64_t gate) override { gate_ = gate; }
+    void cancel(uint64_t id) override { for (auto& call : calls_) if (call.id == id) call.cancelled = true; }
+    void release(uint64_t gate) { gate_ = gate; }
     std::vector<ModelEvent> poll() override {
         std::vector<ModelEvent> events;
+        if (!script_.gate_file.empty()) std::ifstream(script_.gate_file) >> gate_;
         const auto now = Clock::now();
         for (auto& call : calls_) {
             const auto& script = script_.calls[call.script];
             if (call.cancelled && !script_.late_after_cancel) call.next = script.size();
             while (call.next < script.size() && script[call.next].gate <= gate_ && now - call.began >= std::chrono::milliseconds(script[call.next].delay_ms)) {
-                events.push_back({call.id, call.request, uint32_t(call.next), script[call.next]});
+                const auto& piece = script[call.next];
+                events.push_back({call.id, call.request, uint32_t(call.next), {piece.kind, piece.target, piece.text}});
+                if (!script_.trace_file.empty()) std::ofstream(script_.trace_file, std::ios::app) << "piece " << call.request.turn << ' ' << call.next << '\n';
                 ++call.next;
             }
             if (call.next == script.size()) {
-                events.push_back({call.id, call.request, uint32_t(call.next), ModelPiece{0, ModelEventKind::End, {}, {}}});
+                events.push_back({call.id, call.request, uint32_t(call.next), {ModelEventKind::End, {}, {}}});
                 ++call.next;
             }
         }
@@ -108,5 +113,12 @@ private:
 } // namespace
 
 std::unique_ptr<Model> played_model(ModelScript script) { return std::make_unique<Played>(std::move(script)); }
+void release(Model& model, uint64_t gate) { static_cast<Played&>(model).release(gate); }
+ModelFactory played_factory() {
+    return [](std::span<const std::byte> bytes) -> std::unique_ptr<Model> {
+        ModelScript script;
+        return decode_script(bytes, script) ? played_model(std::move(script)) : nullptr;
+    };
+}
 
 } // namespace dv::agents

@@ -1,6 +1,6 @@
 #include <doctest/doctest.h>
 
-#include "agent/model.hpp"
+#include "agent/played_model.hpp"
 #include "davinci/history_chain.hpp"
 #include "davinci/payloads.hpp"
 #include "davinci/render/shader.hpp"
@@ -66,7 +66,7 @@ TEST_CASE("agent model: concurrent snapshots and cancelled late pieces") {
     REQUIRE(agents::decode_script(bytes, decoded));
     auto model = agents::played_model(std::move(decoded));
     agents::ModelRequest first;
-    first.messages = 1;
+    first.turn = 1;
     first.history = {3, 4};
     const uint64_t a = model->start(first);
     first.slot = 1;
@@ -77,7 +77,7 @@ TEST_CASE("agent model: concurrent snapshots and cancelled late pieces") {
     CHECK(early[0].call == b);
     CHECK(early[0].piece.kind == agents::ModelEventKind::Error);
     CHECK(early[0].request.history == (Hash128{3, 4}));
-    model->release(1);
+    agents::release(*model, 1);
     const auto late = model->poll();
     REQUIRE(late.size() == 2);
     CHECK(late[0].call == a);
