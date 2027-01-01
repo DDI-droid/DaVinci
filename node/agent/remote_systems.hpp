@@ -22,6 +22,9 @@ public:
         : w_(world), host_(shared, without_agent(std::move(settings))), telling_(world, host_), systems_(world, host_, telling_), observers_(world, host_, telling_, true) {
         library_system(w_, "dv.code_process.observers", [this](World&) { observers_.round(); });
         host_.on_loaded = [this](const LoadResult& loaded) { systems_.loaded(loaded.registered); observers_.loaded(loaded.registered); };
+        host_.on_wrong_build = [this](const std::string& why) {
+            for (const auto& each : ended_) each.second(why);
+        };
         telling_.on_say = [this](const std::string& who, const std::string& text) {
             const size_t start = who.starts_with("system ") ? 7 : who.starts_with("observer ") ? 9 : 0;
             if (start && ended_.contains(who.substr(start))) reasons_[who.substr(start)] = text;
@@ -39,6 +42,9 @@ public:
         for (const auto& s : *list) {
             if (!s.code || !s.runs() || s.native.empty()) continue;
             Reader metadata(s.native);
+            const std::string build = metadata.str();
+            if (build.empty() || (!session.build.empty() && session.build != build)) return "its code is for another version of DaVinci";
+            session.build = build;
             bool ready = true;
             for (Hash128 hash : s.libraries) {
                 const auto [bytes, size] = metadata.bytes();
