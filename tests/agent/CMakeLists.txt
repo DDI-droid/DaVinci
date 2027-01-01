@@ -14,6 +14,7 @@ add_executable(dv_code_process_tests
   main.cpp
   ../compiler/snippets.cpp
   ../quic/support.cpp
+  agent_loop_test.cpp
   agent_process_systems_test.cpp
   agent_writes_test.cpp
   answers_test.cpp
