@@ -30,7 +30,7 @@ public:
     }
     ~RemoteSystems() { w_.remove_system("dv.code_process.observers"); }
 
-    std::string add(Id machine, const std::string& name, Author author, std::function<void(const std::string&)> ended) {
+    std::string add(Id machine, const std::string& name, const ipad_code::Place& place, Author author, std::function<void(const std::string&)> ended) {
         machine_ = machine;
         const auto list = tree_systems::list(w_, machine);
         if (!list) return "the machine's system list is not here";
@@ -79,6 +79,8 @@ public:
             entry.behavior = wanted->behavior;
             entry.how_often = wanted->how_often;
             entry.asynchronous = wanted->asynchronous;
+            if (!place.before.empty()) entry.place = {World::Phase::Systems, place.before, true};
+            else if (!place.after.empty()) entry.place = {World::Phase::Systems, place.after, false};
             entry.ask = w_.in_library(name) ? SystemEntry::Ask::Replace : SystemEntry::Ask::Add;
             systems_.add({entry}, author.agent);
         }
