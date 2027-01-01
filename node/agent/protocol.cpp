@@ -279,6 +279,7 @@ std::vector<std::byte> encode(const CompiledCode& m) {
         w.str(u.diagnostics);
     }
     w.u32(m.next_number);
+    w.str(m.target_build);
     return std::move(w.buf());
 }
 
@@ -300,6 +301,7 @@ bool decode(std::span<const std::byte> b, CompiledCode& m) {
         u.diagnostics = r.str();
     }
     m.next_number = r.u32();
+    m.target_build = r.str();
     return finished(r);
 }
 

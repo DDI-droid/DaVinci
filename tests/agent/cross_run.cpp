@@ -128,7 +128,11 @@ static void cross_node(dv::World& w) { w.query<dv::StepRate>().each([](dv::Id, d
     };
     CHECK(elf_machine(a.code) == host_machine);
     CHECK(elf_machine(b.code) == foreign_machine);
-    const uint64_t requests = board.code_process_controller->host().agent_process().compiles();
+    const auto& agent = board.code_process_controller->host().agent_process();
+    const uint64_t requests = agent.compiles();
+    REQUIRE(agent.last_target_request());
+    CHECK(agent.last_target_request()->processor == uint8_t(foreign));
+    CHECK(agent.last_target_request()->reuse);
     CHECK(requests >= before + 2);
     w.set(end, ConnectionState{.status = ConnectionStatus::Down});
     for (int i = 0; i < 50; ++i) board.step();
@@ -239,6 +243,7 @@ TEST_CASE("cross processor sessions stay warm and keep names apart") {
     process.select(foreign);
     CompiledCode other = process.compile(2, "int foreign_only = 2;\n");
     REQUIRE_MESSAGE(other.ok, other.diagnostics);
+    CHECK(other.target_build.size() == 40);
     process.started();
     process.select(0);
     own = process.compile(3, "extern \"C\" long value() { return own_only; }\n");

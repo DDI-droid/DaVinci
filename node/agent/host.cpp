@@ -136,7 +136,9 @@ void Host::meet(Process& p, const Hello& hello) {
     rest_finished();
     if (!settings_.with_agent) {
         p.session_version = session_version_;
-        if (!session_.build.empty() && p.build != session_.build) {
+        const std::string actual = session_.build.starts_with("portable:") && p.build.ends_with(" with LSE") ? p.build.substr(0, p.build.size() - 9) : p.build;
+        const std::string expected = session_.build.starts_with("portable:") ? session_.build.substr(9) : session_.build;
+        if (!expected.empty() && actual != expected) {
             p.wrong_build = true;
             const std::string why = "this node runs another version of DaVinci";
             notice(why);
@@ -589,10 +591,15 @@ const std::vector<std::byte>* Host::target_code(uint8_t processor, uint32_t snip
     if (!processor || processor >= targets_.size()) { why = "unknown processor"; return nullptr; }
     Target& target = targets_[processor];
     if (target.generation != generation_) { target.requested = true; return nullptr; }
+    if (!target.error.empty()) { why = target.error; return nullptr; }
     if (const auto at = target.code.find(snippet); at != target.code.end()) return &at->second;
     if (const auto at = target.errors.find(snippet); at != target.errors.end()) why = at->second;
     else why = target.error.empty() ? "the compiler did not produce this library" : target.error;
     return nullptr;
+}
+
+std::string Host::target_build(uint8_t processor) const {
+    return processor < targets_.size() && !targets_[processor].build.empty() ? "portable:" + targets_[processor].build : std::string();
 }
 
 void Host::start_target() {
@@ -616,6 +623,8 @@ void Host::target_compiled(uint8_t processor, CompiledCode all) {
     target.code.clear();
     target.errors.clear();
     target.error = all.ok ? std::string() : all.diagnostics;
+    target.build = all.target_build;
+    if (all.ok && target.build.empty()) target.error = "the target code process's build identity is unavailable";
     for (const auto& unfit : all.unfit) target.errors[unfit.id] = unfit.diagnostics;
     for (auto& bytes : all.users) {
         compiler::Code code;
