@@ -79,6 +79,7 @@ public:
     // Whether it takes turns now: not once one of those that are out has failed.
     bool attached() const { return state_ == CodeProcessState::Attached && !failed_; }
     bool ready_for_turns() const { return attached() && (settings_.with_agent || !retiring_); }
+    bool has_agent() const { return settings_.with_agent; }
     // Existing systems can run while a remote successor loads; new code waits for it.
     bool ready_for_system(uint64_t behavior) const;
     pid_t pid() const;
