@@ -1,4 +1,5 @@
 #include <doctest/doctest.h>
+#include <signal.h>
 
 #include "agent_board.hpp"
 #include "agent/agents.hpp"
@@ -13,7 +14,12 @@ TEST_CASE("agent loop: opening a board starts the main agent only once") {
     for (int i = 0; i != 10; ++i) b.step();
     CHECK(b.world->has_system("system_main_board_agent"));
     int agents = 0;
-    b.world->query<const agents::Identity>().each([&](Id, const agents::Identity& identity) { agents += !identity.ipad; });
+    b.world->query<const agents::Identity>().each([&](Id, const agents::Identity& identity) {
+        if (!identity.ipad) {
+            CHECK(std::string(identity.name) == "main_board_agent");
+            ++agents;
+        }
+    });
     CHECK(agents == 1);
 }
 
@@ -39,6 +45,25 @@ TEST_CASE("agent loop: reopening the agent process keeps one main agent") {
     CHECK(found == 1);
 }
 
+TEST_CASE("agent loop: the agents' process starts again without making a new agent") {
+    AgentBoard b;
+    REQUIRE(b.attach());
+    const pid_t first = b.code_process_controller->host().agent_process().pid();
+    REQUIRE(first > 0);
+    Id entity;
+    b.world->query<const agents::Identity>().each([&](Id id, const agents::Identity& identity) {
+        if (!identity.ipad) entity = id;
+    });
+    REQUIRE(entity);
+    REQUIRE(kill(first, SIGKILL) == 0);
+    CHECK(b.step_until([&] {
+        const pid_t now = b.code_process_controller->host().agent_process().pid();
+        return now > 0 && now != first;
+    }));
+    CHECK(b.world->alive(entity));
+    CHECK(b.world->has_system("system_main_board_agent"));
+}
+
 TEST_CASE("agent loop: an iPad on the board has its own waiting interaction agent") {
     AgentBoard b;
     REQUIRE(b.attach());
@@ -52,6 +77,11 @@ TEST_CASE("agent loop: an iPad on the board has its own waiting interaction agen
     CHECK(b.step_until([&] { return b.world->has_system(name); }));
     CHECK(b.world->has_system("system_main_board_agent"));
     int agents = 0;
-    b.world->query<const agents::Identity>().each([&](Id, const agents::Identity& identity) { agents += identity.ipad == ipad; });
+    b.world->query<const agents::Identity>().each([&](Id, const agents::Identity& identity) {
+        if (identity.ipad == ipad) {
+            CHECK(std::string(identity.name) == "ipad_" + std::to_string(ipad.device()) + "_interaction_agent");
+            ++agents;
+        }
+    });
     CHECK(agents == 1);
 }
