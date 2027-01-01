@@ -91,7 +91,11 @@ TEST_CASE("cross processor placement gives each node its own library") {
         return id;
     };
     const Id first = machine(host), second = machine(foreign);
+    const Id end = w.create(board.root);
+    w.set(end, Connection{.peer = second});
+    w.set(end, ConnectionState{.status = ConnectionStatus::Up});
     board.step();
+    const uint64_t before = board.code_process_controller->host().agent_process().compiles();
     const std::string source = std::string(kHeaders) + R"cpp(
 static void cross_node(dv::World& w) { w.query<dv::StepRate>().each([](dv::Id, dv::StepRate& rate) { rate.hz += 1; }); }
 )cpp" + "dv::code_process::system(dv::Machine{" + id_of(first) + "}, \"same cross system\", cross_node);\n" +
@@ -119,6 +123,14 @@ static void cross_node(dv::World& w) { w.query<dv::StepRate>().each([](dv::Id, d
     };
     CHECK(elf_machine(a.code) == host_machine);
     CHECK(elf_machine(b.code) == foreign_machine);
+    const uint64_t requests = board.code_process_controller->host().agent_process().compiles();
+    CHECK(requests >= before + 2);
+    w.set(end, ConnectionState{.status = ConnectionStatus::Down});
+    for (int i = 0; i < 50; ++i) board.step();
+    w.set(end, ConnectionState{.status = ConnectionStatus::Up});
+    for (int i = 0; i < 1000; ++i) board.step();
+    CHECK(board.code_process_controller->host().agent_process().compiles() == requests);
+    CHECK(listed(second).code == b.code);
 }
 
 TEST_CASE("cross processor placement keeps a target compile error on that system") {
