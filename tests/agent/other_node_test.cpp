@@ -398,7 +398,7 @@ TEST_CASE("other node code: an empty joined board already has its code process")
     CHECK(agent_process(board_pid) == 0);
 }
 
-TEST_CASE("other node code: replacements of library systems and observers run and removal restores them") {
+TEST_CASE("other node code: removing replacements leaves library systems stopped until explicitly started") {
     MainNode main;
     Asking pad(main.pairing());
     const std::uint64_t board = open_new(pad, "First");
@@ -410,16 +410,37 @@ TEST_CASE("other node code: replacements of library systems and observers run an
 #include "davinci/framework.hpp"
 #include "davinci/lib/routing.hpp"
 #include "davinci/lib/tree_systems.hpp"
-struct RemoteOwn { int system = 0, observer = 0; };
+#include "davinci/lib/media.hpp"
+#include "davinci/lib/order.hpp"
+struct RemoteOwn { int system = 0, observer = 0, system_live = 0, observer_live = 0, quiet = 0, check = 0, video = 0, order = 0; };
+struct RemoteOwnChild { int unused = 0; };
 static void own_system(dv::World& w) { w.query<RemoteOwn>().each([](dv::Id, RemoteOwn& r) { r.system = 1; }); }
 static void own_observer(dv::World& w, dv::Id id, const dv::input::Tap&) { if (auto r = w.try_write<RemoteOwn>(id)) r->observer = 1; }
 static void own_emit(dv::World& w) { w.query<const RemoteOwn>().each([&](dv::Id id, const RemoteOwn&) { w.emit(id, dv::input::Tap{}); }); }
+static void own_status(dv::World& w) {
+    const bool system = w.has_system("dv.video.clock"), observer = w.has_observer("dv.order");
+    w.query<RemoteOwn>().each([&](dv::Id id, RemoteOwn& r) {
+        r.system_live = system; r.observer_live = observer;
+        r.quiet = !system && !observer && !r.system && !r.observer ? r.quiet + 1 : 0;
+        if (r.check == 1) {
+            r.check = 2;
+            const dv::Id child = w.create(w.parent(id));
+            dv::video::Video v{}; v.duration = 1; v.anchor_position = 2; v.playing = 1; v.anchor_hz = 60;
+            w.set(child, RemoteOwnChild{}); w.set(child, dv::Placement{}); w.set(child, v);
+        }
+        w.query<const RemoteOwnChild, const dv::Placement, const dv::video::Video>().each([&](dv::Id, const RemoteOwnChild&, const dv::Placement& p, const dv::video::Video& v) {
+            r.order = dv::order::key_of(p) != 0; r.video = v.playing == 0;
+        });
+    });
+}
 dv::code_process::once([](dv::World& w) {
     w.query<const dv::Node>().each([&](dv::Id id, const dv::Node&) {
         w.set(w.create(id), RemoteOwn{});
+        w.remove_system(dv::Machine{id}, "dv.order.made");
         w.replace_system(dv::Machine{id}, "dv.video.clock", own_system);
         w.on<dv::input::Tap>(dv::Machine{id}, "dv.order", own_observer);
         w.system(dv::Machine{id}, "own emit", own_emit);
+        w.system(dv::Machine{id}, "own status", own_status);
     });
 });
 )cpp");
@@ -430,15 +451,44 @@ dv::code_process::once([](dv::World& w) {
         w.remove_system(dv::Machine{id}, "dv.video.clock");
         w.remove_system(dv::Machine{id}, "dv.order");
     });)cpp");
-    const std::string restored = R"cpp(w.query<const dv::Node>().each([&](dv::Id id, const dv::Node&) {
+    const std::string removed = R"cpp(
+    bool absent = false, stopped = false;
+    w.query<const dv::Node>().each([&](dv::Id id, const dv::Node&) {
+        bool system = false, observer = false;
+        for (const auto& s : dv::tree_systems::list(w, id).value_or(std::vector<dv::tree_systems::Listed>{})) {
+            system |= s.name == "dv.video.clock";
+            observer |= s.name == "dv.order";
+        }
+        absent = !system && !observer;
+    });
+    w.query<const RemoteOwn>().each([&](dv::Id, const RemoteOwn& r) { stopped = !r.system_live && !r.observer_live; });
+    if (absent && stopped) dv::code_process::print("both removed");
+)cpp";
+    REQUIRE_MESSAGE(main.tells(board, removed, "both removed"), text_of(other.log));
+    main.told(board, R"cpp(w.query<RemoteOwn>().each([](dv::Id, RemoteOwn& r) { r.system = 0; r.observer = 0; r.quiet = 0; });)cpp");
+    const std::string quiet = R"cpp(w.query<const RemoteOwn>().each([](dv::Id, const RemoteOwn& r) { if (r.quiet > 20) dv::code_process::print("neither replacement ran"); });)cpp";
+    REQUIRE_MESSAGE(main.tells(board, quiet, "neither replacement ran"), text_of(other.log));
+    main.told(board, R"cpp(w.query<const dv::Node>().each([&](dv::Id id, const dv::Node&) {
+        w.system(dv::Machine{id}, "dv.video.clock");
+        w.system(dv::Machine{id}, "dv.order");
+    });)cpp");
+    const std::string restored = R"cpp(
+    bool listed = false, running = false;
+    w.query<const dv::Node>().each([&](dv::Id id, const dv::Node&) {
         bool system = false, observer = false;
         for (const auto& s : dv::tree_systems::list(w, id).value_or(std::vector<dv::tree_systems::Listed>{})) {
             if (s.name == "dv.video.clock") system = !s.code && s.on;
             if (s.name == "dv.order") observer = !s.code && s.on;
         }
-        if (system && observer) dv::code_process::print("library restored");
-    });)cpp";
-    CHECK_MESSAGE(main.tells(board, restored, "library restored"), text_of(other.log));
+        listed = system && observer;
+    });
+    w.query<const RemoteOwn>().each([&](dv::Id, const RemoteOwn& r) { running = r.system_live && r.observer_live; });
+    if (listed && running) dv::code_process::print("library started");
+)cpp";
+    REQUIRE_MESSAGE(main.tells(board, restored, "library started"), text_of(other.log));
+    main.told(board, R"cpp(w.query<RemoteOwn>().each([](dv::Id, RemoteOwn& r) { r.check = 1; });)cpp");
+    const std::string effects = R"cpp(w.query<const RemoteOwn>().each([](dv::Id, const RemoteOwn& r) { if (r.video && r.order) dv::code_process::print("both library behaviors ran"); });)cpp";
+    CHECK_MESSAGE(main.tells(board, effects, "both library behaviors ran"), text_of(other.log));
 }
 
 TEST_CASE("other node code: a returned asynchronous system leaves the list and stays gone after restart") {
