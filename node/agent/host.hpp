@@ -1,4 +1,5 @@
 #pragma once
+#include <array>
 #include <chrono>
 #include <cstdint>
 #include <deque>
@@ -104,6 +105,8 @@ public:
     // What every new code process loads before it attaches, and the behaviors it must not run.
     const SessionState& session() const { return session_; }
     void set_session(SessionState s);
+    // Null while the processor's code is being compiled; a failure is returned in why.
+    const std::vector<std::byte>* target_code(uint8_t processor, uint32_t snippet, std::string& why);
     // Those of the board, which a snippet can give other fields.
     void set_components(AgentComponents* components) { components_ = components; }
     // A behavior that crashed the code process; it stays disabled until its code is handed in again.
@@ -179,6 +182,8 @@ private:
     void meet(Process& p, const Hello& hello);
     void load(Process& p);
     void recompiled(CompiledCode all);
+    void target_compiled(uint8_t processor, CompiledCode all);
+    void start_target();
     void attach();
     void become_running(std::unique_ptr<Process> p);
     // The rest of an answer that comes in parts; why the turn failed, if it did.
@@ -237,6 +242,15 @@ private:
     bool retiring_ = false;
     uint64_t session_version_ = 0;
     SessionState session_;
+    struct Target {
+        uint64_t generation = 0, compiling = 0;
+        bool requested = false;
+        std::map<uint32_t, std::vector<std::byte>> code;
+        std::map<uint32_t, std::string> errors;
+        std::string error;
+    };
+    std::array<Target, 3> targets_;
+    uint64_t generation_ = 1;
     AgentProcess agent_;
     AgentComponents* components_ = nullptr;
     // The build the snippets are being compiled again for.
