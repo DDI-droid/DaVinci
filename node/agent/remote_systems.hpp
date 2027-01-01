@@ -81,7 +81,7 @@ public:
             entry.asynchronous = wanted->asynchronous;
             if (!place.before.empty()) entry.place = {World::Phase::Systems, place.before, true};
             else if (!place.after.empty()) entry.place = {World::Phase::Systems, place.after, false};
-            entry.ask = w_.in_library(name) ? SystemEntry::Ask::Replace : SystemEntry::Ask::Add;
+            entry.ask = SystemEntry::Ask::Add;
             systems_.add({entry}, author.agent);
         }
         ended_[name] = std::move(ended);
