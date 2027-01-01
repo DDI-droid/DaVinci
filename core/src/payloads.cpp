@@ -61,7 +61,7 @@ struct Payloads::Entry {
     // Null while the payload is named but not here.
     const PayloadBytes* bytes = nullptr;
     Hash128 previous;
-    uint64_t touched = 0, born = 0, image_ticket = 0;
+    uint64_t touched = 0, born = 0, image_ticket = 0, from_main = 0;
     uint32_t refs = 0, image_refs = 0;
     bool pinned = false, image_listed = false;
     // In `unreferenced_`, where it also stays when it is referred to again, until a sweep comes to it.
@@ -369,6 +369,15 @@ void Payloads::pin(Hash128 h, bool on) {
     if (Entry* e = find(h)) e->pinned = on;
 }
 
+void Payloads::received_from_main(Hash128 h, uint64_t run) {
+    if (Entry* e = find(h)) e->from_main = run;
+}
+
+bool Payloads::came_from_main(Hash128 h, uint64_t run) const {
+    const Entry* e = find(h);
+    return e && run && e->from_main == run;
+}
+
 uint32_t Payloads::refs(Hash128 h) const {
     const Entry* e = find(h);
     return e ? e->refs : 0;
@@ -438,10 +447,10 @@ void Payloads::near_images(const void* scene, std::span<const std::pair<Id, Hash
     }
 }
 
-size_t Payloads::sweep(uint64_t step, uint64_t grace) {
-    if (step < grace) return 0;
-    due_ = step - grace;
-    if (may_discard_image && !image_scenes_.empty() && whole_image_scenes_.empty() && table_) {
+size_t Payloads::sweep(uint64_t step, uint64_t grace, uint64_t image_grace) {
+    if (image_grace == ~uint64_t(0)) image_grace = grace;
+    const uint64_t image_due = step >= image_grace ? step - image_grace : 0;
+    if (step >= image_grace && may_discard_image && !image_scenes_.empty() && whole_image_scenes_.empty() && table_) {
         const size_t count = std::min<size_t>(images_.size(), 256);
         for (size_t i = 0; i < count; ++i) {
             const auto [h, ticket] = images_.front();
@@ -452,13 +461,15 @@ size_t Payloads::sweep(uint64_t step, uint64_t grace) {
             if (!e->image_refs) continue;
             e->image_listed = true;
             images_.emplace_back(h, ticket);
-            if (e->bytes && !e->pinned && e->refs == e->image_refs && e->touched <= due_ && e->born <= due_ && may_discard_image(h)) {
+            if (e->bytes && !e->pinned && e->refs == e->image_refs && e->touched <= image_due && e->born <= image_due && may_discard_image(h)) {
                 const std::vector<Hash128> named = render::named_payloads(*e->bytes);
                 table_->release_bytes(*e);
                 for (Hash128 n : named) ref(n, -1, step);
             }
         }
     }
+    if (step < grace) return 0;
+    due_ = step - grace;
     to_visit_ = unreferenced_.size();
     // While something is left of the sweep before, each step frees its amount already.
     return behind_ ? 0 : free_due();
