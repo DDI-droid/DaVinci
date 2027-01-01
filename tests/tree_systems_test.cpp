@@ -169,6 +169,18 @@ TEST_CASE("tree systems: a turn that changes the list of no machine, as before a
     CHECK(w.take_asks().empty());
 }
 
+TEST_CASE("tree systems: another node can run a system once but an iPad cannot") {
+    Main m;
+    World& w = *m.w;
+    const Id node = m.join(1, MachineKind::Node), ipad = m.join(2, MachineKind::IPad);
+    REQUIRE(w.system(Machine{node}, "dv.render"));
+    w.set_how_often(Machine{node}, "dv.render", once_after(2));
+    CHECK(info(w, node, "dv.render").how_often == once_after(2));
+    CHECK(m.reports.empty());
+    w.set_how_often(Machine{ipad}, kClock, once());
+    CHECK(m.told("can't be told to run once"));
+}
+
 TEST_CASE("tree systems: whoever names a system that isn't there or is there already, or an entity that is no machine, is told") {
     Main m;
     World& w = *m.w;
