@@ -6,16 +6,6 @@
 
 namespace dv::agents {
 
-bool input(uint8_t kind) {
-    return kind == uint8_t(Kind::Message) || kind == uint8_t(Kind::Words) || kind == uint8_t(Kind::Said) || kind == uint8_t(Kind::Result);
-}
-
-bool talking(const std::vector<history_chain::Entry>& entries) {
-    for (auto it = entries.rbegin(); it != entries.rend(); ++it)
-        if (it->kind == uint8_t(Kind::Words) || it->kind == uint8_t(Kind::Said)) return it->talking;
-    return false;
-}
-
 bool send(World& w, Id target, Id from, std::string_view text, uint64_t call, uint8_t kind) {
     const Hash128 bytes = w.payloads().put(text.data(), text.size(), w.step_number());
     Message message;
@@ -69,25 +59,29 @@ void install(World& w) {
         const PayloadBytes* body = world.payloads().get(message.text);
         if (!body) return world.report("agent message: its text is not here");
         const History* current = world.get<History>(target);
-        const History before = current ? *current : History{};
-        if (!input(message.kind) && message.kind != uint8_t(Kind::Heard)) {
-            const auto entries = history(world, target);
-            if (!entries || message.basis > entries->size() || talking(*entries)) return;
-            for (size_t i = size_t(message.basis); i < entries->size(); ++i) {
-                const auto& entry = (*entries)[i];
-                if (input(entry.kind)) return;
-                if (entry.basis == message.basis && entry.slot == message.slot && entry.index == message.index && entry.kind == message.kind) return;
+        History next = current ? *current : History{};
+        if (message.kind == uint8_t(Kind::Words) || message.kind == uint8_t(Kind::Said)) {
+            const Hash128 words = body->empty() ? Hash128{} : message.text;
+            if (next.words != words) ++next.input;
+            next.words = words;
+            next.talking = message.talking;
+            if (message.kind == uint8_t(Kind::Words)) {
+                world.set(target, next);
+                return;
             }
+            next.words = {};
+        } else if (message.kind == uint8_t(Kind::Message) || message.kind == uint8_t(Kind::Result)) {
+            ++next.input;
+        } else if (message.kind != uint8_t(Kind::Heard) && message.input != next.input) {
+            return;
         }
-        history_chain::Entry entry{before.head, message.from, message.call, message.kind, {}};
+        history_chain::Entry entry{next.head, message.from, message.call, message.kind, {}};
         if (!body->empty()) entry.text.assign(reinterpret_cast<const char*>(body->data()), body->size());
-        entry.basis = message.basis;
-        entry.slot = message.slot;
-        entry.index = message.index;
-        entry.talking = message.talking;
         const auto bytes = history_chain::encode(entry);
-        const Hash128 head = world.payloads().put(bytes.data(), bytes.size(), world.step_number());
-        world.set(target, History{head, before.count + 1});
+        next.head = world.payloads().put(bytes.data(), bytes.size(), world.step_number());
+        ++next.count;
+        if (message.kind == uint8_t(Kind::End)) next.answered = message.input;
+        world.set(target, next);
         if (message.kind == uint8_t(Kind::Handoff) && message.target)
             send(world, message.target, target, entry.text, message.call);
     });

@@ -14,7 +14,8 @@ struct ScriptPiece {
 struct ModelScript {
     std::vector<std::vector<ScriptPiece>> calls;
     bool late_after_cancel = false;
-    std::string gate_file, trace_file;
+    std::string gate_file, trace_file, resume_after;
+    uint32_t resume_call = 0;
 };
 
 std::vector<std::byte> encode_script(const ModelScript& script);
