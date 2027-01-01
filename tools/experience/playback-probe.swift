@@ -48,7 +48,7 @@ final class Samples: @unchecked Sendable {
                 samples.add(now(), sqrt(value / Double(buffer.frameLength)))
             }
             try engine.start()
-            player.scheduleBuffer(segment, at: nil, options: .loops)
+            player.scheduleBuffer(segment, at: nil, options: .loops, completionHandler: nil)
             let start = now()
             player.play()
             try await Task.sleep(nanoseconds: 500_000_000)
