@@ -1,6 +1,7 @@
 # Agents' code: the board process's side of it and the code process that runs it, without Clang and LLVM.
 add_library(dv_code_process STATIC
   agent_components.cpp
+  agents.cpp
   agent_process.cpp
   async_process.cpp
   behaviors.cpp
