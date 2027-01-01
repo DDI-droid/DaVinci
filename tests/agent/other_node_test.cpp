@@ -347,20 +347,25 @@ dv::code_process::once([](dv::World& w) {
 )cpp");
     REQUIRE_MESSAGE(put.code == 0, put.output);
     const std::string look = R"cpp(
-    int count = 0;
-    w.query<const RemoteTwo>().each([&](dv::Id, const RemoteTwo& r) { if (r.value == 1) ++count; });
-    if (count == 2) dv::code_process::print("both nodes ran");
+    std::vector<dv::Id> parents;
+    w.query<const RemoteTwo>().each([&](dv::Id id, const RemoteTwo& r) { if (r.value == 1) parents.push_back(w.parent(id)); });
+    if (parents.size() == 2 && parents[0] != parents[1]) dv::code_process::print("both nodes ran");
 )cpp";
     REQUIRE_MESSAGE(main.tells(board, look, "both nodes ran"), (put.output + text_of(first.log) + text_of(second.log)));
     const Run bridge = clang(main.board(board), "", R"cpp(
-struct SharedTwo { int32_t value = 0; };
+struct SharedTwo { int32_t first = 0, second = 0; };
 dv::code_process::once([](dv::World& w) {
     w.query<const dv::IPad>().each([&](dv::Id id, const dv::IPad&) { w.set(w.create(id), SharedTwo{}); });
 });
 dv::code_process::system("relay two", [](dv::World& w) {
-    int count = 0;
-    w.query<const RemoteTwo>().each([&](dv::Id, const RemoteTwo& r) { if (r.value == 1) ++count; });
-    w.query<SharedTwo>().each([&](dv::Id, SharedTwo& r) { r.value = count; });
+    std::vector<dv::Id> nodes;
+    w.query<const dv::Node>().each([&](dv::Id id, const dv::Node&) { nodes.push_back(id); });
+    int first = 0, second = 0;
+    if (nodes.size() == 2) w.query<const RemoteTwo>().each([&](dv::Id id, const RemoteTwo& r) {
+        if (w.parent(id) == nodes[0]) first = r.value;
+        if (w.parent(id) == nodes[1]) second = r.value;
+    });
+    w.query<SharedTwo>().each([&](dv::Id, SharedTwo& r) { r.first = first; r.second = second; });
 });
 )cpp");
     REQUIRE_MESSAGE(bridge.code == 0, bridge.output);
@@ -369,7 +374,7 @@ dv::code_process::system("relay two", [](dv::World& w) {
         const dv::TypeId type = app.w().store().find_type("SharedTwo");
         if (type != dv::kNoType) app.w().children(app.machine.network->machine(), [&](dv::Id id) {
             const auto* value = static_cast<const int32_t*>(app.w().store().get(id, type));
-            if (value && *value == 2) found = true;
+            if (value && value[0] == 1 && value[1] == 1) found = true;
         });
         return found;
     }), (bridge.output + text_of(first.log) + text_of(second.log)));

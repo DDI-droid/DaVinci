@@ -78,6 +78,7 @@ public:
     CodeProcessState state() const { return state_; }
     // Whether it takes turns now: not once one of those that are out has failed.
     bool attached() const { return state_ == CodeProcessState::Attached && !failed_; }
+    bool ready_for_turns() const { return attached() && (settings_.with_agent || !retiring_); }
     pid_t pid() const;
     size_t starts() const { return starts_; }
     const AgentProcess& agent_process() const { return agent_; }

@@ -184,10 +184,10 @@ bool ObserverTurns::too_late(const Heard& h) const {
 
 // What an agent's observers leave is written as that agent. What can't be told while there is no code process waits for the next one.
 void ObserverTurns::round() {
-    if (heard_.empty() || !host_.attached()) return;
+    if (heard_.empty() || !host_.ready_for_turns()) return;
     const Author own = w_.author();
     w_.collect(own);
-    while (!heard_.empty() && host_.attached()) {
+    while (!heard_.empty() && host_.ready_for_turns()) {
         const Author author{kLocalDevice, heard_.front().by->agent};
         w_.set_author(author);
         turn(next(author.agent), author.agent);
