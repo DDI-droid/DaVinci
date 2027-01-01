@@ -6,6 +6,7 @@
 #include <chrono>
 #include <climits>
 #include <cstdlib>
+#include <fstream>
 #include <memory>
 #include <span>
 #include <string>
@@ -65,7 +66,19 @@ public:
         exports_ = request.exports;
         deadline_ = request.deadline_ms;
         std::string error;
-        compiler_ = compiler::Compiler::open(settings_for(request), &error);
+        const compiler::Settings settings = settings_for(request);
+        target_build_.clear();
+        if (compiler::processor_of(settings.processor) != compiler::kHostProcessor) {
+            const std::string path = settings.resource_dir + "/../targets/" + compiler::target_for(settings.processor).directory + "/code-build";
+            std::ifstream in(path);
+            std::getline(in, target_build_);
+            if (target_build_.size() != 40 || target_build_.find_first_not_of("0123456789abcdef") != std::string::npos) {
+                problem_ = "the target code process's build identity is unavailable";
+                compiler_.reset();
+                return;
+            }
+        }
+        compiler_ = compiler::Compiler::open(settings, &error);
         if (!compiler_) quit("no compiler: %s", error.c_str());
         compiler_->on_compile = [] { send_frame(kAgentSocketFd, uint32_t(Msg::Compiling), {}); };
     }
@@ -95,6 +108,7 @@ public:
         if (!compiler_)
             return {request.id, false, "DaVinci compiles the board's code again first, so this was not compiled; send it again: " + problem_ + "\n", {}, true};
         CompiledCode answer{request.id, c.ok, std::move(c.diagnostics)};
+        answer.target_build = target_build_;
         answer.next_number = compiler_->next_number();
         answer.unfit = std::move(c.unfit);
         if (!c.ok) return answer;
@@ -107,7 +121,9 @@ public:
 
     // Snippets for another build.
     CompiledCode again(const AgainRequest& request) {
-        CompiledCode answer{request.id, true};
+        CompiledCode answer{request.id, bool(compiler_)};
+        answer.target_build = target_build_;
+        if (!compiler_) answer.diagnostics = problem_;
         if (compiler_) add_again(answer, request.snippets);
         started(true);
         return answer;
@@ -136,7 +152,7 @@ private:
     }
 
     std::unique_ptr<compiler::Compiler> compiler_;
-    std::string problem_;
+    std::string problem_, target_build_;
     std::vector<std::string> exports_;
     uint32_t deadline_ = 0;
 };
