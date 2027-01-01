@@ -1,0 +1,30 @@
+name: other-node-processor-red
+on:
+  push: {}
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      DV_TEST_TARGETS: /home/runner/targets
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: Toolchain and target inputs
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
+          sudo apt-get update -qq -o Acquire::Retries=3
+          sudo apt-get install -y -qq ninja-build libssl-dev llvm-18-dev libclang-18-dev libclang-cpp18-dev libclang-common-18-dev liblld-18-dev zlib1g-dev libzstd-dev libc++-18-dev-wasm32 libclang-rt-18-dev-wasm32 wasi-libc
+          for arch in x64 arm64; do bash .github/any-linux/target-base.sh "$arch" "$DV_TEST_TARGETS/$arch"; done
+          sudo ln -s "$DV_TEST_TARGETS" "$(llvm-config-18 --libdir)/clang/targets"
+      - name: Configure and build
+        run: |
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DDV_WERROR=ON -DDV_BUILD_BENCH=OFF -DDV_BUILD_QUIC=ON
+          cmake --build build --target dv_cross_run -- -k 0
+          for arch in x64 arm64; do
+            { echo DV_EXPORTS_V1; nm -D --defined-only --format=just-symbols build/node/agent/davinci-code-process | sed 's/@.*//' | sort -u; } > "$DV_TEST_TARGETS/$arch/exports"
+          done
+      - name: Test placement
+        run: |
+          timeout 1200 stdbuf -oL ./build/tests/agent/dv_cross_run --duration=true "-tc=cross processor placement*"
