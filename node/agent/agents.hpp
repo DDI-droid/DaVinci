@@ -5,7 +5,6 @@
 #include <vector>
 
 #include "agent/model.hpp"
-#include "davinci/history_chain.hpp"
 #include "davinci/world.hpp"
 
 namespace dv::agents {
@@ -15,11 +14,18 @@ enum class Kind : uint8_t { Message, Words, Said, Heard, Answer, Tool, Result, H
 struct Identity {
     Id ipad;
     char name[64] = {};
-    Hash128 script;
+    Hash128 model;
+};
+
+struct Entry {
+    Id previous, from;
+    uint64_t call = 0;
+    Hash128 text;
+    uint8_t kind = 0;
 };
 
 struct History {
-    Hash128 head;
+    Id last;
     uint64_t count = 0, input = 0, answered = 0;
     Hash128 words;
     uint8_t talking = 0;
@@ -36,13 +42,15 @@ bool send(World& w, Id target, Id from, std::string_view text, uint64_t call = 0
 bool converse(World& w, Id interaction, std::string_view text, uint8_t speaker, bool final, bool talking);
 void loop(World& w, Id agent, const ModelFactory& model);
 void install(World& w);
-std::optional<std::vector<history_chain::Entry>> history(World& w, Id entity);
-std::optional<std::vector<history_chain::Entry>> conversation(World& w, Id entity);
+std::optional<std::vector<Line>> history(World& w, Id entity);
+std::optional<std::vector<Line>> conversation(World& w, Id entity);
 
 } // namespace dv::agents
 
-DV_FIELDS(dv::agents::Identity, ipad, name, script)
+DV_FIELDS(dv::agents::Identity, ipad, name, model)
 DV_SPARSE_LOCAL_SAVED(dv::agents::Identity)
-DV_FIELDS(dv::agents::History, head, count, input, answered, words, talking)
+DV_FIELDS(dv::agents::Entry, previous, from, call, text, kind)
+DV_SPARSE_LOCAL_SAVED(dv::agents::Entry)
+DV_FIELDS(dv::agents::History, last, count, input, answered, words, talking)
 DV_SPARSE_LOCAL_SAVED(dv::agents::History)
 DV_FIELDS(dv::agents::Message, from, target, text, call, input, kind, talking)

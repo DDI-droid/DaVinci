@@ -1,70 +1,74 @@
 #include <doctest/doctest.h>
 
+#include "agent/agents.hpp"
 #include "agent/played_model.hpp"
-#include "davinci/history_chain.hpp"
+#include "davinci/lib/board.hpp"
+#include "davinci/lib/machines.hpp"
+#include "davinci/lib/picking.hpp"
 #include "davinci/payloads.hpp"
-#include "davinci/render/shader.hpp"
+#include "davinci/render/description.hpp"
 #include "davinci/save.hpp"
 #include "scratch_dir.hpp"
 #include "test_world.hpp"
 
 using namespace dv;
 
-struct AgentChainRoot { Hash128 head; };
-DV_FIELDS(AgentChainRoot, head)
-
-TEST_CASE("agent history: chunks keep their previous payload and reject truncation") {
-    const history_chain::Entry before{{1, 2}, Id{3}, 4, 5, "words"};
-    const auto bytes = history_chain::encode(before);
-    REQUIRE(history_chain::is_chain(bytes));
-    const auto after = history_chain::decode(bytes);
-    REQUIRE(after);
-    CHECK(after->previous == before.previous);
-    CHECK(after->from == before.from);
-    CHECK(after->call == before.call);
-    CHECK(after->kind == before.kind);
-    CHECK(after->text == before.text);
-    const auto named = render::named_payloads(bytes);
-    REQUIRE(named.size() == 1);
-    CHECK(named[0] == before.previous);
-    CHECK_FALSE(history_chain::decode({bytes.data(), bytes.size() - 1}));
-}
-
-TEST_CASE("agent history: a long payload chain survives board saving") {
+TEST_CASE("agent history: ten thousand unplaced entries survive saving and leave with their agent") {
     ScratchDir dir;
-    auto world = test_world(0);
-    Hash128 head;
-    constexpr int count = 4096;
-    for (int i = 0; i < count; ++i) {
-        const auto bytes = history_chain::encode({head, {}, uint64_t(i), 0, "entry"});
-        head = world->payloads().put(bytes.data(), bytes.size(), world->step_number());
-    }
-    const Id root = world->create({}, AgentChainRoot{head});
+    Id agent, last;
+    constexpr uint64_t count = 10000;
     {
-        save::Config config;
-        config.snapshot_every = 2;
-        config.keep_snapshots = 1;
-        config.sync_every = 1;
-        config.packs.pack_bytes = 4096;
-        save::Saver saver(*world, dir.path, 1, config);
-        for (int i = 0; i < 3; ++i) {
-            const auto bytes = history_chain::encode({head, {}, uint64_t(count + i), 0, "entry"});
-            head = world->payloads().put(bytes.data(), bytes.size(), world->step_number());
-            world->set(root, AgentChainRoot{head});
-            world->step();
-            saver.flush();
-        }
+        auto world = test_world(0);
+        board::Library library(*world);
+        const Id root = library.open();
+        agent = world->create(root, agents::Identity{});
+        const Hash128 text = world->payloads().put("entry", 5, world->step_number());
+        for (uint64_t i = 0; i < count; ++i)
+            last = world->create(agent, agents::Entry{last, agent, i, text, uint8_t(agents::Kind::Message)});
+        world->set(agent, agents::History{last, count});
+        world->step();
+        CHECK(machines::in_own_tree(*world, last));
+        CHECK((world->store().type(world->type<agents::Entry>()).flags & kTypeNoSync) != 0);
+        CHECK_FALSE(world->has<Placement>(last));
+        CHECK_FALSE(world->has<WorldPlacement>(last));
+        CHECK_FALSE(world->has<Bounds>(last));
+        CHECK_FALSE(world->has<RenderDescription>(last));
+        CHECK_FALSE(world->has<input::HitShape>(last));
+        CHECK_FALSE(library.order().find(last));
+        for (const auto& hit : library.picking().at({0, 0}, world->step_number(), input::Source::Finger, 0)) CHECK(hit.element.id != last);
+        save::Saver saver(*world, dir.path, 1);
+        world->step();
+        saver.flush();
     }
-    const auto load = save::payload_reader(dir.path);
-    for (int i = count + 2; i >= 0; --i) {
-        std::vector<std::byte> bytes;
-        REQUIRE(load(head, bytes));
-        const auto entry = history_chain::decode(bytes);
+    save::Loaded loaded = save::load(dir.path);
+    REQUIRE_MESSAGE(loaded.world, loaded.error);
+    World& world = *loaded.world;
+    world.payloads().backing = save::payload_reader(dir.path);
+    const agents::History* history = world.get<agents::History>(agent);
+    REQUIRE(history);
+    CHECK(history->count == count);
+    Id next = history->last;
+    for (uint64_t i = count; i > 0; --i) {
+        REQUIRE(world.alive(next));
+        CHECK(world.parent(next) == agent);
+        const agents::Entry* entry = world.get<agents::Entry>(next);
         REQUIRE(entry);
-        CHECK(entry->call == uint64_t(i));
-        head = entry->previous;
+        CHECK(entry->call == i - 1);
+        CHECK(entry->from == agent);
+        const PayloadBytes* text = world.payloads().fetch(entry->text, world.step_number());
+        REQUIRE(text);
+        CHECK(text->size() == 5);
+        next = entry->previous;
     }
-    CHECK_FALSE(bool(head));
+    CHECK_FALSE(bool(next));
+    board::Library library(world);
+    library.open();
+    world.destroy(agent);
+    world.step();
+    CHECK_FALSE(world.alive(last));
+    size_t remaining = 0;
+    world.query<const agents::Entry>().each([&](Id, const agents::Entry&) { ++remaining; });
+    CHECK(remaining == 0);
 }
 
 TEST_CASE("agent model: concurrent snapshots and cancelled late pieces") {
@@ -77,7 +81,7 @@ TEST_CASE("agent model: concurrent snapshots and cancelled late pieces") {
     auto model = agents::played_model(std::move(decoded));
     agents::ModelRequest first;
     first.input = 1;
-    first.history = {3, 4};
+    first.history = Id{3};
     const uint64_t a = model->start(first);
     first.input = 2;
     const uint64_t b = model->start(first);
@@ -86,7 +90,7 @@ TEST_CASE("agent model: concurrent snapshots and cancelled late pieces") {
     REQUIRE(early.size() == 2);
     CHECK(early[0].call == b);
     CHECK(early[0].piece.kind == agents::ModelEventKind::Error);
-    CHECK(early[0].request->history == (Hash128{3, 4}));
+    CHECK(early[0].request->history == Id{3});
     agents::release(*model, 1);
     const auto late = model->poll();
     REQUIRE(late.size() == 2);
