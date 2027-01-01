@@ -31,6 +31,30 @@ const std::string kOnlyHere = "only this machine reaches its boards; to pair an 
 
 bool has_world(pid_t pid) { return text_of("/proc/" + std::to_string(pid) + "/maps").find("davinci-world") != std::string::npos; }
 
+// Records the kernel's process identity and age immediately before a kill.
+std::string kill_identity(pid_t pid) {
+    const std::string path = "/proc/" + std::to_string(pid), stat = text_of(path + "/stat");
+    std::string comm = text_of(path + "/comm");
+    if (!comm.empty() && comm.back() == '\n') comm.pop_back();
+    const size_t end = stat.rfind(')');
+    std::istringstream fields(end == std::string::npos ? std::string() : stat.substr(end + 1));
+    std::string state, skip;
+    pid_t parent = -1;
+    unsigned long long start = 0;
+    fields >> state >> parent;
+    for (int field = 5; field < 22; ++field) fields >> skip;
+    const bool have_start = bool(fields >> start);
+    double uptime = 0;
+    std::istringstream up(text_of("/proc/uptime"));
+    const long ticks = sysconf(_SC_CLK_TCK);
+    const bool have_uptime = bool(up >> uptime);
+    std::ostringstream out;
+    out << "pid=" << pid << " comm=" << (comm.empty() ? "<unavailable>" : comm) << " parent=" << parent << " age_ms=";
+    if (have_start && have_uptime && ticks > 0) out << (uptime - double(start) / double(ticks)) * 1000;
+    else out << "<unavailable>";
+    return out.str();
+}
+
 // What stands between the two texts, each time they are in the log.
 std::vector<std::string> each_said(const std::string& log, const std::string& before, const std::string& after) {
     const std::string text = text_of(log);
@@ -159,18 +183,25 @@ TEST_CASE("node process: a board that crashes each time it opens is started agai
     Node node(dir.path + "/board", log);
     pid_t opening = next_board_process(node.pid);
     REQUIRE_MESSAGE(opening > 0, kNoBoardProcess);
-    for (const std::chrono::milliseconds pause : {0ms, 500ms, 1000ms, 2000ms}) {
+    std::string kills;
+    const auto record_kill = [&](pid_t pid) {
+        kills += kill_identity(pid);
         const auto crashed = Clock::now();
-        kill(opening, SIGSEGV);
+        kills += " kill_result=" + std::to_string(kill(pid, SIGSEGV)) + "\n";
+        return crashed;
+    };
+    const auto details = [&] { return "kills:\n" + kills + "node log:\n" + text_of(log); };
+    for (const std::chrono::milliseconds pause : {0ms, 500ms, 1000ms, 2000ms}) {
+        const auto crashed = record_kill(opening);
         opening = next_board_process(node.pid, opening);
-        REQUIRE_MESSAGE(opening > 0, text_of(log));
+        REQUIRE_MESSAGE(opening > 0, details());
         const Clock::duration away = Clock::now() - crashed;
         std::printf("node process: started again %.0f ms after a crash\n", std::chrono::duration<double, std::milli>(away).count());
-        CHECK(away >= pause);
+        CHECK_MESSAGE(away >= pause, details());
     }
 
-    kill(opening, SIGSEGV);
-    REQUIRE(within(10s, [&] { return count_of(text_of(log), kCrashed) == 5; }));
+    record_kill(opening);
+    REQUIRE_MESSAGE(within(10s, [&] { return count_of(text_of(log), kCrashed) == 5; }), details());
     CHECK(each_said(log, "starting it again from its save in ", "\n") == std::vector<std::string>{"0.0 s", "0.5 s", "1.0 s", "2.0 s", "4.0 s"});
     const auto asked = Clock::now();
     const int status = node.stop();
