@@ -142,12 +142,14 @@ std::string MachineSystems::put(const New& n, uint16_t agent) {
                 if (!target_metadata(*s, state, prefix)) return "its existing native metadata cannot be read";
                 state.pending = waiting ? code->first : 0;
                 state.behavior = waiting ? n.behavior : 0;
+                state.agent = waiting ? agent : 0;
                 state.observer = waiting ? std::move(native.observer) : std::vector<std::byte>{};
                 if (!set_target_metadata(*s, state)) return "its existing native metadata cannot be read";
                 s->why = why;
             } else {
                 s->snippet = code->first;
                 s->behavior = n.behavior;
+                s->author.agent = agent;
                 s->observer = std::move(native.observer);
                 s->why = why;
                 s->crashed = !waiting;
@@ -321,6 +323,7 @@ bool MachineSystems::follow(Id machine) {
             if (target.pending && s.code) {
                 target.pending = 0;
                 target.behavior = 0;
+                target.agent = 0;
                 target.observer.clear();
                 set_target_metadata(s, target);
             } else s.crashed = true;
@@ -351,6 +354,8 @@ bool MachineSystems::follow(Id machine) {
                 if (target.pending) {
                     s.snippet = target.pending;
                     s.behavior = target.behavior;
+                    s.author.agent = target.agent;
+                    s.author_on = w_.author_enabled(target.agent);
                     if (!target.observer.empty()) s.observer = std::move(target.observer);
                     s.since = w_.step_number();
                     s.crashed = false;
