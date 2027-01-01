@@ -15,6 +15,7 @@ CodeProcessController::CodeProcessController(SharedWorld& shared, World& w, Id b
         host_.notice("the saved agent session cannot be read; it is kept as it is, and this run's session is not saved");
     }
     host_.set_components(&components_);
+    machines_.all_behind();
     host_.on_session = [this, saving = saved.has_value()](const SessionState& s, SessionPart part) {
         if (saving) record_.write(s, part);
         if (part == SessionPart::Snippets) machines_.all_behind();
