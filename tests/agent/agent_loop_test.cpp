@@ -27,17 +27,16 @@ HostSettings fake_settings() {
 struct FakeBoard : agent_board::AgentBoard {
     FakeBoard() : agent_board::AgentBoard(fake_settings()) {}
 };
-using AgentBoard = FakeBoard;
 
 namespace {
 
-Id agent_for(AgentBoard& b, Id ipad = {}) {
+Id agent_for(FakeBoard& b, Id ipad = {}) {
     Id found;
     b.world->query<const agents::Identity>().each([&](Id id, const agents::Identity& identity) { if (identity.ipad == ipad) found = id; });
     return found;
 }
 
-void play(AgentBoard& b, Id agent, const agents::ModelScript& script, uint32_t parallel = 1) {
+void play(FakeBoard& b, Id agent, const agents::ModelScript& script, uint32_t parallel = 1) {
     const auto bytes = agents::encode_script(script);
     const Hash128 hash = b.world->payloads().put(bytes.data(), bytes.size(), b.world->step_number());
     auto identity = *b.world->get<agents::Identity>(agent);
@@ -46,12 +45,12 @@ void play(AgentBoard& b, Id agent, const agents::ModelScript& script, uint32_t p
     b.world->set(agent, identity);
 }
 
-bool has_text(AgentBoard& b, Id agent, const std::string& text) {
+bool has_text(FakeBoard& b, Id agent, const std::string& text) {
     const auto entries = agents::history(*b.world, agent);
     return entries && std::any_of(entries->begin(), entries->end(), [&](const auto& entry) { return entry.text == text; });
 }
 
-bool has_kind(AgentBoard& b, Id agent, agents::Kind kind) {
+bool has_kind(FakeBoard& b, Id agent, agents::Kind kind) {
     const auto entries = agents::history(*b.world, agent);
     return entries && std::any_of(entries->begin(), entries->end(), [&](const auto& entry) { return entry.kind == uint8_t(kind); });
 }
@@ -146,7 +145,7 @@ TEST_CASE("agent loop: the played model streams delayed pieces and errors") {
 }
 
 TEST_CASE("agent loop: print idle board costs and send to model start") {
-    AgentBoard b;
+    FakeBoard b;
     REQUIRE(b.attach());
     MachineArrived arrived{};
     arrived.kind = MachineKind::IPad;
@@ -194,7 +193,7 @@ TEST_CASE("agent loop: print idle board costs and send to model start") {
 }
 
 TEST_CASE("agent loop: opening a board starts the main agent only once") {
-    AgentBoard b;
+    FakeBoard b;
     REQUIRE(b.attach());
     CHECK(b.world->has_system("system_main_board_agent"));
     for (int i = 0; i != 10; ++i) b.step();
@@ -210,7 +209,7 @@ TEST_CASE("agent loop: opening a board starts the main agent only once") {
 }
 
 TEST_CASE("agent loop: messages in one step append to the agent history in order") {
-    AgentBoard b;
+    FakeBoard b;
     REQUIRE(b.attach());
     Id agent;
     b.world->query<const agents::Identity>().each([&](Id id, const agents::Identity& identity) {
@@ -232,7 +231,7 @@ TEST_CASE("agent loop: messages in one step append to the agent history in order
 }
 
 TEST_CASE("agent loop: a model answer reaches the agent history") {
-    AgentBoard b;
+    FakeBoard b;
     REQUIRE(b.attach());
     Id agent;
     b.world->query<const agents::Identity>().each([&](Id id, const agents::Identity& identity) { if (!identity.ipad) agent = id; });
@@ -249,7 +248,7 @@ TEST_CASE("agent loop: a model answer reaches the agent history") {
 }
 
 TEST_CASE("agent loop: parallel calls answer from one history") {
-    AgentBoard b;
+    FakeBoard b;
     REQUIRE(b.attach());
     const Id agent = agent_for(b);
     REQUIRE(agent);
@@ -261,7 +260,7 @@ TEST_CASE("agent loop: parallel calls answer from one history") {
 }
 
 TEST_CASE("agent loop: a newer message fences late text, tools and speech without undoing a handoff") {
-    AgentBoard b;
+    FakeBoard b;
     REQUIRE(b.attach());
     const Id agent = agent_for(b);
     REQUIRE(agent);
@@ -293,7 +292,7 @@ TEST_CASE("agent loop: a newer message fences late text, tools and speech withou
 }
 
 TEST_CASE("agent loop: a cancelled played call can arrive late without committing any piece") {
-    AgentBoard b;
+    FakeBoard b;
     REQUIRE(b.attach());
     const Id agent = agent_for(b);
     REQUIRE(agent);
@@ -318,7 +317,7 @@ TEST_CASE("agent loop: a cancelled played call can arrive late without committin
 }
 
 TEST_CASE("agent loop: interaction hands work to the main agent and receives its answer") {
-    AgentBoard b;
+    FakeBoard b;
     REQUIRE(b.attach());
     MachineArrived arrived{};
     arrived.kind = MachineKind::IPad;
@@ -339,7 +338,7 @@ TEST_CASE("agent loop: interaction hands work to the main agent and receives its
 }
 
 TEST_CASE("agent loop: spoken and heard conversation is shared and partial words invalidate an answer") {
-    AgentBoard b;
+    FakeBoard b;
     REQUIRE(b.attach());
     MachineArrived arrived{};
     arrived.kind = MachineKind::IPad;
@@ -370,7 +369,7 @@ TEST_CASE("agent loop: spoken and heard conversation is shared and partial words
 }
 
 TEST_CASE("agent loop: every agent's model snapshot sees both iPads' conversations") {
-    AgentBoard b;
+    FakeBoard b;
     REQUIRE(b.attach());
     MachineArrived arrived{};
     arrived.kind = MachineKind::IPad;
@@ -402,7 +401,7 @@ TEST_CASE("agent loop: every agent's model snapshot sees both iPads' conversatio
 }
 
 TEST_CASE("agent loop: worker messages wait while the person is talking") {
-    AgentBoard b;
+    FakeBoard b;
     REQUIRE(b.attach());
     MachineArrived arrived{};
     arrived.kind = MachineKind::IPad;
@@ -427,7 +426,7 @@ TEST_CASE("agent loop: worker messages wait while the person is talking") {
 }
 
 TEST_CASE("agent loop: reopening the agent process keeps one main agent") {
-    AgentBoard b;
+    FakeBoard b;
     REQUIRE(b.attach());
     Id before;
     b.world->query<const agents::Identity>().each([&](Id id, const agents::Identity& identity) {
@@ -449,7 +448,7 @@ TEST_CASE("agent loop: reopening the agent process keeps one main agent") {
 }
 
 TEST_CASE("agent loop: an agent can replace and remove the asynchronous library agent") {
-    AgentBoard b;
+    FakeBoard b;
     REQUIRE(b.attach());
     const std::string code = std::string(kHeaders) + "dv::code_process::replace_system(\"system_main_board_agent\", [](dv::World& w) { "
         "if (!dv::pull(w)) return; w.set(" + id_of(b.counted) + ", dv::StepRate{9}); dv::push(w); while (dv::wait(w)) {} });";
@@ -462,7 +461,7 @@ TEST_CASE("agent loop: an agent can replace and remove the asynchronous library 
 }
 
 TEST_CASE("agent loop: stopping the library agent remains stopped on reopen") {
-    AgentBoard b;
+    FakeBoard b;
     REQUIRE(b.attach());
     b.world->stop_system("system_main_board_agent");
     b.code_process_controller.reset();
@@ -475,7 +474,7 @@ TEST_CASE("agent loop: stopping the library agent remains stopped on reopen") {
 }
 
 TEST_CASE("agent loop: a saved board continues its conversation after a restart") {
-    AgentBoard b;
+    FakeBoard b;
     ScratchDir disk;
     auto saver = std::make_unique<save::Saver>(*b.world, disk.path, 1);
     REQUIRE(b.attach());
@@ -499,7 +498,7 @@ TEST_CASE("agent loop: a saved board continues its conversation after a restart"
 }
 
 TEST_CASE("agent loop: a tool interrupted by a process crash is unknown and not repeated") {
-    AgentBoard b;
+    FakeBoard b;
     REQUIRE(b.attach());
     const Id agent = agent_for(b);
     REQUIRE(agent);
@@ -519,7 +518,7 @@ TEST_CASE("agent loop: a tool interrupted by a process crash is unknown and not 
 }
 
 TEST_CASE("agent loop: a saved board reports an unfinished tool as unknown after restart") {
-    AgentBoard b;
+    FakeBoard b;
     ScratchDir disk;
     auto saver = std::make_unique<save::Saver>(*b.world, disk.path, 1);
     REQUIRE(b.attach());
@@ -541,7 +540,7 @@ TEST_CASE("agent loop: a saved board reports an unfinished tool as unknown after
 }
 
 TEST_CASE("agent loop: multiple tools in one call have distinct unknown outcomes") {
-    AgentBoard b;
+    FakeBoard b;
     REQUIRE(b.attach());
     const Id agent = agent_for(b);
     REQUIRE(agent);
@@ -561,7 +560,7 @@ TEST_CASE("agent loop: multiple tools in one call have distinct unknown outcomes
 }
 
 TEST_CASE("agent loop: a crash reports every outstanding parallel tool as unknown") {
-    AgentBoard b;
+    FakeBoard b;
     REQUIRE(b.attach());
     const Id agent = agent_for(b);
     REQUIRE(agent);
@@ -582,7 +581,7 @@ TEST_CASE("agent loop: a crash reports every outstanding parallel tool as unknow
 }
 
 TEST_CASE("agent loop: a completed parallel tool is not reported unknown") {
-    AgentBoard b;
+    FakeBoard b;
     REQUIRE(b.attach());
     const Id agent = agent_for(b);
     REQUIRE(agent);
@@ -610,7 +609,7 @@ TEST_CASE("agent loop: a completed parallel tool is not reported unknown") {
 }
 
 TEST_CASE("agent loop: changing the model keeps outstanding tool calls distinct") {
-    AgentBoard b;
+    FakeBoard b;
     REQUIRE(b.attach());
     const Id agent = agent_for(b);
     REQUIRE(agent);
@@ -633,7 +632,7 @@ TEST_CASE("agent loop: changing the model keeps outstanding tool calls distinct"
 }
 
 TEST_CASE("agent loop: the agents' process starts again without making a new agent") {
-    AgentBoard b;
+    FakeBoard b;
     REQUIRE(b.attach());
     const pid_t first = b.code_process_controller->host().agent_process().pid();
     REQUIRE(first > 0);
@@ -652,7 +651,7 @@ TEST_CASE("agent loop: the agents' process starts again without making a new age
 }
 
 TEST_CASE("agent loop: an iPad gets its agent when its board arrives later") {
-    AgentBoard b;
+    FakeBoard b;
     REQUIRE(b.attach());
     const Id ipad = b.world->create({}, IPad{});
     b.step();
@@ -663,7 +662,7 @@ TEST_CASE("agent loop: an iPad gets its agent when its board arrives later") {
 }
 
 TEST_CASE("agent loop: a board gets its interaction agent when its iPad arrives later") {
-    AgentBoard b;
+    FakeBoard b;
     REQUIRE(b.attach());
     const Id ipad = b.world->create();
     b.world->create(ipad, machines::Board{});
@@ -675,7 +674,7 @@ TEST_CASE("agent loop: a board gets its interaction agent when its iPad arrives 
 }
 
 TEST_CASE("agent loop: an iPad on the board has its own waiting interaction agent") {
-    AgentBoard b;
+    FakeBoard b;
     REQUIRE(b.attach());
     MachineArrived arrived{};
     arrived.kind = MachineKind::IPad;
