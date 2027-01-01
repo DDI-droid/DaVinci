@@ -221,8 +221,6 @@ struct AgentLoop {
             if (!take()) return;
             if (!retry && !recovered) recover();
             configure();
-            if (state.talking && state.words != observed_words) partial_input = state.input;
-            observed_words = state.words;
             if (recovered && !retry && model) { start(); take_pieces(); hand_over(); }
             if (pushed) push(w);
             if (!wait(w, agent, (model && model->active()) || retry ? 0.01 : kForever)) return;
