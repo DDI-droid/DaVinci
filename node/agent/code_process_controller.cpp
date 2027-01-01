@@ -1,7 +1,6 @@
 #include "agent/code_process_controller.hpp"
 
 #include <cstdio>
-#include <cstring>
 
 namespace dv::code_process {
 
@@ -65,7 +64,7 @@ void CodeProcessController::poll() {
     machines_.follow();
     machines_.tell_ended();
     cli_->poll();
-    show_systems();
+    shown_.show(w_, host_, observers_.names(), !systems_.empty() || !observers_.empty(), last_agent_);
 }
 
 // In the first step, when all of DaVinci's own systems are there, also those added after this opened.
@@ -88,27 +87,6 @@ void CodeProcessController::keep_session() {
     if (std::exchange(kept_, w_.systems_version()) == w_.systems_version()) return;
     systems_.forget_ended();
     host_.keep(systems_.kept(), observers_.kept(), w_.stopped_systems(), w_.stopped_observers(), w_.authors_off());
-}
-
-// A turn of its own, only when the list changed and there is agents' code to read it.
-void CodeProcessController::show_systems() {
-    if (!host_.attached() || (systems_.empty() && observers_.empty())) return;
-    const std::pair<pid_t, uint64_t> now{host_.pid(), w_.systems_version()}, last = std::exchange(shown_, now);
-    if (last == now) return;
-    std::vector<std::byte> list = encode(World::Mirrored{w_.systems(), w_.library(), observers_.names(), w_.authors_off()});
-    // The version also moves when a system's seconds start again, which the list doesn't show.
-    if (last.first == now.first && list == shown_list_) return;
-    const std::span<std::byte> message = host_.message();
-    if (list.size() > message.size()) {
-        if (!std::exchange(list_too_long_, true))
-            host_.tell(last_agent_, "the list of systems is too long to show agents' code, which goes on seeing the last one that fitted: " + std::to_string(list.size()) +
-                                        " bytes, and " + std::to_string(message.size()) + " fit");
-        return;
-    }
-    list_too_long_ = false;
-    std::memcpy(message.data(), list.data(), list.size());
-    shown_list_ = std::move(list);
-    host_.call(kShowSystems, shown_list_.size());
 }
 
 } // namespace dv::code_process
