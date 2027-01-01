@@ -322,6 +322,77 @@ TEST_CASE("other node: two independent node processes share a board while one go
     CHECK(main.tells(board, count, "2 strokes"));
 }
 
+TEST_CASE("other node code: two nodes run their own systems and an iPad sees both results") {
+    MainNode main;
+    Asking asking(main.pairing());
+    const std::uint64_t board = open_new(asking, "First");
+    Pad app(main.pairing(), {}, 0, "node-code-two-pad", nullptr, board);
+    REQUIRE(app.until([&] { return app.machine.sync->joined() && app.board(); }));
+    OtherNode first, second;
+    first.join(main);
+    second.join(main);
+    const std::string both = std::string("nodes: up ") + kProcessor + " up " + kProcessor + ".";
+    REQUIRE_MESSAGE(main.tells(board, kNodes, both), (text_of(first.log) + text_of(second.log)));
+    const Run put = clang(main.board(board), "", R"cpp(
+#include "agent/api.hpp"
+#include "davinci/framework.hpp"
+struct RemoteTwo { int value = 0; };
+static void mark_two(dv::World& w) { w.query<RemoteTwo>().each([](dv::Id, RemoteTwo& r) { r.value = 1; }); }
+dv::code_process::once([](dv::World& w) {
+    w.query<const dv::Node>().each([&](dv::Id id, const dv::Node&) {
+        w.set(w.create(id), RemoteTwo{});
+        w.system(dv::Machine{id}, "two marks", mark_two);
+    });
+});
+)cpp");
+    REQUIRE_MESSAGE(put.code == 0, put.output);
+    const std::string look = R"cpp(
+    int count = 0;
+    w.query<const RemoteTwo>().each([&](dv::Id, const RemoteTwo& r) { if (r.value == 1) ++count; });
+    if (count == 2) dv::code_process::print("both nodes ran");
+)cpp";
+    REQUIRE_MESSAGE(main.tells(board, look, "both nodes ran"), (put.output + text_of(first.log) + text_of(second.log)));
+    const Run bridge = clang(main.board(board), "", R"cpp(
+struct SharedTwo { int32_t value = 0; };
+dv::code_process::once([](dv::World& w) {
+    w.query<const dv::IPad>().each([&](dv::Id id, const dv::IPad&) { w.set(w.create(id), SharedTwo{}); });
+});
+dv::code_process::system("relay two", [](dv::World& w) {
+    int count = 0;
+    w.query<const RemoteTwo>().each([&](dv::Id, const RemoteTwo& r) { if (r.value == 1) ++count; });
+    w.query<SharedTwo>().each([&](dv::Id, SharedTwo& r) { r.value = count; });
+});
+)cpp");
+    REQUIRE_MESSAGE(bridge.code == 0, bridge.output);
+    CHECK_MESSAGE(app.until([&] {
+        bool found = false;
+        const dv::TypeId type = app.w().store().find_type("SharedTwo");
+        if (type != dv::kNoType) app.w().children(app.machine.network->machine(), [&](dv::Id id) {
+            const auto* value = static_cast<const int32_t*>(app.w().store().get(id, type));
+            if (value && *value == 2) found = true;
+        });
+        return found;
+    }), (bridge.output + text_of(first.log) + text_of(second.log)));
+}
+
+TEST_CASE("other node code: an empty joined board already has its code process") {
+    MainNode main;
+    Asking pad(main.pairing());
+    const std::uint64_t board = open_new(pad, "First");
+    OtherNode other;
+    other.join(main);
+    REQUIRE_MESSAGE(main.tells(board, kNodes, kUp), text_of(other.log));
+    const pid_t board_pid = board_process(other.node->pid);
+    REQUIRE(board_pid != 0);
+    const auto code_process = [&] {
+        for (pid_t child : children_of(board_pid))
+            if (text_of("/proc/" + std::to_string(child) + "/comm") == "davinci-code-pr\n") return child;
+        return pid_t(0);
+    };
+    CHECK_MESSAGE(within(10s, [&] { return code_process() != 0; }), text_of(other.log));
+    CHECK(agent_process(board_pid) == 0);
+}
+
 TEST_CASE("other node code: replacements of library systems and observers run and removal restores them") {
     MainNode main;
     Asking pad(main.pairing());
@@ -1129,7 +1200,7 @@ TEST_CASE("other node: a board process of its own that crashes comes back to its
     CHECK_MESSAGE(main.tells(board, kPrograms, "ended with 3"), text_of(other.log));
 }
 
-TEST_CASE("other node: unpair ends it within a second, its files stay, and it needs a new link to come back") {
+TEST_CASE("other node: unpair ends it within three seconds, its files stay, and it needs a new link to come back") {
     MainNode main;
     Asking pad(main.pairing());
     const std::uint64_t board = open_new(pad, "First");
