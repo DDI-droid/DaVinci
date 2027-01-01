@@ -3,6 +3,7 @@
 #include <blake3.h>
 
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <new>
@@ -439,6 +440,7 @@ void Payloads::near_images(const void* scene, std::span<const std::pair<Id, Hash
 }
 
 size_t Payloads::sweep(uint64_t step, uint64_t grace) {
+    if (std::getenv("DV_TRACE_PHOTO")) std::fprintf(stderr, "TRACE SWEEP dev=%u step=%llu grace=%llu scenes=%zu whole=%zu images=%zu enabled=%d\n", tracked_ ? unsigned(tracked_->device()) : 0u, (unsigned long long)step, (unsigned long long)grace, image_scenes_.size(), whole_image_scenes_.size(), images_.size(), bool(may_discard_image));
     if (step < grace) return 0;
     due_ = step - grace;
     if (may_discard_image && !image_scenes_.empty() && whole_image_scenes_.empty() && table_) {
@@ -452,7 +454,9 @@ size_t Payloads::sweep(uint64_t step, uint64_t grace) {
             if (!e->image_refs) continue;
             e->image_listed = true;
             images_.emplace_back(h, ticket);
-            if (e->bytes && !e->pinned && e->refs == e->image_refs && e->touched <= due_ && e->born <= due_ && may_discard_image(h)) {
+            const bool allowed = may_discard_image(h);
+            if (std::getenv("DV_TRACE_PHOTO")) std::fprintf(stderr, "TRACE ENTRY dev=%u step=%llu hash=%llu/%llu bytes=%d pinned=%d refs=%u images=%u touched=%llu born=%llu due=%llu allowed=%d\n", tracked_ ? unsigned(tracked_->device()) : 0u, (unsigned long long)step, (unsigned long long)h.hi, (unsigned long long)h.lo, bool(e->bytes), e->pinned, e->refs, e->image_refs, (unsigned long long)e->touched, (unsigned long long)e->born, (unsigned long long)due_, allowed);
+            if (e->bytes && !e->pinned && e->refs == e->image_refs && e->touched <= due_ && e->born <= due_ && allowed) {
                 const std::vector<Hash128> named = render::named_payloads(*e->bytes);
                 table_->release_bytes(*e);
                 for (Hash128 n : named) ref(n, -1, step);

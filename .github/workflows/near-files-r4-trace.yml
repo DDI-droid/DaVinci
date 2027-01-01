@@ -1,0 +1,42 @@
+name: near-files-r4-trace
+on: [push]
+jobs:
+  trace:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: Dependencies
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
+          sudo apt-get update -qq -o Acquire::Retries=3
+          sudo apt-get install -y -qq ninja-build libssl-dev
+      - name: Configure and build
+        run: |
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DDV_BUILD_BENCH=OFF -DDV_BUILD_NODE=OFF -DDV_BUILD_CODE_PROCESS=OFF -DDV_BUILD_QUIC=ON "-DCMAKE_CXX_FLAGS=-fsanitize=address,undefined -fno-sanitize-recover=undefined -fno-omit-frame-pointer" "-DCMAKE_C_FLAGS=-fsanitize=address,undefined -fno-sanitize-recover=undefined -fno-omit-frame-pointer" "-DCMAKE_EXE_LINKER_FLAGS=-fsanitize=address,undefined" "-DCMAKE_SHARED_LINKER_FLAGS=-fsanitize=address,undefined"
+          cmake --build build --target dv_quic_tests
+      - name: Trace until a failure
+        env:
+          ASAN_OPTIONS: detect_leaks=0:abort_on_error=1
+          UBSAN_OPTIONS: print_stacktrace=1
+          DV_TRACE_PHOTO: "1"
+        run: |
+          for i in $(seq 1 50); do
+            if ./build/tests/quic/dv_quic_tests --test-case="sync: an unsaved far photo survives*" > trace.log 2>&1; then
+              echo "PASS $i"
+            else
+              echo "FAIL $i"
+              grep -E 'TRACE END|ERROR:|TEST CASE:' trace.log || true
+              echo 'LOOK COUNTS'
+              grep 'TRACE LOOK' trace.log | sort | uniq -c | tail -20 || true
+              echo 'LAST SWEEPS'
+              grep 'TRACE SWEEP' trace.log | tail -50 || true
+              echo 'LAST ENTRIES'
+              grep 'TRACE ENTRY' trace.log | tail -80 || true
+              echo 'LAST PEER CONDITIONS'
+              grep 'TRACE MAY' trace.log | tail -80 || true
+              exit 1
+            fi
+          done

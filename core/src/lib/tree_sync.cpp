@@ -11,6 +11,7 @@
 #include <condition_variable>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <iterator>
 #include <mutex>
@@ -349,9 +350,11 @@ TreeSync::TreeSync(World& w, net::Links& links, SyncConfig config) : w_(w), s_(w
     w_.payloads().ask_near_peers = [this](Hash128 h) { near_wants_.emplace_back(h, true); };
     w_.payloads().cancel_near_peers = [this](Hash128 h) { near_wants_.emplace_back(h, false); };
     if (!config_.main) w_.payloads().may_discard_image = [this](Hash128 h) {
-        if (!main_ || !main_->joined || !w_.has<IPad>(links_.machine()) || !outbox_.empty()) return false;
-        const auto* found = main_->has.find(h);
-        return found && found->expired();
+        const auto* found = main_ ? main_->has.find(h) : nullptr;
+        if (std::getenv("DV_TRACE_PHOTO")) std::fprintf(stderr, "TRACE MAY dev=%u step=%llu joined=%d ipad=%d outbox=%zu peer_has=%d peer_expired=%d peer_saved=%llu hash=%llu/%llu\n",
+            unsigned(w_.device()), (unsigned long long)w_.step_number(), main_ && main_->joined, w_.has<IPad>(links_.machine()), outbox_.size(),
+            found != nullptr, found && found->expired(), (unsigned long long)(main_ ? main_->saved : 0), (unsigned long long)h.hi, (unsigned long long)h.lo);
+        return main_ && main_->joined && w_.has<IPad>(links_.machine()) && outbox_.empty() && found && found->expired();
     };
     links_.handle(net::TrafficKind::State, [this](net::Arrival&& a) { inbox_.push_back(std::move(a)); });
     library_system(w_, "dv.sync", [this, begin](World&) {

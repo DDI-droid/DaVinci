@@ -1,5 +1,6 @@
 // The distances within which an iPad's scene holds things, set by code on the main node, over real stacks and the real sync.
 #include <algorithm>
+#include <cstdio>
 #include <memory>
 #include <vector>
 
@@ -148,7 +149,13 @@ void unsaved_photo_survives_restart(bool with_second) {
         }
         CHECK(kept);
         CHECK(w.alive(photo));
-        if (with_second) CHECK_FALSE(second.world->payloads().has(file));
+        if (with_second) {
+            std::fprintf(stderr, "TRACE END durable=%llu main=%s maker=%s second=%s file=%llu/%llu second_step=%llu refs=%u has=%d discard=%d scene_distances=%d\n",
+                (unsigned long long)w.durable_step(), main.sync->describe().c_str(), maker.sync->describe().c_str(), second.sync->describe().c_str(),
+                (unsigned long long)file.hi, (unsigned long long)file.lo, (unsigned long long)second.world->step_number(), second.world->payloads().refs(file),
+                second.world->payloads().has(file), bool(second.world->payloads().may_discard_image && second.world->payloads().may_discard_image(file)), second_scene->uses_distances());
+            CHECK_FALSE(second.world->payloads().has(file));
+        }
     }
     dv::save::Loaded loaded = dv::save::load(dir.path);
     REQUIRE(loaded.world);

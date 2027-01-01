@@ -4,6 +4,8 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <deque>
 #include <iterator>
@@ -275,6 +277,7 @@ GpuScene::Near GpuScene::near_boxes(const Box2& shown) const {
 }
 
 void GpuScene::file_view(const Box2& shown) {
+    if (std::getenv("DV_TRACE_PHOTO")) std::fprintf(stderr, "TRACE LOOK dev=%u step=%llu places=%d near=%d\n", unsigned(w_.device()), (unsigned long long)w_.step_number(), bool(places_), bool(near_));
     if (!places_ || !near_) return;
     const Near boxes = near_boxes(shown);
     std::vector<std::pair<Id, Hash128>> wanted;
