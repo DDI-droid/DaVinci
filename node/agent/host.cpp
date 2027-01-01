@@ -130,7 +130,15 @@ void Host::read(Process& p) {
 void Host::meet(Process& p, const Hello& hello) {
     p.build = hello.build;
     rest_finished();
-    if (!settings_.with_agent) return load(p);
+    if (!settings_.with_agent) {
+        if (!session_.build.empty() && p.build != session_.build) {
+            const std::string why = "this node runs another version of DaVinci";
+            notice(why);
+            if (on_wrong_build) on_wrong_build(why);
+            return;
+        }
+        return load(p);
+    }
     if (p.build == session_.build) {
         agent_.open(hello.exports);
         load(p);
