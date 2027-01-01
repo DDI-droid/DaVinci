@@ -349,7 +349,8 @@ TreeSync::TreeSync(World& w, net::Links& links, SyncConfig config) : w_(w), s_(w
     w_.payloads().ask_near_peers = [this](Hash128 h) { near_wants_.emplace_back(h, true); };
     w_.payloads().cancel_near_peers = [this](Hash128 h) { near_wants_.emplace_back(h, false); };
     if (!config_.main) w_.payloads().may_discard_image = [this](Hash128 h) {
-        if (!main_ || !main_->joined || !w_.has<IPad>(links_.machine()) || !outbox_.empty()) return false;
+        if (!main_ || !main_->joined || !w_.has<IPad>(links_.machine())) return false;
+        if (!outbox_.empty() && !w_.payloads().came_from_main(h, run_)) return false;
         const auto* found = main_->has.find(h);
         return found && found->expired();
     };
@@ -2555,6 +2556,7 @@ void TreeSync::on_payload(Peer& p, net::Arrival& a, std::span<const std::byte> b
     }
     const auto check = std::make_shared<Check>();
     check->payload = h;
+    check->source_run = config_.main ? 0 : run_;
     check->bytes = payloads.new_bytes(size_t(from) + tail.size());
     if (!check->bytes) {
         w_.report("sync: there is no memory for payload %016llx%016llx; dropped", (unsigned long long)h.hi, (unsigned long long)h.lo);
@@ -2581,6 +2583,7 @@ void TreeSync::on_payload(Peer& p, net::Arrival& a, std::span<const std::byte> b
 void TreeSync::put(Check& c) {
     if (!c.sound) return w_.report("sync: payload %016llx%016llx arrived damaged; dropped", (unsigned long long)c.payload.hi, (unsigned long long)c.payload.lo);
     w_.payloads().put(c.payload, std::move(c.bytes), w_.step_number());
+    if (c.source_run) w_.payloads().received_from_main(c.payload, c.source_run);
     came(c.payload);
 }
 
@@ -2671,7 +2674,7 @@ void TreeSync::publish() {
         // A machine keeps every payload dropped since its oldest step the main node has not saved, so the step can still send it.
         uint64_t grace = config_.timing.payload_grace;
         for (const OutStep& o : outbox_) grace = std::max(grace, now - std::min(now, o.made) + 1);
-        w_.payloads().sweep(now, grace);
+        w_.payloads().sweep(now, grace, config_.timing.payload_grace);
     }
 }
 
