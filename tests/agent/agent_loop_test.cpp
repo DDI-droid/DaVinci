@@ -23,6 +23,28 @@ TEST_CASE("agent loop: opening a board starts the main agent only once") {
     CHECK(agents == 1);
 }
 
+TEST_CASE("agent loop: messages in one step append to the agent history in order") {
+    AgentBoard b;
+    REQUIRE(b.attach());
+    Id agent;
+    b.world->query<const agents::Identity>().each([&](Id id, const agents::Identity& identity) {
+        if (!identity.ipad) agent = id;
+    });
+    REQUIRE(agent);
+    REQUIRE(agents::send(*b.world, agent, b.counted, "first", 4));
+    REQUIRE(agents::send(*b.world, agent, b.other, "second", 5));
+    b.step();
+    const auto history = agents::history(*b.world, agent);
+    REQUIRE(history);
+    REQUIRE(history->size() == 2);
+    CHECK((*history)[0].text == "first");
+    CHECK((*history)[0].from == b.counted);
+    CHECK((*history)[0].call == 4);
+    CHECK((*history)[1].text == "second");
+    CHECK((*history)[1].from == b.other);
+    CHECK((*history)[1].call == 5);
+}
+
 TEST_CASE("agent loop: reopening the agent process keeps one main agent") {
     AgentBoard b;
     REQUIRE(b.attach());

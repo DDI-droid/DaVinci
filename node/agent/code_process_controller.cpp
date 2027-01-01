@@ -59,6 +59,7 @@ std::unique_ptr<CodeProcessController> CodeProcessController::open(SharedWorld& 
 
 CodeProcessController::~CodeProcessController() {
     w_.remove_observer("dv.agents.board");
+    w_.remove_observer("dv.agents.message");
     for (const char* name : {"dv.code_process", "dv.code_process.observers"}) w_.remove_system(name);
 }
 
@@ -83,6 +84,7 @@ void CodeProcessController::open_systems() {
 }
 
 void CodeProcessController::open_agents() {
+    agents::install(w_);
     add_agent({});
     const auto board_added = [this](World& w, Id board) {
         const Id ipad = w.parent(board);
