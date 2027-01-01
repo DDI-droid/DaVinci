@@ -21,7 +21,9 @@ public:
     RemoteSystems(SharedWorld& shared, World& world, HostSettings settings)
         : w_(world), host_(shared, without_agent(std::move(settings))), telling_(world, host_), systems_(world, host_, telling_), observers_(world, host_, telling_, true) {
         library_system(w_, "dv.code_process.observers", [this](World&) { observers_.round(); });
-        host_.on_loaded = [this](const LoadResult& loaded) { systems_.loaded(loaded.registered); observers_.loaded(loaded.registered); };
+        host_.on_loaded = [this](const LoadResult& loaded) {
+            if (!host_.retiring()) { systems_.loaded(loaded.registered); observers_.loaded(loaded.registered); }
+        };
         host_.on_wrong_build = [this](const std::string& why) {
             for (const auto& each : ended_) each.second(why);
         };
@@ -30,9 +32,9 @@ public:
             if (start && ended_.contains(who.substr(start))) reasons_[who.substr(start)] = text;
         };
         host_.on_asked = [this](const Registered& asked, uint16_t agent) { systems_.add(asked.systems, agent); observers_.add(asked.observers, agent); };
+        host_.start();
     }
     ~RemoteSystems() { w_.remove_system("dv.code_process.observers"); }
-
     std::string add(Id machine, const std::string& name, const ipad_code::Place& place, Author author, std::function<void(const std::string&)> ended) {
         machine_ = machine;
         const auto list = tree_systems::list(w_, machine);
@@ -53,41 +55,23 @@ public:
                 if (!library || !compiler::decode({bytes, size}, code)) { ready = false; break; }
                 code.library.assign(library->data(), library->data() + library->size());
                 if (std::none_of(session.snippets.begin(), session.snippets.end(), [&](const KeptSnippet& k) { return k.id == code.id; })) {
-                    KeptSnippet k;
-                    k.id = code.id;
-                    k.needs = code.needs;
-                    k.code = compiler::encode(code);
-                    session.snippets.push_back(std::move(k));
+                    session.snippets.push_back(KeptSnippet{.code = compiler::encode(code), .id = code.id, .needs = code.needs});
                 }
             }
             if (ready && !metadata.failed() && metadata.done() && s.name == name) wanted = &s;
         }
         if (!wanted || !wanted->behavior) return "its native code cannot be read";
         host_.set_session(std::move(session));
-        if (!started_) {
-            started_ = true;
-            host_.start();
-        } else host_.retire();
+        host_.retire();
         if (wanted->phase == World::Phase::Observers) {
             Reader observer(wanted->observer);
-            ObserverEntry entry;
-            entry.name = name;
-            entry.behavior = wanted->behavior;
-            entry.type = compiler::get_desc(observer);
-            entry.hears = World::Hears(observer.u8());
-            entry.entity = observer.id();
-            entry.existing = Existing(observer.u8());
+            ObserverEntry entry{.name = name, .behavior = wanted->behavior, .type = compiler::get_desc(observer),
+                                .hears = World::Hears(observer.u8()), .entity = observer.id(), .existing = Existing(observer.u8())};
             if (observer.failed() || !observer.done()) return "its observer cannot be read";
             observers_.add({entry}, author.agent);
         } else {
-            SystemEntry entry;
-            entry.name = name;
-            entry.behavior = wanted->behavior;
-            entry.how_often = wanted->how_often;
-            entry.asynchronous = wanted->asynchronous;
-            if (!place.before.empty()) entry.place = {World::Phase::Systems, place.before, true};
-            else if (!place.after.empty()) entry.place = {World::Phase::Systems, place.after, false};
-            entry.ask = SystemEntry::Ask::Add;
+            SystemEntry entry{.name = name, .behavior = wanted->behavior, .how_often = wanted->how_often, .asynchronous = wanted->asynchronous};
+            entry.place = {World::Phase::Systems, place.before.empty() ? place.after : place.before, !place.before.empty()};
             systems_.add({entry}, author.agent);
         }
         ended_[name] = std::move(ended);
@@ -97,7 +81,6 @@ public:
     }
 
     void poll() {
-        if (!started_) return;
         host_.wake();
         host_.poll();
         shown_.show(w_, host_, observers_.names(), !systems_.empty() || !observers_.empty(), 0);
@@ -151,7 +134,6 @@ private:
     std::map<std::string, std::string> reasons_;
     std::map<std::string, std::pair<Hash128, uint64_t>> asynchronous_;
     Id machine_;
-    bool started_ = false;
 };
 
 } // namespace dv::code_process

@@ -307,7 +307,7 @@ void Host::disable(uint64_t behavior) {
 AsyncStart Host::asynchronous(uint64_t behavior) {
     return [this, behavior](const CopyStart& copy) -> std::unique_ptr<AsyncRun> {
         // An attached code process means that the code was compiled for this build of the program.
-        if (!attached()) return nullptr;
+        if (!ready_for_turns()) return nullptr;
         const std::vector<std::byte> code = code_of(with_needs([&](const KeptSnippet& s) { return runs(s, {behavior}); }));
         return run_in_own_process(world_, settings_.program, std::to_string(behavior), copy, code);
     };

@@ -60,25 +60,6 @@ struct SystemTurns::Known final : QuerySystem {
     std::optional<SystemOutcome> out;
 };
 
-void ShownSystems::show(World& w, Host& host, const std::vector<std::string>& observers, bool active, uint16_t agent) {
-    if (!host.attached() || !active) return;
-    const std::pair<pid_t, uint64_t> now{host.pid(), w.systems_version()}, last = std::exchange(shown_, now);
-    if (last == now) return;
-    std::vector<std::byte> list = encode(World::Mirrored{w.systems(), w.library(), observers, w.authors_off()});
-    if (last.first == now.first && list == list_) return;
-    const std::span<std::byte> message = host.message();
-    if (list.size() > message.size()) {
-        if (!std::exchange(too_long_, true))
-            host.tell(agent, "the list of systems is too long to show agents' code, which goes on seeing the last one that fitted: " + std::to_string(list.size()) +
-                                 " bytes, and " + std::to_string(message.size()) + " fit");
-        return;
-    }
-    too_long_ = false;
-    std::memcpy(message.data(), list.data(), list.size());
-    list_ = std::move(list);
-    host.call(kShowSystems, list_.size());
-}
-
 SystemTurns::SystemTurns(World& w, Host& host, Telling& telling) : w_(w), host_(host), telling_(telling) {
     on_async_news(
         w_, [this](const std::string& system, Author author, const std::string& what, bool ended) { heard(system, author.agent, what, ended); },
@@ -344,7 +325,7 @@ uint64_t SystemTurns::behavior(const std::string& name) const {
 
 // While no code process is attached the board's step goes on without it. One that ran once has run, also when its turn ended the code process.
 void SystemTurns::run(const std::string& name) {
-    if (!host_.attached()) return w_.still_due();
+    if (!host_.ready_for_turns()) return w_.still_due();
     Entry& e = systems_.at(name);
     const bool once = w_.runs_once();
     const SystemToRun system{e.behavior, e.queries, e.entity, once, true};
@@ -374,7 +355,7 @@ void SystemTurns::start(uint32_t thread, std::span<const SystemToRun> systems) {
 
 // A thread without a turn gets the first system that is ready. One that is worth a turn has it alone; to a shorter one come others that are ready, or need only those in it, until together they are worth one.
 void SystemTurns::run(std::span<QuerySystem* const> group, const Needs& needs) {
-    if (!host_.attached()) return;
+    if (!host_.ready_for_turns()) return;
     const auto system = [&](uint32_t i) { return static_cast<Known*>(group[i]); };
     // Where each is: with none of these, in the turn of that thread.
     constexpr uint32_t kWaits = ~0u, kDone = kWaits - 1;
@@ -423,7 +404,7 @@ void SystemTurns::run(std::span<QuerySystem* const> group, const Needs& needs) {
     };
 
     for (;;) {
-        if (host_.attached()) hand_out();
+        if (host_.ready_for_turns()) hand_out();
         if (std::ranges::all_of(turns, [](const auto& t) { return t.empty(); })) return;
         uint32_t thread = 0;
         const bool answered = host_.wait(thread) == Waited::Answered;
