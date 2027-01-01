@@ -320,7 +320,13 @@ TEST_CASE("tree systems: an agent's code that a machine's list names is saved wi
         fall.author.agent = 7;
         fall.author_on = false;
         fall.why = "it ended";
+        fall.crashed = true;
+        tree_systems::Listed reason = fall;
+        reason.name = "reason without a crash";
+        reason.why = "a replacement was refused";
+        reason.crashed = false;
         std::vector<tree_systems::Listed> list = tree_systems::list(*m.w, ipad).value();
+        list.push_back(reason);
         list.push_back(fall);
         tree_systems::set_list(*m.w, ipad, list);
         for (int i = 0; i < 3; ++i) m.w->step();
@@ -339,7 +345,13 @@ TEST_CASE("tree systems: an agent's code that a machine's list names is saved wi
         return w.payloads().fetch(h, w.step_number());
     };
     REQUIRE(here(list));
-    const tree_systems::Listed back = tree_systems::read(w, list).value().back();
+    const std::vector<tree_systems::Listed> saved = tree_systems::read(w, list).value();
+    REQUIRE(saved.size() >= 2);
+    const tree_systems::Listed& reason = saved[saved.size() - 2];
+    CHECK(reason.name == "reason without a crash");
+    CHECK(reason.why == "a replacement was refused");
+    CHECK_FALSE(reason.crashed);
+    const tree_systems::Listed& back = saved.back();
     CHECK(back.name == fall.name);
     CHECK(back.phase == fall.phase);
     CHECK(back.snippet == fall.snippet);

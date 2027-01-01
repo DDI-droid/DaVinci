@@ -100,6 +100,7 @@ void put_code(World& w, Id machine, const std::string& name, const std::string& 
     s->since = w.step_number();
     s->author.agent = kAgent;
     s->why.clear();
+    s->crashed = false;
     dv::tree_systems::set_list(w, machine, list);
 }
 
