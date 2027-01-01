@@ -369,6 +369,15 @@ void Payloads::pin(Hash128 h, bool on) {
     if (Entry* e = find(h)) e->pinned = on;
 }
 
+void Payloads::received_from_main(Hash128 h, uint64_t run) {
+    if (Entry* e = find(h); e && e->image_refs) image_sources_[h] = run;
+}
+
+bool Payloads::came_from_main(Hash128 h, uint64_t run) const {
+    const auto found = image_sources_.find(h);
+    return run && found != image_sources_.end() && found->second == run;
+}
+
 uint32_t Payloads::refs(Hash128 h) const {
     const Entry* e = find(h);
     return e ? e->refs : 0;
@@ -438,10 +447,10 @@ void Payloads::near_images(const void* scene, std::span<const std::pair<Id, Hash
     }
 }
 
-size_t Payloads::sweep(uint64_t step, uint64_t grace) {
-    if (step < grace) return 0;
-    due_ = step - grace;
-    if (may_discard_image && !image_scenes_.empty() && whole_image_scenes_.empty() && table_) {
+size_t Payloads::sweep(uint64_t step, uint64_t grace, uint64_t image_grace) {
+    if (image_grace == ~uint64_t(0)) image_grace = grace;
+    const uint64_t image_due = step >= image_grace ? step - image_grace : 0;
+    if (step >= image_grace && may_discard_image && !image_scenes_.empty() && whole_image_scenes_.empty() && table_) {
         const size_t count = std::min<size_t>(images_.size(), 256);
         for (size_t i = 0; i < count; ++i) {
             const auto [h, ticket] = images_.front();
@@ -452,13 +461,15 @@ size_t Payloads::sweep(uint64_t step, uint64_t grace) {
             if (!e->image_refs) continue;
             e->image_listed = true;
             images_.emplace_back(h, ticket);
-            if (e->bytes && !e->pinned && e->refs == e->image_refs && e->touched <= due_ && e->born <= due_ && may_discard_image(h)) {
+            if (e->bytes && !e->pinned && e->refs == e->image_refs && e->touched <= image_due && e->born <= image_due && may_discard_image(h)) {
                 const std::vector<Hash128> named = render::named_payloads(*e->bytes);
                 table_->release_bytes(*e);
                 for (Hash128 n : named) ref(n, -1, step);
             }
         }
     }
+    if (step < grace) return 0;
+    due_ = step - grace;
     to_visit_ = unreferenced_.size();
     // While something is left of the sweep before, each step frees its amount already.
     return behind_ ? 0 : free_due();
@@ -482,6 +493,7 @@ size_t Payloads::free_due() {
         }
         const std::vector<Hash128> named = e.bytes && !agents_ ? render::named_payloads(*e.bytes) : std::vector<Hash128>();
         table_->erase(h, e);
+        if (!image_sources_.empty()) image_sources_.erase(h);
         for (Hash128 n : named) ref(n, -1, due_);
         left = table_->release(left);
         ++freed;

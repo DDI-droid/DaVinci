@@ -175,6 +175,8 @@ public:
     void remove_image_scene(const void* scene);
     void near_images(const void* scene, std::span<const std::pair<Id, Hash128>> images, bool allow, uint64_t step);
     uint32_t refs(Hash128 h) const;
+    void received_from_main(Hash128 h, uint64_t run);
+    bool came_from_main(Hash128 h, uint64_t run) const;
     // The step the payload was first stored here.
     uint64_t born(Hash128 h) const;
     // The payload h replaced in its component, when known, so h can go as an extension of it.
@@ -189,7 +191,7 @@ public:
     // Counts every reference the world holds now, then keeps the counts in step with its changes.
     void track(World& w);
     // Unpinned payloads that nothing referred to for `grace` steps go, some now and some each step after; returns how many went now.
-    size_t sweep(uint64_t step, uint64_t grace);
+    size_t sweep(uint64_t step, uint64_t grace, uint64_t image_grace = ~uint64_t(0));
     // What a step frees, counting kFreeCharge for each payload besides its bytes; as much again for every kBehindSteps it stays behind.
     static constexpr size_t kFreeBytes = Arena::kHuge, kFreeCharge = 4096;
     static constexpr uint64_t kBehindSteps = 60;
@@ -228,6 +230,7 @@ private:
     uint64_t image_ticket_ = 0;
     std::unordered_set<const void*> image_scenes_, whole_image_scenes_;
     std::unordered_map<Hash128, std::unordered_set<const void*>, Hash128Hash> near_images_;
+    std::unordered_map<Hash128, uint64_t, Hash128Hash> image_sources_;
     // The last sweep frees those touched no later than step `due_`, among the first `to_visit_` listed.
     uint64_t due_ = 0;
     size_t to_visit_ = 0;
