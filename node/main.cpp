@@ -402,6 +402,7 @@ int run_joined_board(const Args& args) {
     register_framework(*world);
 
     net::QuicConfig quic = network_as(args);
+    quic.board = args.board_number;
     quic.accept_peer = net::Network::peer_hook(false);
     if (args.all_interfaces) quic.listen = node_process::listen_at(true, args.port);
     net::QuicStack stack(std::move(quic));
