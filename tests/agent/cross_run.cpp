@@ -78,7 +78,9 @@ private:
 } // namespace
 
 TEST_CASE("cross processor placement gives each node its own library") {
+    ScratchDir disk;
     AgentBoard board;
+    auto saver = std::make_unique<save::Saver>(*board.world, disk.path, 1);
     REQUIRE(board.attach());
     World& w = *board.world;
 #if defined(__aarch64__)
@@ -108,7 +110,7 @@ static void cross_node(dv::World& w) { w.query<dv::StepRate>().each([](dv::Id, d
     const CompileResult put = board.compile(source);
     REQUIRE_MESSAGE(put.ok, put.diagnostics);
     const auto listed = [&](Id id) {
-        for (const auto& s : tree_systems::list(w, id).value_or(std::vector<tree_systems::Listed>{}))
+        for (const auto& s : tree_systems::list(*board.world, id).value_or(std::vector<tree_systems::Listed>{}))
             if (s.name == "same cross system") return s;
         return tree_systems::Listed{};
     };
@@ -140,6 +142,56 @@ static void cross_node(dv::World& w) { w.query<dv::StepRate>().each([](dv::Id, d
     for (int i = 0; i < 1000; ++i) board.step();
     CHECK(board.code_process_controller->host().agent_process().compiles() == requests);
     CHECK(listed(second).code == b.code);
+    restart_from_disk(board, saver, disk.path);
+    REQUIRE(board.attach());
+    for (int i = 0; i < 1000; ++i) board.step();
+    CHECK_FALSE(board.code_process_controller->host().agent_process().last_target_request());
+    CHECK(listed(second).code == b.code);
+}
+
+TEST_CASE("cross processor placement keeps the old version when a replacement fails") {
+    AgentBoard board;
+    REQUIRE(board.attach());
+    World& w = *board.world;
+#if defined(__aarch64__)
+    constexpr ProcessorType foreign = ProcessorType::X64;
+    const std::string fail_target = "#if defined(__x86_64__)\n#error deliberate_replacement_error\n#endif\n";
+#else
+    constexpr ProcessorType foreign = ProcessorType::Arm64;
+    const std::string fail_target = "#if defined(__aarch64__)\n#error deliberate_replacement_error\n#endif\n";
+#endif
+    const Id node = w.create(board.root);
+    w.set(node, Node{});
+    w.set(node, Processor{foreign});
+    w.set(node, TreeSystems{});
+    board.step();
+    const auto listed = [&] {
+        for (const auto& s : tree_systems::list(w, node).value_or(std::vector<tree_systems::Listed>{}))
+            if (s.name == "cross version") return s;
+        return tree_systems::Listed{};
+    };
+    const std::string first = std::string(kHeaders) + "static void cross_first(dv::World&) {}\n" +
+                              "dv::code_process::system(dv::Machine{" + id_of(node) + "}, \"cross version\", cross_first);\n";
+    const CompileResult put = board.compile(first);
+    REQUIRE_MESSAGE(put.ok, put.diagnostics);
+    REQUIRE(board.step_until([&] { const auto s = listed(); return bool(s.code) || s.crashed; }));
+    const auto previous = listed();
+    REQUIRE_MESSAGE((!previous.crashed && bool(previous.code)), previous.why);
+    const std::string next = std::string(kHeaders) + fail_target + "static void cross_next(dv::World&) {}\n" +
+                             "dv::code_process::replace_system(dv::Machine{" + id_of(node) + "}, \"cross version\", cross_next);\n";
+    const CompileResult replace = board.compile(next);
+    REQUIRE_MESSAGE(replace.ok, replace.diagnostics);
+    REQUIRE(board.step_until([&] { return listed().why.find("deliberate_replacement_error") != std::string::npos; }));
+    CHECK(listed().code == previous.code);
+    CHECK_FALSE(listed().crashed);
+    const std::string corrected = std::string(kHeaders) + "static void cross_fixed(dv::World&) {}\n" +
+                                  "dv::code_process::replace_system(dv::Machine{" + id_of(node) + "}, \"cross version\", cross_fixed);\n";
+    const CompileResult fixed = board.compile(corrected);
+    REQUIRE_MESSAGE(fixed.ok, fixed.diagnostics);
+    REQUIRE(board.step_until([&] { const auto s = listed(); return (s.code && s.code != previous.code) || s.crashed; }));
+    CHECK_FALSE(listed().crashed);
+    CHECK(listed().why.empty());
+    CHECK(listed().code != previous.code);
 }
 
 TEST_CASE("cross processor placement shares one target compile across 64 node lists") {
