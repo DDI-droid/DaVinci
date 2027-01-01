@@ -237,6 +237,19 @@ dv::code_process::once([](dv::World& w) {
     const Hash128 library = listed(nodes.front()).code;
     for (Id id : nodes) CHECK(listed(id).code == library);
     CHECK(board.code_process_controller->host().agent_process().compiles() == before + 2);
+    const std::string more = std::string(kHeaders) + "static void another_node(dv::World&) {}\n" +
+                             "dv::code_process::system(dv::Machine{" + id_of(nodes.front()) + "}, \"another node system\", another_node);\n";
+    const CompileResult added = board.compile(more);
+    REQUIRE_MESSAGE(added.ok, added.diagnostics);
+    tree_systems::Listed another;
+    REQUIRE(board.step_until([&] {
+        for (const auto& s : tree_systems::list(*board.world, nodes.front()).value_or(std::vector<tree_systems::Listed>{}))
+            if (s.name == "another node system") { another = s; return bool(s.code) || s.crashed; }
+        return false;
+    }));
+    REQUIRE_MESSAGE(!another.crashed, another.why);
+    REQUIRE(another.code);
+    CHECK(board.code_process_controller->host().agent_process().compiles() == before + 4);
 }
 
 TEST_CASE("cross processor placement keeps a target compile error on that system") {
