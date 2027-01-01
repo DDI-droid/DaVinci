@@ -21,14 +21,7 @@ constexpr const char* kGoesOn = "a system in an iPad's tree goes on running, so 
 template <class All, class T> bool contains(const All& all, const T& value) { return std::find(all.begin(), all.end(), value) != all.end(); }
 
 std::span<const std::byte> library_for(const compiler::Code& code, Processor processor) {
-#if defined(__aarch64__)
-    constexpr auto own = ProcessorType::Arm64;
-#elif defined(__x86_64__)
-    constexpr auto own = ProcessorType::X64;
-#else
-    constexpr auto own = ProcessorType::None;
-#endif
-    return processor.type == own && own != ProcessorType::None ? std::span<const std::byte>(code.library) : std::span<const std::byte>{};
+    return processor.type != ProcessorType::None && uint8_t(processor.type) == code.processor ? std::span<const std::byte>(code.library) : std::span<const std::byte>{};
 }
 
 std::vector<std::byte> native_metadata(compiler::Code code) {
@@ -104,7 +97,7 @@ std::string MachineSystems::put(const New& n, uint16_t agent) {
     const std::string away = "take that one away first with w.remove_system(ipad, \"" + n.name + "\")";
     if (n.replaces && hears) return "there is no system named " + n.name + " there to replace: it is " + (s->code || !s->why.empty() ? "an observer; " + away : "one of DaVinci's observers");
     if (there && !replaces) return "the name is taken there by " + whose(*s, agent) + "; give this one another name, or " + (hears || n.observer ? away : "change that one with replace_system");
-    const auto code = compiled(n);
+    auto code = compiled(n);
     if (!code) return "its code is a function or a lambda of a snippet, named where the call stands";
     if (w_.has<IPad>(n.machine) && !code->second.ipad.error.empty()) return code->second.ipad.error;
     Listed native;
@@ -121,9 +114,15 @@ std::string MachineSystems::put(const New& n, uint16_t agent) {
     }
     if (w_.has<Node>(n.machine)) {
         const Processor* processor = w_.get<Processor>(n.machine);
+        std::string problem;
+        if (processor && processor->type != ProcessorType::None && library_for(code->second, *processor).empty()) {
+            const auto* bytes = host_.target_code(uint8_t(processor->type), code->first, problem);
+            if (bytes && (!compiler::decode(*bytes, code->second) || library_for(code->second, *processor).empty())) problem = "the target compiler returned no usable library";
+        }
         if (!processor || processor->type == ProcessorType::None || library_for(code->second, *processor).empty()) {
-            const bool waiting = !processor || processor->type == ProcessorType::None;
-            const std::string why = waiting ? "waiting for this machine's processor" : "its processor is not supported by this node's compiler";
+            const bool waiting = problem.empty();
+            const std::string why = !problem.empty() ? problem : !processor || processor->type == ProcessorType::None
+                                        ? "waiting for this machine's processor" : "compiling for this machine's processor";
             if (!there) {
                 native.name = n.name;
                 native.phase = n.observer ? World::Phase::Observers : World::Phase::Systems;
@@ -213,7 +212,13 @@ bool MachineSystems::native_bundle(const compiler::Code& code, Id machine, Liste
         for (uint32_t id : each.needs) {
             const auto found = std::find_if(snippets.begin(), snippets.end(), [&](const KeptSnippet& s) { return s.id == id && !s.rests; });
             compiler::Code needed;
-            if (found == snippets.end() || !compiler::decode(found->code, needed) || !add(needed)) return false;
+            if (found == snippets.end() || !compiler::decode(found->code, needed)) return false;
+            if (needed.processor != each.processor) {
+                std::string problem;
+                const auto* bytes = host_.target_code(each.processor, id, problem);
+                if (!bytes || !compiler::decode(*bytes, needed)) return false;
+            }
+            if (!add(needed)) return false;
         }
         const Hash128 stored = store(each, machine);
         if (!stored) return false;
@@ -268,18 +273,25 @@ bool MachineSystems::follow(Id machine) {
     bool ready = true;
     for (Listed& s : now) {
         if (!s.code && (!s.snippet || s.crashed)) continue;
-        if (!s.code) {
-            const Processor* processor = w_.get<Processor>(machine);
-            if (!processor || processor->type == ProcessorType::None) { ready = false; continue; }
-        }
+        const Processor* processor = w_.has<Node>(machine) ? w_.get<Processor>(machine) : nullptr;
+        if (w_.has<Node>(machine) && (!processor || processor->type == ProcessorType::None)) { ready = false; continue; }
         s.author_on = w_.author_enabled(s.author.agent);
         const auto from = std::find_if(all.begin(), all.end(), [&](const KeptSnippet& each) { return each.id == s.snippet; });
         compiler::Code code;
         if (from == all.end() || !compiler::decode(from->code, code)) continue;
-        if (!s.code && library_for(code, *w_.get<Processor>(machine)).empty()) {
-            s.why = "its processor is not supported by this node's compiler";
-            s.crashed = true;
-            continue;
+        if (processor && library_for(code, *processor).empty()) {
+            std::string problem;
+            const auto* bytes = host_.target_code(uint8_t(processor->type), s.snippet, problem);
+            if (!bytes) {
+                if (problem.empty()) ready = false;
+                else { s.why = problem; s.crashed = true; }
+                continue;
+            }
+            if (!compiler::decode(*bytes, code) || library_for(code, *processor).empty()) {
+                s.why = "the target compiler returned no usable library";
+                s.crashed = true;
+                continue;
+            }
         }
         if (const Hash128 stored = store(code, machine)) {
             if (w_.has<Node>(machine)) {

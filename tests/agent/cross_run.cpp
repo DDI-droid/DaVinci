@@ -4,12 +4,16 @@
 #include <unistd.h>
 
 #include <cstdlib>
+#include <cstring>
 #include <fstream>
 #include <iterator>
 #include <string>
+#include <xxhash.h>
 
 #include "agent_board.hpp"
 #include "agent/wire.hpp"
+#include "agent/behaviors.hpp"
+#include "agent/remote_systems.hpp"
 #include "davinci/lib/tree_systems.hpp"
 #include "davinci/payloads.hpp"
 #include "cross_source.hpp"
@@ -118,7 +122,7 @@ static void cross_node(dv::World& w) { w.query<dv::StepRate>().each([](dv::Id, d
         REQUIRE(bytes);
         REQUIRE(bytes->size() >= 20);
         const auto* p = reinterpret_cast<const unsigned char*>(bytes->data());
-        REQUIRE(p[0] == 0x7f && p[1] == 'E' && p[2] == 'L' && p[3] == 'F');
+        REQUIRE((p[0] == 0x7f && p[1] == 'E' && p[2] == 'L' && p[3] == 'F'));
         return unsigned(p[18]) | (unsigned(p[19]) << 8);
     };
     CHECK(elf_machine(a.code) == host_machine);
@@ -153,7 +157,7 @@ TEST_CASE("cross processor placement keeps a target compile error on that system
     };
     const Id first = machine(host), second = machine(foreign);
     board.step();
-    const std::string source = fail_target + kHeaders + R"cpp(
+    const std::string source = std::string(kHeaders) + fail_target + R"cpp(
 static void error_node(dv::World& w) { w.query<dv::StepRate>().each([](dv::Id, dv::StepRate& r) { r.hz += 1; }); }
 )cpp" + "dv::code_process::system(dv::Machine{" + id_of(first) + "}, \"cross error\", error_node);\n" +
                                "dv::code_process::system(dv::Machine{" + id_of(second) + "}, \"cross error\", error_node);\n";
@@ -264,4 +268,45 @@ TEST_CASE("cross processor library starts and its system runs in the real code p
     REQUIRE(host.session().snippets[0].code == encoded);
     const float before = board.count();
     REQUIRE(board.step_until([&] { return board.count() > before; }));
+
+    const std::string build = host.session().build;
+    board.code_process_controller.reset();
+    World& w = *board.world;
+    const Id node = w.create(board.root);
+    w.set(node, Node{});
+    w.set(node, TreeSystems{});
+    const Hash128 library = w.payloads().put(code.library.data(), code.library.size(), w.step_number());
+    const uint64_t seed = XXH3_64bits(code.source.data(), code.source.size());
+    code.source.assign(9, '\0');
+    std::memcpy(code.source.data() + 1, &seed, sizeof(seed));
+    code.library.clear();
+    code.ipad = {};
+    code.edits.clear();
+    code.declares.clear();
+    code.lines.clear();
+    code.names.clear();
+    code.shaders.clear();
+    code.used_shaders.clear();
+    for (auto* records : {&code.records, &code.used_records})
+        for (auto& record : *records) record.desc.source.clear();
+    Writer metadata;
+    metadata.str(build);
+    const auto encoded_metadata = dv::compiler::encode(code);
+    metadata.bytes(encoded_metadata.data(), encoded_metadata.size());
+    tree_systems::Listed system;
+    system.name = "cross";
+    system.code = library;
+    system.snippet = code.id;
+    system.behavior = behavior_of(kCrossSource, "cross");
+    system.since = w.step_number();
+    system.native = std::move(metadata.buf());
+    system.libraries.push_back(library);
+    tree_systems::set_list(w, node, {system});
+    RemoteSystems remote(*board.shared, w, settings);
+    std::string ended;
+    REQUIRE(remote.add(node, "cross", {}, {}, [&](const std::string& why) { ended = why; }).empty());
+    const float at = board.count();
+    REQUIRE_MESSAGE(board.step_until([&] { remote.poll(); return board.count() > at || !ended.empty(); }), ended);
+    CHECK_MESSAGE(ended.empty(), ended);
+    CHECK(board.count() > at);
 }
