@@ -64,9 +64,9 @@ volatile std::sig_atomic_t g_stop = 0;
 #if DV_CODE_PROCESS
 dv::code_process::RemoteSystems* g_remote = nullptr;
 dv::net::Network* g_remote_network = nullptr;
-std::string run_remote(dv::World&, const std::string& name, std::span<const std::byte>, const dv::ipad_code::Place&, dv::Author author,
+std::string run_remote(dv::World&, const std::string& name, std::span<const std::byte>, const dv::ipad_code::Place& place, dv::Author author,
                        std::function<void(const std::string&)> ended) {
-    return g_remote->add(g_remote_network->machine(), name, author, std::move(ended));
+    return g_remote->add(g_remote_network->machine(), name, place, author, std::move(ended));
 }
 #endif
 
