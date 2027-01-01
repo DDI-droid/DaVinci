@@ -230,6 +230,7 @@ private:
     uint64_t image_ticket_ = 0;
     std::unordered_set<const void*> image_scenes_, whole_image_scenes_;
     std::unordered_map<Hash128, std::unordered_set<const void*>, Hash128Hash> near_images_;
+    std::unordered_map<Hash128, uint64_t, Hash128Hash> image_sources_;
     // The last sweep frees those touched no later than step `due_`, among the first `to_visit_` listed.
     uint64_t due_ = 0;
     size_t to_visit_ = 0;

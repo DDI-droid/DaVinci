@@ -61,7 +61,7 @@ struct Payloads::Entry {
     // Null while the payload is named but not here.
     const PayloadBytes* bytes = nullptr;
     Hash128 previous;
-    uint64_t touched = 0, born = 0, image_ticket = 0, from_main = 0;
+    uint64_t touched = 0, born = 0, image_ticket = 0;
     uint32_t refs = 0, image_refs = 0;
     bool pinned = false, image_listed = false;
     // In `unreferenced_`, where it also stays when it is referred to again, until a sweep comes to it.
@@ -370,12 +370,12 @@ void Payloads::pin(Hash128 h, bool on) {
 }
 
 void Payloads::received_from_main(Hash128 h, uint64_t run) {
-    if (Entry* e = find(h)) e->from_main = run;
+    if (Entry* e = find(h); e && e->image_refs) image_sources_[h] = run;
 }
 
 bool Payloads::came_from_main(Hash128 h, uint64_t run) const {
-    const Entry* e = find(h);
-    return e && run && e->from_main == run;
+    const auto found = image_sources_.find(h);
+    return run && found != image_sources_.end() && found->second == run;
 }
 
 uint32_t Payloads::refs(Hash128 h) const {
@@ -493,6 +493,7 @@ size_t Payloads::free_due() {
         }
         const std::vector<Hash128> named = e.bytes && !agents_ ? render::named_payloads(*e.bytes) : std::vector<Hash128>();
         table_->erase(h, e);
+        if (!image_sources_.empty()) image_sources_.erase(h);
         for (Hash128 n : named) ref(n, -1, due_);
         left = table_->release(left);
         ++freed;
