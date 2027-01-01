@@ -34,7 +34,7 @@ struct ModelGate { uint64_t value = 0; };
 struct ModelProduced { uint64_t messages = 0, words = 0; uint32_t index = 0; };
 struct Completed { Hash128 script; uint64_t messages = 0, words = 0; };
 struct Receipts { Hash128 head; uint64_t count = 0; };
-struct PendingTool { uint64_t call = 0; };
+struct PendingTool { Hash128 head; uint64_t count = 0; };
 struct RecoverTool { uint8_t unused = 0; };
 struct Conversation { Hash128 head; uint64_t count = 0, revision = 0; uint8_t talking = 0; };
 struct ConversationEvent { Hash128 text; uint8_t speaker = 0, final = 0, talking = 0; };
@@ -42,7 +42,7 @@ struct ModelOutput {
     Id target;
     Hash128 text, script;
     uint64_t messages = 0, words = 0, call = 0;
-    uint32_t index = 0;
+    uint32_t slot = 0, index = 0;
     uint8_t kind = 0;
 };
 struct CheckedOutput { ModelOutput output; };
@@ -76,11 +76,11 @@ DV_FIELDS(dv::agents::Completed, script, messages, words)
 DV_SPARSE_LOCAL_SAVED(dv::agents::Completed)
 DV_FIELDS(dv::agents::Receipts, head, count)
 DV_SPARSE_LOCAL_SAVED(dv::agents::Receipts)
-DV_FIELDS(dv::agents::PendingTool, call)
+DV_FIELDS(dv::agents::PendingTool, head, count)
 DV_SPARSE_LOCAL_SAVED(dv::agents::PendingTool)
 DV_FIELDS(dv::agents::RecoverTool, unused)
 DV_FIELDS(dv::agents::Conversation, head, count, revision, talking)
 DV_SPARSE_LOCAL_SAVED(dv::agents::Conversation)
 DV_FIELDS(dv::agents::ConversationEvent, text, speaker, final, talking)
-DV_FIELDS(dv::agents::ModelOutput, target, text, script, messages, words, call, index, kind)
+DV_FIELDS(dv::agents::ModelOutput, target, text, script, messages, words, call, slot, index, kind)
 DV_FIELDS(dv::agents::CheckedOutput, output)
