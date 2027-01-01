@@ -424,6 +424,36 @@ TEST_CASE("agent loop: interaction hands work to the main agent and receives its
     CHECK(has_text(b, interaction, "sun ready"));
 }
 
+TEST_CASE("agent loop: partial words replace one value without making history entries") {
+    FakeBoard b;
+    REQUIRE(b.attach());
+    MachineArrived arrived{};
+    arrived.kind = MachineKind::IPad;
+    arrived.key[0] = 28;
+    const Id ipad = machines::pair(*b.world, arrived);
+    REQUIRE(ipad);
+    REQUIRE(b.step_until([&] { return bool(agent_for(b, ipad)); }));
+    const Id interaction = agent_for(b, ipad);
+    for (int i = 0; i < 100; ++i) REQUIRE(agents::converse(*b.world, interaction, "word " + std::to_string(i), 0, false, true));
+    b.world->step();
+    const auto* h = b.world->get<agents::History>(interaction);
+    REQUIRE(h);
+    CHECK(h->count == 0);
+    CHECK(h->input == 100);
+    CHECK(h->talking);
+    const PayloadBytes* words = b.world->payloads().get(h->words);
+    REQUIRE(words);
+    CHECK(std::string(reinterpret_cast<const char*>(words->data()), words->size()) == "word 99");
+    REQUIRE(agents::converse(*b.world, interaction, "word 99", 0, true, false));
+    b.world->step();
+    h = b.world->get<agents::History>(interaction);
+    REQUIRE(h);
+    CHECK(h->input == 100);
+    CHECK(h->count == 1);
+    CHECK_FALSE(h->talking);
+    CHECK_FALSE(bool(h->words));
+}
+
 TEST_CASE("agent loop: spoken and heard conversation is shared and partial words invalidate an answer") {
     FakeBoard b;
     REQUIRE(b.attach());

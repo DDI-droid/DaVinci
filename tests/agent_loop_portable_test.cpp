@@ -45,6 +45,7 @@ TEST_CASE("agent history: a long payload chain survives board saving") {
         config.snapshot_every = 2;
         config.keep_snapshots = 1;
         config.sync_every = 1;
+        config.packs.pack_bytes = 4096;
         save::Saver saver(*world, dir.path, 1, config);
         for (int i = 0; i < 3; ++i) {
             const auto bytes = history_chain::encode({head, {}, uint64_t(count + i), 0, "entry"});
