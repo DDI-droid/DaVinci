@@ -10,7 +10,7 @@ func stamp(_ message: String) {
 }
 
 @main struct Probe {
-    static func main() async {
+    @MainActor static func main() async {
         stamp("machine=\(ProcessInfo.processInfo.hostName) os=\(ProcessInfo.processInfo.operatingSystemVersionString)")
         guard let voice = AVSpeechSynthesisVoice(language: "en-US") else {
             stamp("voice unavailable")
@@ -36,7 +36,12 @@ func stamp(_ message: String) {
             }
             do { try file?.write(from: pcm) } catch { stamp("voice write error: \(error)") }
         }
-        guard ready.wait(timeout: .now() + 30) == .success, file != nil else {
+        var completed = false
+        for _ in 0..<600 {
+            if ready.wait(timeout: .now()) == .success { completed = true; break }
+            try? await Task.sleep(nanoseconds: 50_000_000)
+        }
+        guard completed, file != nil else {
             stamp("voice buffer timeout or failure")
             return
         }
@@ -46,7 +51,7 @@ func stamp(_ message: String) {
             if #available(macOS 26.0, *) {
                 await analyzerProbe(source: source)
             } else { stamp("SpeechAnalyzer unavailable on this macOS") }
-            try source.framePosition = 0
+            source.framePosition = 0
             await legacyProbe(source: source)
         } catch { stamp("audio error: \(error)") }
     }
