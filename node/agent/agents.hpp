@@ -7,12 +7,13 @@
 
 namespace dv::agents {
 
-enum class Kind : uint8_t { Message, Words, Said, Heard, Answer, Tool, Result, Handoff, Speech, Error, End, Reasoning };
+enum class Kind : uint8_t { Message, Words, Said, Heard, Answer, Tool, Result, Handoff, Speech, Error, End, Reasoning, Stop };
 
 struct Identity {
     Id ipad;
     char name[64] = {};
     Hash128 model;
+    uint8_t replace_on_input = 0;
 };
 
 struct Entry {
@@ -24,13 +25,15 @@ struct Entry {
     uint64_t tokens_fresh = 0, tokens_cached = 0, tokens_written = 0, tokens_output = 0;
     uint8_t usage_available = 0;
     Hash128 pictures;
+    uint64_t made_ms = 0;
 };
 
 struct History {
     Id last;
     uint64_t count = 0, input = 0, answered = 0;
     Hash128 words;
-    uint8_t talking = 0;
+    uint8_t talking = 0, stopped = 0;
+    uint64_t stops = 0;
 };
 
 struct Message {
@@ -52,10 +55,10 @@ void install(World& w);
 
 } // namespace dv::agents
 
-DV_FIELDS(dv::agents::Identity, ipad, name, model)
+DV_FIELDS(dv::agents::Identity, ipad, name, model, replace_on_input)
 DV_SPARSE_LOCAL_SAVED(dv::agents::Identity)
-DV_FIELDS(dv::agents::Entry, previous, from, call, text, kind, provider_state, tokens_fresh, tokens_cached, tokens_written, tokens_output, usage_available, pictures)
+DV_FIELDS(dv::agents::Entry, previous, from, call, text, kind, provider_state, tokens_fresh, tokens_cached, tokens_written, tokens_output, usage_available, pictures, made_ms)
 DV_SPARSE_LOCAL_SAVED(dv::agents::Entry)
-DV_FIELDS(dv::agents::History, last, count, input, answered, words, talking)
+DV_FIELDS(dv::agents::History, last, count, input, answered, words, talking, stopped, stops)
 DV_SPARSE_LOCAL_SAVED(dv::agents::History)
 DV_FIELDS(dv::agents::Message, from, target, text, call, input, kind, talking, provider_state, tokens_fresh, tokens_cached, tokens_written, tokens_output, usage_available, pictures)

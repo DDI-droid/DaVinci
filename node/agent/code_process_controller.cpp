@@ -105,6 +105,7 @@ void CodeProcessController::add_agent(Id ipad) {
     const std::string agent_name = ipad ? "ipad_" + std::to_string(ipad.device()) + "_interaction_agent" : "main_board_agent";
     if (!entity) {
         agents::Identity identity{ipad};
+        identity.replace_on_input = bool(ipad);
         std::snprintf(identity.name, sizeof(identity.name), "%s", agent_name.c_str());
         entity = w_.create(board_, identity);
     }
