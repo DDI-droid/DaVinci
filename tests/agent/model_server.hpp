@@ -27,7 +27,7 @@ struct Reply {
 };
 
 struct Captured {
-    std::string line, body;
+    std::string line, headers, body;
     std::chrono::steady_clock::time_point first_byte, received, replied;
 };
 
@@ -117,6 +117,7 @@ private:
         {
             std::lock_guard lock(mutex_);
             requests_[index].line = bytes.substr(0, bytes.find("\r\n"));
+            requests_[index].headers = bytes.substr(0, body_start);
             requests_[index].body = bytes.substr(body_start, length);
             requests_[index].first_byte = first_byte;
             requests_[index].received = std::chrono::steady_clock::now();
