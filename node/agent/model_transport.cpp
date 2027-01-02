@@ -162,6 +162,16 @@ bool missing_key(const ModelSettings& settings, std::string& value) {
     return value.empty();
 }
 
+std::string ca_file() {
+    if (const char* named = std::getenv("SSL_CERT_FILE"); named && *named) return named;
+    for (const char* path : {"/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem", "/etc/ssl/certs/ca-certificates.crt",
+                             "/etc/pki/tls/certs/ca-bundle.crt", "/usr/share/ssl/certs/ca-bundle.crt",
+                             "/usr/local/share/certs/ca-root-nss.crt", "/etc/ssl/cert.pem"}) {
+        if (std::ifstream(path).good()) return path;
+    }
+    return {};
+}
+
 bool quota(const Call& call) {
     const Json body = Json::parse(call.error_body, nullptr, false);
     if (body.is_discarded() || !body.contains("error") || !body["error"].is_object()) return false;
@@ -324,8 +334,8 @@ private:
         const bool parsed_ok = parsed && curl_url_set(parsed, CURLUPART_URL, base.c_str(), 0) == CURLUE_OK &&
             curl_url_get(parsed, CURLUPART_SCHEME, &scheme, 0) == CURLUE_OK && curl_url_get(parsed, CURLUPART_HOST, &host, 0) == CURLUE_OK;
         const bool has_user = parsed && curl_url_get(parsed, CURLUPART_USER, &user, 0) == CURLUE_OK;
-        const bool loopback = parsed_ok && std::string_view(scheme) == "http" &&
-            (std::string_view(host) == "127.0.0.1" || std::string_view(host) == "[::1]" || std::string_view(host) == "::1");
+        const bool local = parsed_ok && (std::string_view(host) == "127.0.0.1" || std::string_view(host) == "[::1]" || std::string_view(host) == "::1");
+        const bool loopback = local && std::string_view(scheme) == "http";
         const bool secure = parsed_ok && std::string_view(scheme) == "https";
         curl_free(scheme);
         curl_free(host);
@@ -356,7 +366,11 @@ private:
         curl_easy_setopt(call->easy, CURLOPT_HEADERDATA, call.get());
         curl_easy_setopt(call->easy, CURLOPT_SSL_VERIFYPEER, 1L);
         curl_easy_setopt(call->easy, CURLOPT_SSL_VERIFYHOST, 2L);
-        if (loopback) curl_easy_setopt(call->easy, CURLOPT_NOPROXY, "*");
+        if (secure) {
+            const std::string bundle = ca_file();
+            if (!bundle.empty()) curl_easy_setopt(call->easy, CURLOPT_CAINFO, bundle.c_str());
+        }
+        if (local) curl_easy_setopt(call->easy, CURLOPT_NOPROXY, "*");
         curl_easy_setopt(call->easy, CURLOPT_NOSIGNAL, 1L);
         curl_easy_setopt(call->easy, CURLOPT_PROTOCOLS_STR, "http,https");
         active_[call->easy] = call;
