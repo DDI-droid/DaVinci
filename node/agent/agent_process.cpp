@@ -32,12 +32,19 @@ std::vector<std::byte> without_library(const KeptSnippet& s) {
     return compiler::encode(code);
 }
 
-AgentProcess::AgentProcess(const SharedWorld& world, std::vector<std::string> command, RestartSettings restart, std::chrono::milliseconds compile_deadline,
-                           const SessionState& session)
-    : copies_(world), command_(std::move(command)), deadline_(compile_deadline), session_(session), restarts_(restart) {
+MakerPlaces maker_places_from_environment() {
     const auto get = [](const char* name) { const char* value = std::getenv(name); return value ? std::string(value) : std::string(); };
-    claude_ = {get("DV_CLAUDE_KEY_ENVIRONMENT"), get("DV_CLAUDE_KEY_FILE"), get("DV_CLAUDE_BASE_URL")};
-    openai_ = {get("DV_OPENAI_KEY_ENVIRONMENT"), get("DV_OPENAI_KEY_FILE"), get("DV_OPENAI_BASE_URL")};
+    MakerPlaces makers{{get("DV_CLAUDE_KEY_ENVIRONMENT"), get("DV_CLAUDE_KEY_FILE"), get("DV_CLAUDE_BASE_URL")},
+                       {get("DV_OPENAI_KEY_ENVIRONMENT"), get("DV_OPENAI_KEY_FILE"), get("DV_OPENAI_BASE_URL")}};
+    ChildProcess::hide_environment(makers.claude.environment);
+    ChildProcess::hide_environment(makers.openai.environment);
+    return makers;
+}
+
+AgentProcess::AgentProcess(const SharedWorld& world, std::vector<std::string> command, RestartSettings restart, std::chrono::milliseconds compile_deadline,
+                           const SessionState& session, MakerPlaces makers)
+    : copies_(world), command_(std::move(command)), claude_(std::move(makers.claude)), openai_(std::move(makers.openai)),
+      deadline_(compile_deadline), session_(session), restarts_(restart) {
     ChildProcess::hide_environment(claude_.environment);
     ChildProcess::hide_environment(openai_.environment);
 }

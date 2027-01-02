@@ -237,7 +237,9 @@ TEST_CASE("agent loop: real process takes its model defaults at startup") {
     environment.set("DV_CLAUDE_KEY_ENVIRONMENT", fixture_variable);
     environment.set("DV_CLAUDE_KEY_FILE", "");
     environment.set("DV_CLAUDE_BASE_URL", server.url());
-    agent_board::AgentBoard board;
+    HostSettings node_settings = test_settings();
+    environment.set("DV_CLAUDE_BASE_URL", "http://127.0.0.1:1");
+    agent_board::AgentBoard board(std::move(node_settings));
     REQUIRE(board.attach());
     Id agent;
     board.world->query<const agents::Identity>().each([&](Id id, const agents::Identity& identity) { if (!identity.ipad) agent = id; });
