@@ -3,6 +3,7 @@
 
 #include "davinci/lib/picking.hpp"
 #include "davinci/lib/ink_interact.hpp"
+#include "davinci/lib/hud.hpp"
 #include "davinci/lib/input_device.hpp"
 #include "davinci/lib/loader.hpp"
 #include "davinci/lib/tree_systems.hpp"
@@ -18,7 +19,7 @@ namespace dv::board {
 namespace {
 
 const char* const kSystems[] = {"dv.order.made", "dv.lifetime", "dv.text.layout", "dv.ink.shape", "dv.video.clock", "dv.text.changed", "dv.derive"};
-const char* const kObservers[] = {"dv.parent_gone", "dv.order"};
+const char* const kObservers[] = {"dv.parent_gone", "dv.order", "dv.hud.tool"};
 
 // Deletes a still-orphaned child with its descendants.
 void delete_orphan(World& w, Id child) {
@@ -118,6 +119,8 @@ Id Library::open() {
     video::register_types(w_);
     life::register_types(w_);
     input::register_types(w_);
+    w_.component<hud::ToolChoice>(Storage::Sparse);
+    w_.component<hud::Voice>(Storage::Sparse, kTypeNoSync | kTypeNoSave);
     input::register_device_types(w_);
     ink_input::register_types(w_);
     wires::register_types(w_);
@@ -130,6 +133,15 @@ Id Library::open() {
     if (w_.in_library("dv.lifetime")) return root_;
 
     w_.on<ParentGone>("dv.parent_gone", [](World& w, Id child, const ParentGone&) { delete_orphan(w, child); });
+    w_.on<input::Tap>("dv.hud.tool", [](World& w, Id button, const input::Tap& tap) {
+        const auto* choice = w.get<hud::ToolChoice>(button);
+        if (!choice || !w.alive(choice->tool) || !w.alive(tap.viewer) || !w.has<ViewState>(tap.viewer) || !machines::in_own_tree(w, tap.viewer)) return;
+        for (Id parent = w.parent(button); parent; parent = w.parent(parent)) {
+            if (parent != tap.viewer) continue;
+            w.set(tap.viewer, input::ActiveTool{choice->tool});
+            return;
+        }
+    });
     w_.system("dv.lifetime", [](World& w) {
         uint64_t now = w.board_step();
         w.query<const life::Lifetime>().each([&](Id id, const life::Lifetime& l) {

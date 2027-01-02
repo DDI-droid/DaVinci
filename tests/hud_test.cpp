@@ -5,6 +5,16 @@
 
 using namespace input_rig;
 
+TEST_CASE("hud: voice is local and not saved") {
+    Rig r;
+    const TypeId type = r.w->type<hud::Voice>();
+    const auto flags = r.w->store().types[type].flags;
+    CHECK((flags & kTypeNoSync) != 0);
+    CHECK((flags & kTypeNoSave) != 0);
+    r.w->set(r.viewer, hud::Voice{hud::VoiceState::Listening, {}, 0.5f, 0.0f});
+    CHECK(r.w->get<hud::Voice>(r.viewer)->heard == doctest::Approx(0.5f));
+}
+
 TEST_CASE("hud: tapping an added tool control selects its tool for its view") {
     Rig r;
     Id tool = r.w->create(r.device);
