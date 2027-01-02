@@ -22,6 +22,7 @@ class ChildProcess {
 public:
     // The program gets `files` as its descriptors from kFirstFd on, then its end of the socket, and nothing else that is open here.
     static std::unique_ptr<ChildProcess> start(std::vector<std::string> command, std::span<const int> files, std::string* error);
+    static void hide_environment(const std::string& name);
     ~ChildProcess();
     ChildProcess(const ChildProcess&) = delete;
     ChildProcess& operator=(const ChildProcess&) = delete;
