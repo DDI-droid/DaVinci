@@ -71,7 +71,7 @@ bool Cluster::is_node(net::LinkId device) const {
     return at != devices_.end() && std::any_of(paired.begin(), paired.end(), [&](const pairing::Device& d) { return d.key == at->second.key && d.kind == pairing::kNode; });
 }
 
-std::vector<net::ClusterMachine> Cluster::machines() {
+std::vector<net::ClusterMachine> Cluster::machines(const std::function<std::vector<std::uint64_t>(const std::string&)>& boards_for) {
     const auto paired = paired_.list();
     std::erase_if(presence_, [&](const auto& item) {
         return std::none_of(paired.begin(), paired.end(), [&](const pairing::Device& device) { return device.key == item.first; });
@@ -79,7 +79,8 @@ std::vector<net::ClusterMachine> Cluster::machines() {
     const auto now = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
     std::vector<net::ClusterMachine> result;
     for (const pairing::Device& device : paired) {
-        const bool connected = std::any_of(devices_.begin(), devices_.end(), [&](const auto& item) { return item.second.paired && item.second.key == device.key; });
+        auto boards = boards_for(device.key);
+        const bool connected = !boards.empty() || std::any_of(devices_.begin(), devices_.end(), [&](const auto& item) { return item.second.paired && item.second.key == device.key; });
         Presence& status = presence_[device.key];
         if (connected != status.connected) { status.connected = connected; status.since_ms = now; }
         net::ClusterMachine machine;
@@ -88,6 +89,7 @@ std::vector<net::ClusterMachine> Cluster::machines() {
         machine.kind = device.kind == pairing::kNode ? MachineKind::Node : MachineKind::IPad;
         machine.connected = status.connected;
         machine.since_ms = status.since_ms;
+        machine.boards = std::move(boards);
         result.push_back(std::move(machine));
     }
     return result;

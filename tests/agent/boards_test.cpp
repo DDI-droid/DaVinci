@@ -231,6 +231,39 @@ TEST_CASE("cluster list: another iPad comes and goes") {
     }));
 }
 
+TEST_CASE("cluster list: a board reports who has it open") {
+    const Cluster cluster;
+    const Node node({}, cluster.log, kCompileMs, kForIPads);
+    Asking watcher(pairing_in(cluster.log), kAsker);
+    const std::uint64_t board = watcher.make("Studio");
+    std::string key;
+    {
+        Pad pad(pairing_in(cluster.log), {}, 0, kOne, nullptr, board);
+        REQUIRE(joined(pad));
+        REQUIRE(within(kPatience, [&] {
+            pad.w().step();
+            while (auto news = watcher.link.poll()) {
+                if (news->number != 0) continue;
+                for (const auto& machine : news->machines) {
+                    if (machine.kind == dv::MachineKind::IPad && std::find(machine.boards.begin(), machine.boards.end(), board) != machine.boards.end()) {
+                        key = machine.key;
+                        return true;
+                    }
+                }
+            }
+            return false;
+        }));
+    }
+    REQUIRE(within(kPatience, [&] {
+        while (auto news = watcher.link.poll()) {
+            if (news->number != 0) continue;
+            for (const auto& machine : news->machines)
+                if (machine.key == key && machine.boards.empty()) return true;
+        }
+        return false;
+    }));
+}
+
 TEST_CASE("boards: two run at once with an iPad on each, and nothing of one reaches the other") {
     const Cluster cluster;
     const Node node({}, cluster.log, kCompileMs, kForIPads);

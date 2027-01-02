@@ -584,9 +584,32 @@ int run_board(const Args& args) {
     std::fflush(stdout);
     std::optional<std::string> outside = stack.external_address();
     tell_where(args.tell, listening, outside);
+    std::vector<std::string> told_peers;
+    auto next_peers = std::chrono::steady_clock::now();
 
     keep_stepping(*world, rate, [&] {
         if (const auto now = stack.external_address(); now != outside) tell_where(args.tell, listening, outside = now);
+        const auto now = std::chrono::steady_clock::now();
+        if (now < next_peers) return;
+        next_peers = now + std::chrono::seconds(1);
+        const auto peers = network.connected_peers();
+        int sent = 0;
+        const auto tell = [&](const std::string& message) {
+            if (sent == 32) return false;
+            if (::send(args.tell, message.data(), message.size(), MSG_NOSIGNAL) >= 0) { ++sent; return true; }
+            if (errno != EAGAIN && errno != EWOULDBLOCK) g_stop = 1;
+            return false;
+        };
+        for (auto at = told_peers.begin(); at != told_peers.end();) {
+            if (std::binary_search(peers.begin(), peers.end(), *at)) { ++at; continue; }
+            if (!tell("peer- " + *at)) return;
+            at = told_peers.erase(at);
+        }
+        for (const auto& key : peers) {
+            if (std::find(told_peers.begin(), told_peers.end(), key) != told_peers.end()) continue;
+            if (!tell("peer+ " + key)) return;
+            told_peers.push_back(key);
+        }
     });
     saver.flush();
     std::printf("stopped at step %llu\n", (unsigned long long)world->step_number());

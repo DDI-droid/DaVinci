@@ -130,7 +130,7 @@ private:
             if (runs) running.push_back(b.id);
             boards.push_back({b.id, b.name, b.opened_ms, runs});
         }
-        auto machines = cluster_.machines();
+        auto machines = cluster_.machines([this](const std::string& key) { return processes_.boards_for(key); });
         char name[256]{};
         if (gethostname(name, sizeof(name) - 1) != 0) std::strcpy(name, "main node");
         net::ClusterMachine main;

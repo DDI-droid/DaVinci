@@ -69,6 +69,13 @@ std::string BoardProcesses::outside(std::uint64_t board) const {
     return p ? p->outside : std::string();
 }
 
+std::vector<std::uint64_t> BoardProcesses::boards_for(const std::string& key) const {
+    std::vector<std::uint64_t> boards;
+    for (const Process& p : processes_)
+        if (p.listens && std::find(p.peers.begin(), p.peers.end(), key) != p.peers.end()) boards.push_back(p.board);
+    return boards;
+}
+
 std::uint16_t BoardProcesses::free_port() const {
     const auto taken = [this](std::uint16_t port) {
         const std::vector<std::string> at = listen_at(all_interfaces_, port);
@@ -127,6 +134,7 @@ bool BoardProcesses::start(Process& p) {
 void BoardProcesses::crashed(Process& p, int status) {
     p.pid = 0;
     p.listens = false;
+    p.peers.clear();
     kill_programs(p.group);
     if (Clock::now() - p.starts >= kLongestPause) p.pause = milliseconds(0);
     std::fprintf(stderr, "the board process crashed (%s) with the board in %s; starting it again from its save in %.1f s\n", ::strsignal(WTERMSIG(status)),
@@ -145,12 +153,20 @@ std::vector<BoardProcesses::Ended> BoardProcesses::poll() {
             at = processes_.erase(at - 1);
             continue;
         }
-        char text[64];
+        char text[128];
         for (ssize_t n; (n = ::read(p.channel, text, sizeof(text))) > 0;) {
-            const std::string told(text, std::size_t(n)), port = told.substr(0, told.find(' '));
-            p.port = std::uint16_t(std::stoi(port));
-            p.outside = told.substr(std::min(port.size() + 1, told.size()));
-            p.listens = true;
+            const std::string told(text, std::size_t(n));
+            if (told.starts_with("peer+ ")) {
+                const std::string key = told.substr(6);
+                if (std::find(p.peers.begin(), p.peers.end(), key) == p.peers.end()) p.peers.push_back(key);
+            } else if (told.starts_with("peer- ")) {
+                std::erase(p.peers, told.substr(6));
+            } else {
+                const std::string port = told.substr(0, told.find(' '));
+                p.port = std::uint16_t(std::stoi(port));
+                p.outside = told.substr(std::min(port.size() + 1, told.size()));
+                p.listens = true;
+            }
         }
         int status = 0;
         if (::waitpid(p.pid, &status, WNOHANG) != p.pid) continue;

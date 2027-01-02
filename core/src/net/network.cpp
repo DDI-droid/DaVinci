@@ -189,6 +189,15 @@ void Network::handle(TrafficKind traffic, Handler handler) {
     for (Arrival& arrival : waiting) handlers_[kind](std::move(arrival));
 }
 
+std::vector<std::string> Network::connected_peers() const {
+    std::vector<std::string> keys;
+    for (const auto& [link, view] : links_)
+        if (view.status == ConnectionStatus::Up && !view.key.empty()) keys.push_back(view.key);
+    std::sort(keys.begin(), keys.end());
+    keys.erase(std::unique(keys.begin(), keys.end()), keys.end());
+    return keys;
+}
+
 PeerKeyHook Network::peer_hook(bool main) {
     return [main](std::span<const std::byte>) { return main; };
 }

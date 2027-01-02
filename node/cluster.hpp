@@ -33,7 +33,7 @@ public:
     // Whether it is another node, which joins the boards that run and opens none.
     bool is_node(net::LinkId device) const;
     // Every paired device, including those away; times start when this process observes a change.
-    std::vector<net::ClusterMachine> machines();
+    std::vector<net::ClusterMachine> machines(const std::function<std::vector<std::uint64_t>(const std::string&)>& boards_for);
     const net::QuicStack& stack() const { return stack_; }
 
 private:
