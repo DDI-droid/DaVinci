@@ -9,6 +9,7 @@
 #include <thread>
 #include <doctest/doctest.h>
 #include <signal.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -203,6 +204,38 @@ TEST_CASE("agent loop: node children do not inherit the named model key") {
     CHECK(WEXITSTATUS(status) == 0);
 }
 #endif
+
+TEST_CASE("agent loop: a maker file accessible to others is refused") {
+    ScratchDir disk;
+    const std::string path = disk.path + "/maker-key";
+    { std::ofstream file(path); file << "fixture-only\n"; }
+    REQUIRE(chmod(path.c_str(), 0644) == 0);
+    const char* previous = std::getenv("DV_CLAUDE_KEY_FILE");
+    const std::optional<std::string> saved = previous ? std::optional<std::string>(previous) : std::nullopt;
+    setenv("DV_CLAUDE_KEY_FILE", path.c_str(), 1);
+    HostSettings settings = test_settings();
+    if (saved) setenv("DV_CLAUDE_KEY_FILE", saved->c_str(), 1);
+    else unsetenv("DV_CLAUDE_KEY_FILE");
+    agent_board::AgentBoard board(std::move(settings));
+    REQUIRE(board.attach());
+    Id agent;
+    board.world->query<const agents::Identity>().each([&](Id id, const agents::Identity& identity) { if (!identity.ipad) agent = id; });
+    REQUIRE(agent);
+    agents::ModelSettings model;
+    model.provider = "claude";
+    model.model = "fixture-model";
+    const auto bytes = agents::encode_model_settings(model);
+    auto identity = *board.world->get<agents::Identity>(agent);
+    identity.model = board.world->payloads().put(bytes.data(), bytes.size(), board.world->step_number());
+    board.world->set(agent, identity);
+    REQUIRE(agents::send(*board.world, agent, board.counted, "hello"));
+    REQUIRE(board.step_until([&] {
+        const auto entries = agents::history(*board.world, agent);
+        return entries && std::any_of(entries->begin(), entries->end(), [](const auto& entry) {
+            return entry.kind == uint8_t(agents::Kind::Error) && entry.text.find("owner") != std::string::npos;
+        });
+    }));
+}
 
 TEST_CASE("agent loop: real process takes its model defaults at startup") {
     struct Environment {
@@ -1039,6 +1072,31 @@ TEST_CASE("agent loop: early tool calls wait for final words even during a pause
     CHECK(trace_count(script.trace_file, "start", 1) == 1);
 }
 
+TEST_CASE("agent loop: final punctuation and case do not restart a spoken answer") {
+    FakeBoard b;
+    REQUIRE(b.attach());
+    MachineArrived arrived{};
+    arrived.kind = MachineKind::IPad;
+    arrived.key[0] = 38;
+    const Id ipad = machines::pair(*b.world, arrived);
+    REQUIRE(ipad);
+    REQUIRE(b.step_until([&] { return bool(agent_for(b, ipad)); }));
+    const Id interaction = agent_for(b, ipad);
+    agents::ModelScript script;
+    script.trace_file = b.dir.path + "/same-words-trace";
+    script.calls = {{{0, agents::ModelEventKind::Speech, {}, "spoken once"}}, {{0, agents::ModelEventKind::Speech, {}, "spoken twice"}}};
+    play(b, interaction, script);
+    REQUIRE(agents::converse(*b.world, interaction, "make it bigger", 0, false, true));
+    REQUIRE(b.step_until([&] { return trace_count(script.trace_file, "piece", 1, 0) == 1; }));
+    REQUIRE(agents::converse(*b.world, interaction, "make it bigger", 0, false, false));
+    REQUIRE(b.step_until([&] { return has_text(b, interaction, "spoken once"); }));
+    REQUIRE(agents::converse(*b.world, interaction, "Make it bigger.", 0, true, false));
+    for (int i = 0; i < 20; ++i) { b.world->step(); std::this_thread::sleep_for(std::chrono::milliseconds(1)); }
+    CHECK(trace_count(script.trace_file, "start", 1) == 1);
+    CHECK(trace_count(script.trace_file, "start", 2) == 0);
+    CHECK_FALSE(has_text(b, interaction, "spoken twice"));
+}
+
 TEST_CASE("agent loop: changed final words discard the early answer and ask again") {
     FakeBoard b;
     REQUIRE(b.attach());
@@ -1053,10 +1111,10 @@ TEST_CASE("agent loop: changed final words discard the early answer and ask agai
     script.trace_file = b.dir.path + "/changed-words-trace";
     script.calls = {{{0, agents::ModelEventKind::Text, {}, "obsolete"}}, {{0, agents::ModelEventKind::Text, {}, "corrected"}}};
     play(b, interaction, script);
-    REQUIRE(agents::converse(*b.world, interaction, "make a sun", 0, false, true));
+    REQUIRE(agents::converse(*b.world, interaction, "make it bigger", 0, false, true));
     REQUIRE(b.step_until([&] { return trace_count(script.trace_file, "piece", 1, 0) == 1; }));
     CHECK_FALSE(has_text(b, interaction, "obsolete"));
-    REQUIRE(agents::converse(*b.world, interaction, "make a moon", 0, true, false));
+    REQUIRE(agents::converse(*b.world, interaction, "Make it bigger, and red.", 0, true, false));
     REQUIRE(b.step_until([&] { return has_text(b, interaction, "corrected"); }));
     CHECK_FALSE(has_text(b, interaction, "obsolete"));
     CHECK(trace_count(script.trace_file, "start", 1) == 1);
