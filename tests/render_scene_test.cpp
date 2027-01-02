@@ -394,6 +394,7 @@ TEST_CASE("render scene: view descendants use screen records and remain above th
     hud_at.pos = {11, 23, 0};
     hud_at.layer = std::numeric_limits<int32_t>::min();
     w.set(hud, hud_at);
+    w.step();
     GpuScene& s = b.start();
     s.select_view(view);
     s.update(~0u);
