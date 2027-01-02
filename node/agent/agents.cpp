@@ -1,7 +1,9 @@
 #include "agent/agents.hpp"
 
+#include <algorithm>
 #include <chrono>
 #include <cctype>
+#include <limits>
 #include <nlohmann/json.hpp>
 
 #include "davinci/bytes.hpp"
@@ -29,6 +31,12 @@ std::string comparable_words(const PayloadBytes& bytes) {
     return result;
 }
 } // namespace
+
+uint16_t next_hand(World& w) {
+    uint16_t largest = 0;
+    w.query<const Identity>().each([&](Id, const Identity& identity) { largest = std::max(largest, identity.hand); });
+    return largest == std::numeric_limits<uint16_t>::max() ? 0 : uint16_t(largest + 1);
+}
 
 bool send(World& w, Id target, Id from, std::string_view text, uint64_t call, uint8_t kind, std::span<const ModelPicture> pictures) {
     Message message;
