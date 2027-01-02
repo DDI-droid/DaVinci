@@ -7,6 +7,7 @@
 #include "davinci/lib/loader.hpp"
 #include "davinci/lib/tree_systems.hpp"
 #include "davinci/lib/wires.hpp"
+#include "davinci/lib/voice.hpp"
 #include "davinci/render/description.hpp"
 #include "davinci/save.hpp"
 
@@ -121,6 +122,7 @@ Id Library::open() {
     input::register_device_types(w_);
     ink_input::register_types(w_);
     wires::register_types(w_);
+    voice::register_types(w_);
     bind_types();
 
     root_ = dv::root(w_);
