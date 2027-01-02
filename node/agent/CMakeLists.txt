@@ -13,6 +13,7 @@ add_library(dv_code_process STATIC
   commands.cpp
   compiled_types.cpp
   drawing_failures.cpp
+  file_enclosure.cpp
   host.cpp
   load_service.cpp
   loop.cpp

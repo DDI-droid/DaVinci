@@ -9,8 +9,15 @@
 
 #include "agent_board.hpp"
 #include "agent/agents.hpp"
+#include "agent/file_enclosure.hpp"
 #include "davinci/payloads.hpp"
 #include "played_model.hpp"
+
+#ifdef __linux__
+#include <fcntl.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#endif
 
 using namespace agent_board;
 
@@ -46,6 +53,42 @@ Id scripted_agent(AgentBoard& board, const agents::ModelScript& script) {
     return agent;
 }
 } // namespace
+
+#ifdef __linux__
+TEST_CASE("agent tools: file enclosure denies traversal, symlinks and truncation outside the board") {
+    ScratchDir board, private_dir;
+    const std::string local = board.path + "/local";
+    const std::string outside = private_dir.path + "/secret";
+    const std::string link = board.path + "/link";
+    const std::string traversal = board.path + "/../" + private_dir.path.substr(private_dir.path.rfind('/') + 1) + "/secret";
+    { std::ofstream file(outside); file << "private"; }
+    REQUIRE(symlink(outside.c_str(), link.c_str()) == 0);
+    const pid_t child = fork();
+    REQUIRE(child >= 0);
+    if (child == 0) {
+        if (!agents::enclose_file_worker(board.path.c_str())) _exit(1);
+        int fd = open(local.c_str(), O_CREAT | O_WRONLY | O_CLOEXEC, 0600);
+        if (fd < 0) _exit(2);
+        close(fd);
+        fd = open(outside.c_str(), O_RDONLY | O_CLOEXEC);
+        if (fd >= 0) _exit(3);
+        fd = open(link.c_str(), O_RDONLY | O_CLOEXEC);
+        if (fd >= 0) _exit(4);
+        fd = open(traversal.c_str(), O_RDONLY | O_CLOEXEC);
+        if (fd >= 0) _exit(5);
+        if (truncate(outside.c_str(), 0) == 0) _exit(6);
+        _exit(0);
+    }
+    int status = 0;
+    REQUIRE(waitpid(child, &status, 0) == child);
+    REQUIRE(WIFEXITED(status));
+    CHECK(WEXITSTATUS(status) == 0);
+    std::ifstream file(outside);
+    std::string content;
+    file >> content;
+    CHECK(content == "private");
+}
+#endif
 
 TEST_CASE("agent tools: clang_repl reports an error and accepts a repair") {
     HostSettings settings = test_settings();
