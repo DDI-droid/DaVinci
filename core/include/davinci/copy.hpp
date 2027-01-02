@@ -14,12 +14,15 @@ namespace dv {
 
 constexpr double kForever = std::numeric_limits<double>::infinity();
 
-// An agent's own change and the component value before it.
+// Something an agent changed by its own hand, with code that ran once or as an interaction agent sets a value; what its systems change isn't.
 struct Edit {
-    uint16_t hand;
+    // The agent's number.
+    uint16_t hand = 0;
     Id id;
-    TypeId type;
-    bool had, has;
+    // By the copy's number; none: the entity itself came, went or moved.
+    TypeId type = kNoType;
+    bool had = false, has = false;
+    // The value the copy had before the pull that brought this.
     std::vector<std::byte> before;
 };
 
@@ -33,6 +36,11 @@ void push(World& w);
 bool wait(World& w, Id entity, double seconds = kForever);
 // The same for anything on the copy.
 bool wait(World& w, double seconds = kForever);
+
+// From now on each pull keeps what agents changed by their own hand; asked for before the first pull, which gives none.
+void keep_edits(World& w);
+// Those the pulls since the last call brought.
+std::vector<Edit> take_edits(World& w);
 
 // A payload's bytes come with w.payloads().fetch and stay until the next pull. Those the board doesn't hold it's asked for, and fetch finds them some steps later.
 
@@ -69,8 +77,8 @@ public:
 
 // Adds an agent's, which `start` makes run, such as in a process. For one that is there already this is its new code: the old one ends first, and one of DaVinci's own stays in the library, stopped.
 void async_system(World& w, const std::string& name, AsyncStart start, Author author = {});
-// Adds one of DaVinci's own, to its library.
-void library_async_system(World& w, const std::string& name, AsyncStart start);
+// Adds one of DaVinci's own, to its library; with an agent's number, what it changes is by that agent's own hand.
+void library_async_system(World& w, const std::string& name, AsyncStart start, uint16_t hand = 0);
 
 size_t copy_block_bytes();
 CopyBlock& make_copy_block(void* memory, const CopyStart& start);

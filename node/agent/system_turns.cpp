@@ -113,9 +113,9 @@ void SystemTurns::run_in_agent_process(const std::string& name, const std::strin
     async_system(w_, name, host_.in_agent_process(what), agent_author(agent));
 }
 
-void SystemTurns::run_library_in_agent_process(const std::string& name, const std::string& what) {
+void SystemTurns::run_library_in_agent_process(const std::string& name, const std::string& what, uint16_t hand) {
     library_agents_.insert(name);
-    library_async_system(w_, name, host_.in_agent_process(what));
+    library_async_system(w_, name, host_.in_agent_process(what), hand);
 }
 
 void SystemTurns::start_again(const std::set<uint64_t>& behaviors) {

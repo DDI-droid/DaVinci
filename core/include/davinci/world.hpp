@@ -787,7 +787,17 @@ private:
         uint64_t timed_next = 0;
         // An asynchronous system has this instead of code that a step runs.
         std::shared_ptr<const AsyncStart> start;
+        // The agent whose own hand an asynchronous system of DaVinci's is, as an interaction agent's is when it sets a value.
+        uint16_t hand = 0;
     };
+    // What one agent changed by its own hand, with code that runs once, as places in the lists of this step.
+    struct ByHand {
+        uint16_t hand;
+        size_t changes, changes_end, ops, ops_end;
+    };
+    static constexpr size_t kNotByHand = ~size_t(0);
+    size_t begin_by_hand(const System& s);
+    void end_by_hand(size_t at);
     // What the asynchronous systems have a step do (async_systems.cpp).
     struct BesideSteps {
         virtual ~BesideSteps() = default;
@@ -1059,6 +1069,7 @@ private:
     uint64_t event_step_ = kNoEventStep;
     std::vector<Change> changes_, published_changes_;
     std::vector<LoggedOp> ops_, published_ops_;
+    std::vector<ByHand> by_hand_;
     size_t seen_changes_ = 0, seen_ops_ = 0;
     // Structural ops of the steps before this one.
     uint64_t ops_before_ = 0;

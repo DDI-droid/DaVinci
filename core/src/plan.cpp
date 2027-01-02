@@ -249,6 +249,8 @@ World::Stretch& World::planned(const std::shared_ptr<const SystemList>& systems,
 // Commands are done after all systems before theirs and before all that come later. Marks don't say whose they are, so one group has one author's of each type.
 bool World::Group::takes(const System& next) const {
     if (code.back()->access().commands || code.back()->elsewhere() != next.queries->elsewhere()) return false;
+    // What run-once code changes is told apart from everything else.
+    if (next.how_often.once || systems.back()->how_often.once) return false;
     for (size_t i = 0; i < systems.size(); ++i)
         if (systems[i]->author != next.author && meet(code[i]->access().writes, next.queries->access().writes)) return false;
     return true;
@@ -258,6 +260,8 @@ bool World::Group::takes(const System& next) const {
 void World::run_group(const Group& group) {
     const System* const first = *std::ranges::find_if(running_, [](const System* s) { return s != nullptr; });
     const bool one_author = std::ranges::all_of(running_, [&](const System* s) { return !s || s->author == first->author; });
+    const size_t hand = begin_by_hand(*first);
+    const detail::AtEnd by_hand([this, hand] { end_by_hand(hand); });
     if (one_author) write_as(first->author);
     else collect(author_);
     for (size_t i = 0; i < running_.size(); ++i)

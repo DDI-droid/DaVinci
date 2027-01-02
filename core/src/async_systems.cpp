@@ -96,7 +96,7 @@ public:
     static AsyncSystems& of(World& w);
 
     void add(const std::string& name, AsyncStart start, Author author);
-    void add_own(const std::string& name, AsyncStart start, Author author);
+    void add_own(const std::string& name, AsyncStart start, Author author, uint16_t hand);
     void before_step() override;
     void after_step() override;
     void describe(const World::System& s, World::SystemInfo& info) const override;
@@ -137,7 +137,7 @@ private:
     };
     // Which of a step's changes and events one system handed in, as places in the world's lists.
     struct Pushed {
-        uint16_t number;
+        uint16_t number, hand;
         size_t changes, changes_end, ops, ops_end, events, events_end;
     };
 
@@ -161,6 +161,7 @@ private:
     void crash(World::System& s, const std::string& why);
     void show_times();
     uint16_t from(size_t i, size_t Pushed::*first, size_t Pushed::*end) const;
+    uint16_t hand(size_t i, size_t Pushed::*first, size_t Pushed::*end, size_t World::ByHand::*once, size_t World::ByHand::*once_end) const;
     void list_changes();
     void list_events();
     void wake(uint64_t changes, uint64_t events);
@@ -210,8 +211,9 @@ void AsyncSystems::add(const std::string& name, AsyncStart start, Author author)
     w_.add_last(std::move(s));
 }
 
-void AsyncSystems::add_own(const std::string& name, AsyncStart start, Author author) {
+void AsyncSystems::add_own(const std::string& name, AsyncStart start, Author author, uint16_t hand) {
     World::System s = World::own_system(name, {}, author);
+    s.hand = hand;
     s.start = std::make_shared<const AsyncStart>(std::move(start));
     w_.add_last(std::move(s));
 }
@@ -314,7 +316,7 @@ void AsyncSystems::take(Running& r, Room& room) {
     if (!payload_stored(r) || b.written.load() == handed || !room) return;
     w_.collect(w_.author_);
     w_.author_ = r.author;
-    Pushed p{r.number, w_.changes_.size(), 0, w_.ops_.size(), 0, w_.heard_.size() + w_.events_.size(), 0};
+    Pushed p{r.number, listed(r) ? r.system->hand : uint16_t(0), w_.changes_.size(), 0, w_.ops_.size(), 0, w_.heard_.size() + w_.events_.size(), 0};
     while (room && r.broken.empty() && payload_stored(r) && take_frame(r, complete, handed, room)) {}
     w_.collect(w_.author_);
     p.changes_end = w_.changes_.size();
@@ -549,15 +551,27 @@ uint16_t AsyncSystems::from(size_t i, size_t Pushed::*first, size_t Pushed::*end
     return kFromAStep;
 }
 
+// The agent whose own hand made a change, 0 for none; what its systems change isn't.
+uint16_t AsyncSystems::hand(size_t i, size_t Pushed::*first, size_t Pushed::*end, size_t World::ByHand::*once, size_t World::ByHand::*once_end) const {
+    for (const Pushed& p : pushed_)
+        if (i >= p.*first && i < p.*end) return p.hand;
+    for (const World::ByHand& h : w_.by_hand_)
+        if (i >= h.*once && i < h.*once_end) return h.hand;
+    return 0;
+}
+
 // Everything the step changed, then what Publish changed after that, which the next step's lists begin with.
 void AsyncSystems::list_changes() {
     const uint64_t n = w_.published_changes_.size() - listed_changes_ + w_.published_ops_.size() - listed_ops_ + w_.changes_.size() + w_.ops_.size();
     append(steps_->changes, n, [&](uint64_t at) {
-        const auto list = [&](Id id, TypeId t, uint16_t from) { steps_->changes.at(at++) = {id.v, t, from, 0}; };
-        const auto list_op = [&](const StructOp& op, uint16_t from) { list(op.id, op.op == Op::Add || op.op == Op::Remove ? op.type : kNoType, from); };
-        for (size_t i = listed_ops_; i < w_.published_ops_.size(); ++i) list_op(w_.published_ops_[i].op, from(i, &Pushed::ops, &Pushed::ops_end));
+        const auto list = [&](Id id, TypeId t, uint16_t from, uint16_t hand = 0) { steps_->changes.at(at++) = {id.v, t, from, hand}; };
+        const auto list_op = [&](const StructOp& op, uint16_t from, uint16_t hand = 0) { list(op.id, op.op == Op::Add || op.op == Op::Remove ? op.type : kNoType, from, hand); };
+        using ByHand = World::ByHand;
+        for (size_t i = listed_ops_; i < w_.published_ops_.size(); ++i)
+            list_op(w_.published_ops_[i].op, from(i, &Pushed::ops, &Pushed::ops_end), hand(i, &Pushed::ops, &Pushed::ops_end, &ByHand::ops, &ByHand::ops_end));
         for (size_t i = listed_changes_; i < w_.published_changes_.size(); ++i)
-            list(w_.published_changes_[i].id, w_.published_changes_[i].type, from(i, &Pushed::changes, &Pushed::changes_end));
+            list(w_.published_changes_[i].id, w_.published_changes_[i].type, from(i, &Pushed::changes, &Pushed::changes_end),
+                 hand(i, &Pushed::changes, &Pushed::changes_end, &ByHand::changes, &ByHand::changes_end));
         for (const LoggedOp& o : w_.ops_) list_op(o.op, kFollows);
         for (const Change& c : w_.changes_) list(c.id, c.type, kFollows);
     });
@@ -627,12 +641,12 @@ void World::system(std::string name, SystemFn fn, Asynchronous, Author author) {
         return;
     }
     AsyncSystems& beside = AsyncSystems::of(*this);
-    beside.add_own(name, beside.on_thread(std::move(fn)), author);
+    beside.add_own(name, beside.on_thread(std::move(fn)), author, 0);
 }
 
 void async_system(World& w, const std::string& name, AsyncStart start, Author author) { AsyncSystems::of(w).add(name, std::move(start), author); }
 
-void library_async_system(World& w, const std::string& name, AsyncStart start) { AsyncSystems::of(w).add_own(name, std::move(start), {}); }
+void library_async_system(World& w, const std::string& name, AsyncStart start, uint16_t hand) { AsyncSystems::of(w).add_own(name, std::move(start), {}, hand); }
 
 void on_async_news(World& w, AsyncTellFn tell, AskedFn asked) {
     AsyncSystems& all = AsyncSystems::of(w);

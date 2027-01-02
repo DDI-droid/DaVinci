@@ -6,7 +6,7 @@ inline constexpr const char* kCrossSource = R"CPP(
 #include "davinci/payloads.hpp"
 #include "agent/api.hpp"
 static_assert(char(-1) < 0);
-static_assert(sizeof(dv::World) == 1592 && alignof(dv::World) == 8);
+static_assert(sizeof(dv::World) == 1616 && alignof(dv::World) == 8);
 static_assert(sizeof(dv::Arena) == 10992 && alignof(dv::Arena) == 8);
 static_assert(sizeof(dv::Store) == 1152 && alignof(dv::Store) == 32);
 static_assert(sizeof(dv::Payloads) == 984 && alignof(dv::Payloads) == 8);
