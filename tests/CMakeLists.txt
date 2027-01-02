@@ -61,7 +61,7 @@ add_executable(dv_tests
   video_test.cpp
   world_test.cpp
 )
-target_link_libraries(dv_tests PRIVATE dv_core dv_harfbuzz dv_doctest dv_warnings)
+target_link_libraries(dv_tests PRIVATE dv_core dv_harfbuzz dv_doctest dv_warnings CURL::libcurl nlohmann_json::nlohmann_json)
 target_include_directories(dv_tests PRIVATE ${PROJECT_SOURCE_DIR}/node ${PROJECT_SOURCE_DIR}/tests)
 target_include_directories(dv_tests SYSTEM PRIVATE ${PROJECT_SOURCE_DIR}/third_party/stb)
 target_compile_definitions(dv_tests PRIVATE DV_ASSETS_DIR="${PROJECT_SOURCE_DIR}/assets" DV_TESTS_DIR="${CMAKE_CURRENT_SOURCE_DIR}")

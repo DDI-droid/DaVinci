@@ -76,17 +76,22 @@ class Played final : public Model {
     struct Call { uint64_t id; std::shared_ptr<const ModelRequest> request; size_t script, next = 0; Clock::time_point began; bool cancelled = false; };
 public:
     explicit Played(ModelScript script) : script_(std::move(script)) {}
-    uint64_t start(const ModelRequest& request) override {
-        if (script_.calls.empty()) return 0;
+    uint64_t start(std::shared_ptr<const ModelRequest> snapshot) override {
+        if (!snapshot || script_.calls.empty()) return 0;
+        const ModelRequest& request = *snapshot;
         const auto now = Clock::now();
         if (!script_.trace_file.empty()) std::ofstream(script_.trace_file, std::ios::app) << "start "
             << std::chrono::duration_cast<std::chrono::nanoseconds>(now.time_since_epoch()).count() << ' ' << request.input << ' ' << request.conversations.size() << '\n';
         if (failed_starts_ < script_.fail_starts) { ++failed_starts_; return 0; }
         const uint64_t id = ++next_;
         uint64_t index = request.input ? request.input - 1 : 0;
-        if (!script_.resume_after.empty() && std::any_of(request.entries.begin(), request.entries.end(), [&](const auto& entry) { return entry.text == script_.resume_after; }))
-            index = script_.resume_call;
-        calls_.push_back({id, std::make_shared<const ModelRequest>(request), size_t(index % script_.calls.size()), 0, now, false});
+        if (!script_.resume_after.empty()) {
+            bool resume = std::any_of(request.entries.begin(), request.entries.end(), [&](const auto& entry) { return entry.text == script_.resume_after; });
+            for (auto chunk = request.tail; chunk && !resume; chunk = chunk->previous)
+                resume = std::any_of(chunk->entries.begin(), chunk->entries.end(), [&](const auto& entry) { return entry.text == script_.resume_after; });
+            if (resume) index = script_.resume_call;
+        }
+        calls_.push_back({id, std::move(snapshot), size_t(index % script_.calls.size()), 0, now, false});
         return id;
     }
     void cancel(uint64_t id) override { for (auto& call : calls_) if (call.id == id) call.cancelled = true; }

@@ -1,13 +1,23 @@
 #include "agent/agents.hpp"
 
+#include "davinci/bytes.hpp"
 #include "davinci/payloads.hpp"
 
 namespace dv::agents {
 
-bool send(World& w, Id target, Id from, std::string_view text, uint64_t call, uint8_t kind) {
+bool send(World& w, Id target, Id from, std::string_view text, uint64_t call, uint8_t kind, std::span<const ModelPicture> pictures) {
     Message message;
     message.from = from;
     message.text = w.payloads().put(text.data(), text.size(), w.step_number());
+    if (!pictures.empty()) {
+        Writer out;
+        out.var(pictures.size());
+        for (const auto& picture : pictures) {
+            out.str(picture.media_type);
+            out.bytes(picture.bytes.data(), picture.bytes.size());
+        }
+        message.pictures = w.payloads().put(out.buf().data(), out.size(), w.step_number());
+    }
     message.call = call;
     message.kind = kind;
     return w.send(target, message);
@@ -46,7 +56,8 @@ void install(World& w) {
         } else if (message.kind != uint8_t(Kind::Heard) && message.input != next.input) {
             return;
         }
-        next.last = world.create(agent, Entry{next.last, message.from, message.call, message.text, message.kind});
+        next.last = world.create(agent, Entry{next.last, message.from, message.call, message.text, message.kind, message.provider_state,
+            message.tokens_fresh, message.tokens_cached, message.tokens_written, message.tokens_output, message.usage_available, message.pictures});
         ++next.count;
         if (message.kind == uint8_t(Kind::End)) next.answered = message.input;
         world.set(agent, next);
