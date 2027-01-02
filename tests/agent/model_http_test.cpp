@@ -579,13 +579,13 @@ void check_failure(bool claude, int kind) {
     if (kind < 2) CHECK(server.received() == 1);
 }
 
-void check_rate_limit(bool claude, bool exhaust) {
+void check_rate_limit(bool claude, bool exhaust, bool milliseconds = false) {
     FixtureEnvironment environment;
     const std::string rate = claude ?
         R"({"type":"error","error":{"type":"rate_limit_error","message":"Too many requests"}})" :
         R"({"error":{"type":"rate_limit_error","code":"rate_limit_exceeded","message":"Too many requests"}})";
     const std::string answer = claude ? claude_stream(true) : openai_stream(true);
-    model_test::Reply first{rate, 429, "Retry-After: 1\r\n", false};
+    model_test::Reply first{rate, 429, milliseconds ? "retry-after-ms: 1000\r\n" : "Retry-After: 1\r\n", false};
     model_test::Reply second = exhaust ? model_test::Reply{rate, 429, "Retry-After: 0\r\n", false} :
                                          model_test::Reply{answer, 200, {}, false};
     model_test::Server server(std::vector<model_test::Reply>{first, second, second});
@@ -782,6 +782,10 @@ TEST_CASE("model streams: overload is reported in plain words") {
 TEST_CASE("model streams: retry a rate limit once after its delay") {
     SUBCASE("Claude") { check_rate_limit(true, false); }
     SUBCASE("OpenAI") { check_rate_limit(false, false); }
+}
+
+TEST_CASE("model streams: OpenAI millisecond retry delay is honored") {
+    check_rate_limit(false, false, true);
 }
 
 TEST_CASE("model streams: repeated rate limits stop after one retry") {
