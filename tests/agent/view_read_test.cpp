@@ -3,7 +3,7 @@
 
 #include "agent/view_read.hpp"
 #include "davinci/payloads.hpp"
-#include "test_world.hpp"
+#include "../test_world.hpp"
 
 using namespace dv;
 using namespace dv::agent_view;

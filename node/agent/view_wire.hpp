@@ -11,6 +11,8 @@ struct Request {
     Id agent, after, cursor;
     uint64_t offset = 0;
     bool wait = false;
+    uint64_t input = 0, answered = 0;
+    uint8_t talking = 0, words = 0;
 };
 
 inline std::vector<std::byte> encode(const Request& request) {
@@ -20,6 +22,10 @@ inline std::vector<std::byte> encode(const Request& request) {
     w.id(request.cursor);
     w.u64(request.offset);
     w.u8(request.wait);
+    w.u64(request.input);
+    w.u64(request.answered);
+    w.u8(request.talking);
+    w.u8(request.words);
     return std::move(w.buf());
 }
 
@@ -31,7 +37,11 @@ inline bool decode(std::span<const std::byte> bytes, Request& request) {
     request.offset = r.u64();
     const uint8_t wait = r.u8();
     request.wait = wait != 0;
-    return !r.failed() && r.done() && wait <= 1;
+    request.input = r.u64();
+    request.answered = r.u64();
+    request.talking = r.u8();
+    request.words = r.u8();
+    return !r.failed() && r.done() && wait <= 1 && request.talking <= 1 && request.words <= 1;
 }
 
 inline std::vector<std::byte> encode(const std::vector<AgentInfo>& agents, const Page& page) {

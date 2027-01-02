@@ -240,8 +240,10 @@ void CliServer::view_answer(Client& c) {
     World& world = *view_world_;
     const agent_view::Request request = *c.view_request;
     if (request.wait && request.agent && !request.cursor) {
-        const auto* history = world.get<agents::History>(request.agent);
-        if (world.has<agents::Identity>(request.agent) && (history ? history->last : Id{}) == request.after) return;
+        const auto* current = world.get<agents::History>(request.agent);
+        const agents::History history = current ? *current : agents::History{};
+        if (world.has<agents::Identity>(request.agent) && history.last == request.after && history.input == request.input &&
+            history.answered == request.answered && history.talking == request.talking && bool(history.words) == bool(request.words)) return;
     }
     const agent_view::Page page = agent_view::read(world, request.agent, request.cursor, request.after, 128, size_t(request.offset));
     if (page.waiting && page.entries.empty()) return;
