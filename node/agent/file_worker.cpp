@@ -72,13 +72,19 @@ std::string run(const Json& request) {
     if (name == "write" && (!args.contains("content") || !args["content"].is_string())) return "Error: provide content.";
     if (name == "edit" && (!args.contains("old_string") || !args["old_string"].is_string() ||
                             !args.contains("new_string") || !args["new_string"].is_string())) return "Error: provide old_string and new_string.";
-    File file;
+    File file, reference;
     bool created = false;
-    const int flags = (name == "read" ? O_RDONLY : O_RDWR) | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK;
-    file.fd = open(path.c_str(), flags);
-    if (file.fd < 0 && name == "write" && errno == ENOENT) {
-        file.fd = open(path.c_str(), flags | O_CREAT | O_EXCL, 0600);
+    const int flags = (name == "read" ? O_RDONLY : O_RDWR) | O_CLOEXEC | O_NONBLOCK;
+    reference.fd = open(path.c_str(), O_PATH | O_CLOEXEC | O_NOFOLLOW);
+    if (reference.fd < 0 && name == "write" && errno == ENOENT) {
+        file.fd = open(path.c_str(), flags | O_NOFOLLOW | O_CREAT | O_EXCL, 0600);
         created = file.fd >= 0;
+    } else if (reference.fd >= 0) {
+        struct stat reference_info{};
+        if (fstat(reference.fd, &reference_info) != 0 || !S_ISREG(reference_info.st_mode) || reference_info.st_nlink != 1)
+            return "Error: not a singly linked regular file.";
+        const std::string reference_path = "/proc/self/fd/" + std::to_string(reference.fd);
+        file.fd = open(reference_path.c_str(), flags);
     }
     if (file.fd < 0) return "Error: file cannot be opened in the enclosure.";
     struct stat info{};
