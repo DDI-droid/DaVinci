@@ -97,4 +97,42 @@ TEST_CASE("voice agent: streamed speech becomes numbered sentences, not pieces")
     CHECK(speech[1].second == "How are you?");
     CHECK(speech[1].first == speech[0].first + 1);
 }
+TEST_CASE("voice agent: interruption hushes and stale speech cannot resume over the user") {
+    AgentBoard b;
+    REQUIRE(b.attach());
+    MachineArrived arrived{};
+    arrived.kind = MachineKind::IPad;
+    arrived.key[0] = 83;
+    const Id ipad = machines::pair(*b.world, arrived);
+    REQUIRE(b.step_until([&] { return bool(interaction(b, ipad)); }));
+    const Id agent = interaction(b, ipad);
+    auto& w = *b.world;
+    std::vector<std::string> heard;
+    int hushes = 0;
+    w.on<voice::Speak>([&](World& world, Id id, const voice::Speak& event) {
+        if (id == agent) heard.push_back(text(world, event.text));
+    });
+    w.on<voice::Hush>([&](World&, Id id, const voice::Hush&) { if (id == agent) ++hushes; });
+    agents::Message answer;
+    answer.from = agent;
+    answer.kind = uint8_t(agents::Kind::Speech);
+    answer.call = 1;
+    answer.text = w.payloads().put("Before.", 7, w.step_number());
+    REQUIRE(w.send(agent, answer));
+    REQUIRE(b.step_until([&] { return heard.size() == 1; }));
+    const auto words = w.payloads().put("stop", 4, w.step_number());
+    w.emit(agent, voice::Words{words, 0, 1});
+    answer.text = w.payloads().put("Old.", 4, w.step_number());
+    REQUIRE(w.send(agent, answer));
+    REQUIRE(b.step_until([&] { const auto* h = w.get<agents::History>(agent); return hushes >= 2 && h && h->talking; }));
+    CHECK(heard == std::vector<std::string>{"Before."});
+    w.emit(agent, voice::Words{words, 1, 0});
+    REQUIRE(b.step_until([&] { const auto* h = w.get<agents::History>(agent); return h && !h->talking && h->count >= 2; }));
+    answer.input = w.get<agents::History>(agent)->input;
+    answer.call = 2;
+    answer.text = w.payloads().put("After.", 6, w.step_number());
+    REQUIRE(w.send(agent, answer));
+    REQUIRE(b.step_until([&] { return heard.size() == 2; }));
+    CHECK(heard[1] == "After.");
+}
 } // namespace

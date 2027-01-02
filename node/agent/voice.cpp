@@ -16,7 +16,7 @@ namespace {
 
 struct Turn {
     uint64_t call = 0, next = 0, heard = 0;
-    bool answering = false;
+    bool answering = false, listening = false;
     std::string partial;
 };
 
@@ -79,6 +79,7 @@ void install(World& w) {
         if (!bytes) return;
         const std::string value(reinterpret_cast<const char*>(bytes->data()), bytes->size());
         Turn& turn = (*turns)[agent];
+        turn.listening = words.talking != 0;
         if (!value.empty() && turn.answering) {
             world.emit(agent, voice::Hush{});
             turn.answering = false;
@@ -104,6 +105,7 @@ void install(World& w) {
         const auto* history = world.get<agents::History>(agent);
         if (message.input != (history ? history->input : 0)) return;
         Turn& turn = (*turns)[agent];
+        if (turn.listening && !is_stop<agents::Kind>(message.kind)) return;
         if (is_stop<agents::Kind>(message.kind)) {
             world.emit(agent, voice::Hush{});
             turn.answering = false;
