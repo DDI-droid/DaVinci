@@ -59,7 +59,6 @@ public:
     bool ready() const { return port_ != 0; }
     size_t received() const { return received_; }
     size_t sent() const { return sent_; }
-    size_t chunks_sent() const { return chunks_sent_; }
     bool peer_closed() const { return peer_closed_; }
     void release(size_t count = size_t(-1)) { released_ = count; }
     void release_chunks(size_t count) { released_chunks_ = count; }
@@ -150,7 +149,6 @@ private:
                 while (!stopping_ && released_chunks_ <= i) std::this_thread::sleep_for(std::chrono::milliseconds(1));
                 if (stopping_) break;
                 connected = send_bytes(peer, reply.chunks[i], true);
-                ++chunks_sent_;
             }
             ++sent_;
         }
@@ -172,7 +170,7 @@ private:
     int listener_ = -1;
     unsigned port_ = 0;
     std::atomic<bool> stopping_{false}, peer_closed_{false};
-    std::atomic<size_t> received_{0}, sent_{0}, released_{0}, chunks_sent_{0}, released_chunks_{0};
+    std::atomic<size_t> received_{0}, sent_{0}, released_{0}, released_chunks_{0};
     std::vector<Reply> replies_;
     mutable std::mutex mutex_;
     std::vector<Captured> requests_;
