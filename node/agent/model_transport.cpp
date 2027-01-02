@@ -42,6 +42,10 @@ ModelFactory model_factory(ModelSettings defaults, std::shared_ptr<const ModelRo
             read(settings.tools_json);
             read(settings.form_json);
             if (in.failed() || !in.done()) return {};
+            // An agent's own instructions go with the board's usual model.
+            if (settings.provider.empty()) settings.provider = defaults.provider;
+            if (settings.model.empty()) settings.model = defaults.model;
+            if (settings.effort.empty()) settings.effort = defaults.effort;
         }
         if (settings.model.empty()) return {};
         if (settings.provider == "claude") return claude_model(std::move(settings), routes ? routes->claude : ModelRoute{});
