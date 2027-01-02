@@ -1,0 +1,38 @@
+name: agents-3-release-check
+
+on:
+  push: {}
+  workflow_dispatch: {}
+
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: Toolchain
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
+          sudo apt-get update -qq -o Acquire::Retries=3
+          sudo apt-get install -y -qq ninja-build libssl-dev zstd
+      - name: OpenSSL kept from an earlier run
+        uses: actions/cache@v4
+        with:
+          path: ~/openssl-any-linux
+          key: openssl-any-linux-x64-${{ hashFiles('.github/apple/openssl.sh', '.github/any-linux/base.sh', '.github/any-linux/packages-x64.txt') }}
+      - name: The old base
+        run: bash .github/any-linux/base.sh x64 "$RUNNER_TEMP/base" "$HOME/openssl-any-linux"
+      - name: Configure
+        run: >
+          cmake -S . -B build -G Ninja -DCMAKE_TOOLCHAIN_FILE=cmake/any-linux.cmake "-DDV_BASE=$RUNNER_TEMP/base" "-DDV_BASE_OPENSSL=$HOME/openssl-any-linux"
+          -DCMAKE_BUILD_TYPE=RelWithDebInfo -DDV_WERROR=ON -DDV_BUILD_BENCH=OFF -DDV_BUILD_TESTS=OFF -DDV_BUILD_CODE_PROCESS=ON -DDV_BUILD_QUIC=OFF
+      - name: Build agent process
+        run: cmake --build build --target davinci-agent-process -j 4
+      - name: Linkage and TLS configuration
+        run: |
+          readelf -d build/node/agent_process/davinci-agent-process | grep NEEDED
+          if readelf -d build/node/agent_process/davinci-agent-process | grep -E 'lib(ssl|crypto|curl|cares)'; then exit 1; fi
+          grep -E '^#define (CURL_CA_BUNDLE|CURL_CA_PATH|USE_OPENSSL|USE_ARES)' build/_deps/dv_curl-build/lib/curl_config.h || true
+          grep -E 'OPENSSL_VERSION_(MAJOR|MINOR|PATCH)' "$HOME/openssl-any-linux/include/openssl/opensslv.h"
