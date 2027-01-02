@@ -15,6 +15,7 @@ public:
             {"include", Json::array({"reasoning.encrypted_content"})}};
         if (!settings.effort.empty()) result["reasoning"] = {{"effort", settings.effort}};
         if (!settings.instructions.empty()) result["instructions"] = settings.instructions;
+        if (!settings.form_json.empty()) result["text"]["format"] = {{"type", "json_schema"}, {"name", "answer"}, {"strict", true}, {"schema", Json::parse(settings.form_json)}};
         if (!settings.tools_json.empty()) {
             const Json tools = Json::parse(settings.tools_json);
             if (!tools.is_array()) throw std::invalid_argument("tools must be an array");
@@ -61,13 +62,16 @@ public:
     void event(const Json& event, const Emit& emit) override {
         const std::string type = event.value("type", std::string{});
         if (type == "response.output_text.delta") {
-            emit({ModelEventKind::Text, {}, event.value("delta", std::string{})}, {});
+            const std::string text = event.value("delta", std::string{});
+            answered_ = answered_ || !text.empty();
+            emit({ModelEventKind::Text, {}, text}, {});
         } else if (type == "response.output_item.done") {
             const Json& item = event.at("item");
             const std::string kind = item.value("type", std::string{});
             if (kind == "reasoning") emit({ModelEventKind::Reasoning, {}, {}, {"openai", item.dump()}}, {});
             else if (kind == "function_call") {
                 const Json tool = {{"name", item.value("name", std::string{})}, {"arguments", Json::parse(item.value("arguments", std::string("{}")))}};
+                answered_ = true;
                 emit({ModelEventKind::Tool, {}, tool.dump(), {"openai", item.dump()}}, {});
             }
         } else if (type == "response.completed") {
@@ -84,6 +88,7 @@ public:
                 usage_.available = true;
             }
             ended_ = true;
+            if (!answered_) emit({ModelEventKind::Error, {}, "The model returned an empty answer."}, {});
             emit({ModelEventKind::End, {}, {}}, usage_);
         } else if (type == "response.failed" || type == "response.incomplete" || type == "error") {
             ended_ = true;
@@ -94,7 +99,7 @@ public:
     bool ended() const override { return ended_; }
 private:
     ModelUsage usage_;
-    bool ended_ = false;
+    bool ended_ = false, answered_ = false;
 };
 
 } // namespace

@@ -19,7 +19,6 @@ struct Cache {
     Id last, target, next;
     uint64_t count = 0, target_count = 0, last_said = 0, max_call = 0;
     bool loading = false;
-    std::vector<Line> entries;
     std::shared_ptr<const HistoryChunk> tail, spoken_tail;
     std::vector<Pending> pending;
 
@@ -88,8 +87,7 @@ struct Cache {
             max_call = std::max(max_call, entry.call);
             if (entry.kind == uint8_t(Kind::Said)) last_said = count;
             if (entry.kind == uint8_t(Kind::Said) || entry.kind == uint8_t(Kind::Heard)) speech->entries.push_back(line);
-            batch->entries.push_back(line);
-            entries.push_back(std::move(line));
+            batch->entries.push_back(std::move(line));
         }
         if (!batch->entries.empty()) tail = std::move(batch);
         if (!speech->entries.empty()) spoken_tail = std::move(speech);
@@ -157,8 +155,11 @@ struct AgentLoop {
     }
 
     void recover() {
-        for (size_t i = size_t(recovery_count); i < own.entries.size(); ++i) {
-            const Line& entry = own.entries[i];
+        std::vector<const HistoryChunk*> chunks;
+        for (auto chunk = own.tail; chunk; chunk = chunk->previous) chunks.push_back(chunk.get());
+        uint64_t index = 0;
+        for (auto it = chunks.rbegin(); it != chunks.rend(); ++it) for (const Line& entry : (*it)->entries) {
+            if (index++ < recovery_count) continue;
             if (entry.kind == uint8_t(Kind::Tool)) outstanding.insert(entry.call);
             if (entry.kind == uint8_t(Kind::Result)) outstanding.erase(entry.call);
         }
