@@ -351,49 +351,112 @@ private:
 
 } // namespace
 
-TEST_CASE("async: a listed change has room for an agent hand") {
-    static_assert(sizeof(Listed) == 16);
-    const Listed ordinary{42, TypeId(3), 7, 0};
-    CHECK(ordinary.hand == 0);
-    const Listed own{42, TypeId(3), 7, 9};
-    CHECK(own.id == 42);
-    CHECK(own.type == TypeId(3));
-    CHECK(own.from == 7);
-    CHECK(own.hand == 9);
+// Agent `hand` runs f once in the next step.
+void by_hand(Board& board, uint16_t hand, World::SystemFn f) {
+    board->system("test.hand " + std::to_string(hand), std::move(f), once(), Author{kLocalDevice, hand});
+}
+std::vector<Edit> edits_on(OnCopy& copy) {
+    std::vector<Edit> out;
+    copy([&](World& w) {
+        pull(w);
+        out = take_edits(w);
+    });
+    return out;
+}
+const Edit* edit_of(const std::vector<Edit>& edits, uint16_t hand, Id id, TypeId type) {
+    const auto at = std::find_if(edits.begin(), edits.end(), [&](const Edit& e) { return e.hand == hand && e.id == id && e.type == type; });
+    return at == edits.end() ? nullptr : &*at;
+}
+template <class T> T value_before(const Edit& e) {
+    T value{};
+    REQUIRE(e.before.size() == sizeof(T));
+    std::memcpy(&value, e.before.data(), sizeof(T));
+    return value;
 }
 
-TEST_CASE("async: an edit describes the hand and its previous value") {
-    const Edit edit{3, Id{42}, TypeId(2), true, false, {std::byte{7}}};
-    CHECK(edit.hand == 3);
-    CHECK(edit.id == Id{42});
-    CHECK(edit.type == TypeId(2));
-    CHECK(edit.had);
-    CHECK_FALSE(edit.has);
-    REQUIRE(edit.before.size() == 1);
-    CHECK(edit.before[0] == std::byte{7});
-}
-
-TEST_CASE("async: a delayed pull merges the board's latest value over its older value") {
+TEST_CASE("async: a pull tells what agents changed by their own hand with the value before, and not what their systems change") {
     Board board;
-    Id object;
-    board.in_step([&](World& w) { object = w.create({}, t::Mass{0}); });
-    OnCopy copy(board, "reader");
-    copy([&](World& w) {
-        REQUIRE(pull(w));
-        REQUIRE(w.get<t::Mass>(object));
-        CHECK(w.get<t::Mass>(object)->kg == 0);
+    Id sun, ball, old;
+    board.in_step([&](World& w) {
+        sun = w.create({}, Look{1, 2, 3});
+        ball = w.create({}, Look{4, 5, 6}, Count{7, 8});
+        old = w.create({}, Look{9, 9, 9});
     });
-    board->system("first hand", [=](World& w) { w.set(object, t::Mass{1}); }, once(), Author{0, 1});
+    OnCopy copy(board, "companion");
+    copy([](World& w) { keep_edits(w); });
+    CHECK(edits_on(copy).empty());
+    TypeId look = kNoType, count = kNoType;
+    copy([&](World& w) { look = w.type<Look>(), count = w.type<Count>(); });
+
+    // A system of agent 3 goes on changing the ball; agent 3's own hand changes the sun twice, agent 4's once, in one pull.
+    board->system("turns", [ball](World& w) { w.set(ball, Count{w.get<Count>(ball)->made + 1, 8}); }, HowOften{}, Author{kLocalDevice, 3});
+    by_hand(board, 3, [&](World& w) { w.set(sun, Look{10, 2, 3}); });
     board->step();
-    board->system("second hand", [=](World& w) { w.set(object, t::Mass{2}); }, once(), Author{0, 2});
+    by_hand(board, 3, [&](World& w) { w.set(sun, Look{11, 2, 3}); });
+    by_hand(board, 4, [&](World& w) { w.set(sun, Look{11, 12, 3}); });
     board->step();
-    copy([&](World& w) {
-        REQUIRE(w.get<t::Mass>(object));
-        CHECK(w.get<t::Mass>(object)->kg == 0);
-        REQUIRE(pull(w));
-        REQUIRE(w.get<t::Mass>(object));
-        CHECK(w.get<t::Mass>(object)->kg == 2);
+    std::vector<Edit> edits = edits_on(copy);
+    CHECK(edits.size() == 2);
+    for (const uint16_t hand : {uint16_t(3), uint16_t(4)}) {
+        const Edit* const e = edit_of(edits, hand, sun, look);
+        REQUIRE(e);
+        CHECK(e->had);
+        CHECK(e->has);
+        CHECK(value_before<Look>(*e).size == 1);
+        CHECK(value_before<Look>(*e).hue == 2);
+    }
+
+    // Made, gone, and a component more.
+    Id moon;
+    by_hand(board, 3, [&](World& w) {
+        moon = w.create({}, Look{20, 21, 22}, Count{1, 2});
+        w.destroy(old);
+        w.set(sun, Count{3, 4});
     });
+    board->step();
+    board->step();
+    edits = edits_on(copy);
+    const Edit* made = edit_of(edits, 3, moon, kNoType);
+    REQUIRE(made);
+    CHECK_FALSE(made->had);
+    CHECK(made->has);
+    CHECK(edit_of(edits, 3, moon, look));
+    CHECK(edit_of(edits, 3, moon, count));
+    const Edit* gone = edit_of(edits, 3, old, kNoType);
+    REQUIRE(gone);
+    CHECK(gone->had);
+    CHECK_FALSE(gone->has);
+    gone = edit_of(edits, 3, old, look);
+    REQUIRE(gone);
+    CHECK_FALSE(gone->has);
+    CHECK(value_before<Look>(*gone).size == 9);
+    const Edit* more = edit_of(edits, 3, sun, count);
+    REQUIRE(more);
+    CHECK_FALSE(more->had);
+    CHECK(edits.size() == 6);
+    CHECK_FALSE(edit_of(edits, 3, ball, count));
+    board->step();
+    CHECK(edits_on(copy).empty());
+}
+
+TEST_CASE("async: run-once code that takes queries is told from a system beside it that writes the same type") {
+    Board board;
+    Id a, b;
+    board.in_step([&](World& w) {
+        a = w.create({}, Look{1, 1, 1}, t::Pos{1, 1});
+        b = w.create({}, Look{2, 2, 2}, Count{});
+    });
+    OnCopy copy(board, "companion");
+    copy([](World& w) { keep_edits(w); });
+    CHECK(edits_on(copy).empty());
+    const Author agent{kLocalDevice, 3};
+    board->system("glows", [](Query<Look, const Count> q) { q.each([](Look& l, const Count&) { l.light += 1; }); }, HowOften{}, agent);
+    board->system("grow", [](Query<Look, const t::Pos> q) { q.each([](Look& l, const t::Pos&) { l.size = 5; }); }, once(), agent);
+    board->step();
+    const std::vector<Edit> edits = edits_on(copy);
+    CHECK(edits.size() == 1);
+    CHECK(edits[0].id == a);
+    CHECK(value_before<Look>(edits[0]).size == 1);
 }
 
 TEST_CASE("async: a system on a copy changes the board while steps run late") {

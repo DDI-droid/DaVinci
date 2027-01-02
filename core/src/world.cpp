@@ -784,6 +784,7 @@ World::System& World::hand_over(SystemList::const_iterator at, Author author) {
         insert(std::next(at), std::move(mine));
     }
     s.author = author;
+    s.hand = 0;
     return s;
 }
 
@@ -1053,9 +1054,26 @@ void World::write_as(Author author) {
     author_ = author;
 }
 
+// What an agent's run-once code changes is collected by itself, so it can be told from what a system of the same agent changes.
+size_t World::begin_by_hand(const System& s) {
+    if (!beside_ || publishing_ || !s.how_often.once || !s.author.agent) return kNotByHand;
+    collect(author_);
+    by_hand_.push_back({s.author.agent, changes_.size(), changes_.size(), ops_.size(), ops_.size()});
+    return by_hand_.size() - 1;
+}
+
+void World::end_by_hand(size_t at) {
+    if (at == kNotByHand) return;
+    collect(author_);
+    by_hand_[at].changes_end = changes_.size();
+    by_hand_[at].ops_end = ops_.size();
+}
+
 // A system whose work wasn't done stays due.
 void World::run_one(System& s) {
     if (!may_run(s)) return;
+    const size_t hand = begin_by_hand(s);
+    const detail::AtEnd end([this, hand] { end_by_hand(hand); });
     write_as(s.author);
     s.set_again = still_due_ = false;
     runs_once_ = s.how_often.once;
@@ -1150,6 +1168,7 @@ void World::step() {
     s_->give_back();
     ++s_->step;
     if (beside_) beside_->after_step();
+    by_hand_.clear();
     heard_.clear();
 }
 

@@ -201,6 +201,8 @@ public:
     void push();
     bool wait(Id entity, double seconds);
     void tell_author(const std::string& text) { lines_.push_back(text); }
+    void keep_edits() { keeps_edits_ = true; }
+    std::vector<Edit> take_edits() { return std::exchange(edits_, {}); }
 
 private:
     // One thing as the board had it: an entity and its parent, or a value, whose bytes are in bytes_.
@@ -221,7 +223,24 @@ private:
         std::vector<std::byte> bytes;
     };
 
+    // A change as it was listed, and what went when it came. Either may come one pull before the other, so both stay until the end of the next.
+    struct Listing {
+        uint16_t hand;
+        Key key;
+        uint64_t pull;
+    };
+    struct Was {
+        bool had = false;
+        uint64_t pull = 0;
+        std::vector<std::byte> before;
+        // An entity that went: what it had.
+        std::vector<std::pair<TypeId, std::vector<std::byte>>> parts;
+    };
+
     bool stopped() const { return b_.stop.load() != Stop::No; }
+    Was* remember(Id id, TypeId t, bool had);
+    void remember_gone(Id id);
+    void find_edits();
     void take_own();
     void next_ids();
     void same_types();
@@ -318,6 +337,12 @@ private:
     // Who belongs under a parent that isn't here yet.
     std::unordered_map<Id, Id, IdHash> unplaced_;
 
+    bool keeps_edits_ = false;
+    uint64_t pulls_ = 0;
+    std::vector<Listing> listings_;
+    std::unordered_map<Key, Was, KeyHash> was_;
+    std::vector<Edit> edits_;
+
     // The frame being written, how much was handed in, and the types the board was told of.
     Writer frame_;
     uint64_t handed_ = 0;
@@ -404,6 +429,7 @@ bool Copy::pull() {
     // By now the board has what was put here; what was read goes too.
     if (payloads_.empty() && b_.written.load() == handed_) w_->payloads().sweep(~uint64_t(0), 0);
     asked_.clear();
+    ++pulls_;
     take_own();
     same_types();
     const uint64_t next = mine_.next_counter(mine_.device);
@@ -413,6 +439,7 @@ bool Copy::pull() {
     if (do_part()) do_part();
     b_.asleep.store(Asleep::No);
     place_the_rest();
+    if (keeps_edits_) find_edits();
     forget_marks(mine_);
     forget_marks(theirs_);
     // The board's entities raised it past the system's own ids.
@@ -503,6 +530,7 @@ bool Copy::read_changes(Id waits_on) {
     for (const Listed& e : changes_) {
         const bool others = by_others(e.from);
         (others ? news_ : rest_).add(Id(e.id), e.type);
+        if (keeps_edits_ && e.hand) listings_.push_back({e.hand, {Id(e.id), e.type}, pulls_});
         news |= others && (!waits_on || waits_on.v == e.id);
     }
     return news;
@@ -650,6 +678,7 @@ bool Copy::merge_entity(const Got& g) {
     const bool flying = flying_.fields({g.id});
     if (!g.has) {
         if (flying) return true;
+        remember_gone(g.id);
         theirs_.destroy(g.id);
         mine_.destroy(g.id);
         return true;
@@ -657,6 +686,7 @@ bool Copy::merge_entity(const Got& g) {
     const bool known = theirs_.alive(g.id);
     if (flying) return !known;
     if (!known) {
+        remember(g.id, kNoType, false);
         theirs_.create_with_id(g.id);
         mine_.create_with_id(g.id);
     }
@@ -672,6 +702,8 @@ void Copy::merge_value(Id id, TypeId t, bool has, const std::byte* value) {
     const TypeInfo& type = mine_.type(t);
     auto* had = static_cast<std::byte*>(theirs_.get(id, t));
     auto* now = static_cast<std::byte*>(mine_.get(id, t));
+    if (had ? !has || !same_value(type, had, value) : has)
+        if (Was* const was = remember(id, t, had != nullptr); was && had) was->before.assign(had, had + type.size);
     if (!has) {
         if (had && now && same_value(type, had, now)) mine_.remove(id, t);
         theirs_.remove(id, t);
@@ -702,6 +734,10 @@ bool Copy::move(Id id, Id parent) {
         unplaced_[id] = parent;
         return false;
     }
+    if (Was* const before = remember(id, kNoType, true)) {
+        const auto* bytes = reinterpret_cast<const std::byte*>(&was);
+        before->before.assign(bytes, bytes + sizeof(was));
+    }
     if (mine_.alive(id) && mine_.parent(id) == was) mine_.set_parent(id, mine_.alive(parent) ? parent : Id{});
     return true;
 }
@@ -713,6 +749,53 @@ void Copy::place_the_rest() {
     }
     // The parents of the rest come with the next pull.
     for (const auto& [id, parent] : std::exchange(unplaced_, {})) rest_.add(id);
+}
+
+// What goes in this pull, the first time it does; none for what a copy of everything brings.
+Copy::Was* Copy::remember(Id id, TypeId t, bool had) {
+    if (!keeps_edits_ || everything_) return nullptr;
+    const auto [at, first] = was_.try_emplace({id, t});
+    if (!first) return nullptr;
+    at->second.had = had;
+    at->second.pull = pulls_;
+    return &at->second;
+}
+
+void Copy::remember_gone(Id id) {
+    if (!theirs_.alive(id)) return;
+    Was* const was = remember(id, kNoType, true);
+    if (!was) return;
+    for (const TypeId t : components_of(theirs_, id)) {
+        const auto* bytes = static_cast<const std::byte*>(theirs_.get(id, t));
+        was->parts.push_back({t, {bytes, bytes + theirs_.type(t).size}});
+    }
+}
+
+void Copy::find_edits() {
+    std::set<std::pair<uint16_t, Key>> told;
+    std::set<Key> found;
+    const auto tell = [&](uint16_t hand, const Key& k, bool had, std::vector<std::byte> before) {
+        const bool here = theirs_.alive(k.id);
+        if (told.insert({hand, k}).second) edits_.push_back({hand, k.id, k.type, had, here && (k.type == kNoType || theirs_.get(k.id, k.type)), std::move(before)});
+    };
+    std::erase_if(listings_, [&](const Listing& l) {
+        Key k = l.key;
+        if (k.type != kNoType && k.type >= type_of_.size()) return l.pull < pulls_;
+        if (k.type != kNoType) k.type = ours(type_of_[k.type]);
+        const auto at = was_.find(k);
+        if (at == was_.end()) return l.pull < pulls_;
+        found.insert(k);
+        const Was& was = at->second;
+        tell(l.hand, k, was.had, was.before);
+        for (const auto& [t, before] : was.parts) tell(l.hand, {k.id, t}, true, before);
+        if (k.type != kNoType || was.had || !theirs_.alive(k.id)) return true;
+        for (const TypeId t : components_of(theirs_, k.id)) {
+            found.insert({k.id, t});
+            tell(l.hand, {k.id, t}, false, {});
+        }
+        return true;
+    });
+    std::erase_if(was_, [&](const auto& entry) { return entry.second.pull < pulls_ || found.contains(entry.first); });
 }
 
 void Copy::deliver() {
@@ -992,6 +1075,8 @@ void push(World& w) { Copy::of(w).push(); }
 bool wait(World& w, Id entity, double seconds) { return Copy::of(w).wait(entity, seconds); }
 bool wait(World& w, double seconds) { return Copy::of(w).wait({}, seconds); }
 void tell_author(World& w, const std::string& text) { Copy::of(w).tell_author(text); }
+void keep_edits(World& w) { Copy::of(w).keep_edits(); }
+std::vector<Edit> take_edits(World& w) { return Copy::of(w).take_edits(); }
 
 size_t copy_block_bytes() { return sizeof(CopyBlock); }
 
