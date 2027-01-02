@@ -7,8 +7,20 @@
 #include <vector>
 
 #include "agent/model.hpp"
+#include "davinci/world.hpp"
 
 namespace dv::agents::work {
+
+enum class Status : uint8_t { Running, Waiting, Checking, Done, Stopped };
+struct Work {
+    Id ipad;
+    Hash128 name, question, wrong, report;
+    uint64_t version = 0;
+    uint8_t state = uint8_t(Status::Running), finished = 0, tries = 0;
+};
+// Called on the owning board, outside a query; a null result means the caller must retry or report failure.
+Id send_named(World& w, Id main, Id interaction, std::string_view name, std::string_view text);
+bool stop_named(World& w, Id interaction, std::string_view name);
 
 struct Send { std::string work, text; };
 struct Act { std::string op, id, values_json; };
@@ -53,3 +65,6 @@ private:
 };
 
 } // namespace dv::agents::work
+
+DV_FIELDS(dv::agents::work::Work, ipad, name, question, wrong, report, version, state, finished, tries)
+DV_SPARSE_LOCAL_SAVED(dv::agents::work::Work)
