@@ -21,4 +21,5 @@ jobs:
       - name: Build
         run: cmake --build build --target dv_tests -j 4
       - name: DNS and retry red tests
-        run: ./build/tests/dv_tests '-tc=model streams: asynchronous DNS*,model streams: OpenAI millisecond*'
+        run: |
+          ./build/tests/dv_tests '-tc=model streams: asynchronous DNS*,model streams: OpenAI millisecond*'
