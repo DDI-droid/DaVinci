@@ -1028,7 +1028,7 @@ TEST_CASE("model streams: a form speaks say once before its actions arrive") {
     rest += claude ? "data: {\"type\":\"message_stop\"}\n\n" : "data: {\"type\":\"response.completed\",\"response\":{}}\n\n";
     model_test::Server server(std::vector<model_test::Reply>{{first, 200, {}, false, {rest}}});
     REQUIRE(server.ready());
-    ModelSettings settings;
+    FixtureSettings settings;
     settings.model = "fixture-model";
     settings.base_url = server.url();
     settings.key_environment = kFixtureVariable;
