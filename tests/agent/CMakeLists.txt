@@ -29,6 +29,7 @@ add_executable(dv_code_process_tests
   calls_test.cpp
   changed_component_test.cpp
   cli_test.cpp
+  view_pty_test.cpp
   commands_test.cpp
   compiled_code_test.cpp
   create_test.cpp
@@ -52,7 +53,7 @@ add_executable(dv_code_process_tests
   tree_systems_test.cpp
   turns_test.cpp
 )
-target_link_libraries(dv_code_process_tests PRIVATE dv_code_process dv_pairing dv_quic dv_doctest dv_warnings)
+target_link_libraries(dv_code_process_tests PRIVATE dv_code_process dv_pairing dv_quic dv_doctest dv_warnings util)
 target_include_directories(dv_code_process_tests PRIVATE ${PROJECT_SOURCE_DIR}/tests)
 target_include_directories(dv_code_process_tests SYSTEM PRIVATE ${PROJECT_SOURCE_DIR}/third_party/mdns)
 # With what runs agents' code on an iPad, an iPad of the tests runs it too.
@@ -79,7 +80,7 @@ if(TARGET dv_stream)
   endif()
 endif()
 target_compile_definitions(dv_code_process_tests PRIVATE DV_TEST_CODE_PROCESS="$<TARGET_FILE:dv_agent_test_code_process>" DV_AGENT_PROCESS_BIN="$<TARGET_FILE:davinci-agent-process>" DV_TEST_ASYNC_SYSTEM="$<TARGET_FILE:dv_agent_test_async_system>"
-                                                  DV_CLANG_CLI="$<TARGET_FILE:davinci-clang>" DV_NODE="$<TARGET_FILE:davinci-node>"
+                                                  DV_CLANG_CLI="$<TARGET_FILE:davinci-clang>" DV_NODE="$<TARGET_FILE:davinci-node>" DV_VIEW="$<TARGET_FILE:davinci>"
                                                   DV_ASSETS_DIR="${PROJECT_SOURCE_DIR}/assets" DV_TESTS_DIR="${PROJECT_SOURCE_DIR}/tests"
                                                   DV_CODE_PROCESS_BIN="$<TARGET_FILE:davinci-code-process>"
                                                   DV_TEST_AGENT_PROCESS="$<TARGET_FILE:dv_test_agent_process>" DV_PLAYED_AGENT_PROCESS="$<TARGET_FILE:dv_played_agent_process>")
