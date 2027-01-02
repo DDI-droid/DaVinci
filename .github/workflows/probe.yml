@@ -12,7 +12,7 @@ jobs:
       - name: Toolchain
         run: brew install ninja llvm@18 openssl@3
       - name: Configure
-        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DDV_WERROR=ON -DDV_BUILD_NODE=ON -DDV_BUILD_TESTS=ON -DDV_BUILD_BENCH=OFF -DDV_BUILD_CODE_PROCESS=ON -DDV_LLVM_CONFIG=$(brew --prefix llvm@18)/bin/llvm-config -DOPENSSL_ROOT_DIR=$(brew --prefix openssl@3)
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DDV_WERROR=ON -DDV_BUILD_NODE=ON -DDV_BUILD_TESTS=ON -DDV_BUILD_BENCH=OFF -DDV_BUILD_QUIC=ON -DDV_BUILD_CODE_PROCESS=ON -DDV_LLVM_CONFIG=$(brew --prefix llvm@18)/bin/llvm-config -DOPENSSL_ROOT_DIR=$(brew --prefix openssl@3)
       - name: Build interaction tests
         run: cmake --build build --target dv_code_process_tests
       - name: Run interaction and agent tests
