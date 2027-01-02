@@ -195,6 +195,22 @@ Opening watch(quic_test::Machine& pad, Clock::time_point began, size_t strokes) 
 
 } // namespace
 
+TEST_CASE("cluster list: a new link receives an initial snapshot without asking") {
+    const Cluster cluster;
+    const Node node({}, cluster.log, kCompileMs, kForIPads);
+    Asking arriving(pairing_in(cluster.log), kOne);
+    REQUIRE(within(kPatience, [&] {
+        while (auto news = arriving.link.poll()) {
+            if (news->number != 0) continue;
+            const auto found = std::find_if(news->machines.begin(), news->machines.end(), [](const auto& machine) {
+                return machine.kind == dv::MachineKind::IPad && machine.connected;
+            });
+            if (found != news->machines.end()) return true;
+        }
+        return false;
+    }));
+}
+
 TEST_CASE("cluster list: another iPad comes and goes") {
     const Cluster cluster;
     const Node node({}, cluster.log, kCompileMs, kForIPads);

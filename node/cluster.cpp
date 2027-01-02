@@ -51,7 +51,7 @@ void Cluster::poll() {
             const auto& status = statuses[i];
             if (status.kind == net::LinkStatusKind::Candidate) devices_[status.link].key = net::key_fingerprint(status.peer_key);
             else if (auto at = devices_.find(status.link); at != devices_.end()) {
-                if (status.kind == net::LinkStatusKind::Up) at->second.connected = true;
+                if (status.kind == net::LinkStatusKind::Up) { at->second.connected = true; at->second.needs_initial = true; }
                 else if (status.kind == net::LinkStatusKind::Down || status.kind == net::LinkStatusKind::Error) at->second.connected = false;
             }
         }
@@ -59,6 +59,10 @@ void Cluster::poll() {
     for (auto at = devices_.begin(); at != devices_.end();) {
         if (hear(at->first, at->second)) {
             Device& device = at->second;
+            if (device.connected && device.paired && device.needs_initial && !latest_.empty()) {
+                device.pending = latest_;
+                device.needs_initial = false;
+            }
             if (device.connected && !device.pending.empty() && net::send_message(stack_, at->first, device.pending)) device.pending.clear();
             ++at;
             continue;
@@ -69,9 +73,9 @@ void Cluster::poll() {
 }
 
 void Cluster::tell(const net::Answer& news) {
-    const auto message = net::bytes_of(news);
+    latest_ = net::bytes_of(news);
     for (auto& [link, device] : devices_)
-        if (device.paired && device.connected) device.pending = message;
+        if (device.paired && device.connected) device.pending = latest_;
 }
 
 bool Cluster::is_node(net::LinkId device) const {

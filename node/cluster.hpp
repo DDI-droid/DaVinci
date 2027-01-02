@@ -39,7 +39,7 @@ public:
 private:
     struct Device {
         std::string key;
-        bool paired = false, connected = false;
+        bool paired = false, connected = false, needs_initial = true;
         std::vector<std::byte> pending;
         net::MessageReader reader;
     };
@@ -54,6 +54,7 @@ private:
     Asked asked_;
     net::QuicStack stack_;
     std::unordered_map<net::LinkId, Device> devices_;
+    std::vector<std::byte> latest_;
 };
 
 } // namespace dv::node_process
