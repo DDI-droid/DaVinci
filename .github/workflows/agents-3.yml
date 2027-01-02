@@ -22,4 +22,5 @@ jobs:
       - name: Build
         run: cmake --build build --target dv_code_process_tests -j 4
       - name: Defaults
-        run: timeout 1200 stdbuf -oL ./build/tests/agent/dv_code_process_tests --duration=true '-tc=agent loop: real process takes its model defaults at startup'
+        run: |
+          timeout 1200 stdbuf -oL ./build/tests/agent/dv_code_process_tests --duration=true '-tc=agent loop: real process takes its model defaults at startup'
