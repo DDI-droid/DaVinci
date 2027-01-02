@@ -372,10 +372,12 @@ int main(int argc, char** argv) {
     std::atomic<bool> stop_clock{false};
     std::thread clock([&] {
         while (!stop_clock.load()) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(std::max(1, 1000 / opening::fps)));
+            bool playing;
+            { std::lock_guard lock(shared.mutex); playing = shared.opening; }
+            std::this_thread::sleep_for(playing ? std::chrono::nanoseconds(1000000000LL / opening::fps) : std::chrono::seconds(1));
             {
                 std::lock_guard lock(shared.mutex);
-                if (shared.opening && ++shared.view.opening_frame >= opening::frames - 1) shared.opening = false;
+                if (playing && shared.opening && ++shared.view.opening_frame >= opening::frames - 1) shared.opening = false;
             }
             if (!stop_clock.load()) app.PostEvent(ftxui::Event::Custom);
         }

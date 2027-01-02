@@ -12,8 +12,9 @@ using namespace dv::agent_view;
 
 namespace {
 
-std::vector<std::string> picture(const View& view, int width) {
-    ftxui::Screen screen(width, 12);
+std::vector<std::string> picture(View view, int width, int height = 12) {
+    view.terminal_width = width;
+    ftxui::Screen screen(width, height);
     ftxui::Render(screen, draw(view, ftxui::text("> /")));
     std::vector<std::string> lines;
     for (int y = 0; y < screen.dimy(); ++y) {
@@ -27,22 +28,23 @@ std::vector<std::string> picture(const View& view, int width) {
 
 } // namespace
 
-TEST_CASE("agent view opening: stand-in first and last frames") {
+TEST_CASE("agent view opening: first and last supplied frames") {
     const auto first = opening::frame(0);
     const auto last = opening::frame(opening::frames - 1);
-    REQUIRE(first.size() == 1);
-    REQUIRE(last.size() == 1);
-    CHECK(first[0] == "D                   ");
-    CHECK(last[0] == "DaVinci Engine      ");
+    REQUIRE(first.size() == 20);
+    REQUIRE(last.size() == 20);
+    CHECK(first[0] == std::string(120, ' '));
+    CHECK(last[7].find("10011") != std::string::npos);
 }
 
 TEST_CASE("agent view drawing: home at 80 and 120 columns") {
     View view;
-    for (int width : {80, 120}) {
-        const auto lines = picture(view, width);
-        CHECK(lines[0] == "DaVinci Engine");
-        CHECK(lines[2] == "Cluster status unavailable");
-    }
+    auto lines = picture(view, 80, 30);
+    CHECK(lines[0] == "DaVinci Engine");
+    CHECK(lines[2] == "Cluster status unavailable");
+    lines = picture(view, 120, 30);
+    CHECK(lines[7].find("10011") != std::string::npos);
+    CHECK(lines[21] == "Cluster status unavailable");
 }
 
 TEST_CASE("agent view drawing: conversation at 40, 80 and 120 columns") {

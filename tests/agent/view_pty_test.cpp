@@ -95,6 +95,7 @@ TEST_CASE("agent view terminal: live answer and navigation leave the node runnin
 
     Terminal terminal(DV_VIEW);
     REQUIRE(terminal.sees("DaVinci Engine"));
+    terminal.send("x");
     terminal.send("/main\r");
     REQUIRE(terminal.sees("Boards"));
     terminal.send("\r");
