@@ -39,7 +39,7 @@ public:
 private:
     struct Device {
         std::string key;
-        bool paired = false;
+        bool paired = false, connected = false;
         net::MessageReader reader;
     };
     bool hear(net::LinkId link, Device& device);

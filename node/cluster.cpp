@@ -47,8 +47,14 @@ void Cluster::poll() {
     std::array<net::LinkStatus, 64> statuses;
     for (std::size_t count = statuses.size(); count == statuses.size();) {
         count = stack_.poll_status(statuses);
-        for (std::size_t i = 0; i < count; ++i)
-            if (statuses[i].kind == net::LinkStatusKind::Candidate) devices_[statuses[i].link].key = net::key_fingerprint(statuses[i].peer_key);
+        for (std::size_t i = 0; i < count; ++i) {
+            const auto& status = statuses[i];
+            if (status.kind == net::LinkStatusKind::Candidate) devices_[status.link].key = net::key_fingerprint(status.peer_key);
+            else if (auto at = devices_.find(status.link); at != devices_.end()) {
+                if (status.kind == net::LinkStatusKind::Up) at->second.connected = true;
+                else if (status.kind == net::LinkStatusKind::Down || status.kind == net::LinkStatusKind::Error) at->second.connected = false;
+            }
+        }
     }
     for (auto at = devices_.begin(); at != devices_.end();) {
         if (hear(at->first, at->second)) {
@@ -62,7 +68,7 @@ void Cluster::poll() {
 
 void Cluster::tell(const net::Answer& news) {
     for (const auto& [link, device] : devices_)
-        if (device.paired) answer(link, news);
+        if (device.paired && device.connected) answer(link, news);
 }
 
 bool Cluster::is_node(net::LinkId device) const {
@@ -80,7 +86,9 @@ std::vector<net::ClusterMachine> Cluster::machines(const std::function<std::vect
     std::vector<net::ClusterMachine> result;
     for (const pairing::Device& device : paired) {
         auto boards = boards_for(device.key);
-        const bool connected = !boards.empty() || std::any_of(devices_.begin(), devices_.end(), [&](const auto& item) { return item.second.paired && item.second.key == device.key; });
+        const bool connected = !boards.empty() || std::any_of(devices_.begin(), devices_.end(), [&](const auto& item) {
+            return item.second.paired && item.second.connected && item.second.key == device.key;
+        });
         Presence& status = presence_[device.key];
         if (connected != status.connected) { status.connected = connected; status.since_ms = now; }
         net::ClusterMachine machine;
