@@ -49,3 +49,32 @@ TEST_CASE("agent tools: a missing file returns an error to the calling model") {
     CHECK(result_call == tool_call);
     CHECK_FALSE(result.empty());
 }
+
+TEST_CASE("agent tools: send delivers to a child agent") {
+    HostSettings settings = test_settings();
+    settings.agent_program = DV_PLAYED_AGENT_PROCESS;
+    AgentBoard board(settings);
+    REQUIRE(board.attach());
+    Id main;
+    board.world->query<const agents::Identity>().each([&](Id id, const agents::Identity& identity) {
+        if (!identity.ipad) main = id;
+    });
+    REQUIRE(main);
+    const Id child = board.world->create(main, agents::Identity{});
+    agents::ModelScript script;
+    const std::string call = R"({"name":"send","arguments":{"agent":)" + std::to_string(child.v) + R"(,"text":"hello child"}})";
+    script.calls = {{{0, agents::ModelEventKind::Tool, {}, call}}};
+    const auto encoded = agents::encode_script(script);
+    auto identity = *board.world->get<agents::Identity>(main);
+    identity.model = board.world->payloads().put(encoded.data(), encoded.size(), board.world->step_number());
+    board.world->set(main, identity);
+    REQUIRE(agents::send(*board.world, main, board.counted, "send to the child"));
+    REQUIRE(board.step_until([&] {
+        const auto* history = board.world->get<agents::History>(child);
+        if (!history || !history->last) return false;
+        const auto* entry = board.world->get<agents::Entry>(history->last);
+        if (!entry || entry->from != main || entry->kind != uint8_t(agents::Kind::Message)) return false;
+        const auto* body = board.world->payloads().get(entry->text);
+        return body && std::string(reinterpret_cast<const char*>(body->data()), body->size()) == "hello child";
+    }));
+}

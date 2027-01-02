@@ -16,12 +16,25 @@ namespace {
 
 struct Call { uint64_t number; std::string text; };
 
-std::string unavailable(const std::string& text) {
+std::string dispatch(World& w, Id agent, const std::string& text) {
     const auto json = nlohmann::json::parse(text, nullptr, false);
     if (!json.is_object() || !json.contains("name") || !json["name"].is_string() ||
         !json.contains("arguments") || !json["arguments"].is_object())
         return "Invalid tool call: expected a name and an arguments object.";
-    return "Tool unavailable: " + json["name"].get<std::string>() + ".";
+    const std::string name = json["name"].get<std::string>();
+    const auto& args = json["arguments"];
+    if (name == "send") {
+        if (!args.contains("agent") || !args["agent"].is_number_unsigned() ||
+            !args.contains("text") || !args["text"].is_string())
+            return "Invalid send: provide an agent ID and text.";
+        const Id target{args["agent"].get<uint64_t>()};
+        const Identity* identity = w.get<Identity>(target);
+        if (!identity || identity->ipad || (w.parent(target) != agent && w.parent(agent) != target))
+            return "No such related agent.";
+        if (!send(w, target, agent, args["text"].get<std::string>())) return "Could not send the message.";
+        return "Message sent.";
+    }
+    return "Tool unavailable: " + name + ".";
 }
 
 } // namespace
@@ -59,7 +72,7 @@ void tools(World& w, Id agent, Id boundary) {
             seen = last;
             for (auto it = calls.rbegin(); it != calls.rend(); ++it) {
                 if (answered.contains(it->number)) continue;
-                send(w, agent, {}, unavailable(it->text), it->number, uint8_t(Kind::Result));
+                send(w, agent, {}, dispatch(w, agent, it->text), it->number, uint8_t(Kind::Result));
                 sent = true;
             }
         }
