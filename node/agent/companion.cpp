@@ -42,6 +42,12 @@ bool within(const std::vector<std::string>& wanted, const std::vector<std::strin
 
 } // namespace
 
+LookUse look_use(Stand began, Stand now, bool was_open) {
+    if (began == now) return LookUse::Fresh;
+    if (began.person_lines != now.person_lines || was_open) return LookUse::Ignore;
+    return LookUse::FirstQuestion;
+}
+
 bool stands(std::string_view quote, std::span<const std::string> lines) {
     std::vector<std::vector<std::string>> prepared;
     prepared.reserve(lines.size());
