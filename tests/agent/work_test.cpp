@@ -117,6 +117,40 @@ TEST_CASE("work: structured turns are validated before applying anything") {
     CHECK(agents::work::interaction_form(false).find("remember") != std::string::npos);
 }
 
+TEST_CASE("work: named messages reuse active work and carry an open question") {
+    auto w = World::create(0);
+    agents::install(*w);
+    const Id main = w->create({}, agents::Identity{});
+    const Id ipad_a = w->create(), ipad_b = w->create();
+    agents::Identity a, b;
+    a.ipad = ipad_a;
+    b.ipad = ipad_b;
+    const Id first = w->create(main, a), second = w->create(main, b);
+    const Id sun = agents::work::send_named(*w, main, first, "Warm Sun", "Make a sun");
+    REQUIRE(sun);
+    REQUIRE(w->get<agents::work::Work>(sun));
+    CHECK(w->get<agents::work::Work>(sun)->ipad == ipad_a);
+    auto data = *w->get<agents::work::Work>(sun);
+    const std::string question = "What colour?";
+    data.question = w->payloads().put(question.data(), question.size(), w->step_number());
+    w->set(sun, data);
+    CHECK(agents::work::send_named(*w, main, second, "warm-sun", "Yellow") == sun);
+    const auto* history = w->get<agents::History>(sun);
+    REQUIRE(history);
+    const auto* last = w->get<agents::Entry>(history->last);
+    REQUIRE(last);
+    const auto* body = w->payloads().get(last->text);
+    REQUIRE(body);
+    CHECK(std::string(reinterpret_cast<const char*>(body->data()), body->size()) == "Yellow [said while this was open: What colour?]");
+    CHECK(last->from == second);
+    CHECK(agents::work::stop_named(*w, first, "WARM SUN"));
+    CHECK(w->get<agents::work::Work>(sun)->state == uint8_t(agents::work::Status::Stopped));
+    const Id again = agents::work::send_named(*w, main, second, "warm sun", "Start again");
+    CHECK(again);
+    CHECK(again != sun);
+    CHECK(w->get<agents::work::Work>(again)->ipad == ipad_b);
+}
+
 TEST_CASE("work: supporting quotes must come from the person's lines") {
     const std::vector<std::string> lines{"A: Make the sun a warm yellow", "B: Put it at the top"};
     CHECK(agents::work::stands("make sun yellow", lines));

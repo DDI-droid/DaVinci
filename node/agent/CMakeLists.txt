@@ -34,6 +34,7 @@ add_library(dv_code_process STATIC
   turn_commands.cpp
   turns.cpp
   wire.cpp
+  work.cpp
 )
 target_include_directories(dv_code_process PUBLIC ${PROJECT_SOURCE_DIR}/node)
 find_package(Threads REQUIRED)
