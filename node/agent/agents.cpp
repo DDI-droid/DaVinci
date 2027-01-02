@@ -1,6 +1,7 @@
 #include "agent/agents.hpp"
 
 #include <chrono>
+#include <nlohmann/json.hpp>
 
 #include "davinci/bytes.hpp"
 #include "davinci/payloads.hpp"
@@ -61,6 +62,11 @@ void install(World& w) {
                 id = previous->previous;
             }
             if (answered) {
+                const auto parsed = nlohmann::json::parse(tool, nullptr, false);
+                if (parsed.is_object()) {
+                    const auto name = parsed.find("name");
+                    if (name != parsed.end() && name->is_string()) tool = name->get<std::string>();
+                }
                 std::string value = tool.empty() ? "Tool" : tool;
                 value += ": ";
                 if (!body->empty()) value.append(reinterpret_cast<const char*>(body->data()), body->size());
