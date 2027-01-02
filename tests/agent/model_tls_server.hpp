@@ -26,17 +26,18 @@ public:
         EVP_PKEY_CTX* generator = EVP_PKEY_CTX_new_id(EVP_PKEY_EC, nullptr);
         EVP_PKEY* key = nullptr;
         X509* certificate = X509_new();
+        X509_NAME* subject = X509_NAME_new();
         X509_EXTENSION* extension = nullptr;
-        if (!generator || !certificate || EVP_PKEY_keygen_init(generator) <= 0 ||
+        if (!generator || !certificate || !subject || EVP_PKEY_keygen_init(generator) <= 0 ||
             EVP_PKEY_CTX_set_ec_paramgen_curve_nid(generator, NID_X9_62_prime256v1) <= 0 || EVP_PKEY_keygen(generator, &key) <= 0)
             goto done;
         if (X509_set_version(certificate, 2) != 1 || ASN1_INTEGER_set(X509_get_serialNumber(certificate), 1) != 1 ||
             !X509_gmtime_adj(X509_getm_notBefore(certificate), -60) || !X509_gmtime_adj(X509_getm_notAfter(certificate), 3600) ||
             X509_set_pubkey(certificate, key) != 1)
             goto done;
-        if (X509_NAME_add_entry_by_txt(X509_get_subject_name(certificate), "CN", MBSTRING_ASC,
+        if (X509_NAME_add_entry_by_txt(subject, "CN", MBSTRING_ASC,
                                        reinterpret_cast<const unsigned char*>("local fixture"), -1, -1, 0) != 1 ||
-            X509_set_issuer_name(certificate, X509_get_subject_name(certificate)) != 1)
+            X509_set_subject_name(certificate, subject) != 1 || X509_set_issuer_name(certificate, subject) != 1)
             goto done;
         extension = X509V3_EXT_conf_nid(nullptr, nullptr, NID_subject_alt_name,
                                         const_cast<char*>(wrong_host ? "IP:127.0.0.2" : "IP:127.0.0.1"));
@@ -64,6 +65,7 @@ public:
         worker_ = std::thread([this] { serve(); });
     done:
         X509_EXTENSION_free(extension);
+        X509_NAME_free(subject);
         X509_free(certificate);
         EVP_PKEY_free(key);
         EVP_PKEY_CTX_free(generator);
