@@ -18,6 +18,26 @@ TEST_CASE("model streams: agent settings cannot name credentials or an address")
     CHECK(restricted.template operator()<ModelSettings>());
 }
 
+TEST_CASE("model streams: maker routes are separate from saved settings") {
+    ModelRoutes routes{{"fixture-claude", "http://127.0.0.1:1"}, {"fixture-openai", "http://127.0.0.1:2"}};
+    const auto encoded = encode_model_routes(routes);
+    ModelRoutes decoded;
+    REQUIRE(decode_model_routes(encoded, decoded));
+    CHECK(decoded.claude.key == routes.claude.key);
+    CHECK(decoded.claude.base_url == routes.claude.base_url);
+    CHECK(decoded.openai.key == routes.openai.key);
+    CHECK(decoded.openai.base_url == routes.openai.base_url);
+    auto truncated = encoded;
+    truncated.pop_back();
+    CHECK_FALSE(decode_model_routes(truncated, decoded));
+    ModelSettings settings;
+    settings.provider = "claude";
+    settings.model = "fixture-model";
+    auto saved = encode_model_settings(settings);
+    saved.push_back(std::byte{0});
+    CHECK(model_factory()(saved) == nullptr);
+}
+
 TEST_CASE("model streams: asynchronous DNS uses no resolver worker thread") {
     const curl_version_info_data* info = curl_version_info(CURLVERSION_NOW);
     REQUIRE(info);
