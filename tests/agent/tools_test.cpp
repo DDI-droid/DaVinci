@@ -1,4 +1,6 @@
 #include <algorithm>
+#include <fstream>
+#include <iterator>
 #include <string>
 #include <vector>
 
@@ -48,6 +50,41 @@ TEST_CASE("agent tools: a missing file returns an error to the calling model") {
     REQUIRE(board.step_until(seen));
     CHECK(result_call == tool_call);
     CHECK_FALSE(result.empty());
+    CHECK(result.find("unavailable") == std::string::npos);
+}
+
+TEST_CASE("agent tools: write_file creates a board file") {
+    HostSettings settings = test_settings();
+    settings.agent_program = DV_PLAYED_AGENT_PROCESS;
+    AgentBoard board(settings);
+    REQUIRE(board.attach());
+    Id agent;
+    board.world->query<const agents::Identity>().each([&](Id id, const agents::Identity& identity) {
+        if (!identity.ipad) agent = id;
+    });
+    REQUIRE(agent);
+    agents::ModelScript script;
+    script.calls = {{{0, agents::ModelEventKind::Tool, {}, R"({"name":"write_file","arguments":{"path":"tools-output.txt","text":"saved content"}})"}}};
+    const auto encoded = agents::encode_script(script);
+    auto identity = *board.world->get<agents::Identity>(agent);
+    identity.model = board.world->payloads().put(encoded.data(), encoded.size(), board.world->step_number());
+    board.world->set(agent, identity);
+    REQUIRE(agents::send(*board.world, agent, board.counted, "write the file"));
+    REQUIRE(board.step_until([&] {
+        const auto* history = board.world->get<agents::History>(agent);
+        if (!history) return false;
+        for (Id id = history->last; id;) {
+            const auto* entry = board.world->get<agents::Entry>(id);
+            if (!entry) return false;
+            if (entry->kind == uint8_t(agents::Kind::Result)) return true;
+            id = entry->previous;
+        }
+        return false;
+    }));
+    std::ifstream file(board.dir.path + "/tools-output.txt");
+    std::string content((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+    CHECK(file.good() || file.eof());
+    CHECK(content == "saved content");
 }
 
 TEST_CASE("agent tools: send delivers to a child agent") {
