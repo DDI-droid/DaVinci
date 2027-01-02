@@ -70,6 +70,7 @@ std::string run(const Json& request) {
     if (path.empty() || path.find('\0') != std::string::npos) return "Error: invalid file_path.";
     if (name != "read" && name != "write" && name != "edit") return "Error: invalid file operation.";
     if (name == "write" && (!args.contains("content") || !args["content"].is_string())) return "Error: provide content.";
+    if (name == "write" && args["content"].get_ref<const std::string&>().size() > kMaxFile) return "Error: file is too large.";
     if (name == "edit" && (!args.contains("old_string") || !args["old_string"].is_string() ||
                             !args.contains("new_string") || !args["new_string"].is_string())) return "Error: provide old_string and new_string.";
     File file, reference;
@@ -105,7 +106,7 @@ std::string run(const Json& request) {
         if (first == std::string::npos) return "Error: old_string was not found.";
         if (args.contains("replace_all") && !args["replace_all"].is_boolean()) return "Error: replace_all must be boolean.";
         const bool all = args.value("replace_all", false);
-        if (!all && text.find(old, first + old.size()) != std::string::npos) return "Error: old_string is not unique.";
+        if (!all && text.find(old, first + 1) != std::string::npos) return "Error: old_string is not unique.";
         size_t at = first;
         do {
             text.replace(at, old.size(), replacement);

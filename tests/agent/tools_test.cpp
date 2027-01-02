@@ -16,6 +16,7 @@
 
 #ifdef __linux__
 #include <fcntl.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
 #endif
@@ -296,6 +297,29 @@ TEST_CASE("agent tools: edit a file after reading it") {
     CHECK(content == "after\n");
 }
 
+TEST_CASE("agent tools: edit rejects overlapping matches") {
+    HostSettings settings = test_settings();
+    settings.agent_program = DV_PLAYED_AGENT_PROCESS;
+    AgentBoard board(settings);
+    REQUIRE(board.attach());
+    { std::ofstream file(board.dir.path + "/overlap.txt"); file << "aaaa"; }
+    agents::ModelScript script;
+    script.calls = {
+        {{0, agents::ModelEventKind::Tool, {}, R"({"name":"read","arguments":{"file_path":"overlap.txt"}})"}},
+        {{0, agents::ModelEventKind::Tool, {}, R"({"name":"edit","arguments":{"file_path":"overlap.txt","old_string":"aaa","new_string":"x"}})"}}
+    };
+    const Id agent = scripted_agent(board, script);
+    REQUIRE(agent);
+    REQUIRE(agents::send(*board.world, agent, board.counted, "edit the file"));
+    REQUIRE(board.step_until([&] { return tool_results(*board.world, agent).size() >= 2; }));
+    const auto results = tool_results(*board.world, agent);
+    CHECK(results[1].find("not unique") != std::string::npos);
+    std::ifstream file(board.dir.path + "/overlap.txt");
+    std::string content;
+    file >> content;
+    CHECK(content == "aaaa");
+}
+
 TEST_CASE("agent tools: two file calls from one answer both finish") {
     HostSettings settings = test_settings();
     settings.agent_program = DV_PLAYED_AGENT_PROCESS;
@@ -338,6 +362,22 @@ TEST_CASE("agent tools: writing an existing unread file is denied") {
 }
 
 #ifdef __linux__
+TEST_CASE("agent tools: file tools reject a fifo without blocking") {
+    HostSettings settings = test_settings();
+    settings.agent_program = DV_PLAYED_AGENT_PROCESS;
+    AgentBoard board(settings);
+    REQUIRE(board.attach());
+    REQUIRE(mkfifo((board.dir.path + "/pipe").c_str(), 0600) == 0);
+    agents::ModelScript script;
+    script.calls = {{{0, agents::ModelEventKind::Tool, {}, R"({"name":"read","arguments":{"file_path":"pipe"}})"}}};
+    const Id agent = scripted_agent(board, script);
+    REQUIRE(agent);
+    REQUIRE(agents::send(*board.world, agent, board.counted, "read the pipe"));
+    REQUIRE(board.step_until([&] { return !tool_results(*board.world, agent).empty(); }));
+    const auto results = tool_results(*board.world, agent);
+    CHECK(results[0].find("Error") != std::string::npos);
+}
+
 TEST_CASE("agent tools: file reads deny links to outside the board") {
     HostSettings settings = test_settings();
     settings.agent_program = DV_PLAYED_AGENT_PROCESS;

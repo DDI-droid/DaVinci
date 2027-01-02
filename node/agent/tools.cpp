@@ -138,16 +138,20 @@ std::string run_file_worker(const std::string& directory, const nlohmann::json& 
     close(sockets[0]);
     if (too_large) kill(pid, SIGKILL);
     int status = 0;
-    bool reaped = false;
+    bool reaped = false, got_status = false;
     while (!reaped) {
         {
             std::lock_guard lock(worker->mutex);
             const pid_t waited = waitpid(pid, &status, WNOHANG);
-            if (waited == pid || (waited < 0 && errno != EINTR)) { worker->pid = -1; reaped = true; }
+            if (waited == pid || (waited < 0 && errno != EINTR)) {
+                worker->pid = -1;
+                got_status = waited == pid;
+                reaped = true;
+            }
         }
         if (!reaped) std::this_thread::sleep_for(std::chrono::milliseconds(10));
     }
-    if (written != input.size() || too_large || !WIFEXITED(status) || (WEXITSTATUS(status) != 0 && output.empty()))
+    if (!got_status || written != input.size() || too_large || !WIFEXITED(status) || (WEXITSTATUS(status) != 0 && output.empty()))
         return "Error: file worker failed.";
     return output;
 #else
