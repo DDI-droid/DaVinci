@@ -46,6 +46,7 @@ static const HbAtlas hb_gpu_atlas = {};
 // Pixels per element-local unit along the element's x and y axes.
 float2 pixels_per_unit(Element e) {
     float2 board_to_pixels = abs(view.clip.xy) * view.screen.zw * 0.5;
+    if (e.id.z != 0) board_to_pixels /= view.camera_hi.w;
     float2 x_axis = rotate(e.rot, float3(e.scale.x, 0.0, 0.0)).xy * board_to_pixels;
     float2 y_axis = rotate(e.rot, float3(0.0, e.scale.y, 0.0)).xy * board_to_pixels;
     return float2(length(x_axis), length(y_axis));

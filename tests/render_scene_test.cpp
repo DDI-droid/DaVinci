@@ -375,6 +375,59 @@ TEST_CASE("render scene: strokes and text become items in draw order, each eleme
     CHECK(s.atlas().end() > 0);
 }
 
+TEST_CASE("render scene: view descendants use screen records and remain above the board") {
+    Fixture b;
+    World& w = *b.w;
+    Id view = w.create();
+    Id other = w.create();
+    w.set(view, ViewState{});
+    w.set(other, ViewState{});
+    Id board = b.stroke(0);
+    Id hud = b.stroke(1);
+    Id foreign = b.stroke(2);
+    w.set_parent(hud, view);
+    w.set_parent(foreign, other);
+    Placement board_at = *w.get<Placement>(board);
+    board_at.layer = std::numeric_limits<int32_t>::max();
+    w.set(board, board_at);
+    Placement hud_at = *w.get<Placement>(hud);
+    hud_at.pos = {11, 23, 0};
+    hud_at.layer = std::numeric_limits<int32_t>::min();
+    w.set(hud, hud_at);
+    GpuScene& s = b.start();
+    s.select_view(view);
+    s.update(~0u);
+    REQUIRE(s.size() == 2);
+    CHECK(element_at(s, 0) == board);
+    CHECK(element_at(s, s.order().size() - 1) == hud);
+    const ElementData& record = s.elements()[s.items()[s.order().back()].element];
+    CHECK(record.id[2] == 1);
+    CHECK(record.pos_hi.x == doctest::Approx(11));
+    CHECK(record.pos_hi.y == doctest::Approx(23));
+    s.take_items_written();
+    s.take_elements_written();
+    ViewState moved;
+    moved.camera = {9007199254740992.0, -9007199254740992.0, 0};
+    moved.zoom = 0.01f;
+    w.set(view, moved);
+    w.step();
+    s.update(~0u);
+    CHECK(items_written(s).empty());
+    CHECK(records_written(s).empty());
+    board_at.pos.x = 100;
+    w.set(board, board_at);
+    w.step();
+    s.update(~0u);
+    const auto changed_items = items_written(s);
+    const auto changed_records = records_written(s);
+    CHECK(std::find(changed_items.begin(), changed_items.end(), hud) == changed_items.end());
+    CHECK(std::find(changed_records.begin(), changed_records.end(), hud) == changed_records.end());
+    s.select_view(other);
+    s.update(~0u);
+    REQUIRE(s.size() == 2);
+    CHECK(element_at(s, s.order().size() - 1) == foreign);
+}
+
 TEST_CASE("render scene: a layer above draws after, whatever the tree order") {
     Fixture b;
     Id raised = b.stroke(0);

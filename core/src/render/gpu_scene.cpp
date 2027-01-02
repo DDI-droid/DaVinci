@@ -13,6 +13,7 @@
 #include <utility>
 
 #include "davinci/lib/board.hpp"
+#include "davinci/lib/hud.hpp"
 #include "davinci/lib/ink.hpp"
 #include "davinci/lib/interact.hpp"
 #include "davinci/lib/loader.hpp"
@@ -30,6 +31,13 @@
 namespace dv::render {
 
 namespace {
+
+Id screen_owner(World& w, Id id) {
+    if (w.has<ViewState>(id)) return id;
+    for (Id p = w.parent(id); p; p = w.parent(p))
+        if (w.has<ViewState>(p)) return p;
+    return {};
+}
 
 // Entities to be made when there is time, by when they came and by the square of the board they are in.
 class Later {
@@ -261,6 +269,10 @@ void GpuScene::observe(std::span<const Change> changes, std::span<const LoggedOp
 // When there is time for it, unless there is nothing to be made; what is far waits for nothing.
 void GpuScene::make_in_time(Id id) {
     const bool alive = w_.alive(id);
+    if (alive && screen_owner(w_, id)) {
+        to_make_.insert(id.v);
+        return;
+    }
     if (alive && is_far(id) && !members_.contains(id.v)) return;
     const WorldPlacement* at = alive && drawn_here(id) ? w_.get<WorldPlacement>(id) : nullptr;
     if (at) view_dirty_ |= pools_->later.add(id, at->pos);
@@ -341,6 +353,7 @@ void GpuScene::line_up(std::chrono::steady_clock::time_point until) {
 
 // Whether an entity is too far from the view for the scene to hold it; one that it holds may be farther away, and one without bounds is never far.
 bool GpuScene::is_far(Id id) const {
+    if (screen_owner(w_, id)) return false;
     const WorldPlacement* at = near_ && w_.has<Bounds>(id) ? w_.get<WorldPlacement>(id) : nullptr;
     if (!at) return false;
     const bool held = members_.contains(id.v);
@@ -374,7 +387,7 @@ void GpuScene::let_go(const MakingTime& time, const std::unordered_set<uint64_t>
         const ElementData& record = elements_[looked_at_];
         const Id id(uint64_t(record.id[0]) | uint64_t(record.id[1]) << 32);
         const Member* m = member(id);
-        if (!m || m->held.empty() || m->area || active(id)) continue;
+        if (!m || m->held.empty() || m->area || active(id) || screen_entity(id)) continue;
         const WorldPlacement* at = w_.get<WorldPlacement>(id);
         if (!at) continue;
         const bool beyond = w_.has<Bounds>(id) && !near_->goes.overlaps({{at->bmin.x, at->bmin.y}, {at->bmax.x, at->bmax.y}});
@@ -423,6 +436,8 @@ bool GpuScene::has_own_look(Id id) const { return w_.has<RenderDescription>(id) 
 bool GpuScene::belongs_here(Id id, uint32_t methods) const { return (methods & (1u << uint32_t(method_of(id)))) != 0; }
 
 bool GpuScene::draws(Id id, uint32_t methods) const {
+    const Id owner = screen_owner(w_, id);
+    if (owner && owner != view_) return false;
     if (belongs_here(id, methods)) return true;
     const auto from_node = pictures_.find(id.v);
     const bool stays = from_node != pictures_.end() && !from_node->second.leaving;
@@ -459,7 +474,23 @@ void GpuScene::show_at(double seconds) {
     smoothing_->show_at(seconds);
 }
 
-const WorldPlacement* GpuScene::drawn_at(Id id) const { return smoothing_ ? smoothing_->drawn(id) : w_.get<WorldPlacement>(id); }
+void GpuScene::select_view(Id view) {
+    if (view_ == view) return;
+    view_ = view;
+    started_ = false;
+}
+
+bool GpuScene::screen_entity(Id id) const { return view_ && screen_owner(w_, id) == view_; }
+
+const WorldPlacement* GpuScene::drawn_at(Id id) const {
+    const Id owner = screen_owner(w_, id);
+    if (owner) {
+        if (owner != view_) return nullptr;
+        screen_at_ = hud::screen_placement(w_, owner, id);
+        return screen_at_ ? &*screen_at_ : nullptr;
+    }
+    return smoothing_ ? smoothing_->drawn(id) : w_.get<WorldPlacement>(id);
+}
 
 uint64_t GpuScene::shown_step() const { return smoothing_ ? smoothing_->step() : w_.board_step(); }
 
@@ -563,9 +594,13 @@ void GpuScene::update(uint32_t methods, const MakingTime& time) {
         members_.for_each([&](uint64_t v, const auto&) { reranked(Id(v)); });
     for (uint64_t v : std::exchange(to_refresh_, {}))
         if (Member* m = member(Id(v)); !m) {
-            if (near_) { pools_->later.remove(Id(v)); make_in_time(Id(v)); }
+            pools_->later.remove(Id(v));
+            make_in_time(Id(v));
         } else if (!moves(v)) {
-            refresh(Id(v), *m);
+            const Id id(v);
+            const Id owner = screen_owner(w_, id);
+            if ((owner && owner != view_) || m->placed.key.screen != screen_entity(id)) remake(id, true, nullptr);
+            else refresh(id, *m);
         }
     if (smoothing_)
         for (const Smoothing::Moving& m : smoothing_->moving())
@@ -579,6 +614,8 @@ void GpuScene::update(uint32_t methods, const MakingTime& time) {
 
 // An entity's own items, or a node's picture of it until they can be drawn, or on an iPad the area while there is neither; false when the scene draws nothing of it.
 bool GpuScene::make(Id id, bool first, ItemBuilder& out) {
+    const Id owner = w_.alive(id) ? screen_owner(w_, id) : Id{};
+    if (owner && owner != view_) return false;
     if (!w_.alive(id) || method_of(id) == RenderMethod::None) pictures_.erase(id.v);
     if (!w_.alive(id) || !w_.get<WorldPlacement>(id) || (is_far(id) && !members_.contains(id.v))) return false;
     const Payloads::For look(w_.payloads(), id);
@@ -667,8 +704,11 @@ void GpuScene::write(Id id, Member& m, const WorldPlacement& at) {
         shown.rot = multiply(at.rot, {-turn.x, -turn.y, -turn.z, turn.w});
     }
     elements_[m.slot] = element_data(id, shown, b ? *b : Bounds{});
+    elements_[m.slot].id[2] = screen_entity(id) ? 1u : 0u;
     pools_->elements_written.mark(m.slot, 1);
-    const Placed now{draw_key(at, id, order_index_), m.slot, m.first, m.count, m.image};
+    DrawKey key = draw_key(at, id, order_index_);
+    key.screen = screen_entity(id);
+    const Placed now{key, m.slot, m.first, m.count, m.image};
     if (now != m.placed) moves_.push_back({std::exchange(m.placed, now), now});
 }
 

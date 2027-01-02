@@ -132,6 +132,9 @@ public:
     void show_at(double seconds);
     // Where an entity is drawn: at its place on the board or on its way there; null without one.
     const WorldPlacement* drawn_at(Id id) const;
+    // Selects the one view whose screen descendants can be drawn.
+    void select_view(Id view);
+    bool screen_entity(Id id) const;
     // The board step that is drawn, for the input made on what it shows.
     uint64_t shown_step() const;
     // The same with the part of the next step that has passed, for what plays.
@@ -290,6 +293,8 @@ private:
     std::unique_ptr<Pools> pools_;
     std::unique_ptr<Smoothing> smoothing_;
     Atlas atlas_;
+    Id view_;
+    mutable std::optional<WorldPlacement> screen_at_;
     uint32_t methods_ = 0;
     uint64_t ranks_seen_ = 0;
     bool started_ = false;

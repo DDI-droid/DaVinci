@@ -27,7 +27,7 @@ public struct Element {
     public float4 scale;      // xyz
     public float4 bmin;       // local bounds
     public float4 bmax;
-    public uint4 id;          // x, y: the element id's low and high words
+    public uint4 id;          // x, y: element id; z: screen-relative placement
 };
 
 public float3 rotate(float4 q, float3 v) {
@@ -37,6 +37,10 @@ public float3 rotate(float4 q, float3 v) {
 
 // A local point relative to the camera in board units; `precise` keeps the split sums' remainders far out.
 public float3 from_camera(View v, Element e, float3 local) {
+    if (e.id.z != 0) {
+        float3 p = e.pos_hi.xyz + e.pos_lo.xyz + rotate(e.rot, local * e.scale.xyz);
+        return float3((p.xy - v.screen.xy * 0.5) / v.camera_hi.w, p.z);
+    }
     precise float3 hi = e.pos_hi.xyz - v.camera_hi.xyz;
     precise float3 lo = e.pos_lo.xyz - v.camera_lo.xyz;
     precise float3 offset = hi + lo;

@@ -11,6 +11,7 @@ struct ViewParams {
     float zoom = 1;
     Vec2 screen;
     float scale = 1;
+    Id viewer;
 };
 
 ViewParams view_of(const ViewState& view, const Screen& screen);

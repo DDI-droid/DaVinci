@@ -9,6 +9,7 @@ struct DrawKey {
     int32_t layer = 0;
     uint64_t rank = 0;
     Id id;
+    bool screen = false;
     bool operator==(const DrawKey&) const = default;
 };
 bool drawn_before(const DrawKey& a, const DrawKey& b);

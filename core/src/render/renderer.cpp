@@ -219,6 +219,7 @@ struct Renderer::Together {
 DrawKey draw_key(const WorldPlacement& at, Id id, const order::Index& order) { return {at.layer, order.rank(id), id}; }
 
 bool drawn_before(const DrawKey& a, const DrawKey& b) {
+    if (a.screen != b.screen) return !a.screen;
     if (a.layer != b.layer) return a.layer < b.layer;
     if (a.rank != b.rank) return a.rank < b.rank;
     return a.id < b.id;
@@ -321,6 +322,7 @@ Hash128 Renderer::library_look(Id id) const {
 }
 
 std::vector<Id> Renderer::visible(const ViewParams& view, const RenderOptions& options) {
+    scene_->select_view(view.viewer);
     models_look_ = models_look(w_);
     std::vector<DrawKey> found;
     const auto look_at = [&](Id id, bool draws_it) {
@@ -332,11 +334,13 @@ std::vector<Id> Renderer::visible(const ViewParams& view, const RenderOptions& o
         // What a node is to draw, and never was drawn here by its description, shows its plain look until there is a picture.
         if (!drew && !draws_it && !scene_->belongs_here(id, options.methods)) return scene_->set_plain(id, true);
         const bool bounded = w_.has<Bounds>(id);
-        if (!in_view(view, *at, bounded)) {
+        if (!scene_->screen_entity(id) && !in_view(view, *at, bounded)) {
             if (collecting_near_ && (!bounded || collecting_near_->goes.overlaps({{at->bmin.x, at->bmin.y}, {at->bmax.x, at->bmax.y}}))) near_candidates_.push_back(id);
             return;
         }
-        found.push_back(draw_key(*at, id, order_));
+        DrawKey key = draw_key(*at, id, order_);
+        key.screen = scene_->screen_entity(id);
+        found.push_back(key);
     };
     w_.query<const RenderDescription>().each([&](Id id, const RenderDescription&) { look_at(id, false); });
     // A model without one has the library's, also here while no picture of it is on its way from a node.
@@ -598,8 +602,10 @@ Renderer::PayloadKey Renderer::asked(Id entity, const Resource& r, Hash128 paylo
     key.halvings = 0;
     const WorldPlacement* at = scene_->drawn_at(entity);
     if (!at || !view_) return key;
-    const double halvings = halvings_shown(*view_, *at);
-    const bool shown = in_view(*view_, *at, w_.has<Bounds>(entity));
+    ViewParams size_view = *view_;
+    if (scene_->screen_entity(entity)) size_view.zoom = 1;
+    const double halvings = halvings_shown(size_view, *at);
+    const bool shown = scene_->screen_entity(entity) || in_view(*view_, *at, w_.has<Bounds>(entity));
     const auto first_of = [&](const auto& sizes, auto&& fits) {
         auto size = sizes.lower_bound(key);
         while (size != sizes.end() && size->first.same_picture(key) && !fits(*size)) ++size;
@@ -832,7 +838,7 @@ OnDevice Renderer::payload_here(Id entity, const Resource& r, uint32_t usage, bo
 // The same for an image's pixels; why they never come is said on the entity.
 OnDevice Renderer::image_here(Id entity, bool first) {
     const WorldPlacement* at = view_ ? scene_->drawn_at(entity) : nullptr;
-    if (scene_->uses_distances() && at && !in_view(*view_, *at, w_.has<Bounds>(entity))) return OnDevice::Coming;
+    if (scene_->uses_distances() && at && !scene_->screen_entity(entity) && !in_view(*view_, *at, w_.has<Bounds>(entity))) return OnDevice::Coming;
     std::string error;
     const std::shared_ptr<const Description> d = description(scene_description_, error);
     if (!d) return OnDevice::All;
@@ -978,6 +984,7 @@ bool Renderer::bind_world(Prepared& p, uint32_t index, const Resource& r, uint32
         return true; // staged once per rendering, see render()
     case Source::Element: {
         ElementData e = element_data(p.id, p.at, p.local);
+        e.id[2] = scene_->screen_entity(p.id) ? 1u : 0u;
         stage(padded(&e, sizeof(e)));
         return true;
     }
@@ -1107,7 +1114,7 @@ void Renderer::bind_segment_payloads(Prepared& p, std::vector<Refusal>& refused)
             b = p.bound[i];
             const Id id = segments_[s].image;
             const WorldPlacement* at = view_ && id ? scene_->drawn_at(id) : nullptr;
-            if (scene_->uses_distances() && at && !in_view(*view_, *at, w_.has<Bounds>(id))) continue;
+            if (scene_->uses_distances() && at && !scene_->screen_entity(id) && !in_view(*view_, *at, w_.has<Bounds>(id))) continue;
             std::string error;
             loading_ = false;
             if (const NodePicture* picture = scene_->picture(segments_[s].image)) {
@@ -1289,7 +1296,7 @@ bool Renderer::prepare(Id id, Hash128 with, Prepared& p, uint32_t width, uint32_
     p.at = *scene_->drawn_at(id);
     if (const Bounds* b = w_.get<Bounds>(id)) {
         p.local = *b;
-        p.has_bounds = true;
+        p.has_bounds = !scene_->screen_entity(id);
     }
     p.d = description(p.hash, error);
     if (!p.d) return false;
@@ -1564,7 +1571,9 @@ RenderResult Renderer::render(const ViewParams& view, DeviceHandle target, uint3
         }
         bind_frame(p);
         scene_->drop_picture(id);
-        keys.push_back(draw_key(p.at, p.id, order_));
+        DrawKey key = draw_key(p.at, p.id, order_);
+        key.screen = scene_->screen_entity(p.id);
+        keys.push_back(key);
         ready.push_back(std::move(p));
         // They are drawn one after another, so the next one draws into the same depth texture.
         for (size_t i = 0; i < pool_.size(); ++i)
