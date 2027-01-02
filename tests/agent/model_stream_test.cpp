@@ -3,11 +3,18 @@
 #include <utility>
 #include <vector>
 
+#include <curl/curl.h>
 #include <doctest/doctest.h>
 
 #include "agent/model.hpp"
 
 using namespace dv::agents;
+
+TEST_CASE("model streams: asynchronous DNS uses no resolver worker thread") {
+    const curl_version_info_data* info = curl_version_info(CURLVERSION_NOW);
+    REQUIRE(info);
+    CHECK(info->ares != nullptr);
+}
 
 TEST_CASE("model streams: a missing key reports an error without a network request") {
     auto check = [](std::unique_ptr<Model> (*maker)(ModelSettings)) {
