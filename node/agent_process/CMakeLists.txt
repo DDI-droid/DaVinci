@@ -5,7 +5,7 @@ target_compile_definitions(dv_agent_process PRIVATE DV_CORE_INCLUDE_DIR="${PROJE
                            DV_SHADERS_DIR="${PROJECT_SOURCE_DIR}/shaders" DV_HARFBUZZ_DIR="${PROJECT_SOURCE_DIR}/third_party/harfbuzz/src")
 
 # The connections to the models, with the keys: only here, never where agents' code runs.
-add_library(dv_models STATIC ../agent/model_claude.cpp ../agent/model_openai.cpp ../agent/model_transport.cpp)
+add_library(dv_models STATIC ../agent/claude_code.cpp ../agent/model_claude.cpp ../agent/model_openai.cpp ../agent/model_transport.cpp)
 target_link_libraries(dv_models PUBLIC dv_code_process CURL::libcurl PRIVATE dv_warnings)
 
 add_executable(davinci-agent-process main.cpp)

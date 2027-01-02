@@ -15,7 +15,7 @@
 namespace dv::code_process {
 
 struct MakerPlace { std::string file, address; };
-struct MakerPlaces { MakerPlace claude, openai; };
+struct MakerPlaces { MakerPlace claude, openai; std::string folder{}; };
 MakerPlaces maker_places_from_environment();
 
 // A snippet's compiled code without its library: what later code can use of it, or what it's compiled again from.
@@ -82,6 +82,7 @@ private:
     AgentCopies copies_;
     std::vector<std::string> command_;
     MakerPlace claude_, openai_;
+    std::string folder_;
     std::chrono::milliseconds deadline_;
     const SessionState& session_;
     Restarts restarts_;

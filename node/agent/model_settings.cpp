@@ -27,6 +27,7 @@ std::vector<std::byte> encode_model_routes(const ModelRoutes& routes) {
     out.str(routes.openai.key);
     out.str(routes.openai.base_url);
     out.str(routes.openai.error);
+    out.str(routes.folder);
     return std::move(out.buf());
 }
 
@@ -43,6 +44,7 @@ bool decode_model_routes(std::span<const std::byte> bytes, ModelRoutes& routes) 
     read(parsed.openai.key);
     read(parsed.openai.base_url);
     read(parsed.openai.error);
+    read(parsed.folder);
     if (in.failed() || !in.done()) return false;
     routes = std::move(parsed);
     return true;

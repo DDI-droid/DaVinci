@@ -49,6 +49,8 @@ struct ModelRoute {
 };
 struct ModelRoutes {
     ModelRoute claude, openai;
+    // The board's, where Claude Code runs.
+    std::string folder{};
 };
 
 std::vector<std::byte> encode_model_settings(const ModelSettings& settings);

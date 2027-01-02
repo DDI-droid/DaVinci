@@ -20,6 +20,7 @@
 #include <utility>
 
 #include "agent/agents.hpp"
+#include "agent/claude_code.hpp"
 #include "davinci/bytes.hpp"
 
 namespace dv::agents {
@@ -47,6 +48,7 @@ ModelFactory model_factory(ModelSettings defaults, std::shared_ptr<const ModelRo
             if (settings.model.empty()) settings.model = defaults.model;
             if (settings.effort.empty()) settings.effort = defaults.effort;
         }
+        if (settings.provider == "claude-code") return claude_code_model(std::move(settings), routes ? routes->folder : std::string{});
         if (settings.model.empty()) return {};
         if (settings.provider == "claude") return claude_model(std::move(settings), routes ? routes->claude : ModelRoute{});
         if (settings.provider == "openai") return openai_model(std::move(settings), routes ? routes->openai : ModelRoute{});

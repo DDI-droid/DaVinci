@@ -62,12 +62,22 @@ if(TARGET CURL::libcurl)
     agent/model_http_test.cpp
     agent/model_stream_test.cpp
     agent/played_model.cpp
+    ../node/agent/claude_code.cpp
     ../node/agent/model_claude.cpp
     ../node/agent/model_openai.cpp
     ../node/agent/model_transport.cpp
     ../node/agent/model_settings.cpp
   )
   target_link_libraries(dv_tests PRIVATE CURL::libcurl OpenSSL::SSL OpenSSL::Crypto nlohmann_json::nlohmann_json)
+  # Agents run Claude Code on the main node only, which is a Linux machine.
+  if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    find_package(Threads REQUIRED)
+    add_executable(dv_claude_stand_in agent/claude_stand_in.cpp)
+    target_link_libraries(dv_claude_stand_in PRIVATE nlohmann_json::nlohmann_json dv_warnings Threads::Threads)
+    target_sources(dv_tests PRIVATE agent/claude_code_test.cpp)
+    target_compile_definitions(dv_tests PRIVATE DV_CLAUDE_STAND_IN="$<TARGET_FILE:dv_claude_stand_in>")
+    add_dependencies(dv_tests dv_claude_stand_in)
+  endif()
 endif()
 target_include_directories(dv_tests PRIVATE ${PROJECT_SOURCE_DIR}/node ${PROJECT_SOURCE_DIR}/tests)
 target_include_directories(dv_tests SYSTEM PRIVATE ${PROJECT_SOURCE_DIR}/third_party/stb)

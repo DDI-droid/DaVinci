@@ -28,6 +28,7 @@ add_executable(dv_code_process_tests
   async_test.cpp
   boards_test.cpp
   calls_test.cpp
+  claude_code_board_test.cpp
   changed_component_test.cpp
   cli_test.cpp
   commands_test.cpp
@@ -54,6 +55,8 @@ add_executable(dv_code_process_tests
   turns_test.cpp
 )
 target_link_libraries(dv_code_process_tests PRIVATE dv_code_process dv_pairing dv_quic dv_doctest dv_warnings)
+target_compile_definitions(dv_code_process_tests PRIVATE DV_CLAUDE_STAND_IN="$<TARGET_FILE:dv_claude_stand_in>")
+add_dependencies(dv_code_process_tests dv_claude_stand_in)
 target_include_directories(dv_code_process_tests PRIVATE ${PROJECT_SOURCE_DIR}/tests)
 target_include_directories(dv_code_process_tests SYSTEM PRIVATE ${PROJECT_SOURCE_DIR}/third_party/mdns)
 # With what runs agents' code on an iPad, an iPad of the tests runs it too.

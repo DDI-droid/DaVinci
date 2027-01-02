@@ -43,7 +43,7 @@ MakerPlaces maker_places_from_environment() {
 AgentProcess::AgentProcess(const SharedWorld& world, std::vector<std::string> command, RestartSettings restart, std::chrono::milliseconds compile_deadline,
                            const SessionState& session, MakerPlaces makers)
     : copies_(world), command_(std::move(command)), claude_(std::move(makers.claude)), openai_(std::move(makers.openai)),
-      deadline_(compile_deadline), session_(session), restarts_(restart) {}
+      folder_(std::move(makers.folder)), deadline_(compile_deadline), session_(session), restarts_(restart) {}
 
 void AgentProcess::start() {
     running_ = true;
@@ -94,7 +94,7 @@ void AgentProcess::poll() {
             ::close(fd);
             return result;
         };
-        const agents::ModelRoutes routes{route(claude_), route(openai_)};
+        const agents::ModelRoutes routes{route(claude_), route(openai_), folder_};
         process_->send(Msg::MakerSetup, agents::encode_model_routes(routes));
         return send_session();
     }

@@ -19,7 +19,7 @@ TEST_CASE("model streams: agent settings cannot name credentials or an address")
 }
 
 TEST_CASE("model streams: maker routes are separate from saved settings") {
-    ModelRoutes routes{{"fixture-claude", "http://127.0.0.1:1"}, {"fixture-openai", "http://127.0.0.1:2"}};
+    ModelRoutes routes{{"fixture-claude", "http://127.0.0.1:1"}, {"fixture-openai", "http://127.0.0.1:2"}, "/a/board"};
     const auto encoded = encode_model_routes(routes);
     ModelRoutes decoded;
     REQUIRE(decode_model_routes(encoded, decoded));
@@ -27,6 +27,7 @@ TEST_CASE("model streams: maker routes are separate from saved settings") {
     CHECK(decoded.claude.base_url == routes.claude.base_url);
     CHECK(decoded.openai.key == routes.openai.key);
     CHECK(decoded.openai.base_url == routes.openai.base_url);
+    CHECK(decoded.folder == routes.folder);
     auto truncated = encoded;
     truncated.pop_back();
     CHECK_FALSE(decode_model_routes(truncated, decoded));

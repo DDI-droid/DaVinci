@@ -50,6 +50,7 @@ CodeProcessController::CodeProcessController(SharedWorld& shared, World& w, Id b
 
 std::unique_ptr<CodeProcessController> CodeProcessController::open(SharedWorld& shared, World& w, Id board, const std::string& dir, HostSettings settings,
                                              std::string* error) {
+    settings.makers.folder = dir;
     std::unique_ptr<CodeProcessController> controller(new CodeProcessController(shared, w, board, std::move(settings)));
     controller->cli_ = CliServer::listen(dir, controller->host_, error);
     if (!controller->cli_) return nullptr;
