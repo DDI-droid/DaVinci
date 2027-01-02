@@ -5,6 +5,8 @@
 #include <string>
 #include <string_view>
 
+#include "agent/model.hpp"
+
 namespace dv::agents::work {
 
 // A quotation is supported only when each of its sentences appears in one person's line, in order.
@@ -18,5 +20,23 @@ struct Stand {
 
 enum class LookUse { Ignore, FirstQuestion, Fresh };
 LookUse look_use(Stand began, Stand now, bool was_open);
+
+// A second, isolated reader is required before accepting a yes for an outside action.
+ModelSettings yes_settings(ModelSettings settings);
+ModelRequest yes_request(std::string_view action, std::string_view what, std::string_view quote);
+enum class Consent { Open, Checking, Agreed, Declined };
+inline constexpr std::string_view kDeclined = "not wanted, nothing has been done and nothing is left to cancel";
+class YesReader {
+public:
+    Consent begin(std::string_view answer, std::string_view action, std::string_view what, std::string_view quote,
+                  std::span<const std::string> since_asked, std::unique_ptr<Model> model);
+    Consent poll();
+private:
+    std::unique_ptr<Model> model_;
+    uint64_t call_ = 0;
+    std::string text_;
+    Consent state_ = Consent::Open;
+    bool error_ = false;
+};
 
 } // namespace dv::agents::work

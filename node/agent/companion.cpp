@@ -4,6 +4,8 @@
 #include <cctype>
 #include <vector>
 
+#include <nlohmann/json.hpp>
+
 namespace dv::agents::work {
 namespace {
 
@@ -41,6 +43,62 @@ bool within(const std::vector<std::string>& wanted, const std::vector<std::strin
 }
 
 } // namespace
+
+ModelSettings yes_settings(ModelSettings settings) {
+    settings.instructions = "Somebody was asked whether something should be done for them outside their own board: bought, sent, published or deleted. You see the question and what they said. `agreed`: true only if their words clearly agree to exactly this. Leaving it to somebody else (\"you decide\"), a question, a condition that isn't met yet, doubt, or agreeing to something else is no agreement.";
+    settings.effort = "low";
+    settings.tools_json.clear();
+    settings.form_json = R"({"type":"object","additionalProperties":false,"properties":{"agreed":{"type":"boolean"}},"required":["agreed"]})";
+    return settings;
+}
+
+ModelRequest yes_request(std::string_view action, std::string_view what, std::string_view quote) {
+    ModelRequest request;
+    request.words = "ASKED\nMay I " + std::string(action) + " this: " + std::string(what) + "?\n\nTHEY SAID\n" + std::string(quote);
+    return request;
+}
+
+Consent YesReader::begin(std::string_view answer, std::string_view action, std::string_view what, std::string_view quote,
+                         std::span<const std::string> since_asked, std::unique_ptr<Model> model) {
+    if (model_ && state_ == Consent::Checking) model_->cancel(call_);
+    model_.reset();
+    call_ = 0;
+    text_.clear();
+    error_ = false;
+    state_ = Consent::Open;
+    if ((answer != "yes" && answer != "no") || !stands(quote, since_asked)) return state_;
+    if (answer == "no") return state_ = Consent::Declined;
+    if (!model) return state_;
+    model_ = std::move(model);
+    try {
+        call_ = model_->start(yes_request(action, what, quote));
+        state_ = Consent::Checking;
+    } catch (const std::exception&) {
+        model_.reset();
+    }
+    return state_;
+}
+
+Consent YesReader::poll() {
+    if (state_ != Consent::Checking) return state_;
+    bool ended = false;
+    try {
+        for (const auto& event : model_->poll()) {
+            if (event.call != call_) continue;
+            if (event.piece.kind == ModelEventKind::Text) {
+                if (text_.size() + event.piece.text.size() > 65536) error_ = true;
+                else text_ += event.piece.text;
+            } else if (event.piece.kind == ModelEventKind::End) ended = true;
+            else if (event.piece.kind != ModelEventKind::Reasoning) error_ = true;
+        }
+    } catch (const std::exception&) { error_ = true; ended = true; }
+    if (!ended) return state_;
+    const auto result = nlohmann::json::parse(text_, nullptr, false);
+    state_ = !error_ && result.is_object() && result.size() == 1 && result.contains("agreed") &&
+                     result["agreed"].is_boolean() && result["agreed"].get<bool>() ? Consent::Agreed : Consent::Open;
+    model_.reset();
+    return state_;
+}
 
 LookUse look_use(Stand began, Stand now, bool was_open) {
     if (began == now) return LookUse::Fresh;
