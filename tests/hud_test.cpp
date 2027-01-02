@@ -5,6 +5,33 @@
 
 using namespace input_rig;
 
+TEST_CASE("hud: screen placement is independent of a distant camera and zoom") {
+    Rig r;
+    Id group = r.w->create(r.viewer);
+    Placement parent;
+    parent.pos = {100, 200, 0};
+    parent.scale = {2, 2, 1};
+    r.w->set(group, parent);
+    Id button = r.w->create(group);
+    Placement local;
+    local.pos = {1, 3, 0};
+    r.w->set(button, local);
+    r.w->set(button, Bounds{{0, 0, 0}, {10, 20, 0}});
+    for (float zoom : {0.001f, 1.0f, 1000.0f}) {
+        ViewState view;
+        view.camera = {9007199254740992.0, -9007199254740992.0, 0};
+        view.zoom = zoom;
+        r.w->set(r.viewer, view);
+        const auto at = hud::screen_placement(*r.w, r.viewer, button);
+        REQUIRE(at);
+        CHECK(at->pos.x == doctest::Approx(102));
+        CHECK(at->pos.y == doctest::Approx(206));
+        CHECK(at->bmax.x == doctest::Approx(122));
+        CHECK(at->bmax.y == doctest::Approx(246));
+    }
+    CHECK_FALSE(hud::screen_placement(*r.w, r.viewer, r.root));
+}
+
 TEST_CASE("hud: voice is local and not saved") {
     Rig r;
     const TypeId type = r.w->type<hud::Voice>();

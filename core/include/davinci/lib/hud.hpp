@@ -1,5 +1,6 @@
 #pragma once
 #include "davinci/lib/interact.hpp"
+#include "davinci/lib/world_placement.hpp"
 
 namespace dv::hud {
 
@@ -17,6 +18,20 @@ struct Voice {
     float heard = 0;
     float spoken = 0;
 };
+
+// Composes a descendant's placements in screen points without adding the board camera.
+inline std::optional<WorldPlacement> screen_placement(World& w, Id view, Id entity) {
+    if (!w.alive(view) || !w.has<ViewState>(view) || !w.alive(entity) || !w.has<Placement>(entity) || entity == view) return std::nullopt;
+    std::vector<Id> chain;
+    Id at = entity;
+    for (; at && at != view; at = w.parent(at)) chain.push_back(at);
+    if (at != view) return std::nullopt;
+    WorldPlacement out;
+    for (auto it = chain.rbegin(); it != chain.rend(); ++it) {
+        if (const Placement* local = w.get<Placement>(*it)) out = compose(out, *local, w.get<Bounds>(*it));
+    }
+    return out;
+}
 
 } // namespace dv::hud
 
