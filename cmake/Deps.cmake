@@ -34,7 +34,10 @@ if(DV_BUILD_TESTS OR (DV_BUILD_NODE AND DV_BUILD_CODE_PROCESS))
     GIT_REPOSITORY https://github.com/ArthurSonzogni/FTXUI.git
     GIT_TAG v7.0.3
     GIT_SHALLOW ON)
+  set(DV_SAVED_BUILD_SHARED_LIBS "${BUILD_SHARED_LIBS}")
+  set(BUILD_SHARED_LIBS OFF)
   FetchContent_MakeAvailable(ftxui)
+  set(BUILD_SHARED_LIBS "${DV_SAVED_BUILD_SHARED_LIBS}")
 endif()
 
 # Test-only dependencies are fetched at configure time at pinned versions.

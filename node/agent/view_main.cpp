@@ -5,9 +5,11 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cctype>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <map>
 #include <mutex>
@@ -106,6 +108,7 @@ void worker(Shared& shared, ftxui::App& app) {
             folder = shared.folder;
             generation = shared.generation;
         }
+        if (folder.empty()) { std::this_thread::sleep_for(250ms); continue; }
         const int fd = connect_to(folder);
         if (fd < 0) {
             {
@@ -152,12 +155,15 @@ void worker(Shared& shared, ftxui::App& app) {
             if (frame.kind != kPage || !decode(frame.body, agents, page)) break;
             if (!agent) {
                 agent = main_agent(agents);
-                std::lock_guard lock(shared.mutex);
-                shared.agent = agent.v;
-                shared.view.selected_agent = agent;
-                shared.view.agents = std::move(agents);
+                {
+                    std::lock_guard lock(shared.mutex);
+                    shared.agent = agent.v;
+                    shared.view.selected_agent = agent;
+                    shared.view.agents = std::move(agents);
+                }
                 first = true;
                 app.PostEvent(ftxui::Event::Custom);
+                if (!agent) std::this_thread::sleep_for(250ms);
                 continue;
             }
             for (auto& entry : page.entries) {
@@ -198,11 +204,21 @@ void worker(Shared& shared, ftxui::App& app) {
             first = false;
             app.PostEvent(ftxui::Event::Custom);
         }
+        bool reconnect = false;
         {
             std::lock_guard lock(shared.mutex);
             if (shared.fd == fd) shared.fd = -1;
+            reconnect = !shared.done && shared.generation == generation;
+            if (reconnect) {
+                shared.clocks.clear();
+                shared.view.status = "The node went away; waiting to reconnect.";
+            }
         }
         close(fd);
+        if (reconnect) {
+            app.PostEvent(ftxui::Event::Custom);
+            std::this_thread::sleep_for(1s);
+        }
     }
 }
 
@@ -223,19 +239,27 @@ int main(int argc, char** argv) {
     }
     Shared shared;
     shared.boards = boards_in(data);
-    if (shared.boards.empty()) { std::fputs("No board is available.\n", stderr); return 1; }
-    auto board = shared.boards.begin();
-    if (!chosen.empty()) board = std::find_if(shared.boards.begin(), shared.boards.end(), [&](const Board& b) {
-        return b.id == chosen || b.name == chosen || b.folder == chosen;
-    });
-    if (board == shared.boards.end()) { std::fputs("There is no such board.\n", stderr); return 1; }
-    shared.folder = board->folder;
+    auto board = shared.boards.end();
+    if (!chosen.empty()) {
+        std::error_code error;
+        const auto absolute = std::filesystem::absolute(chosen, error).lexically_normal();
+        board = std::find_if(shared.boards.begin(), shared.boards.end(), [&](const Board& b) {
+            return b.id == chosen || b.name == chosen || b.folder == chosen || (!error && std::filesystem::path(b.folder).lexically_normal() == absolute);
+        });
+    }
+    if (!chosen.empty() && board == shared.boards.end()) { std::fputs("There is no such board.\n", stderr); return 1; }
+    if (board != shared.boards.end()) {
+        shared.folder = board->folder;
+        shared.view.board = board->name;
+    }
+    shared.view.status = shared.folder.empty() ? "Select a board with /board" : "Connecting";
     for (const auto& item : shared.boards) shared.view.boards.push_back(item.name);
 
     auto app = ftxui::App::Fullscreen();
     app.TrackMouse(false);
     std::string command;
     std::vector<ScreenKind> back;
+    ScreenKind after_board = ScreenKind::Home;
     auto set_agent = [&](Id id) {
         if (!id) return;
         shared.agent = id.v;
@@ -247,18 +271,34 @@ int main(int argc, char** argv) {
     };
     auto execute = [&] {
         std::lock_guard lock(shared.mutex);
-        const std::string value = std::exchange(command, {});
+        std::string value = std::exchange(command, {});
+        std::transform(value.begin(), value.end(), value.begin(), [](unsigned char c) { return char(std::tolower(c)); });
         shared.view.notice.clear();
         if (value == "/exit") app.Exit();
-        else if (value == "/main-agent" || value == "/main agent" || value == "/main") set_agent(main_agent(shared.view.agents));
-        else if (value == "/agents" || value == "/agent-tree" || value == "/boards" || value == "/help") {
+        else if (value == "/board" || value == "/boards") {
             back.push_back(shared.view.screen);
-            if (value == "/agents" || value == "/agent-tree") shared.disconnect();
+            after_board = ScreenKind::Home;
+            shared.view.selected = 0;
+            shared.view.screen = ScreenKind::Boards;
+        } else if (value == "/main-agent" || value == "/main agent" || value == "/main" || value == "/agent" || value == "/agents" ||
+                   value == "/agent-tree" || value == "/agent tree" || value == "/ecs") {
+            const ScreenKind wanted = value == "/main-agent" || value == "/main agent" || value == "/main" ? ScreenKind::Conversation :
+                                      value == "/agent" || value == "/agents" ? ScreenKind::Agents :
+                                      value == "/ecs" ? ScreenKind::Ecs : ScreenKind::Tree;
+            back.push_back(shared.view.screen);
             shared.view.selected = 0;
             shared.view.scroll = 0;
-            shared.view.screen = value == "/agents" ? ScreenKind::Agents : value == "/agent-tree" ? ScreenKind::Tree :
-                                 value == "/boards" ? ScreenKind::Boards : ScreenKind::Help;
-        } else if (!value.empty()) shared.view.notice = "This view only reads; talk to DaVinci on the iPad.";
+            if (shared.folder.empty()) { after_board = wanted; shared.view.screen = ScreenKind::Boards; }
+            else if (wanted == ScreenKind::Conversation) {
+                shared.view.screen = wanted;
+                const Id main = main_agent(shared.view.agents);
+                if (main) set_agent(main);
+            } else {
+                shared.view.screen = wanted;
+                if (wanted == ScreenKind::Agents || wanted == ScreenKind::Tree) shared.disconnect();
+            }
+        } else if (value == "/help") { back.push_back(shared.view.screen); shared.view.screen = ScreenKind::Help; }
+        else if (!value.empty()) shared.view.notice = "This view only reads; talk to DaVinci on the iPad.";
     };
     ftxui::InputOption options;
     options.on_enter = execute;
@@ -267,13 +307,15 @@ int main(int argc, char** argv) {
         std::lock_guard lock(shared.mutex);
         auto field = ftxui::hbox(ftxui::text("> "), input->Render());
         if (!command.empty() && command[0] == '/')
-            field = ftxui::vbox(ftxui::text("/main-agent  /agents  /agent-tree  /boards  /help  /exit") | ftxui::dim, field);
+            field = ftxui::vbox(ftxui::text("/board  /main  /agents  /agent-tree  /ecs  /help  /exit") | ftxui::dim, field);
         View copy = shared.view;
-        const auto clock = shared.clocks.find(copy.selected_agent.v);
-        if (clock != shared.clocks.end()) {
-            const auto elapsed = clock->second.since(StateClock::Clock::now());
-            if (elapsed) copy.status += "  " + std::to_string(std::chrono::duration_cast<std::chrono::seconds>(*elapsed).count()) + "s";
+        const auto now = StateClock::Clock::now();
+        for (const auto& [id, clock] : shared.clocks) {
+            const auto elapsed = clock.since(now);
+            if (elapsed) copy.since[id] = std::to_string(std::chrono::duration_cast<std::chrono::seconds>(*elapsed).count()) + "s";
         }
+        const auto since = copy.since.find(copy.selected_agent.v);
+        if (since != copy.since.end()) copy.status += "  " + since->second;
         return draw(copy, field);
     });
     auto component = ftxui::CatchEvent(renderer, [&](ftxui::Event event) {
@@ -301,9 +343,12 @@ int main(int argc, char** argv) {
         }
         if (event == ftxui::Event::Return && command.empty() && view.screen == ScreenKind::Boards && view.selected < shared.boards.size()) {
             shared.folder = shared.boards[view.selected].folder;
+            view.board = shared.boards[view.selected].name;
             shared.agent = 0;
+            shared.clocks.clear();
             view.entries.clear();
-            view.screen = ScreenKind::Conversation;
+            view.screen = after_board;
+            view.status = "Connecting";
             shared.disconnect();
             return true;
         }

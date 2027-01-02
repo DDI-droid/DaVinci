@@ -738,7 +738,7 @@ jobs:
           -DCMAKE_BUILD_TYPE=RelWithDebInfo -DDV_WERROR=ON -DDV_BUILD_BENCH=OFF -DDV_BUILD_CODE_PROCESS=ON -DDV_BUILD_QUIC=ON -DDV_BUILD_COMPOSITOR=ON "-DDV_SLANG_DIR=$RUNNER_TEMP/slang"
       - name: Build
         run: |
-          cmake --build build -j 4 --target davinci-node davinci-launch davinci-compositor VkLayer_davinci_hook davinci-clang davinci-code-process davinci-agent-process dv_python_package dv_code_process_tests dv_agent_shader_tests dv_test_wayland_client
+          cmake --build build -j 4 --target davinci-node davinci davinci-launch davinci-compositor VkLayer_davinci_hook davinci-clang davinci-code-process davinci-agent-process dv_python_package dv_code_process_tests dv_agent_shader_tests dv_test_wayland_client
           c++ -std=c++20 tests/compositor/x11_client.cpp -lxcb -o build/tests/compositor/dv_test_x11_client
           cp -P "$RUNNER_TEMP"/slang/lib/libslang*.so* build/node
           cp -P "$RUNNER_TEMP"/slang/lib/libslang*.so* build/node/agent_process
@@ -771,7 +771,7 @@ jobs:
       - name: Gather the programs with what they read
         run: |
           mkdir -p "$PROGRAMS/include/agent" "$PROGRAMS/python" "$PROGRAMS/fonts" "$PROGRAMS/licenses" "$PROGRAMS/lib"
-          cp build/node/davinci-node build/node/davinci-launch build/node/davinci-compositor build/node/agent/davinci-clang build/node/agent/davinci-code-process build/node/agent_process/davinci-agent-process "$PROGRAMS"
+          cp build/node/davinci-node build/node/davinci-launch build/node/davinci-compositor build/node/agent/davinci build/node/agent/davinci-clang build/node/agent/davinci-code-process build/node/agent_process/davinci-agent-process "$PROGRAMS"
           cp build/node/libVkLayer_davinci_hook.so build/node/VkLayer_davinci_hook.json "$PROGRAMS"
           cp -P "$RUNNER_TEMP"/slang/lib/libslang-compiler.so* "$RUNNER_TEMP"/slang/lib/libslang-rt.so* "$RUNNER_TEMP"/slang/lib/libslang-glslang-*.so "$PROGRAMS"
           cp build/node/agent/lib/* "$PROGRAMS/lib"
@@ -809,7 +809,7 @@ jobs:
             if [ -f "$f" ]; then cp "$f" "$PROGRAMS/licenses/$(basename "$(dirname "$f")")-$(basename "$f")"; fi
           done
           find "$PROGRAMS" "$PROGRAMS/lib" -maxdepth 1 -type f ! -name '*.json' -exec strip --strip-debug {} +
-          strip --strip-unneeded "$PROGRAMS/davinci-agent-process" "$PROGRAMS/python/davinci/libdavinci.so"
+          strip --strip-unneeded "$PROGRAMS/davinci" "$PROGRAMS/davinci-agent-process" "$PROGRAMS/python/davinci/libdavinci.so"
           tar czf "$PROGRAMS.tar.gz" "$PROGRAMS"
           ls -l "$PROGRAMS" "$PROGRAMS.tar.gz"
       - name: Every file asks only for what a glibc 2.28 system has

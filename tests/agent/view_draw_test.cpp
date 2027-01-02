@@ -27,15 +27,25 @@ std::vector<std::string> picture(const View& view, int width) {
 
 } // namespace
 
-TEST_CASE("agent view drawing: conversation at 80 and 40 columns") {
+TEST_CASE("agent view drawing: home at 80 and 120 columns") {
     View view;
+    for (int width : {80, 120}) {
+        const auto lines = picture(view, width);
+        CHECK(lines[0] == "DaVinci Engine");
+        CHECK(lines[2] == "Cluster status unavailable");
+    }
+}
+
+TEST_CASE("agent view drawing: conversation at 40, 80 and 120 columns") {
+    View view;
+    view.screen = ScreenKind::Conversation;
     view.selected_agent = Id{1};
     view.agents.push_back({Id{1}, {}, {}, "main", {}});
     view.entries.push_back({Id{2}, {}, 0, uint8_t(agents::Kind::Message), "hello"});
     view.entries.push_back({Id{3}, Id{1}, 1, uint8_t(agents::Kind::Tool), "read(file)"});
     view.entries.push_back({Id{4}, Id{1}, 1, uint8_t(agents::Kind::Result), "contents"});
     view.status = "free";
-    for (int width : {80, 40}) {
+    for (int width : {40, 80, 120}) {
         const auto lines = picture(view, width);
         REQUIRE(lines.size() == 12);
         CHECK(lines[0] == "main");
@@ -48,12 +58,13 @@ TEST_CASE("agent view drawing: conversation at 80 and 40 columns") {
     }
 }
 
-TEST_CASE("agent view drawing: full tool results at 80 and 40 columns") {
+TEST_CASE("agent view drawing: full tool results at 40, 80 and 120 columns") {
     View view;
+    view.screen = ScreenKind::Conversation;
     view.selected_agent = Id{1};
     view.agents.push_back({Id{1}, {}, {}, "main", {}});
     view.entries.push_back({Id{2}, Id{1}, 1, uint8_t(agents::Kind::Result), "one\ntwo\nthree\nfour"});
-    for (int width : {80, 40}) {
+    for (int width : {40, 80, 120}) {
         view.full = false;
         auto lines = picture(view, width);
         CHECK(lines[1] == "  ⎿ one");
@@ -66,11 +77,11 @@ TEST_CASE("agent view drawing: full tool results at 80 and 40 columns") {
     }
 }
 
-TEST_CASE("agent view drawing: agent list and tree at 80 and 40 columns") {
+TEST_CASE("agent view drawing: agent list and tree at 40, 80 and 120 columns") {
     View view;
     view.agents.push_back({Id{1}, {}, {}, "main", {}});
     view.agents.push_back({Id{2}, Id{1}, {}, "worker", {}});
-    for (int width : {80, 40}) {
+    for (int width : {40, 80, 120}) {
         view.screen = ScreenKind::Agents;
         auto lines = picture(view, width);
         CHECK(lines[0] == "Agents");
