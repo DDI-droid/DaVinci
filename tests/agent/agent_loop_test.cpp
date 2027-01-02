@@ -728,13 +728,14 @@ TEST_CASE("agent loop: stop interrupts a streaming worker and its tool") {
     agents::ModelScript script;
     script.gate_file = b.dir.path + "/worker-stop-gate";
     script.trace_file = b.dir.path + "/worker-stop-trace";
-    script.calls = {{{0, agents::ModelEventKind::Tool, {}, "long tool"}, {0, agents::ModelEventKind::Text, {}, "too late", 1}}};
+    const std::string request = R"({"name":"long tool","arguments":{"value":"not the name"}})";
+    script.calls = {{{0, agents::ModelEventKind::Tool, {}, request}, {0, agents::ModelEventKind::Text, {}, "too late", 1}}};
     play(b, agent, script);
     REQUIRE(agents::send(*b.world, agent, b.counted, "start"));
-    REQUIRE(b.step_until([&] { return has_text(b, agent, "long tool"); }));
+    REQUIRE(b.step_until([&] { return has_text(b, agent, request); }));
     auto entries = agents::history(*b.world, agent);
     REQUIRE(entries);
-    const auto tool = std::find_if(entries->begin(), entries->end(), [](const auto& line) { return line.text == "long tool"; });
+    const auto tool = std::find_if(entries->begin(), entries->end(), [&](const auto& line) { return line.text == request; });
     REQUIRE(tool != entries->end());
     const uint64_t call = tool->call;
     REQUIRE(agents::send(*b.world, agent, b.counted, "", 0, *stop));
@@ -744,7 +745,7 @@ TEST_CASE("agent loop: stop interrupts a streaming worker and its tool") {
     REQUIRE(b.step_until([&] {
         const auto lines = agents::history(*b.world, agent);
         return lines && std::any_of(lines->begin(), lines->end(), [](const auto& line) {
-            return line.kind == uint8_t(agents::Kind::Message) && line.text.find("long tool") != std::string::npos && line.text.find("late outcome") != std::string::npos;
+            return line.kind == uint8_t(agents::Kind::Message) && line.text == "long tool: late outcome";
         });
     }));
     for (int i = 0; i != 20; ++i) b.step();
