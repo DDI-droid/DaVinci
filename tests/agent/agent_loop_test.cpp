@@ -152,6 +152,69 @@ ProcUsage usage(pid_t pid) {
 
 } // namespace
 
+TEST_CASE("agent loop: real process takes its model defaults at startup") {
+    struct Environment {
+        std::vector<std::pair<std::string, std::optional<std::string>>> old;
+        void set(const char* name, const std::string& value) {
+            const char* previous = std::getenv(name);
+            old.emplace_back(name, previous ? std::optional<std::string>(previous) : std::nullopt);
+            setenv(name, value.c_str(), 1);
+        }
+        ~Environment() {
+            for (const auto& [name, value] : old) {
+                if (value) setenv(name.c_str(), value->c_str(), 1);
+                else unsetenv(name.c_str());
+            }
+        }
+    } environment;
+    constexpr const char* fixture_variable = "DV_DEFAULT_MODEL_FIXTURE_AUTH_ONLY";
+    model_test::Server server(std::vector<model_test::Reply>{{model_test::claude_tool_with_reasoning(), 200, {}, false},
+                                                             {model_test::claude_tool_with_reasoning(), 200, {}, false}});
+    REQUIRE(server.ready());
+    environment.set(fixture_variable, std::to_string(getpid()));
+    environment.set("DV_MODEL_PROVIDER", "claude");
+    environment.set("DV_MODEL_NAME", "fixture-default");
+    environment.set("DV_MODEL_EFFORT", "low");
+    environment.set("DV_MODEL_INSTRUCTIONS", "Use the supplied defaults.");
+    environment.set("DV_MODEL_TOOLS", "[]");
+    environment.set("DV_MODEL_KEY_ENVIRONMENT", fixture_variable);
+    environment.set("DV_MODEL_KEY_FILE", "");
+    environment.set("DV_MODEL_BASE_URL", server.url());
+    agent_board::AgentBoard board;
+    REQUIRE(board.attach());
+    Id agent;
+    board.world->query<const agents::Identity>().each([&](Id id, const agents::Identity& identity) { if (!identity.ipad) agent = id; });
+    REQUIRE(agent);
+    CHECK_FALSE(board.world->get<agents::Identity>(agent)->model);
+    server.release();
+    REQUIRE(agents::send(*board.world, agent, board.counted, "hello with defaults"));
+    REQUIRE(board.step_until([&] { return server.received() >= 1; }));
+    const auto body = server.request(0).body;
+    CHECK(body.find("fixture-default") != std::string::npos);
+    CHECK(body.find("Use the supplied defaults.") != std::string::npos);
+    CHECK(body.find("hello with defaults") != std::string::npos);
+    REQUIRE(board.step_until([&] {
+        const auto entries = agents::history(*board.world, agent);
+        return entries && std::any_of(entries->begin(), entries->end(), [](const auto& entry) { return entry.kind == uint8_t(agents::Kind::End); });
+    }));
+    agents::ModelSettings settings;
+    settings.provider = "claude";
+    settings.model = "fixture-override";
+    settings.instructions = "Use the agent's own settings.";
+    settings.key_environment = fixture_variable;
+    settings.base_url = server.url();
+    const auto bytes = agents::encode_model_settings(settings);
+    auto identity = *board.world->get<agents::Identity>(agent);
+    identity.model = board.world->payloads().put(bytes.data(), bytes.size(), board.world->step_number());
+    board.world->set(agent, identity);
+    REQUIRE(agents::send(*board.world, agent, board.counted, "hello with override"));
+    REQUIRE(board.step_until([&] { return server.received() >= 2; }));
+    const auto overridden = server.request(1).body;
+    CHECK(overridden.find("fixture-override") != std::string::npos);
+    CHECK(overridden.find("Use the agent's own settings.") != std::string::npos);
+    CHECK(overridden.find("hello with override") != std::string::npos);
+}
+
 TEST_CASE("agent loop: real model process receives tool results and finishes") {
     constexpr const char* variable = "DV_AGENT_PROCESS_FIXTURE_AUTH_ONLY";
     struct Environment {
