@@ -431,6 +431,26 @@ TEST_CASE("render scene: view descendants use screen records and remain above th
     CHECK(element_at(s, s.order().size() - 1) == foreign);
 }
 
+TEST_CASE("render scene: an agent can add and remove a view child") {
+    Fixture b;
+    World& w = *b.w;
+    Id view = w.create();
+    w.set(view, ViewState{});
+    GpuScene& s = b.start();
+    s.select_view(view);
+    s.update(~0u);
+    Id added = b.stroke(5);
+    w.set_parent(added, view);
+    w.step();
+    s.update(~0u);
+    REQUIRE(s.size() == 1);
+    CHECK(element_at(s, 0) == added);
+    w.destroy(added);
+    w.step();
+    s.update(~0u);
+    CHECK(s.size() == 0);
+}
+
 TEST_CASE("render scene: a layer above draws after, whatever the tree order") {
     Fixture b;
     Id raised = b.stroke(0);
