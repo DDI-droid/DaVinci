@@ -1,0 +1,35 @@
+name: probe-claude-code
+on: push
+jobs:
+  probe:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 80
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: Toolchain
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
+          sudo apt-get update -qq -o Acquire::Retries=3
+          sudo apt-get install -y -qq ninja-build libssl-dev llvm-18-dev libclang-18-dev libclang-cpp18-dev libclang-common-18-dev liblld-18-dev zlib1g-dev libzstd-dev 
+          sudo sysctl -w vm.mmap_rnd_bits=28
+      - name: Configure
+        run: >
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DDV_BUILD_BENCH=OFF -DDV_BUILD_CODE_PROCESS=ON -DDV_BUILD_QUIC=ON
+          -DDV_WERROR=ON
+      - name: Build the plain tests
+        run: cmake --build build --target dv_tests
+      - name: Claude Code
+        if: success() || failure()
+        env:
+          NOTHING: 1
+        run: timeout 900 ./build/tests/dv_tests --duration=true "--test-case=claude code*,model streams*"
+      - name: Build the agents' tests
+        if: success() || failure()
+        run: cmake --build build --target dv_code_process_tests
+      - name: Agents
+        if: success() || failure()
+        env:
+          NOTHING: 1
+        run: timeout 1800 ./build/tests/agent/dv_code_process_tests --duration=true "--test-case=claude code*,*agent*,*work*"
