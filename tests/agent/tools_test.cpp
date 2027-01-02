@@ -131,7 +131,7 @@ TEST_CASE("agent tools: write creates a board file") {
     }));
     std::ifstream file(board.dir.path + "/tools-output.txt");
     std::string content((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
-    CHECK(file.good() || file.eof());
+    CHECK((file.good() || file.eof()));
     CHECK(content == "saved content");
 }
 
