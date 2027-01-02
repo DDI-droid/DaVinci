@@ -124,12 +124,30 @@ private:
         const std::string opened = stack.opened_address().value_or("");
         say_outside(outside + (outside.empty() || opened.empty() ? "" : " and ") + opened);
         std::vector<std::uint64_t> running;
-        for (const Board& b : list_.boards())
-            if (processes_.port(b.id)) running.push_back(b.id);
-        if (home == home_ && outside == outside_ && running == running_) return;
+        std::vector<net::BoardInfo> boards;
+        for (const Board& b : list_.boards()) {
+            const bool runs = processes_.port(b.id) != 0;
+            if (runs) running.push_back(b.id);
+            boards.push_back({b.id, b.name, b.opened_ms, runs});
+        }
+        auto machines = cluster_.machines();
+        char name[256]{};
+        if (gethostname(name, sizeof(name) - 1) != 0) std::strcpy(name, "main node");
+        net::ClusterMachine main;
+        main.key = cluster_.stack().key();
+        main.name = name;
+        main.kind = MachineKind::Node;
+        main.main = true;
+        main.connected = true;
+        main.since_ms = started_ms_;
+        main.boards = running;
+        machines.insert(machines.begin(), std::move(main));
+        if (home == home_ && outside == outside_ && running == running_ && boards == boards_ && machines == machines_) return;
         home_ = std::move(home);
         outside_ = outside;
         running_ = std::move(running);
+        boards_ = std::move(boards);
+        machines_ = std::move(machines);
         cluster_.tell(with_list({}));
     }
 
@@ -222,6 +240,7 @@ private:
         answer.cluster = home_;
         answer.cluster_outside = outside_;
         for (const Board& b : list_.boards()) answer.boards.push_back({b.id, b.name, b.opened_ms, processes_.port(b.id) != 0});
+        answer.machines = machines_;
         return answer;
     }
 
@@ -236,6 +255,9 @@ private:
     std::vector<std::string> home_; // Where it is dialed at home, in this order.
     std::string outside_;
     std::vector<std::uint64_t> running_;
+    std::vector<net::BoardInfo> boards_;
+    std::vector<net::ClusterMachine> machines_;
+    const std::int64_t started_ms_ = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
     std::optional<std::string> said_outside_;
     Clock::time_point began_ = Clock::now();
     std::uint64_t first_ = 0; // The board of the settings until it first listens.

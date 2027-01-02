@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <optional>
 #include <span>
 #include <utility>
@@ -68,6 +69,28 @@ bool Cluster::is_node(net::LinkId device) const {
     const std::vector<pairing::Device> paired = paired_.list();
     const auto at = devices_.find(device);
     return at != devices_.end() && std::any_of(paired.begin(), paired.end(), [&](const pairing::Device& d) { return d.key == at->second.key && d.kind == pairing::kNode; });
+}
+
+std::vector<net::ClusterMachine> Cluster::machines() {
+    const auto paired = paired_.list();
+    std::erase_if(presence_, [&](const auto& item) {
+        return std::none_of(paired.begin(), paired.end(), [&](const pairing::Device& device) { return device.key == item.first; });
+    });
+    const auto now = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+    std::vector<net::ClusterMachine> result;
+    for (const pairing::Device& device : paired) {
+        const bool connected = std::any_of(devices_.begin(), devices_.end(), [&](const auto& item) { return item.second.paired && item.second.key == device.key; });
+        Presence& status = presence_[device.key];
+        if (connected != status.connected) { status.connected = connected; status.since_ms = now; }
+        net::ClusterMachine machine;
+        machine.key = device.key;
+        machine.name = device.kind + " " + device.key.substr(0, pairing::kNameKeyChars);
+        machine.kind = device.kind == pairing::kNode ? MachineKind::Node : MachineKind::IPad;
+        machine.connected = status.connected;
+        machine.since_ms = status.since_ms;
+        result.push_back(std::move(machine));
+    }
+    return result;
 }
 
 // False for a device that has no place here.
