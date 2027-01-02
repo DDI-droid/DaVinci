@@ -45,11 +45,23 @@ struct ModelSettings {
     std::string key_environment, key_file, base_url;
 };
 
+struct ModelRoute {
+    std::string key, base_url;
+};
+struct ModelRoutes {
+    ModelRoute claude, openai;
+};
+
 std::vector<std::byte> encode_model_settings(const ModelSettings& settings);
+std::vector<std::byte> encode_model_routes(const ModelRoutes& routes);
+bool decode_model_routes(std::span<const std::byte> bytes, ModelRoutes& routes);
 std::unique_ptr<Model> claude_model(ModelSettings settings);
+std::unique_ptr<Model> claude_model(ModelSettings settings, ModelRoute route);
 std::unique_ptr<Model> openai_model(ModelSettings settings);
+std::unique_ptr<Model> openai_model(ModelSettings settings, ModelRoute route);
 
 using ModelFactory = std::function<std::unique_ptr<Model>(std::span<const std::byte>)>;
 ModelFactory model_factory(ModelSettings defaults = {});
+ModelFactory model_factory(ModelSettings defaults, std::shared_ptr<const ModelRoutes> routes);
 
 } // namespace dv::agents
