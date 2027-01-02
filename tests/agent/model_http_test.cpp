@@ -14,6 +14,7 @@
 #include <vector>
 
 #include <doctest/doctest.h>
+#include <nlohmann/json.hpp>
 
 #include "agent/agents.hpp"
 #include "agent/model.hpp"
@@ -1007,6 +1008,56 @@ TEST_CASE("model streams: unfinished tools get ordered results on both providers
     SUBCASE("Claude second") { check_tool_history(true, true); }
     SUBCASE("OpenAI first") { check_tool_history(false, false); }
     SUBCASE("OpenAI second") { check_tool_history(false, true); }
+}
+
+TEST_CASE("model streams: a form speaks say once before its actions arrive") {
+    bool claude = false;
+    SUBCASE("Claude") { claude = true; }
+    SUBCASE("OpenAI") {}
+    FixtureEnvironment environment;
+    using Json = nlohmann::json;
+    auto delta = [&](const std::string& text) {
+        Json event = claude ? Json{{"type", "content_block_delta"}, {"index", 0}, {"delta", {{"type", "text_delta"}, {"text", text}}}}
+                            : Json{{"type", "response.output_text.delta"}, {"delta", text}};
+        return "data: " + event.dump() + "\n\n";
+    };
+    std::string first = claude ? "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n" : "";
+    first += delta(R"({"nested":{"say":"not spoken"},"sa)");
+    first += delta(R"(y":"Hello \uD83D\uDE00")");
+    std::string rest = delta(R"(,"send":[],"act":[]})");
+    rest += claude ? "data: {\"type\":\"message_stop\"}\n\n" : "data: {\"type\":\"response.completed\",\"response\":{}}\n\n";
+    model_test::Server server(std::vector<model_test::Reply>{{first, 200, {}, false, {rest}}});
+    REQUIRE(server.ready());
+    ModelSettings settings;
+    settings.model = "fixture-model";
+    settings.base_url = server.url();
+    settings.key_environment = kFixtureVariable;
+    settings.form_json = R"({"type":"object","properties":{"say":{"type":"string"},"send":{"type":"array"},"act":{"type":"array"}},"required":["say","send","act"],"additionalProperties":false})";
+    auto model = claude ? claude_model(std::move(settings)) : openai_model(std::move(settings));
+    REQUIRE(model);
+    server.release();
+    REQUIRE(model->start(ModelRequest{}));
+    const auto deadline = std::chrono::steady_clock::now() + 15s;
+    std::string text;
+    std::vector<std::string> speeches;
+    auto take = [&] {
+        for (const auto& event : model->poll()) {
+            if (event.piece.kind == ModelEventKind::Text) text += event.piece.text;
+            if (event.piece.kind == ModelEventKind::Speech) speeches.push_back(event.piece.text);
+        }
+    };
+    while (speeches.empty() && std::chrono::steady_clock::now() < deadline) { take(); std::this_thread::sleep_for(1ms); }
+    REQUIRE(speeches.size() == 1);
+    CHECK(speeches[0] == "Hello \xF0\x9F\x98\x80");
+    CHECK(text.find("send") == std::string::npos);
+    CHECK(text.find("act") == std::string::npos);
+    server.release_chunks(1);
+    while (model->active() && std::chrono::steady_clock::now() < deadline) { take(); std::this_thread::sleep_for(1ms); }
+    take();
+    CHECK_FALSE(model->active());
+    CHECK(speeches.size() == 1);
+    CHECK(text.find("send") != std::string::npos);
+    CHECK(text.find("act") != std::string::npos);
 }
 
 TEST_CASE("model streams: factory selects only the chosen maker route") {

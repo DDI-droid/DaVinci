@@ -1,6 +1,7 @@
 #include "agent/model_transport.hpp"
 
 #include <curl/curl.h>
+#include <nlohmann/json.hpp>
 #include <strings.h>
 
 #include <algorithm>
@@ -126,6 +127,47 @@ struct Shared {
     std::vector<ModelEvent> events;
 };
 
+// Reads only a top-level JSON string named say; the ordinary form text remains untouched.
+struct FormSpeech {
+    int depth = 0;
+    bool started = false, quoted = false, escaped = false, key = false, value = false;
+    bool expect_key = false, say = false, spoken = false;
+    std::string literal;
+
+    std::string feed(std::string_view text) {
+        for (char c : text) {
+            if (quoted) {
+                literal.push_back(c);
+                if (escaped) { escaped = false; continue; }
+                if (c == '\\') { escaped = true; continue; }
+                if (c != '"') continue;
+                quoted = false;
+                auto decoded = nlohmann::json::parse(literal, nullptr, false);
+                if (key) say = decoded.is_string() && decoded.get<std::string>() == "say";
+                if (value && !spoken && decoded.is_string()) {
+                    spoken = true;
+                    return decoded.get<std::string>();
+                }
+                continue;
+            }
+            if (!started) {
+                if (c == '{') { started = true; depth = 1; expect_key = true; }
+                continue;
+            }
+            if (c == '"') {
+                quoted = true;
+                key = depth == 1 && expect_key;
+                value = depth == 1 && !expect_key && say;
+                literal.assign(1, c);
+            } else if (c == '{' || c == '[') ++depth;
+            else if (c == '}' || c == ']') --depth;
+            else if (depth == 1 && c == ':') expect_key = false;
+            else if (depth == 1 && c == ',') { expect_key = true; say = false; }
+        }
+        return {};
+    }
+};
+
 struct Call {
     uint64_t id = 0;
     std::shared_ptr<Shared> owner;
@@ -140,7 +182,8 @@ struct Call {
     long status = 0;
     double retry_after = -1;
     unsigned tries = 0;
-    bool delivered = false, bad_stream = false, retry_milliseconds = false;
+    bool delivered = false, bad_stream = false, retry_milliseconds = false, speak_form = false;
+    FormSpeech form_speech;
     std::atomic<bool> cancelled{false};
     std::mutex done_mutex;
     std::condition_variable done_cv;
@@ -150,8 +193,13 @@ struct Call {
     void emit(ModelPiece piece, ModelUsage usage = {}) {
         if (cancelled) return;
         delivered = true;
+        std::string speech;
+        if (speak_form && piece.kind == ModelEventKind::Text) speech = form_speech.feed(piece.text);
         std::lock_guard lock(owner->mutex);
-        if (!cancelled) owner->events.push_back({id, request, std::move(piece), usage});
+        if (!cancelled) {
+            owner->events.push_back({id, request, std::move(piece), usage});
+            if (!speech.empty()) owner->events.push_back({id, request, {ModelEventKind::Speech, {}, std::move(speech)}, {}});
+        }
     }
 
     void finish() {
@@ -481,7 +529,11 @@ class StreamingModel final : public Model {
 public:
     StreamingModel(ModelSettings settings, ModelRoute route, StreamFactory factory)
         : settings_(std::make_shared<const ModelSettings>(std::move(settings))), route_(std::make_shared<const ModelRoute>(std::move(route))),
-          factory_(std::move(factory)), shared_(std::make_shared<Shared>()) {}
+          factory_(std::move(factory)), shared_(std::make_shared<Shared>()) {
+        const auto form = nlohmann::json::parse(settings_->form_json, nullptr, false);
+        if (form.is_object() && form.contains("properties") && form["properties"].is_object())
+            speak_form_ = form["properties"].contains("say");
+    }
     ~StreamingModel() override {
         std::vector<uint64_t> calls;
         { std::lock_guard lock(shared_->mutex); for (const auto& [id, call] : shared_->calls) { (void)call; calls.push_back(id); } }
@@ -495,6 +547,7 @@ public:
         call->settings = settings_;
         call->route = route_;
         call->factory = factory_;
+        call->speak_form = speak_form_;
         {
             std::lock_guard lock(shared_->mutex);
             call->id = ++shared_->next;
@@ -525,6 +578,7 @@ private:
     std::shared_ptr<const ModelRoute> route_;
     StreamFactory factory_;
     std::shared_ptr<Shared> shared_;
+    bool speak_form_ = false;
 };
 
 } // namespace
