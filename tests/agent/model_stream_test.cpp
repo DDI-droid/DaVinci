@@ -16,6 +16,23 @@ TEST_CASE("model streams: asynchronous DNS uses no resolver worker thread") {
     CHECK(info->ares != nullptr);
 }
 
+TEST_CASE("model streams: defaults and agent settings make separate models") {
+    ModelSettings defaults;
+    defaults.provider = "claude";
+    defaults.model = "default-model";
+    auto factory = model_factory(defaults);
+    CHECK(factory({}) != nullptr);
+    ModelSettings own;
+    own.provider = "openai";
+    own.model = "own-model";
+    const auto encoded = encode_model_settings(own);
+    CHECK(factory(encoded) != nullptr);
+    own.provider = "invalid";
+    const auto invalid = encode_model_settings(own);
+    CHECK(factory(invalid) == nullptr);
+    CHECK(model_factory()({}) == nullptr);
+}
+
 TEST_CASE("model streams: a missing key reports an error without a network request") {
     auto check = [](std::unique_ptr<Model> (*maker)(ModelSettings)) {
         ModelSettings settings;
