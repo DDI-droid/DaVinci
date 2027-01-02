@@ -38,7 +38,7 @@ uint16_t next_hand(World& w) {
     return largest == std::numeric_limits<uint16_t>::max() ? 0 : uint16_t(largest + 1);
 }
 
-bool send(World& w, Id target, Id from, std::string_view text, uint64_t call, uint8_t kind, std::span<const ModelPicture> pictures) {
+bool send(World& w, Id target, Id from, std::string_view text, uint64_t call, uint8_t kind, std::span<const ModelPicture> pictures, Id work) {
     Message message;
     message.from = from;
     message.text = w.payloads().put(text.data(), text.size(), w.step_number());
@@ -53,6 +53,7 @@ bool send(World& w, Id target, Id from, std::string_view text, uint64_t call, ui
     }
     message.call = call;
     message.kind = kind;
+    message.work = work;
     return w.send(target, message);
 }
 
@@ -127,13 +128,13 @@ void install(World& w) {
             next.stopped = 1;
             next.stop_input = ++next.input;
             next.answered = next.input;
-        } else if (kind != uint8_t(Kind::Heard) && !(kind == uint8_t(Kind::Error) && message.from == agent && message.call == 0) &&
+        } else if (kind != uint8_t(Kind::Heard) && !(kind == uint8_t(Kind::Handoff) && !message.target) && !(kind == uint8_t(Kind::Error) && message.from == agent && message.call == 0) &&
                    (message.input < next.stop_input || (identity->replace_on_input && message.input != next.input))) {
             return;
         }
         const uint64_t made = uint64_t(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count());
         next.last = world.create(agent, Entry{next.last, message.from, message.call, text, kind, message.provider_state,
-            message.tokens_fresh, message.tokens_cached, message.tokens_written, message.tokens_output, message.usage_available, message.pictures, made});
+            message.tokens_fresh, message.tokens_cached, message.tokens_written, message.tokens_output, message.usage_available, message.pictures, made, message.work});
         ++next.count;
         if (kind == uint8_t(Kind::End)) next.answered = message.input;
         world.set(agent, next);

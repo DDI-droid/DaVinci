@@ -11,11 +11,14 @@ add_library(dv_code_process STATIC
   code_process_controller.cpp
   code_process_runtime.cpp
   commands.cpp
+  checks.cpp
   companion.cpp
+  converse.cpp
   compiled_types.cpp
   drawing_failures.cpp
+  forms.cpp
+  history.cpp
   host.cpp
-  interaction.cpp
   load_service.cpp
   loop.cpp
   machine_systems.cpp
@@ -23,10 +26,12 @@ add_library(dv_code_process STATIC
   observer_turns.cpp
   once.cpp
   program.cpp
+  prompts.cpp
   protocol.cpp
   session_record.cpp
   shaders.cpp
   shared_world.cpp
+  show.cpp
   system_turns.cpp
   telling.cpp
   turn_commands.cpp

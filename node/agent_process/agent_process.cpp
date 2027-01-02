@@ -193,8 +193,14 @@ void run(const RunRequest& what, const Systems& systems, const agents::ModelFact
             constexpr const char* prefix = "davinci.agent:";
             if (what.system.starts_with(prefix)) {
                 const Id entity{std::strtoull(what.system.c_str() + std::char_traits<char>::length(prefix), nullptr, 10)};
-                return [entity, &model](World& w) { agents::loop(w, entity, model); };
+                return [entity, &model](World& w) {
+                    if (!pull(w)) return;
+                    const agents::Identity* const identity = w.get<agents::Identity>(entity);
+                    if (identity && identity->ipad) agents::converse_loop(w, entity, model);
+                    else agents::loop(w, entity, model);
+                };
             }
+            if (what.system == "davinci.companion") return [&model](World& w) { agents::companion_loop(w, model); };
             return systems.at(what.system);
         });
     }).detach();

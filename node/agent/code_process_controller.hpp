@@ -35,7 +35,7 @@ private:
     void open_systems();
     void open_agents();
     void add_agent(Id ipad);
-    void add_work(Id work);
+    void run_agent(const std::string& name, const std::string& what, uint16_t hand);
     // What agents' code asked of the systems and observers.
     void carry_out(const Registered& asked, uint16_t agent);
     void keep_session();

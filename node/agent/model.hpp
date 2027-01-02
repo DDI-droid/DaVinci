@@ -15,7 +15,7 @@ enum class ModelEventKind : uint8_t { Text, Tool, Speech, Message, Error, End, R
 struct ProviderState { std::string provider, data; };
 struct ModelPiece { ModelEventKind kind = ModelEventKind::Text; Id target; std::string text; ProviderState state; };
 struct ModelPicture { std::string media_type; std::vector<std::byte> bytes; };
-struct Line { Id previous, from; uint64_t call = 0; uint8_t kind = 0; std::string text; std::vector<ModelPicture> pictures; ProviderState state; };
+struct Line { Id previous, from; uint64_t call = 0; uint8_t kind = 0; std::string text; std::vector<ModelPicture> pictures; ProviderState state; Id work; uint64_t made_ms = 0; };
 struct HistoryChunk { std::shared_ptr<const HistoryChunk> previous; std::vector<Line> entries; };
 struct ConversationSnapshot { Id interaction, history; std::vector<Line> entries; std::string words; bool talking = false; std::shared_ptr<const HistoryChunk> tail; };
 struct ModelRequest {

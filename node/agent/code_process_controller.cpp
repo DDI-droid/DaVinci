@@ -1,7 +1,6 @@
 #include "agent/code_process_controller.hpp"
 
 #include "agent/agents.hpp"
-#include "agent/work.hpp"
 #include "davinci/lib/machines.hpp"
 
 #include <algorithm>
@@ -62,7 +61,6 @@ CodeProcessController::~CodeProcessController() {
     w_.remove_observer("dv.agents.board");
     w_.remove_observer("dv.agents.ipad");
     w_.remove_observer("dv.agents.message");
-    w_.remove_observer("dv.agents.work");
     for (const char* name : {"dv.code_process", "dv.code_process.observers"}) w_.remove_system(name);
 }
 
@@ -97,22 +95,14 @@ void CodeProcessController::open_agents() {
     for (Id board : boards) check_ipad(w_, w_.parent(board));
     w_.on_add<machines::Board>("dv.agents.board", [check_ipad](World& w, Id board) { check_ipad(w, w.parent(board)); });
     w_.on_add<IPad>("dv.agents.ipad", check_ipad);
-    std::vector<Id> works;
-    w_.query<const agents::work::Work>().each([&](Id id, const agents::work::Work&) { works.push_back(id); });
-    for (Id id : works) add_work(id);
-    w_.on_add<agents::work::Work>("dv.agents.work", [this](World&, Id id) { add_work(id); });
+    run_agent("dv.agents.companion", "davinci.companion", 0);
 }
 
-void CodeProcessController::add_work(Id entity) {
-    const auto* work = w_.get<agents::work::Work>(entity);
-    if (!work || !w_.has<agents::Identity>(entity) || work->state == uint8_t(agents::work::Status::Stopped)) return;
-    Id ancestor = entity;
-    while (ancestor && ancestor != board_) ancestor = w_.parent(ancestor);
-    if (!ancestor) return;
-    const std::string name = "system_work_" + std::to_string(entity.v);
+// One that an agent stopped stays stopped.
+void CodeProcessController::run_agent(const std::string& name, const std::string& what, uint16_t hand) {
     if (w_.has_system(name)) return;
     const bool stopped = std::find(w_.stopped_systems().begin(), w_.stopped_systems().end(), name) != w_.stopped_systems().end();
-    systems_.run_library_in_agent_process(name, "davinci.agent:" + std::to_string(entity.v));
+    systems_.run_library_in_agent_process(name, what, hand);
     if (stopped) w_.stop_system(name);
 }
 
@@ -136,12 +126,8 @@ void CodeProcessController::add_agent(Id ipad) {
         if (!identity.hand) { w_.report("agent: no hand numbers remain"); return; }
         w_.set(entity, identity);
     }
-    const std::string name = "system_" + agent_name;
-    if (!w_.has_system(name)) {
-        const bool stopped = std::find(w_.stopped_systems().begin(), w_.stopped_systems().end(), name) != w_.stopped_systems().end();
-        systems_.run_library_in_agent_process(name, "davinci.agent:" + std::to_string(entity.v));
-        if (stopped) w_.stop_system(name);
-    }
+    // What an interaction agent sets by itself counts as changed by hand; the others change the board with code that runs once.
+    run_agent("system_" + agent_name, "davinci.agent:" + std::to_string(entity.v), ipad ? w_.get<agents::Identity>(entity)->hand : uint16_t(0));
 }
 
 void CodeProcessController::carry_out(const Registered& asked, uint16_t agent) {

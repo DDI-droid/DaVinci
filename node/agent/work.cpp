@@ -2,53 +2,85 @@
 
 #include <algorithm>
 #include <cstring>
-#include <utility>
 
 #include "agent/agents.hpp"
+#include "agent/history.hpp"
 #include "davinci/payloads.hpp"
 
 namespace dv::agents::work {
+
 namespace {
+
 std::string plain(std::string_view text) {
     std::string result;
     bool space = false;
     for (unsigned char c : text) {
         if (c >= 'A' && c <= 'Z') c = static_cast<unsigned char>(c - 'A' + 'a');
-        if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')) {
-            if (space && !result.empty()) result.push_back(' ');
-            result.push_back(static_cast<char>(c));
-            space = false;
-        } else space = true;
+        const bool word = (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c >= 0x80;
+        if (word && space && !result.empty()) result.push_back(' ');
+        if (word) result.push_back(static_cast<char>(c));
+        space = !word;
     }
     return result;
 }
 
-bool text_of(World& w, Id owner, Hash128 hash, std::string& text) {
-    if (!hash) { text.clear(); return true; }
-    Payloads::For needed(w.payloads(), owner);
-    const auto* bytes = w.payloads().fetch(hash, w.step_number());
-    if (!bytes) return false;
-    if (bytes->empty()) text.clear();
-    else text.assign(reinterpret_cast<const char*>(bytes->data()), bytes->size());
-    return true;
+Hash128 put(World& w, std::string_view text) { return w.payloads().put(text.data(), text.size(), w.step_number()); }
+
+} // namespace
+
+std::string name(World& w, Id work) {
+    const Work* const value = w.get<Work>(work);
+    return value ? std::string(value->name, strnlen(value->name, sizeof(value->name))) : std::string();
 }
 
-bool find(World& w, std::string_view name, Id& found) {
-    const std::string target = plain(name);
-    if (target.empty()) return false;
-    bool complete = true;
-    w.query<const Work>().each([&](Id id, const Work& value) {
-        if (value.state == uint8_t(Status::Stopped)) return;
-        std::string existing;
-        if (!text_of(w, id, value.name, existing)) { complete = false; return; }
-        if (plain(existing) == target) {
-            if (found) complete = false;
-            else found = id;
-        }
-    });
-    return complete;
+Id find(World& w, std::string_view wanted) {
+    const std::string words = plain(wanted);
+    Id found;
+    if (!words.empty())
+        w.query<const Work>().each([&](Id id, const Work&) {
+            if (!w.has<Stopped>(id) && plain(name(w, id)) == words && (!found || id < found)) found = id;
+        });
+    return found;
 }
-} // namespace
+
+Id make(World& w, Id agent, std::string_view wanted, Id ipad, bool from_person) {
+    Work work;
+    work.ipad = ipad;
+    work.from_person = from_person;
+    size_t size = std::min(wanted.size(), sizeof(work.name) - 1);
+    while (size < wanted.size() && size > 0 && (static_cast<unsigned char>(wanted[size]) & 0xC0) == 0x80) --size;
+    std::memcpy(work.name, wanted.data(), size);
+    return w.create(agent, work);
+}
+
+Id hand_over(World& w, Id agent, Id child, std::string_view wanted, std::string_view description) {
+    const Id work = wanted.empty() ? Id{} : find(w, wanted);
+    if (work && w.parent(work) == agent && w.set_parent(work, child)) return work;
+    const Work* const now = w.get<Work>(current(w, agent));
+    return make(w, child, wanted.empty() ? description : wanted, now ? now->ipad : Id{}, false);
+}
+
+Id current(World& w, Id agent) {
+    const History* const history = w.get<History>(agent);
+    for (Id id = history ? history->last : Id{}; id;) {
+        const Entry* const entry = w.get<Entry>(id);
+        if (!entry) break;
+        if (entry->kind == uint8_t(Kind::Message) && w.has<Work>(entry->work)) return entry->work;
+        id = entry->previous;
+    }
+    return {};
+}
+
+Id outside(World& w, Id work, std::string_view action, std::string_view what) {
+    if (!w.has<Work>(work) || w.has<Stopped>(work) || what.empty()) return {};
+    if (action != "buy" && action != "send" && action != "publish" && action != "delete") return {};
+    const Outside asked{put(w, action), put(w, what)};
+    Id there;
+    w.query<const Outside>().each([&](Id id, const Outside& o) {
+        if (w.parent(id) == work && o.action == asked.action && o.what == asked.what) there = id;
+    });
+    return there ? there : w.create(work, asked);
+}
 
 bool update_wishes(World& w, Id interaction, std::span<const std::string> remember, std::span<const std::string> drop) {
     const Identity* identity = w.get<Identity>(interaction);
@@ -105,94 +137,6 @@ bool wish_lines(World& w, Id board, std::vector<WishLine>& lines) {
     for (auto& row : rows) result.push_back({row.interaction, std::move(row.text)});
     lines = std::move(result);
     return true;
-}
-
-Id send_named(World& w, Id main, Id interaction, std::string_view name, std::string_view text) {
-    const Identity* speaker = w.get<Identity>(interaction);
-    if (!speaker || !speaker->ipad || !w.has<Identity>(main)) return {};
-    const Id ipad = speaker->ipad;
-    Id target;
-    if (!find(w, name, target)) return {};
-    bool created = false;
-    if (!target) {
-        Work value;
-        value.ipad = ipad;
-        value.name = w.payloads().put(name.data(), name.size(), w.step_number());
-        Identity identity;
-        identity.hand = agents::next_hand(w);
-        if (!identity.hand) { w.report("agent: no hand numbers remain"); return {}; }
-        const size_t count = std::min(name.size(), sizeof(identity.name) - 1);
-        std::memcpy(identity.name, name.data(), count);
-        target = w.create(main, identity, value);
-        created = true;
-    }
-    const Work* value = w.get<Work>(target);
-    if (!value) { if (created) w.destroy(target); return {}; }
-    Work next = *value;
-    std::string message(text);
-    if (next.question) {
-        std::string question;
-        if (!text_of(w, target, next.question, question)) return {};
-        message += " [said while this was open: " + question + "]";
-    }
-    if (!agents::send(w, target, interaction, message)) { if (created) w.destroy(target); return {}; }
-    ++next.version;
-    next.finished = 0;
-    next.tries = 0;
-    next.state = uint8_t(Status::Running);
-    w.set(target, next);
-    return target;
-}
-
-bool stop_named(World& w, Id interaction, std::string_view name) {
-    Id target;
-    if (!find(w, name, target) || !target) return false;
-    const Work* current = w.get<Work>(target);
-    if (!current) return false;
-    Work next = *current;
-    if (!agents::send(w, target, interaction, "Stop.", 0, uint8_t(Kind::Stop))) return false;
-    next.state = uint8_t(Status::Stopped);
-    ++next.version;
-    w.set(target, next);
-    return true;
-}
-
-bool finish(World& w, Id work, std::string_view report) {
-    const Work* current = w.get<Work>(work);
-    if (!current || current->state == uint8_t(Status::Stopped)) return false;
-    Work next = *current;
-    next.report = w.payloads().put(report.data(), report.size(), w.step_number());
-    next.finished = 1;
-    next.state = uint8_t(Status::Checking);
-    ++next.version;
-    w.set(work, next);
-    return true;
-}
-
-Id outside(World& w, Id work, std::string_view action, std::string_view what) {
-    const Work* current = w.get<Work>(work);
-    if (!current || current->state == uint8_t(Status::Stopped) || what.empty() ||
-        (action != "buy" && action != "send" && action != "publish" && action != "delete")) return {};
-    Work next = *current;
-    Id existing;
-    bool complete = true;
-    w.query<const Outside>().each([&](Id id, const Outside& value) {
-        if (w.parent(id) != work) return;
-        std::string content;
-        if (!text_of(w, id, value.what, content)) { complete = false; return; }
-        if (content == what) existing = id;
-    });
-    if (!complete) return {};
-    if (existing) return existing;
-    Outside request;
-    request.action = w.payloads().put(action.data(), action.size(), w.step_number());
-    request.what = w.payloads().put(what.data(), what.size(), w.step_number());
-    const Id id = w.create(work, request);
-    if (!id) return {};
-    ++next.version;
-    next.state = uint8_t(Status::Waiting);
-    w.set(work, next);
-    return id;
 }
 
 } // namespace dv::agents::work

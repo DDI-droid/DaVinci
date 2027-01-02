@@ -1,4 +1,4 @@
-#include "agent/work.hpp"
+#include "agent/forms.hpp"
 
 #include <limits>
 #include <utility>
@@ -143,14 +143,6 @@ std::string look_form() {
     const Json wrong = object({{"n", integer}, {"what", string}}, Json::array({"n", "what"}));
     return object({{"named", array(named)}, {"facts", array(fact)}, {"question", question}, {"waiting", array(waiting)}, {"wrong", array(wrong)}},
                   Json::array({"named", "facts", "question", "waiting", "wrong"})).dump();
-}
-
-std::vector<Wrong> supported_wrong(std::span<const Wrong> wrong, size_t facts, bool finished, bool question_open, bool fresh) {
-    std::vector<Wrong> result;
-    if (!fresh || question_open) return result;
-    for (const Wrong& item : wrong)
-        if ((item.n == 0 && finished) || (item.n > 0 && uint64_t(item.n) <= facts)) result.push_back(item);
-    return result;
 }
 
 } // namespace dv::agents::work

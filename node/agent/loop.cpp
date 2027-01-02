@@ -1,4 +1,4 @@
-#include "agent/agents.hpp"
+#include "agent/history.hpp"
 
 #include <algorithm>
 #include <deque>
@@ -13,99 +13,6 @@
 namespace dv::agents {
 
 namespace {
-
-struct Cache {
-    struct Pending { Entry entry; std::string text; ProviderState state; std::vector<ModelPicture> pictures; bool ready = false; };
-    Id last, target, next;
-    uint64_t count = 0, target_count = 0, last_said = 0, max_call = 0;
-    bool loading = false;
-    std::shared_ptr<const HistoryChunk> tail, spoken_tail;
-    std::vector<Pending> pending;
-
-    bool update(World& w, Id agent, const History& history) {
-        if (!loading && last == history.last && count == history.count) return true;
-        if (history.count < count) *this = {};
-        if (!loading) {
-            target = next = history.last;
-            target_count = history.count;
-            loading = true;
-        }
-        while (count + pending.size() < target_count) {
-            const Entry* entry = w.get<Entry>(next);
-            if (!entry) return false;
-            pending.push_back({*entry});
-            next = entry->previous;
-        }
-        if (next != last) { *this = {}; return false; }
-        bool missing = false;
-        Payloads::For needed(w.payloads(), agent);
-        for (Pending& p : pending) if (!p.ready) {
-            const PayloadBytes* bytes = w.payloads().fetch(p.entry.text, w.step_number());
-            if (!bytes) { missing = true; continue; }
-            if (!bytes->empty()) p.text.assign(reinterpret_cast<const char*>(bytes->data()), bytes->size());
-            if (p.entry.provider_state) {
-                const PayloadBytes* state = w.payloads().fetch(p.entry.provider_state, w.step_number());
-                if (!state) { missing = true; continue; }
-                Reader in(*state);
-                const auto [provider, provider_size] = in.bytes();
-                const auto [data, data_size] = in.bytes();
-                if (in.failed() || !in.done()) return false;
-                if (provider_size) p.state.provider.assign(reinterpret_cast<const char*>(provider), provider_size);
-                if (data_size) p.state.data.assign(reinterpret_cast<const char*>(data), data_size);
-            }
-            if (p.entry.pictures) {
-                const PayloadBytes* pictures = w.payloads().fetch(p.entry.pictures, w.step_number());
-                if (!pictures) { missing = true; continue; }
-                Reader in(*pictures);
-                const uint64_t count = in.var();
-                if (in.failed() || count > 1000) return false;
-                p.pictures.clear();
-                for (uint64_t i = 0; i < count; ++i) {
-                    ModelPicture picture;
-                    const auto [type, type_size] = in.bytes();
-                    const auto [data, data_size] = in.bytes();
-                    if (in.failed()) return false;
-                    if (type_size) picture.media_type.assign(reinterpret_cast<const char*>(type), type_size);
-                    if (data_size) picture.bytes.assign(data, data + data_size);
-                    p.pictures.push_back(std::move(picture));
-                }
-                if (!in.done()) return false;
-            }
-            p.ready = true;
-        }
-        if (missing) return false;
-        auto batch = std::make_shared<HistoryChunk>();
-        auto speech = std::make_shared<HistoryChunk>();
-        batch->previous = tail;
-        speech->previous = spoken_tail;
-        for (auto it = pending.rbegin(); it != pending.rend(); ++it) {
-            const Entry& entry = it->entry;
-            Line line{entry.previous, entry.from, entry.call, entry.kind, std::move(it->text)};
-            line.state = std::move(it->state);
-            line.pictures = std::move(it->pictures);
-            ++count;
-            max_call = std::max(max_call, entry.call);
-            if (entry.kind == uint8_t(Kind::Said)) last_said = count;
-            if (entry.kind == uint8_t(Kind::Said) || entry.kind == uint8_t(Kind::Heard)) speech->entries.push_back(line);
-            batch->entries.push_back(std::move(line));
-        }
-        if (!batch->entries.empty()) tail = std::move(batch);
-        if (!speech->entries.empty()) spoken_tail = std::move(speech);
-        last = target;
-        pending.clear();
-        loading = false;
-        return last == history.last && count == history.count;
-    }
-};
-
-bool words(World& w, Id agent, Hash128 hash, std::string& out) {
-    if (!hash) return true;
-    Payloads::For needed(w.payloads(), agent);
-    const PayloadBytes* bytes = w.payloads().fetch(hash, w.step_number());
-    if (!bytes) return false;
-    if (!bytes->empty()) out.assign(reinterpret_cast<const char*>(bytes->data()), bytes->size());
-    return true;
-}
 
 uint8_t kind_of(ModelEventKind kind) {
     switch (kind) {
@@ -127,8 +34,8 @@ struct AgentLoop {
     World& w;
     Id agent;
     const ModelFactory& factory;
-    std::unordered_map<uint64_t, Cache> caches;
-    Cache& own;
+    std::unordered_map<uint64_t, HistoryCache> caches;
+    HistoryCache& own;
     Identity config;
     History state;
     std::set<uint64_t> outstanding, told;
@@ -225,18 +132,18 @@ struct AgentLoop {
         request.input = state.input;
         request.history = state.last;
         request.tail = own.tail;
-        if (!words(w, agent, state.words, request.words)) return false;
+        if (!text_of(w, agent, state.words, request.words)) return false;
         std::vector<Id> interactions;
         w.query<const Identity>().each([&](Id id, const Identity& identity) { if (identity.ipad) interactions.push_back(id); });
         for (Id id : interactions) {
             const History* value = w.get<History>(id);
             const History h = value ? *value : History{};
-            Cache& other = caches[id.v];
+            HistoryCache& other = caches[id.v];
             if (!other.update(w, id, h)) return false;
             ConversationSnapshot conversation{id, h.last};
             conversation.tail = other.spoken_tail;
             conversation.talking = h.talking;
-            if (!words(w, id, h.words, conversation.words)) return false;
+            if (!text_of(w, id, h.words, conversation.words)) return false;
             request.conversations.push_back(std::move(conversation));
         }
         return true;
