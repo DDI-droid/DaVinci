@@ -48,6 +48,9 @@ TEST_CASE("voice agent: the iPad interaction agent has four explicit wires and a
     w.emit(agent, voice::Words{words, 0, 1});
     REQUIRE(b.step_until([&] { const auto* h = w.get<agents::History>(agent); return h && h->talking; }));
     CHECK(text(w, w.get<agents::History>(agent)->words) == "hello");
+    const auto empty = w.payloads().put("", 0, w.step_number());
+    w.emit(agent, voice::Words{empty, 0, 0});
+    REQUIRE(b.step_until([&] { const auto* h = w.get<agents::History>(agent); return h && !h->talking && !h->words; }));
     w.emit(agent, voice::Words{words, 1, 0});
     REQUIRE(b.step_until([&] { const auto* h = w.get<agents::History>(agent); return h && h->count == 1; }));
     agents::Message answer;

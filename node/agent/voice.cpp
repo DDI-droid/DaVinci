@@ -24,7 +24,7 @@ using Turns = std::unordered_map<Id, Turn, IdHash>;
 
 std::string text(World& w, Hash128 hash) {
     const PayloadBytes* bytes = w.payloads().get(hash);
-    return bytes ? std::string(reinterpret_cast<const char*>(bytes->data()), bytes->size()) : std::string{};
+    return bytes && !bytes->empty() ? std::string(reinterpret_cast<const char*>(bytes->data()), bytes->size()) : std::string{};
 }
 
 void wire(World& w, Id agent) {
@@ -77,7 +77,7 @@ void install(World& w) {
         if (!identity || !identity->ipad) return;
         const PayloadBytes* bytes = world.payloads().get(words.text);
         if (!bytes) return;
-        const std::string value(reinterpret_cast<const char*>(bytes->data()), bytes->size());
+        const std::string value = bytes->empty() ? std::string{} : std::string(reinterpret_cast<const char*>(bytes->data()), bytes->size());
         Turn& turn = (*turns)[agent];
         turn.listening = words.talking != 0;
         if (!value.empty() && turn.answering) {
