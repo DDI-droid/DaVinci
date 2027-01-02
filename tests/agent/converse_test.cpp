@@ -102,6 +102,7 @@ struct Script {
     std::mutex mutex;
     std::vector<Reply> replies;
     std::vector<std::string> requests;
+    std::vector<int64_t> start_times;
     std::atomic<unsigned> cancellations{0};
     std::atomic<bool> release{false};
     std::atomic<int64_t> started_ns{0}, closed_ns{0};
@@ -117,6 +118,7 @@ public:
         reply_ = index < script_->replies.size() ? script_->replies[index] : Reply{R"({"say":"","send":[]})", ""};
         request_ = std::move(request); active_ = true;
         script_->started_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+        script_->start_times.push_back(script_->started_ns);
         return ++call_;
     }
     void cancel(uint64_t call) override { if (call == call_ && active_) { active_ = false; ++script_->cancellations; } }
@@ -224,7 +226,7 @@ TEST_CASE("converse: a finished work is reported once and again on a new complet
 
 TEST_CASE("converse: cancelled news comes back after the person's turn") {
     ConverseBoard b;
-    const Id work = agents::work::ensure(*b.w, "shed", b.ipad);
+    const Id work = agents::work::make(*b.w, b.main, "shed", b.ipad, true);
     agents::work::Checked checked; checked.state = uint8_t(agents::work::State::Done); checked.done = 1;
     checked.report = b.text("ready"); b.w->set(work, checked);
     b.script->replies.push_back({R"({"say":"","send":[]})", "", true});
@@ -256,6 +258,42 @@ TEST_CASE("converse: a failed answer retries and records model usage") {
     CHECK(end->tokens_written == 4);
     CHECK(end->tokens_output == 5);
     CHECK(end->usage_available);
+}
+
+TEST_CASE("converse: failed person turns back off and apologize after three errors") {
+    ConverseBoard b;
+    b.script->replies.push_back({"bad", ""});
+    b.script->replies.push_back({"bad", ""});
+    b.script->replies.push_back({"bad", ""});
+    b.script->replies.push_back({empty_turn, ""});
+    b.start(); REQUIRE(b.say("Hello"));
+    REQUIRE(step_until(*b.w, [&] { return has_kind(*b.w, b.agent, agents::Kind::Speech); }));
+    CHECK(b.starts() == 3);
+    {
+        std::lock_guard lock(b.script->mutex);
+        REQUIRE(b.script->start_times.size() >= 3);
+        CHECK(b.script->start_times[1] - b.script->start_times[0] >= 900000000);
+        CHECK(b.script->start_times[2] - b.script->start_times[1] >= 1900000000);
+    }
+    const auto* history = b.w->get<agents::History>(b.agent);
+    REQUIRE(history);
+    const auto* speech = b.w->get<agents::Entry>(history->last);
+    REQUIRE(speech);
+    const auto* bytes = b.w->payloads().get(speech->text);
+    REQUIRE(bytes);
+    CHECK(std::string(reinterpret_cast<const char*>(bytes->data()), bytes->size()) == "Sorry, I can't think right now.");
+}
+
+TEST_CASE("converse: an outside question in the model's speech marks it asked") {
+    ConverseBoard b;
+    const Id work = agents::work::make(*b.w, b.main, "shopping", b.ipad, true);
+    const Id outside = agents::work::outside(*b.w, work, "buy", "a lamp");
+    REQUIRE(outside);
+    b.script->replies.push_back({R"({"say":"May I buy a lamp?","send":[]})", "May I buy a lamp?"});
+    b.start();
+    REQUIRE(step_until(*b.w, [&] { const auto* a = b.w->get<agents::work::Asked>(outside); return a && a->at_ms; }));
+    CHECK(b.w->get<agents::work::Asked>(outside)->told == 1);
+    CHECK(b.starts() == 1);
 }
 
 TEST_CASE("converse: an outside action falls back to a direct question after two tellings") {
@@ -339,7 +377,7 @@ TEST_CASE("converse: news waits while the person is talking") {
 
 TEST_CASE("converse: unfinished words also defer news without the talking flag") {
     ConverseBoard b;
-    const Id work = agents::work::ensure(*b.w, "shed", b.ipad);
+    const Id work = agents::work::make(*b.w, b.main, "shed", b.ipad, true);
     agents::work::Checked checked;
     checked.state = uint8_t(agents::work::State::Done); checked.done = 1;
     checked.report = b.text("ready");
@@ -429,6 +467,17 @@ TEST_CASE("converse: actions from a form edit and delete and report failures") {
     ConverseBoard b;
     const Id item = b.w->create({}, Placement{}, converse_test::Example{});
     const Id doomed = b.w->create({}, Placement{});
+    auto observer_ready = std::make_shared<std::atomic<bool>>(false);
+    auto own_edit = std::make_shared<std::atomic<bool>>(false);
+    b.w->system("interaction_edit_observer", [item, observer_ready, own_edit](World& copy) {
+        if (!pull(copy)) return;
+        keep_edits(copy);
+        const TypeId placement = copy.type<Placement>();
+        *observer_ready = true;
+        while (wait(copy)) for (const Edit& edit : take_edits(copy))
+            if (edit.id == item && edit.type == placement && edit.hand == 1) *own_edit = true;
+    }, asynchronous);
+    REQUIRE(step_until(*b.w, [&] { return observer_ready->load(); }));
     const std::string target = "#" + std::to_string(item.v), deleted = "#" + std::to_string(doomed.v);
     const std::string json = "{\"say\":\"\",\"send\":[],\"act\":["
         "{\"op\":\"set\",\"id\":\"" + target + "\",\"field\":\"Placement.pos\",\"value\":\"10, 20, 0\"},"
@@ -444,6 +493,7 @@ TEST_CASE("converse: actions from a form edit and delete and report failures") {
     REQUIRE(step_until(*b.w, [&] { return has_kind(*b.w, b.agent, agents::Kind::End); }));
     REQUIRE(b.w->get<Placement>(item));
     CHECK(b.w->get<Placement>(item)->pos.x == 10);
+    CHECK(step_until(*b.w, [&] { return own_edit->load(); }));
     CHECK(b.w->get<converse_test::Example>(item)->colour.y == doctest::Approx(0.4));
     CHECK_FALSE(b.w->alive(doomed));
     REQUIRE(b.say("What happened?"));
