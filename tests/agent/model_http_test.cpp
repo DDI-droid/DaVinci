@@ -17,6 +17,7 @@
 
 #include "agent/agents.hpp"
 #include "agent/model.hpp"
+#include "agent/model_transport.hpp"
 #include "model_reasoning_streams.hpp"
 #include "model_server.hpp"
 #include "model_tls_server.hpp"
@@ -769,7 +770,178 @@ void check_cancel(bool claude) {
     CHECK_FALSE(model->active());
 }
 
+void check_tool_history(bool claude, bool reverse) {
+    FixtureEnvironment environment;
+    model_test::Server server(claude ? claude_stream(true) : openai_stream(true));
+    REQUIRE(server.ready());
+    ModelSettings settings;
+    settings.model = "fixture-model";
+    settings.base_url = server.url();
+    settings.key_environment = kFixtureVariable;
+    auto model = claude ? claude_model(std::move(settings)) : openai_model(std::move(settings));
+    REQUIRE(model);
+    ModelRequest request;
+    auto add = [&](Kind kind, uint64_t call, const std::string& text, ProviderState state = {}) {
+        request.entries.emplace_back();
+        auto& line = request.entries.back();
+        line.kind = uint8_t(kind);
+        line.call = call;
+        line.text = text;
+        line.state = std::move(state);
+    };
+    add(Kind::Message, 0, "initial question");
+    for (int i = 1; i <= 2; ++i) {
+        const std::string id = i == 1 ? "tool_a" : "tool_b";
+        const Json state = claude ? Json{{"type", "tool_use"}, {"id", id}, {"name", id}, {"input", Json::object()}} :
+            Json{{"type", "function_call"}, {"call_id", id}, {"name", id}, {"arguments", "{}"}};
+        add(Kind::Tool, uint64_t(i), id, {claude ? "claude" : "openai", state.dump()});
+    }
+    const uint64_t first = reverse ? 2 : 1, late = reverse ? 1 : 2;
+    add(Kind::Result, first, "early result");
+    add(Kind::Message, 0, "new message");
+    add(Kind::Answer, 0, "next answer");
+    add(Kind::Result, late, "late result");
+    REQUIRE(model->start(request));
+    const auto deadline = std::chrono::steady_clock::now() + 15s;
+    while (!server.received() && std::chrono::steady_clock::now() < deadline) std::this_thread::sleep_for(1ms);
+    REQUIRE(server.received());
+    const Json body = Json::parse(server.request(0).body);
+    if (claude) {
+        REQUIRE(body.contains("cache_control"));
+        CHECK(body["cache_control"]["type"] == "ephemeral");
+    }
+    const auto packed = body.dump();
+    const auto early = packed.find("early result"), placeholder = packed.find("Still running."), message = packed.find("new message");
+    const auto answer = packed.find("next answer"), later = packed.find("late result");
+    CHECK(early != std::string::npos);
+    CHECK(placeholder != std::string::npos);
+    CHECK(message != std::string::npos);
+    CHECK(answer != std::string::npos);
+    CHECK(later != std::string::npos);
+    CHECK(early < message);
+    CHECK(placeholder < message);
+    CHECK(message < answer);
+    CHECK(answer < later);
+    const auto late_name = packed.find(late == 1 ? "tool_a" : "tool_b", answer);
+    CHECK(late_name != std::string::npos);
+    server.release();
+}
+
+void check_empty_answer(bool claude) {
+    FixtureEnvironment environment;
+    const std::string body = claude ?
+        "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n" :
+        "event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{}}\n\n";
+    model_test::Server server(body);
+    REQUIRE(server.ready());
+    ModelSettings settings;
+    settings.model = "fixture-model";
+    settings.base_url = server.url();
+    settings.key_environment = kFixtureVariable;
+    auto model = claude ? claude_model(std::move(settings)) : openai_model(std::move(settings));
+    REQUIRE(model);
+    REQUIRE(model->start(ModelRequest{}));
+    server.release();
+    bool error = false, ended = false;
+    const auto deadline = std::chrono::steady_clock::now() + 15s;
+    auto take = [&](const std::vector<ModelEvent>& events) {
+        for (const auto& event : events) {
+            if (event.piece.kind == ModelEventKind::Error) error = !event.piece.text.empty();
+            if (event.piece.kind == ModelEventKind::End) ended = true;
+        }
+    };
+    while (model->active() && std::chrono::steady_clock::now() < deadline) {
+        take(model->poll());
+        if (model->active()) std::this_thread::sleep_for(1ms);
+    }
+    take(model->poll());
+    REQUIRE_FALSE(model->active());
+    CHECK(error);
+    CHECK(ended);
+}
+
+void check_form(bool claude) {
+    FixtureEnvironment environment;
+    ModelSettings settings;
+    const auto set_form = []<typename S>(S& value) {
+        if constexpr (requires { value.form_json; }) {
+            value.form_json = R"({"type":"object","properties":{"say":{"type":"string"}},"required":["say"],"additionalProperties":false})";
+            return true;
+        }
+        return false;
+    };
+    REQUIRE(set_form(settings));
+    model_test::Reply reply;
+    if (claude) {
+        reply.chunks = {
+            "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"{\\\"say\\\":\\\"hello\"}}\n\n",
+            "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"\\\"}\"}}\n\nevent: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"};
+    } else {
+        reply.chunks = {
+            "event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"{\\\"say\\\":\\\"hello\"}\n\n",
+            "event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"\\\"}\"}\n\nevent: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{}}\n\n"};
+    }
+    model_test::Server server(std::vector<model_test::Reply>{reply});
+    REQUIRE(server.ready());
+    settings.model = "fixture-model";
+    settings.base_url = server.url();
+    settings.key_environment = kFixtureVariable;
+    auto model = claude ? claude_model(std::move(settings)) : openai_model(std::move(settings));
+    REQUIRE(model);
+    REQUIRE(model->start(ModelRequest{}));
+    server.release();
+    const auto deadline = std::chrono::steady_clock::now() + 15s;
+    while (!server.received() && std::chrono::steady_clock::now() < deadline) std::this_thread::sleep_for(1ms);
+    REQUIRE(server.received());
+    const auto body = server.request(0).body;
+    CHECK(body.find("json_schema") != std::string::npos);
+    CHECK(body.find("say") != std::string::npos);
+    if (claude) CHECK(body.find("output_config") != std::string::npos);
+    else CHECK(body.find("strict") != std::string::npos);
+    server.release_chunks(1);
+    std::string text;
+    bool ended = false;
+    auto take = [&](const std::vector<ModelEvent>& events) {
+        for (const auto& event : events) {
+            if (event.piece.kind == ModelEventKind::Text) text += event.piece.text;
+            if (event.piece.kind == ModelEventKind::End) ended = true;
+        }
+    };
+    while (text.empty() && std::chrono::steady_clock::now() < deadline) {
+        take(model->poll());
+        if (text.empty()) std::this_thread::sleep_for(1ms);
+    }
+    CHECK(text == "{\"say\":\"hello");
+    CHECK_FALSE(ended);
+    server.release_chunks(2);
+    while (model->active() && std::chrono::steady_clock::now() < deadline) {
+        take(model->poll());
+        if (model->active()) std::this_thread::sleep_for(1ms);
+    }
+    take(model->poll());
+    REQUIRE_FALSE(model->active());
+    CHECK(ended);
+    CHECK(text == "{\"say\":\"hello\"}");
+}
+
 } // namespace
+
+TEST_CASE("model streams: unfinished tools get ordered results on both providers") {
+    SUBCASE("Claude first") { check_tool_history(true, false); }
+    SUBCASE("Claude second") { check_tool_history(true, true); }
+    SUBCASE("OpenAI first") { check_tool_history(false, false); }
+    SUBCASE("OpenAI second") { check_tool_history(false, true); }
+}
+
+TEST_CASE("model streams: empty completed answers are errors") {
+    SUBCASE("Claude") { check_empty_answer(true); }
+    SUBCASE("OpenAI") { check_empty_answer(false); }
+}
+
+TEST_CASE("model streams: strict forms arrive before completion") {
+    SUBCASE("Claude") { check_form(true); }
+    SUBCASE("OpenAI") { check_form(false); }
+}
 
 TEST_CASE("model streams: one-byte SSE preserves UTF-8 and waits for completion") {
     SUBCASE("Claude") { check_stream(true, true); }
