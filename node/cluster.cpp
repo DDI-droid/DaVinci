@@ -58,6 +58,8 @@ void Cluster::poll() {
     }
     for (auto at = devices_.begin(); at != devices_.end();) {
         if (hear(at->first, at->second)) {
+            Device& device = at->second;
+            if (device.connected && !device.pending.empty() && net::send_message(stack_, at->first, device.pending)) device.pending.clear();
             ++at;
             continue;
         }
@@ -67,8 +69,9 @@ void Cluster::poll() {
 }
 
 void Cluster::tell(const net::Answer& news) {
-    for (const auto& [link, device] : devices_)
-        if (device.paired && device.connected) answer(link, news);
+    const auto message = net::bytes_of(news);
+    for (auto& [link, device] : devices_)
+        if (device.paired && device.connected) device.pending = message;
 }
 
 bool Cluster::is_node(net::LinkId device) const {

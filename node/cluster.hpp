@@ -40,6 +40,7 @@ private:
     struct Device {
         std::string key;
         bool paired = false, connected = false;
+        std::vector<std::byte> pending;
         net::MessageReader reader;
     };
     bool hear(net::LinkId link, Device& device);
