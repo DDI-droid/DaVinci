@@ -54,6 +54,7 @@ add_executable(dv_tests
   text_test.cpp
   tree_systems_test.cpp
   video_test.cpp
+  voice_test.cpp
   world_test.cpp
 )
 target_link_libraries(dv_tests PRIVATE dv_core dv_harfbuzz dv_doctest dv_warnings)
