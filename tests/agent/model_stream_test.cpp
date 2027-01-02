@@ -10,6 +10,14 @@
 
 using namespace dv::agents;
 
+TEST_CASE("model streams: agent settings cannot name credentials or an address") {
+    const auto restricted = []<typename S>() {
+        return !requires(S value) { value.key_environment; } && !requires(S value) { value.key_file; } &&
+               !requires(S value) { value.base_url; };
+    };
+    CHECK(restricted.template operator()<ModelSettings>());
+}
+
 TEST_CASE("model streams: asynchronous DNS uses no resolver worker thread") {
     const curl_version_info_data* info = curl_version_info(CURLVERSION_NOW);
     REQUIRE(info);
