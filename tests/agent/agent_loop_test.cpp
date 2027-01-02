@@ -625,6 +625,132 @@ TEST_CASE("agent loop: a failed model start retries without a new message") {
     CHECK(trace_count(script.trace_file, "start", 1) == 3);
 }
 
+TEST_CASE("agent loop: worker keeps a streaming answer before the next message") {
+    FakeBoard b;
+    REQUIRE(b.attach());
+    const Id agent = agent_for(b);
+    REQUIRE(agent);
+    agents::ModelScript script;
+    script.gate_file = b.dir.path + "/worker-stream-gate";
+    script.trace_file = b.dir.path + "/worker-stream-trace";
+    script.calls = {{{0, agents::ModelEventKind::Text, {}, "first piece"}, {0, agents::ModelEventKind::Text, {}, "last piece", 1}},
+                    {{0, agents::ModelEventKind::Text, {}, "second answer"}}};
+    play(b, agent, script);
+    REQUIRE(agents::send(*b.world, agent, b.counted, "first"));
+    REQUIRE(b.step_until([&] { return has_text(b, agent, "first piece"); }));
+    REQUIRE(agents::send(*b.world, agent, b.counted, "second"));
+    REQUIRE(b.step_until([&] { return has_text(b, agent, "second"); }));
+    for (int i = 0; i != 20; ++i) b.step();
+    CHECK(trace_count(script.trace_file, "start", 2) == 0);
+    std::ofstream(script.gate_file) << 1;
+    REQUIRE(b.step_until([&] { return has_text(b, agent, "last piece") && has_text(b, agent, "second answer"); }));
+    CHECK(trace_count(script.trace_file, "start", 1) == 1);
+    CHECK(trace_count(script.trace_file, "start", 2) == 1);
+}
+
+TEST_CASE("agent loop: worker batches both tool results and intervening messages") {
+    bool reverse = false;
+    SUBCASE("first then second") { reverse = false; }
+    SUBCASE("second then first") { reverse = true; }
+    FakeBoard b;
+    REQUIRE(b.attach());
+    const Id agent = agent_for(b);
+    REQUIRE(agent);
+    agents::ModelScript script;
+    script.trace_file = b.dir.path + (reverse ? "/worker-tools-reverse" : "/worker-tools-forward");
+    script.calls.resize(4);
+    script.calls[0] = {{0, agents::ModelEventKind::Tool, {}, "tool one"}, {0, agents::ModelEventKind::Tool, {}, "tool two"}};
+    script.calls[3] = {{0, agents::ModelEventKind::Text, {}, "both done"}};
+    play(b, agent, script);
+    REQUIRE(agents::send(*b.world, agent, b.counted, "start"));
+    REQUIRE(b.step_until([&] { return has_text(b, agent, "tool one") && has_text(b, agent, "tool two") && has_kind(b, agent, agents::Kind::End); }));
+    const auto entries = agents::history(*b.world, agent);
+    REQUIRE(entries);
+    std::vector<uint64_t> calls;
+    for (const auto& entry : *entries) if (entry.kind == uint8_t(agents::Kind::Tool)) calls.push_back(entry.call);
+    REQUIRE(calls.size() == 2);
+    REQUIRE(agents::send(*b.world, agent, b.other, "first result", calls[reverse ? 1 : 0], uint8_t(agents::Kind::Result)));
+    REQUIRE(b.step_until([&] { return has_text(b, agent, "first result"); }));
+    REQUIRE(agents::send(*b.world, agent, b.counted, "between results"));
+    REQUIRE(b.step_until([&] { return has_text(b, agent, "between results"); }));
+    for (int i = 0; i != 20; ++i) b.step();
+    CHECK(trace_count(script.trace_file, "start", 2) == 0);
+    CHECK(trace_count(script.trace_file, "start", 3) == 0);
+    REQUIRE(agents::send(*b.world, agent, b.other, "second result", calls[reverse ? 0 : 1], uint8_t(agents::Kind::Result)));
+    REQUIRE(b.step_until([&] { return has_text(b, agent, "both done"); }));
+    CHECK(trace_count(script.trace_file, "start", 4) == 1);
+    std::ifstream in(script.trace_file);
+    std::string line, history;
+    while (std::getline(in, line)) if (line.starts_with("history 4 ")) history += line + '\n';
+    const auto first = history.find("first result"), message = history.find("between results"), second = history.find("second result");
+    CHECK(first != std::string::npos);
+    CHECK(message != std::string::npos);
+    CHECK(second != std::string::npos);
+    CHECK(first < message);
+    CHECK(message < second);
+}
+
+TEST_CASE("agent loop: stop interrupts a streaming worker and its tool") {
+    const auto stop_kind = []<typename K>() -> std::optional<uint8_t> {
+        if constexpr (requires { K::Stop; }) return uint8_t(K::Stop);
+        return {};
+    };
+    const auto stop = stop_kind.template operator()<agents::Kind>();
+    REQUIRE(stop);
+    FakeBoard b;
+    REQUIRE(b.attach());
+    const Id agent = agent_for(b);
+    REQUIRE(agent);
+    agents::ModelScript script;
+    script.gate_file = b.dir.path + "/worker-stop-gate";
+    script.trace_file = b.dir.path + "/worker-stop-trace";
+    script.calls = {{{0, agents::ModelEventKind::Tool, {}, "long tool"}, {0, agents::ModelEventKind::Text, {}, "too late", 1}}};
+    play(b, agent, script);
+    REQUIRE(agents::send(*b.world, agent, b.counted, "start"));
+    REQUIRE(b.step_until([&] { return has_text(b, agent, "long tool"); }));
+    auto entries = agents::history(*b.world, agent);
+    REQUIRE(entries);
+    const auto tool = std::find_if(entries->begin(), entries->end(), [](const auto& line) { return line.text == "long tool"; });
+    REQUIRE(tool != entries->end());
+    const uint64_t call = tool->call;
+    REQUIRE(agents::send(*b.world, agent, b.counted, "", 0, *stop));
+    REQUIRE(b.step_until([&] { return has_text(b, agent, "Interrupted."); }));
+    std::ofstream(script.gate_file) << 1;
+    REQUIRE(agents::send(*b.world, agent, b.other, "late outcome", call, uint8_t(agents::Kind::Result)));
+    REQUIRE(b.step_until([&] {
+        const auto lines = agents::history(*b.world, agent);
+        return lines && std::any_of(lines->begin(), lines->end(), [](const auto& line) {
+            return line.kind == uint8_t(agents::Kind::Message) && line.text.find("long tool") != std::string::npos && line.text.find("late outcome") != std::string::npos;
+        });
+    }));
+    for (int i = 0; i != 20; ++i) b.step();
+    CHECK_FALSE(has_text(b, agent, "too late"));
+    CHECK(trace_count(script.trace_file, "start", 1) == 1);
+}
+
+TEST_CASE("agent loop: entries carry their wall clock creation time") {
+    FakeBoard b;
+    REQUIRE(b.attach());
+    const Id agent = agent_for(b);
+    REQUIRE(agent);
+    const auto milliseconds = [] { return uint64_t(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count()); };
+    const uint64_t before = milliseconds();
+    REQUIRE(agents::send(*b.world, agent, b.counted, "timestamped"));
+    REQUIRE(b.step_until([&] { return has_text(b, agent, "timestamped"); }));
+    const uint64_t after = milliseconds();
+    const auto time_of = []<typename E>(const E& entry) -> uint64_t {
+        if constexpr (requires { entry.made_ms; }) return entry.made_ms;
+        return 0;
+    };
+    const auto* history = b.world->get<agents::History>(agent);
+    REQUIRE(history);
+    const auto* entry = b.world->get<agents::Entry>(history->last);
+    REQUIRE(entry);
+    const uint64_t time = time_of(*entry);
+    CHECK(time >= before);
+    CHECK(time <= after);
+}
+
 TEST_CASE("agent loop: a new message starts a second call while the first is pending") {
     FakeBoard b;
     REQUIRE(b.attach());

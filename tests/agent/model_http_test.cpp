@@ -798,9 +798,10 @@ void check_tool_history(bool claude, bool reverse) {
     }
     const uint64_t first = reverse ? 2 : 1, late = reverse ? 1 : 2;
     add(Kind::Result, first, "early result");
+    add(Kind::Result, late, "Still running.");
     add(Kind::Message, 0, "new message");
     add(Kind::Answer, 0, "next answer");
-    add(Kind::Result, late, "late result");
+    add(Kind::Message, 0, std::string(late == 1 ? "tool_a" : "tool_b") + ": late result");
     REQUIRE(model->start(request));
     const auto deadline = std::chrono::steady_clock::now() + 15s;
     while (!server.received() && std::chrono::steady_clock::now() < deadline) std::this_thread::sleep_for(1ms);
