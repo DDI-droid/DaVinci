@@ -51,6 +51,8 @@ void pieces(World& w, Id agent, Turn& turn, bool final) {
     for (size_t i = 0; i < turn.partial.size(); ++i) {
         const char c = turn.partial[i];
         if (c != '.' && c != '!' && c != '?') continue;
+        if (c == '.' && i + 1 == turn.partial.size() && !final) continue;
+        if (c == '.' && i + 1 < turn.partial.size() && !std::isspace(static_cast<unsigned char>(turn.partial[i + 1]))) continue;
         sentence(w, agent, turn, turn.partial.substr(start, i + 1 - start));
         start = i + 1;
     }

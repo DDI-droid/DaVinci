@@ -58,7 +58,7 @@ TEST_CASE("voice agent: the iPad interaction agent has four explicit wires and a
     answer.kind = uint8_t(agents::Kind::Speech);
     answer.input = w.get<agents::History>(agent)->input;
     answer.call = 1;
-    answer.text = w.payloads().put("yes.", 4, w.step_number());
+    answer.text = w.payloads().put("yes. ", 5, w.step_number());
     REQUIRE(w.send(agent, answer));
     REQUIRE(b.step_until([&] { return w.get<agents::History>(agent)->count == 2; }));
     const auto spoken = w.payloads().put("yes", 3, w.step_number());
@@ -99,6 +99,11 @@ TEST_CASE("voice agent: streamed speech becomes numbered sentences, not pieces")
     CHECK(speech[0].second == "Hello there.");
     CHECK(speech[1].second == "How are you?");
     CHECK(speech[1].first == speech[0].first + 1);
+    send("Value is 3.");
+    send("14 now. Yes!");
+    REQUIRE(b.step_until([&] { return speech.size() == 4; }));
+    CHECK(speech[2].second == "Value is 3.14 now.");
+    CHECK(speech[3].second == "Yes!");
 }
 TEST_CASE("voice agent: interruption hushes and stale speech cannot resume over the user") {
     AgentBoard b;
@@ -120,7 +125,7 @@ TEST_CASE("voice agent: interruption hushes and stale speech cannot resume over 
     answer.from = agent;
     answer.kind = uint8_t(agents::Kind::Speech);
     answer.call = 1;
-    answer.text = w.payloads().put("Before.", 7, w.step_number());
+    answer.text = w.payloads().put("Before. ", 8, w.step_number());
     REQUIRE(w.send(agent, answer));
     REQUIRE(b.step_until([&] { return heard.size() == 1; }));
     const auto words = w.payloads().put("stop", 4, w.step_number());
@@ -133,7 +138,7 @@ TEST_CASE("voice agent: interruption hushes and stale speech cannot resume over 
     REQUIRE(b.step_until([&] { const auto* h = w.get<agents::History>(agent); return h && !h->talking && h->count >= 2; }));
     answer.input = w.get<agents::History>(agent)->input;
     answer.call = 2;
-    answer.text = w.payloads().put("After.", 6, w.step_number());
+    answer.text = w.payloads().put("After. ", 7, w.step_number());
     REQUIRE(w.send(agent, answer));
     REQUIRE(b.step_until([&] { return heard.size() == 2; }));
     CHECK(heard[1] == "After.");
