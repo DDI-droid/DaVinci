@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <fstream>
+#include <filesystem>
 #include <iterator>
 #include <string>
 #include <vector>
@@ -226,6 +227,51 @@ TEST_CASE("agent tools: bash executes inside the board folder") {
     CHECK(results[0].find("hello-from-bash") != std::string::npos);
     CHECK(results[0].find("unavailable") == std::string::npos);
 }
+
+TEST_CASE("agent tools: bash retains the folder but not shell variables") {
+    HostSettings settings = test_settings();
+    settings.agent_program = DV_PLAYED_AGENT_PROCESS;
+    AgentBoard board(settings);
+    REQUIRE(board.attach());
+    agents::ModelScript script;
+    script.calls = {
+        {{0, agents::ModelEventKind::Tool, {}, R"({"name":"bash","arguments":{"command":"mkdir subdir && cd subdir && export TEST_SHELL_VAR=present && pwd"}})"}},
+        {{0, agents::ModelEventKind::Tool, {}, R"({"name":"bash","arguments":{"command":"pwd; printf ' variable=%s' ${TEST_SHELL_VAR-unset}"}})"}}
+    };
+    const Id agent = scripted_agent(board, script);
+    REQUIRE(agent);
+    REQUIRE(agents::send(*board.world, agent, board.counted, "check shell state"));
+    REQUIRE(board.step_until([&] { return tool_results(*board.world, agent).size() >= 2; }));
+    const auto results = tool_results(*board.world, agent);
+    CHECK(results[0].find("subdir") != std::string::npos);
+    CHECK(results[1].find("subdir") != std::string::npos);
+    CHECK(results[1].find("variable=unset") != std::string::npos);
+}
+
+#ifdef __linux__
+TEST_CASE("agent tools: bash child processes cannot read or write outside the board") {
+    HostSettings settings = test_settings();
+    settings.agent_program = DV_PLAYED_AGENT_PROCESS;
+    AgentBoard board(settings);
+    REQUIRE(board.attach());
+    ScratchDir private_dir;
+    const std::string secret = private_dir.path + "/secret", escaped = private_dir.path + "/escaped";
+    { std::ofstream file(secret); file << "bash-private-secret"; }
+    REQUIRE(symlink(secret.c_str(), (board.dir.path + "/symlink").c_str()) == 0);
+    const std::string command = "printf bash-sandbox-ready; cat " + secret + " symlink; sh -c 'sh -c \"printf escaped > " + escaped + "\"'";
+    nlohmann::json call = {{"name", "bash"}, {"arguments", {{"command", command}}}};
+    agents::ModelScript script;
+    script.calls = {{{0, agents::ModelEventKind::Tool, {}, call.dump()}}};
+    const Id agent = scripted_agent(board, script);
+    REQUIRE(agent);
+    REQUIRE(agents::send(*board.world, agent, board.counted, "run sandbox probe"));
+    REQUIRE(board.step_until([&] { return !tool_results(*board.world, agent).empty(); }));
+    const auto results = tool_results(*board.world, agent);
+    CHECK(results[0].find("bash-sandbox-ready") != std::string::npos);
+    CHECK(results[0].find("bash-private-secret") == std::string::npos);
+    CHECK_FALSE(std::filesystem::exists(escaped));
+}
+#endif
 
 TEST_CASE("agent tools: edit a file after reading it") {
     HostSettings settings = test_settings();
