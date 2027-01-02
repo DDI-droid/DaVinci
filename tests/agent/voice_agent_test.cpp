@@ -50,9 +50,17 @@ TEST_CASE("voice agent: the iPad interaction agent has four explicit wires and a
     CHECK(text(w, w.get<agents::History>(agent)->words) == "hello");
     w.emit(agent, voice::Words{words, 1, 0});
     REQUIRE(b.step_until([&] { const auto* h = w.get<agents::History>(agent); return h && h->count == 1; }));
+    agents::Message answer;
+    answer.from = agent;
+    answer.kind = uint8_t(agents::Kind::Speech);
+    answer.input = w.get<agents::History>(agent)->input;
+    answer.call = 1;
+    answer.text = w.payloads().put("yes.", 4, w.step_number());
+    REQUIRE(w.send(agent, answer));
+    REQUIRE(b.step_until([&] { return w.get<agents::History>(agent)->count == 2; }));
     const auto spoken = w.payloads().put("yes", 3, w.step_number());
     w.emit(agent, voice::Spoken{1, spoken});
-    REQUIRE(b.step_until([&] { return w.get<agents::History>(agent)->count == 2; }));
+    REQUIRE(b.step_until([&] { return w.get<agents::History>(agent)->count == 3; }));
     const auto* entry = w.get<agents::Entry>(w.get<agents::History>(agent)->last);
     REQUIRE(entry);
     CHECK(entry->kind == uint8_t(agents::Kind::Heard));

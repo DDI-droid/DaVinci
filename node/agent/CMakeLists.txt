@@ -28,6 +28,7 @@ add_library(dv_code_process STATIC
   telling.cpp
   turn_commands.cpp
   turns.cpp
+  voice.cpp
   wire.cpp
 )
 target_include_directories(dv_code_process PUBLIC ${PROJECT_SOURCE_DIR}/node)

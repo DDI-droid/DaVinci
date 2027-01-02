@@ -1,6 +1,7 @@
 #include "agent/code_process_controller.hpp"
 
 #include "agent/agents.hpp"
+#include "agent/voice.hpp"
 #include "davinci/lib/machines.hpp"
 
 #include <algorithm>
@@ -86,6 +87,7 @@ void CodeProcessController::open_systems() {
 
 void CodeProcessController::open_agents() {
     agents::install(w_);
+    agent_voice::install(w_);
     add_agent({});
     const auto check_ipad = [this](World& w, Id ipad) {
         if (ipad && w.has<IPad>(ipad) && machines::board_of(w, ipad)) add_agent(ipad);
