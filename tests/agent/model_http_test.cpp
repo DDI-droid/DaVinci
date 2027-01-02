@@ -13,6 +13,10 @@
 #include <utility>
 #include <vector>
 
+#if defined(__linux__)
+#include <sys/resource.h>
+#endif
+
 #include <doctest/doctest.h>
 #include <nlohmann/json.hpp>
 
@@ -793,7 +797,41 @@ void check_cancel(bool claude) {
     CHECK_FALSE(model->active());
 }
 
-void check_tool_history(bool claude, bool reverse) {
+void check_tool_order(const Json& body, bool claude) {
+    std::set<std::string> pending;
+    if (claude) {
+        for (const auto& message : body.at("messages")) {
+            const auto& content = message.at("content");
+            if (message.at("role") == "assistant") {
+                CHECK(pending.empty());
+                for (const auto& block : content)
+                    if (block.value("type", "") == "tool_use") pending.insert(block.at("id").get<std::string>());
+            } else {
+                bool other = false;
+                for (const auto& block : content) {
+                    if (block.value("type", "") == "tool_result") {
+                        CHECK_FALSE(other);
+                        CHECK(pending.erase(block.at("tool_use_id").get<std::string>()) == 1);
+                    } else {
+                        other = true;
+                        CHECK(pending.empty());
+                    }
+                }
+                CHECK(pending.empty());
+            }
+        }
+    } else {
+        for (const auto& item : body.at("input")) {
+            const auto type = item.value("type", std::string{});
+            if (type == "function_call") pending.insert(item.at("call_id").get<std::string>());
+            else if (type == "function_call_output") CHECK(pending.erase(item.at("call_id").get<std::string>()) == 1);
+            else CHECK(pending.empty());
+        }
+    }
+    CHECK(pending.empty());
+}
+
+void check_tool_history(bool claude, bool reverse, const std::string& result = "Still running.") {
     FixtureEnvironment environment;
     model_test::Server server(claude ? claude_stream(true) : openai_stream(true));
     REQUIRE(server.ready());
@@ -818,10 +856,15 @@ void check_tool_history(bool claude, bool reverse) {
         const Json state = claude ? Json{{"type", "tool_use"}, {"id", id}, {"name", id}, {"input", Json::object()}} :
             Json{{"type", "function_call"}, {"call_id", id}, {"name", id}, {"arguments", "{}"}};
         add(Kind::Tool, uint64_t(i), id, {claude ? "claude" : "openai", state.dump()});
+        if (i == 1) add(Kind::Message, 0, "while streaming");
     }
+    add(Kind::End, 0, "");
     const uint64_t first = reverse ? 2 : 1, late = reverse ? 1 : 2;
+    add(Kind::Message, 0, "before first result");
     add(Kind::Result, first, "early result");
-    add(Kind::Result, late, "Still running.");
+    add(Kind::Message, 0, "between results");
+    if (result == "Interrupted.") add(Kind::Stop, 0, "");
+    if (!result.empty()) add(Kind::Result, late, result);
     add(Kind::Message, 0, "new message");
     add(Kind::Answer, 0, "next answer");
     add(Kind::Message, 0, std::string(late == 1 ? "tool_a" : "tool_b") + ": late result");
@@ -830,12 +873,13 @@ void check_tool_history(bool claude, bool reverse) {
     while (!server.received() && std::chrono::steady_clock::now() < deadline) std::this_thread::sleep_for(1ms);
     REQUIRE(server.received());
     const Json body = Json::parse(server.request(0).body);
+    check_tool_order(body, claude);
     if (claude) {
         REQUIRE(body.contains("cache_control"));
         CHECK(body["cache_control"]["type"] == "ephemeral");
     }
     const auto packed = body.dump();
-    const auto early = packed.find("early result"), placeholder = packed.find("Still running."), message = packed.find("new message");
+    const auto early = packed.find("early result"), placeholder = packed.find(result.empty() ? "Interrupted." : result), message = packed.find("new message");
     const auto answer = packed.find("next answer"), later = packed.find("late result");
     CHECK(early != std::string::npos);
     CHECK(placeholder != std::string::npos);
@@ -1008,7 +1052,43 @@ TEST_CASE("model streams: unfinished tools get ordered results on both providers
     SUBCASE("Claude second") { check_tool_history(true, true); }
     SUBCASE("OpenAI first") { check_tool_history(false, false); }
     SUBCASE("OpenAI second") { check_tool_history(false, true); }
+    SUBCASE("Claude stop") { check_tool_history(true, false, "Interrupted."); }
+    SUBCASE("OpenAI stop") { check_tool_history(false, false, "Interrupted."); }
+    SUBCASE("Claude restart") { check_tool_history(true, true, "Interrupted by a restart."); }
+    SUBCASE("OpenAI restart") { check_tool_history(false, true, "Interrupted by a restart."); }
+    SUBCASE("Claude missing") { check_tool_history(true, false, ""); }
+    SUBCASE("OpenAI missing") { check_tool_history(false, false, ""); }
 }
+
+#if defined(__linux__)
+TEST_CASE("model streams: an idle network worker does not wake repeatedly") {
+    {
+        FixtureEnvironment environment;
+        model_test::Server server(claude_stream(true));
+        REQUIRE(server.ready());
+        FixtureSettings settings;
+        settings.model = "fixture-model";
+        settings.base_url = server.url();
+        settings.key_environment = kFixtureVariable;
+        auto model = claude_model(std::move(settings));
+        server.release();
+        REQUIRE(model->start(ModelRequest{}));
+        const auto deadline = std::chrono::steady_clock::now() + 15s;
+        while (model->active() && std::chrono::steady_clock::now() < deadline) {
+            model->poll();
+            std::this_thread::sleep_for(1ms);
+        }
+        model->poll();
+        REQUIRE_FALSE(model->active());
+    }
+    std::this_thread::sleep_for(100ms);
+    rusage before{}, after{};
+    REQUIRE(getrusage(RUSAGE_SELF, &before) == 0);
+    std::this_thread::sleep_for(1s);
+    REQUIRE(getrusage(RUSAGE_SELF, &after) == 0);
+    CHECK(after.ru_nvcsw - before.ru_nvcsw <= 5);
+}
+#endif
 
 TEST_CASE("model streams: a form speaks say once before its actions arrive") {
     bool claude = false;
@@ -1023,7 +1103,10 @@ TEST_CASE("model streams: a form speaks say once before its actions arrive") {
     };
     std::string first = claude ? "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n" : "";
     first += delta(R"({"nested":{"say":"not spoken"},"sa)");
-    first += delta(R"(y":"Hello \uD83D\uDE00")");
+    first += delta("y\":\"Hello \\");
+    first += delta("uD8");
+    first += delta("3D\\");
+    first += delta("uDE00\"");
     std::string rest = delta(R"(,"send":[],"act":[]})");
     rest += claude ? "data: {\"type\":\"message_stop\"}\n\n" : "data: {\"type\":\"response.completed\",\"response\":{}}\n\n";
     model_test::Server server(std::vector<model_test::Reply>{{first, 200, {}, false, {rest}}});
