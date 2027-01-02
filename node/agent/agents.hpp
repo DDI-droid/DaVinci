@@ -33,7 +33,7 @@ struct History {
     uint64_t count = 0, input = 0, answered = 0;
     Hash128 words;
     uint8_t talking = 0, stopped = 0;
-    uint64_t stops = 0;
+    uint64_t stops = 0, stop_input = 0;
 };
 
 struct Message {
@@ -59,6 +59,6 @@ DV_FIELDS(dv::agents::Identity, ipad, name, model, replace_on_input)
 DV_SPARSE_LOCAL_SAVED(dv::agents::Identity)
 DV_FIELDS(dv::agents::Entry, previous, from, call, text, kind, provider_state, tokens_fresh, tokens_cached, tokens_written, tokens_output, usage_available, pictures, made_ms)
 DV_SPARSE_LOCAL_SAVED(dv::agents::Entry)
-DV_FIELDS(dv::agents::History, last, count, input, answered, words, talking, stopped, stops)
+DV_FIELDS(dv::agents::History, last, count, input, answered, words, talking, stopped, stops, stop_input)
 DV_SPARSE_LOCAL_SAVED(dv::agents::History)
 DV_FIELDS(dv::agents::Message, from, target, text, call, input, kind, talking, provider_state, tokens_fresh, tokens_cached, tokens_written, tokens_output, usage_available, pictures)

@@ -86,8 +86,10 @@ void install(World& w) {
         } else if (kind == uint8_t(Kind::Stop)) {
             ++next.stops;
             next.stopped = 1;
+            next.stop_input = ++next.input;
             next.answered = next.input;
-        } else if (kind != uint8_t(Kind::Heard) && identity->replace_on_input && message.input != next.input) {
+        } else if (kind != uint8_t(Kind::Heard) &&
+                   (message.input < next.stop_input || (identity->replace_on_input && message.input != next.input))) {
             return;
         }
         const uint64_t made = uint64_t(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count());

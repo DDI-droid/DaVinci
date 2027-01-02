@@ -756,6 +756,9 @@ TEST_CASE("agent loop: a new message starts a second call while the first is pen
     REQUIRE(b.attach());
     const Id agent = agent_for(b);
     REQUIRE(agent);
+    auto identity = *b.world->get<agents::Identity>(agent);
+    identity.replace_on_input = 1;
+    b.world->set(agent, identity);
     agents::ModelScript script;
     script.late_after_cancel = true;
     script.gate_file = b.dir.path + "/two-calls-gate";
@@ -779,6 +782,9 @@ TEST_CASE("agent loop: a newer message fences late text, tools and speech withou
     REQUIRE(b.attach());
     const Id agent = agent_for(b);
     REQUIRE(agent);
+    auto identity = *b.world->get<agents::Identity>(agent);
+    identity.replace_on_input = 1;
+    b.world->set(agent, identity);
     const Id worker = b.world->create(b.root, agents::Identity{});
     REQUIRE(agents::send(*b.world, agent, b.counted, "first"));
     b.step();
@@ -810,6 +816,9 @@ TEST_CASE("agent loop: a cancelled played call can arrive late without committin
     REQUIRE(b.attach());
     const Id agent = agent_for(b);
     REQUIRE(agent);
+    auto identity = *b.world->get<agents::Identity>(agent);
+    identity.replace_on_input = 1;
+    b.world->set(agent, identity);
     agents::ModelScript script;
     script.late_after_cancel = true;
     script.calls = {{{0, agents::ModelEventKind::Text, {}, "started"},
@@ -1163,7 +1172,7 @@ TEST_CASE("agent loop: a tool interrupted by a process crash is unknown and not 
     const pid_t first = b.code_process_controller->host().agent_process().pid();
     REQUIRE(first > 0);
     REQUIRE(kill(first, SIGKILL) == 0);
-    REQUIRE(b.step_until([&] { return has_text(b, agent, "previous tool outcome unknown"); }));
+    REQUIRE(b.step_until([&] { return has_text(b, agent, "Interrupted by a restart."); }));
     REQUIRE(b.step_until([&] { return has_text(b, agent, "understood"); }));
     const auto entries = agents::history(*b.world, agent);
     REQUIRE(entries);
@@ -1185,7 +1194,7 @@ TEST_CASE("agent loop: a saved board reports an unfinished tool as unknown after
     b.step();
     restart_from_disk(b, saver, disk.path, [] {}, fake_settings());
     REQUIRE(b.attach());
-    REQUIRE(b.step_until([&] { return has_text(b, agent, "previous tool outcome unknown"); }));
+    REQUIRE(b.step_until([&] { return has_text(b, agent, "Interrupted by a restart."); }));
     REQUIRE(b.step_until([&] { return has_text(b, agent, "saw unknown"); }));
     const auto entries = agents::history(*b.world, agent);
     REQUIRE(entries);
@@ -1209,7 +1218,7 @@ TEST_CASE("agent loop: multiple tools in one call have distinct unknown outcomes
     REQUIRE(b.step_until([&] { return has_text(b, agent, "both unknown"); }));
     const auto entries = agents::history(*b.world, agent);
     REQUIRE(entries);
-    CHECK(std::count_if(entries->begin(), entries->end(), [](const auto& entry) { return entry.text == "previous tool outcome unknown"; }) == 2);
+    CHECK(std::count_if(entries->begin(), entries->end(), [](const auto& entry) { return entry.text == "Interrupted by a restart."; }) == 2);
 }
 
 TEST_CASE("agent loop: multiple tool results start one new call on their shared history") {
@@ -1255,10 +1264,10 @@ TEST_CASE("agent loop: a completed tool is not reported unknown") {
     const pid_t process = b.code_process_controller->host().agent_process().pid();
     REQUIRE(process > 0);
     REQUIRE(kill(process, SIGKILL) == 0);
-    REQUIRE(b.step_until([&] { return has_text(b, agent, "previous tool outcome unknown"); }));
+    REQUIRE(b.step_until([&] { return has_text(b, agent, "Interrupted by a restart."); }));
     const auto after = agents::history(*b.world, agent);
     REQUIRE(after);
-    CHECK(std::count_if(after->begin(), after->end(), [](const auto& entry) { return entry.text == "previous tool outcome unknown"; }) == 1);
+    CHECK(std::count_if(after->begin(), after->end(), [](const auto& entry) { return entry.text == "Interrupted by a restart."; }) == 1);
 }
 
 TEST_CASE("agent loop: changing the model keeps outstanding tool calls distinct") {
@@ -1281,7 +1290,7 @@ TEST_CASE("agent loop: changing the model keeps outstanding tool calls distinct"
     REQUIRE(b.step_until([&] { return has_text(b, agent, "after both"); }));
     const auto entries = agents::history(*b.world, agent);
     REQUIRE(entries);
-    CHECK(std::count_if(entries->begin(), entries->end(), [](const auto& entry) { return entry.text == "previous tool outcome unknown"; }) == 2);
+    CHECK(std::count_if(entries->begin(), entries->end(), [](const auto& entry) { return entry.text == "Interrupted by a restart."; }) == 2);
 }
 
 TEST_CASE("agent loop: the agents' process starts again without making a new agent") {
