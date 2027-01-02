@@ -1,12 +1,34 @@
 #include "agent/agents.hpp"
 
 #include <chrono>
+#include <cctype>
 #include <nlohmann/json.hpp>
 
 #include "davinci/bytes.hpp"
 #include "davinci/payloads.hpp"
 
 namespace dv::agents {
+
+namespace {
+std::string comparable_words(const PayloadBytes& bytes) {
+    std::string result, word;
+    auto finish = [&] {
+        while (!word.empty() && std::string_view(".,;:!?").find(word.back()) != std::string_view::npos) word.pop_back();
+        if (!word.empty()) {
+            if (!result.empty()) result.push_back(' ');
+            result += word;
+            word.clear();
+        }
+    };
+    for (const std::byte value : bytes) {
+        const auto c = static_cast<unsigned char>(value);
+        if (c == ' ') finish();
+        else word.push_back(char(std::tolower(c)));
+    }
+    finish();
+    return result;
+}
+} // namespace
 
 bool send(World& w, Id target, Id from, std::string_view text, uint64_t call, uint8_t kind, std::span<const ModelPicture> pictures) {
     Message message;
@@ -78,7 +100,10 @@ void install(World& w) {
         if (message.kind == uint8_t(Kind::Words) || message.kind == uint8_t(Kind::Said)) {
             const Hash128 words = body->empty() ? Hash128{} : message.text;
             next.stopped = 0;
-            if (next.words != words) ++next.input;
+            if (next.words != words) {
+                const PayloadBytes* previous = next.words ? world.payloads().get(next.words) : nullptr;
+                if (!previous || comparable_words(*previous) != comparable_words(*body)) ++next.input;
+            }
             next.words = words;
             next.talking = message.talking;
             if (message.kind == uint8_t(Kind::Words)) {

@@ -2,7 +2,9 @@
 
 #include <algorithm>
 #include <cstdlib>
-#include <fstream>
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
 #include <utility>
 
 #include "agent/model.hpp"
@@ -34,20 +36,14 @@ std::vector<std::byte> without_library(const KeptSnippet& s) {
 
 MakerPlaces maker_places_from_environment() {
     const auto get = [](const char* name) { const char* value = std::getenv(name); return value ? std::string(value) : std::string(); };
-    MakerPlaces makers{{get("DV_CLAUDE_KEY_ENVIRONMENT"), get("DV_CLAUDE_KEY_FILE"), get("DV_CLAUDE_BASE_URL")},
-                       {get("DV_OPENAI_KEY_ENVIRONMENT"), get("DV_OPENAI_KEY_FILE"), get("DV_OPENAI_BASE_URL")}};
-    ChildProcess::hide_environment(makers.claude.environment);
-    ChildProcess::hide_environment(makers.openai.environment);
-    return makers;
+    return {{get("DV_CLAUDE_KEY_FILE"), get("DV_CLAUDE_BASE_URL")},
+            {get("DV_OPENAI_KEY_FILE"), get("DV_OPENAI_BASE_URL")}};
 }
 
 AgentProcess::AgentProcess(const SharedWorld& world, std::vector<std::string> command, RestartSettings restart, std::chrono::milliseconds compile_deadline,
                            const SessionState& session, MakerPlaces makers)
     : copies_(world), command_(std::move(command)), claude_(std::move(makers.claude)), openai_(std::move(makers.openai)),
-      deadline_(compile_deadline), session_(session), restarts_(restart) {
-    ChildProcess::hide_environment(claude_.environment);
-    ChildProcess::hide_environment(openai_.environment);
-}
+      deadline_(compile_deadline), session_(session), restarts_(restart) {}
 
 void AgentProcess::start() {
     running_ = true;
@@ -79,13 +75,23 @@ void AgentProcess::poll() {
         const auto route = [](const MakerPlace& place) {
             agents::ModelRoute result;
             result.base_url = place.address;
-            if (!place.file.empty() && place.environment.empty()) {
-                std::ifstream file(place.file, std::ios::binary);
-                if (file) std::getline(file, result.key);
-                if (!result.key.empty() && result.key.back() == '\r') result.key.pop_back();
-            } else if (place.file.empty() && !place.environment.empty()) {
-                if (const char* text = std::getenv(place.environment.c_str())) result.key = text;
+            if (place.file.empty()) return result;
+            const int fd = ::open(place.file.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+            if (fd < 0) { result.error = "The model key file could not be opened."; return result; }
+            struct stat info{};
+            if (fstat(fd, &info) != 0 || !S_ISREG(info.st_mode) || info.st_uid != geteuid() || !(info.st_mode & S_IRUSR) || (info.st_mode & 0077)) {
+                result.error = "The model key file must be a regular file owned by the user and accessible only to its owner.";
+            } else {
+                char buffer[8193];
+                const ssize_t size = ::read(fd, buffer, sizeof(buffer));
+                if (size < 0 || size == ssize_t(sizeof(buffer))) result.error = "The model key file could not be read or is too large.";
+                else {
+                    result.key.assign(buffer, size_t(size));
+                    const auto end = result.key.find_first_of("\r\n");
+                    if (end != std::string::npos) result.key.resize(end);
+                }
             }
+            ::close(fd);
             return result;
         };
         const agents::ModelRoutes routes{route(claude_), route(openai_)};

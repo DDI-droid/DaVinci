@@ -13,10 +13,6 @@
 #include <utility>
 #include <vector>
 
-#if defined(__linux__)
-#include <sys/resource.h>
-#endif
-
 #include <doctest/doctest.h>
 #include <nlohmann/json.hpp>
 
@@ -1060,7 +1056,6 @@ TEST_CASE("model streams: unfinished tools get ordered results on both providers
     SUBCASE("OpenAI missing") { check_tool_history(false, false, ""); }
 }
 
-#if defined(__linux__)
 TEST_CASE("model streams: an idle network worker does not wake repeatedly") {
     {
         FixtureEnvironment environment;
@@ -1082,13 +1077,10 @@ TEST_CASE("model streams: an idle network worker does not wake repeatedly") {
         REQUIRE_FALSE(model->active());
     }
     std::this_thread::sleep_for(100ms);
-    rusage before{}, after{};
-    REQUIRE(getrusage(RUSAGE_SELF, &before) == 0);
+    const auto before = network_poll_returns();
     std::this_thread::sleep_for(1s);
-    REQUIRE(getrusage(RUSAGE_SELF, &after) == 0);
-    CHECK(after.ru_nvcsw - before.ru_nvcsw <= 5);
+    CHECK(network_poll_returns() == before);
 }
-#endif
 
 TEST_CASE("model streams: a form speaks say once before its actions arrive") {
     bool claude = false;
@@ -1104,9 +1096,9 @@ TEST_CASE("model streams: a form speaks say once before its actions arrive") {
     std::string first = claude ? "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n" : "";
     first += delta(R"({"nested":{"say":"not spoken"},"sa)");
     first += delta("y\":\"Hello \\");
-    first += delta("uD8");
-    first += delta("3D\\");
-    first += delta("uDE00\"");
+    first += delta("u12");
+    first += delta("34 \\uD83D");
+    first += delta("\\uDE00\"");
     std::string rest = delta(R"(,"send":[],"act":[]})");
     rest += claude ? "data: {\"type\":\"message_stop\"}\n\n" : "data: {\"type\":\"response.completed\",\"response\":{}}\n\n";
     model_test::Server server(std::vector<model_test::Reply>{{first, 200, {}, false, {rest}}});
@@ -1131,7 +1123,7 @@ TEST_CASE("model streams: a form speaks say once before its actions arrive") {
     };
     while (speeches.empty() && std::chrono::steady_clock::now() < deadline) { take(); std::this_thread::sleep_for(1ms); }
     REQUIRE(speeches.size() == 1);
-    CHECK(speeches[0] == "Hello \xF0\x9F\x98\x80");
+    CHECK(speeches[0] == "Hello \xE1\x88\xB4 \xF0\x9F\x98\x80");
     CHECK(text.find("send") == std::string::npos);
     CHECK(text.find("act") == std::string::npos);
     server.release_chunks(1);

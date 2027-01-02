@@ -45,7 +45,7 @@ struct ModelSettings {
 };
 
 struct ModelRoute {
-    std::string key, base_url;
+    std::string key, base_url, error{};
 };
 struct ModelRoutes {
     ModelRoute claude, openai;
