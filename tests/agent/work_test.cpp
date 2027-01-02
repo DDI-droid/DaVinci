@@ -135,6 +135,7 @@ TEST_CASE("work: named messages reuse active work and carry an open question") {
     data.question = w->payloads().put(question.data(), question.size(), w->step_number());
     w->set(sun, data);
     CHECK(agents::work::send_named(*w, main, second, "warm-sun", "Yellow") == sun);
+    w->step();
     const auto* history = w->get<agents::History>(sun);
     REQUIRE(history);
     const auto* last = w->get<agents::Entry>(history->last);
