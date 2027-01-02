@@ -1,0 +1,38 @@
+name: converse probe
+on:
+  push: {}
+jobs:
+  x64:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: Toolchain
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
+          sudo apt-get update -qq -o Acquire::Retries=3
+          sudo apt-get install -y -qq ninja-build libssl-dev llvm-18-dev libclang-18-dev libclang-cpp18-dev libclang-common-18-dev liblld-18-dev zlib1g-dev libzstd-dev libc++-18-dev-wasm32 libclang-rt-18-dev-wasm32 wasi-libc
+          command -v cargo || { curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none; echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"; }
+      - name: Configure
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DDV_WERROR=ON -DDV_BUILD_BENCH=OFF -DDV_BUILD_QUIC=ON -DDV_BUILD_IPAD_CODE=ON
+      - name: Build
+        run: cmake --build build --target dv_code_process_tests dv_tests dv_quic_tests -- -k 0
+      - name: Converse tests
+        run: |
+          timeout 600 stdbuf -oL ./build/tests/agent/dv_code_process_tests --duration=true '-tc=converse:*'
+      - name: Work tests
+        if: success() || failure()
+        run: |
+          timeout 600 stdbuf -oL ./build/tests/agent/dv_code_process_tests --duration=true '-tc=work:*,agent: *'
+      - name: Agent loop tests
+        if: success() || failure()
+        run: |
+          timeout 900 stdbuf -oL ./build/tests/agent/dv_code_process_tests --duration=true '-tc=agent loop:*'
+      - name: All core tests
+        if: success() || failure()
+        run: timeout 900 ./build/tests/dv_tests
+      - name: All QUIC tests
+        if: success() || failure()
+        run: timeout 900 ./build/tests/quic/dv_quic_tests --duration=true
