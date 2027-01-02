@@ -8,6 +8,7 @@
 #include <unistd.h>
 
 #include "agent/host.hpp"
+#include "agent/view_wire.hpp"
 #include "agent/wire.hpp"
 
 namespace dv::code_process {
@@ -39,6 +40,7 @@ public:
 
     // Once a step: takes new connections and their requests, and writes answers; never blocks.
     void poll();
+    void view(World& world) { view_world_ = &world; }
     const std::string& path() const { return path_; }
     size_t clients() const { return clients_.size(); }
     // The clients it serves at once: the limit asked for, or fewer where descriptors cannot hold them.
@@ -51,12 +53,14 @@ private:
         FrameWriter writer;
         // Its compile or retire is running; a client asks one thing at a time.
         bool waiting = false;
+        std::optional<agent_view::Request> view_request;
         // Its socket is closed; it still counts until what it asked for is done.
         bool gone = false;
     };
 
     CliServer(int fd, std::string path, Host& host, uid_t allowed, CliLimits limits);
     void take(uint64_t who, Client& c);
+    void view_answer(Client& c);
     void send(Client& c, Msg kind, std::span<const std::byte> body);
     void drop(Client& c);
     void answer(uint64_t compile, const CompileResult& r);
@@ -65,6 +69,7 @@ private:
     int fd_;
     std::string path_;
     Host& host_;
+    World* view_world_ = nullptr;
     uid_t allowed_;
     CliLimits limits_;
     uint64_t next_client_ = 1;

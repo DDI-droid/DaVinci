@@ -180,6 +180,7 @@ void CliServer::poll() {
             bool writable = c.writer.flush(c.fd);
             bool open = writable && c.reader.pump(c.fd);
             take(it->first, c);
+            if (!c.gone && c.view_request) view_answer(c);
             // A peer that stopped sending still gets what it is owed; a broken or vanished one does not.
             if (!c.gone && (!writable || c.reader.broken() || (!open && c.writer.empty()))) drop(c);
         }
@@ -208,8 +209,13 @@ void CliServer::take(uint64_t who, Client& c) {
     Frame f;
     while (!c.gone && c.reader.next(f)) {
         bool request = f.kind == uint32_t(Msg::Compile) || f.kind == uint32_t(Msg::Retire);
-        if (request && c.waiting) return drop(c);
-        if (f.kind == uint32_t(Msg::Compile)) {
+        if ((request && c.waiting) || c.view_request) return drop(c);
+        if (f.kind == agent_view::kRead) {
+            agent_view::Request read;
+            if (!view_world_ || c.waiting || !agent_view::decode(f.body, read)) return drop(c);
+            c.view_request = read;
+            view_answer(c);
+        } else if (f.kind == uint32_t(Msg::Compile)) {
             CompileRequest req;
             if (!decode(f.body, req)) {
                 send(c, Msg::Compiled, encode(CompileResult{0, false, "the node could not read this request\n"}));
@@ -227,6 +233,21 @@ void CliServer::take(uint64_t who, Client& c) {
             return drop(c);
         }
     }
+}
+
+void CliServer::view_answer(Client& c) {
+    if (!view_world_ || !c.view_request) return;
+    World& world = *view_world_;
+    const agent_view::Request request = *c.view_request;
+    if (request.wait && request.agent && !request.cursor) {
+        const auto* history = world.get<agents::History>(request.agent);
+        if (world.has<agents::Identity>(request.agent) && (history ? history->last : Id{}) == request.after) return;
+    }
+    const agent_view::Page page = agent_view::read(world, request.agent, request.cursor, request.after, 128, size_t(request.offset));
+    if (page.waiting && page.entries.empty()) return;
+    const auto body = agent_view::encode(agent_view::list(world), page);
+    c.view_request.reset();
+    send(c, Msg(agent_view::kPage), body);
 }
 
 void CliServer::answer(uint64_t compile, const CompileResult& r) {

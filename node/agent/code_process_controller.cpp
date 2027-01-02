@@ -53,6 +53,7 @@ std::unique_ptr<CodeProcessController> CodeProcessController::open(SharedWorld& 
     std::unique_ptr<CodeProcessController> controller(new CodeProcessController(shared, w, board, std::move(settings)));
     controller->cli_ = CliServer::listen(dir, controller->host_, error);
     if (!controller->cli_) return nullptr;
+    controller->cli_->view(w);
     controller->host_.start();
     return controller;
 }

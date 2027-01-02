@@ -49,6 +49,7 @@ struct CliNode {
         std::string error;
         cli = CliServer::listen(dir.path, *host, &error, allowed, limits);
         REQUIRE_MESSAGE(cli, error);
+        cli->view(*board);
         host->start();
     }
 
@@ -141,6 +142,38 @@ void send_raw(int fd, uint32_t kind, uint64_t bytes, std::span<const std::byte> 
 int exit_code(const Run& r) { return WIFEXITED(r.status) ? WEXITSTATUS(r.status) : -1; }
 
 } // namespace
+
+TEST_CASE("agent view socket: two readers wait independently for new entries") {
+    CliNode node;
+    const Id agent = node.board->create({}, agents::Identity{});
+    const Hash128 hash = node.board->payloads().put("answer", 6, node.board->step_number());
+    const Id first = node.board->create(agent, agents::Entry{{}, agent, 1, hash, uint8_t(agents::Kind::Answer)});
+    node.board->set(agent, agents::History{first, 1});
+    const int a = node.connect(), b = node.connect();
+    const agent_view::Request request{agent, first, {}, 0, true};
+    const auto body = agent_view::encode(request);
+    REQUIRE(send_frame(a, agent_view::kRead, body));
+    REQUIRE(send_frame(b, agent_view::kRead, body));
+    node.step();
+    FrameReader early;
+    Frame frame;
+    early.pump(a);
+    CHECK_FALSE(early.next(frame));
+    const Id second = node.board->create(agent, agents::Entry{first, agent, 2, hash, uint8_t(agents::Kind::Answer)});
+    node.board->set(agent, agents::History{second, 2});
+    for (int fd : {a, b}) {
+        REQUIRE(node.frame(fd, frame));
+        REQUIRE(frame.kind == agent_view::kPage);
+        std::vector<agent_view::AgentInfo> agents;
+        agent_view::Page page;
+        REQUIRE(agent_view::decode(frame.body, agents, page));
+        REQUIRE(page.entries.size() == 1);
+        CHECK(page.entries[0].id == second);
+        CHECK(page.entries[0].text == "answer");
+    }
+    close(a);
+    close(b);
+}
 
 TEST_CASE("Clang CLI: C++ goes into the board's session, and Clang's messages come back") {
     CliNode n;
