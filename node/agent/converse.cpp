@@ -53,7 +53,7 @@ struct Conversation {
     Model* model = nullptr;
     std::shared_ptr<ModelRequest> request;
     std::vector<News> news;
-    uint64_t call = 0, call_input = 0, person_seen = 0, token = 0, stops = 0;
+    uint64_t call = 0, call_input = 0, person_seen = 0, token = 0, stops = 0, last_input = 0;
     bool initialized = false, news_call = false, failed = false, spoken = false;
     std::string answer;
     Clock::time_point retry_at{}, news_at{};
@@ -102,8 +102,13 @@ struct Conversation {
             out += "Work \"" + name(w, id) + "\" (for " + ipad_name(work.ipad) + "): ";
             out += c && c->state < 4 ? states[c->state] : "running";
             out += "\n  asked for:";
+            bool first = true;
             for (const auto& [who, one] : histories.all()) for (const Line* line : one.lines)
-                if (line->kind == uint8_t(Kind::Message) && line->work == id) out += " " + line->text + " /";
+                if (line->kind == uint8_t(Kind::Message) && line->work == id) {
+                    out += first ? " " : " / ";
+                    out += line->text;
+                    first = false;
+                }
             if (!question.empty()) out += "\n  open question: " + question;
             if (!choices.empty()) out += "\n  chosen, nobody said it: " + choices;
             if (!report.empty()) out += "\n  report: " + report;
@@ -207,6 +212,14 @@ struct Conversation {
     bool finish(const ModelUsage& usage) {
         Turn turn;
         if (failed || !parse_turn(answer, news_call, turn)) return false;
+        if (!turn.send.empty() && !main_agent()) return false;
+        for (const Send& item : turn.send) {
+            if (item.work.empty() || item.text.empty()) return false;
+            if (const Id id = find(w, item.work)) if (const Checked* checked = w.get<Checked>(id)) {
+                std::string question;
+                if (!text_of(w, id, checked->question, question)) return false;
+            }
+        }
         if (!news_call && !update_wishes(w, agent, turn.remember, turn.drop)) return false;
         for (const Send& item : turn.send) if (!dispatch(item)) return false;
         for (const Act& item : turn.act) { std::string did; apply_act(w, item, did); entry(Kind::Handoff, did); }
@@ -224,7 +237,6 @@ struct Conversation {
             if (item.done) told.done = item.checked.done;
             const bool question = turn.say.find('?') != std::string::npos || question_in_air();
             if (question) told.asked = 1;
-            w.set(item.work, told);
             for (Id id : item.outside) {
                 Asked asked = w.get<Asked>(id) ? *w.get<Asked>(id) : Asked{};
                 if (asked.told < 255) ++asked.told;
@@ -235,10 +247,12 @@ struct Conversation {
                     if (outside && text_of(w, id, outside->action, action) && text_of(w, id, outside->what, what)) {
                         entry(Kind::Speech, "May I " + action + " this: " + what + "?");
                         asked.at_ms = now_ms();
+                        told.asked = 1;
                     }
                 }
                 w.set(id, asked);
             }
+            w.set(item.work, told);
         }
         entry(Kind::End, {}, usage);
         return true;
@@ -254,7 +268,16 @@ struct Conversation {
         if (!pull(w)) return;
         while (w.alive(agent)) {
             if (!refresh()) { if (!wait(w, 0.01)) return; continue; }
-            if (!initialized) { person_seen = history.answered == history.input ? own.last_said : 0; stops = history.stops; token = own.max_call; initialized = true; }
+            if (!initialized) {
+                bool unanswered = false;
+                if (const auto* one = histories.of(agent)) for (const Line* line : one->lines) {
+                    if (line->kind == uint8_t(Kind::Said)) unanswered = true;
+                    else if (line->kind == uint8_t(Kind::End)) unanswered = false;
+                }
+                person_seen = unanswered ? 0 : own.last_said;
+                last_input = history.input; stops = history.stops; token = own.max_call; initialized = true;
+            }
+            if (history.input != last_input) { last_input = history.input; failures = 0; retry_at = {}; }
             if (history.stops != stops || (model && (history.input != call_input || history.talking || own.last_said > person_seen))) {
                 stops = history.stops;
                 if (model && call) model->cancel(call);
@@ -263,7 +286,8 @@ struct Conversation {
             if (!model && !history.stopped && !history.talking && Clock::now() >= retry_at) {
                 if (own.last_said > person_seen) {
                     std::string words;
-                    if (own.spoken_tail && !own.spoken_tail->entries.empty()) words = own.spoken_tail->entries.back().text;
+                    if (const auto* one = histories.of(agent)) for (auto it = one->lines.rbegin(); it != one->lines.rend(); ++it)
+                        if ((*it)->kind == uint8_t(Kind::Said)) { words = (*it)->text; break; }
                     if (begin(false, ipad_name(identity.ipad) + " has just said: \"" + words + "\"")) person_seen = own.last_said;
                     else delay();
                 } else {
@@ -283,14 +307,26 @@ struct Conversation {
                         entry(Kind::Speech, event.piece.text); push(w); spoken = true;
                     } else if (event.piece.kind == ModelEventKind::Error) failed = true;
                     else if (event.piece.kind == ModelEventKind::End) {
-                        if (finish(event.usage)) { failures = 0; retry_at = {}; }
+                        if (finish(event.usage)) { failures = 0; retry_at = {}; if (news_call) pending_news.clear(); }
                         else { if (!news_call) person_seen = 0; delay(); }
                         model = nullptr; call = 0; changed = true; break;
                     }
                 }
                 if (changed) push(w);
             }
-            if (!wait(w, model ? 0.01 : 0.1)) return;
+            double seconds = model ? 0.001 : kForever;
+            if (!model) {
+                bool active = false;
+                w.query<const Work>().each([&](Id id, const Work& work) {
+                    const Checked* checked = w.get<Checked>(id);
+                    if (work.ipad == identity.ipad && !w.has<Stopped>(id) && (!checked || checked->state != uint8_t(State::Done))) active = true;
+                });
+                if (active) seconds = 0.1;
+                const auto now = Clock::now();
+                if (retry_at > now) seconds = std::min(seconds, std::chrono::duration<double>(retry_at - now).count());
+                if (!pending_news.empty() && news_at > now) seconds = std::min(seconds, std::chrono::duration<double>(news_at - now).count());
+            }
+            if (!wait(w, seconds)) return;
         }
         if (model && call) model->cancel(call);
     }
