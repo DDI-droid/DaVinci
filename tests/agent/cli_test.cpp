@@ -175,6 +175,67 @@ TEST_CASE("agent view socket: two readers wait independently for new entries") {
     close(b);
 }
 
+TEST_CASE("agent view socket: a state change wakes a reader without a new entry") {
+    CliNode node;
+    const Id agent = node.board->create({}, agents::Identity{});
+    node.board->set(agent, agents::History{});
+    const int fd = node.connect();
+    const auto body = agent_view::encode(agent_view::Request{agent, {}, {}, 0, true});
+    REQUIRE(send_frame(fd, agent_view::kRead, body));
+    node.step();
+    agents::History changed;
+    changed.talking = 1;
+    node.board->set(agent, changed);
+    Frame frame;
+    REQUIRE(node.frame(fd, frame));
+    std::vector<agent_view::AgentInfo> agents;
+    agent_view::Page page;
+    REQUIRE(agent_view::decode(frame.body, agents, page));
+    REQUIRE(agents.size() == 1);
+    CHECK(agents[0].history.talking == 1);
+    CHECK(page.entries.empty());
+    close(fd);
+}
+
+TEST_CASE("agent view socket: a slow reader cannot hold another reader") {
+    CliLimits limits;
+    limits.pending = 1024;
+    CliNode node(geteuid(), limits);
+    const Id agent = node.board->create({}, agents::Identity{});
+    const std::string text(4096, 'x');
+    const Hash128 hash = node.board->payloads().put(text.data(), text.size(), node.board->step_number());
+    const Id entry = node.board->create(agent, agents::Entry{{}, agent, 0, hash, uint8_t(agents::Kind::Answer)});
+    node.board->set(agent, agents::History{entry, 1});
+    const int slow = node.connect(), other = node.connect();
+    REQUIRE(send_frame(slow, agent_view::kRead, agent_view::encode(agent_view::Request{agent})));
+    REQUIRE(send_frame(other, agent_view::kRead, agent_view::encode(agent_view::Request{})));
+    Frame answer;
+    REQUIRE(node.frame(other, answer));
+    CHECK(answer.kind == agent_view::kPage);
+    CHECK(node.step_until([&] { return closed_by_node(slow); }));
+    close(slow);
+    close(other);
+}
+
+TEST_CASE("agent view socket: measure a step with and without a waiting view") {
+    CliNode node;
+    const Id agent = node.board->create({}, agents::Identity{});
+    node.board->set(agent, agents::History{});
+    constexpr int steps = 10000;
+    const auto measure = [&] {
+        const auto start = std::chrono::steady_clock::now();
+        for (int i = 0; i < steps; ++i) { node.cli->poll(); node.board->step(); }
+        return std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - start).count() / steps;
+    };
+    const double without = measure();
+    const int fd = node.connect();
+    REQUIRE(send_frame(fd, agent_view::kRead, agent_view::encode(agent_view::Request{agent, {}, {}, 0, true})));
+    node.cli->poll();
+    const double with = measure();
+    std::printf("agent view step: without_us=%.3f with_us=%.3f steps=%d\n", without, with, steps);
+    close(fd);
+}
+
 TEST_CASE("Clang CLI: C++ goes into the board's session, and Clang's messages come back") {
     CliNode n;
     Run good = n.clang("", "extern \"C\" int dv_from_cli() { return 1; }\n");

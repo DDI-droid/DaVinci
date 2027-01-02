@@ -215,6 +215,7 @@ void CliServer::take(uint64_t who, Client& c) {
             if (!view_world_ || c.waiting || !agent_view::decode(f.body, read)) return drop(c);
             c.view_request = read;
             view_answer(c);
+            return;
         } else if (f.kind == uint32_t(Msg::Compile)) {
             CompileRequest req;
             if (!decode(f.body, req)) {
