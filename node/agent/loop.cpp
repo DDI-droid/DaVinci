@@ -132,8 +132,8 @@ struct AgentLoop {
     Identity config;
     History state;
     std::set<uint64_t> outstanding, told;
-    uint64_t recovery_count = 0, next_token = 0, seen = 0, observed_input = 0, partial_input = 0;
-    bool recovered = false, initialized = false, bad_model = false, retry = false, pushed = false;
+    uint64_t recovery_count = 0, next_token = 0, seen = 0, observed_input = 0, partial_input = 0, observed_stops = 0;
+    bool recovered = false, initialized = false, stops_initialized = false, bad_model = false, retry = false, pushed = false;
     Hash128 model_hash, observed_words;
     std::unique_ptr<Model> model;
     std::shared_ptr<const ModelRequest> prepared;
@@ -164,8 +164,9 @@ struct AgentLoop {
             if (entry.kind == uint8_t(Kind::Result)) outstanding.erase(entry.call);
         }
         recovery_count = own.count;
+        if (recovered) return;
         for (uint64_t call : outstanding) if (told.insert(call).second) {
-            send(w, agent, {}, "previous tool outcome unknown", call, uint8_t(Kind::Result));
+            send(w, agent, {}, "Interrupted by a restart.", call, uint8_t(Kind::Result));
             pushed = true;
         }
         if (outstanding.empty()) { recovered = true; next_token = own.max_call; seen = state.answered; }
@@ -219,11 +220,23 @@ struct AgentLoop {
     void start() {
         if (!initialized) { seen = state.answered; observed_input = state.input; initialized = true; }
         if (state.input != observed_input) {
-            for (const auto& call : active) if (call.input != state.input) model->cancel(call.id);
-            std::erase_if(buffered, [&](const auto& piece) { return piece.event.request->input != state.input; });
+            if (config.replace_on_input) {
+                for (const auto& call : active) if (call.input != state.input) model->cancel(call.id);
+                std::erase_if(active, [&](const auto& call) { return call.input != state.input; });
+                std::erase_if(buffered, [&](const auto& piece) { return piece.event.request->input != state.input; });
+            }
             observed_input = state.input;
         }
-        if (state.input == seen || state.input == state.answered || (state.talking && partial_input != state.input)) return;
+        if (state.stopped || state.input == seen || state.input == state.answered || (state.talking && partial_input != state.input)) return;
+        if (!config.replace_on_input && (!active.empty() || !outstanding.empty())) return;
+        if (config.replace_on_input && !outstanding.empty()) {
+            for (uint64_t call : outstanding) if (told.insert(call).second) {
+                send(w, agent, {}, "Still running.", call, uint8_t(Kind::Result));
+                pushed = true;
+            }
+            retry = true;
+            return;
+        }
         if (!prepared || prepared->input != state.input || prepared->history != state.last) {
             auto request = std::make_shared<ModelRequest>();
             if (!snapshot(*request)) { retry = true; return; }
@@ -242,7 +255,7 @@ struct AgentLoop {
             if (found == active.end()) continue;
             const Active call = *found;
             if (event.piece.kind == ModelEventKind::End) std::erase_if(active, [&](const Active& a) { return a.id == event.call; });
-            if (call.input != state.input) continue;
+            if (config.replace_on_input && call.input != state.input) continue;
             const uint64_t token = event.piece.kind == ModelEventKind::Tool || event.piece.kind == ModelEventKind::Message ? ++next_token : call.token;
             buffered.push_back({std::move(event), token, call.said_at, call.partial});
         }
@@ -284,8 +297,21 @@ struct AgentLoop {
         while (w.alive(agent)) {
             retry = pushed = false;
             if (!take()) return;
-            if (!retry && !recovered) recover();
+            if (!retry) recover();
             configure();
+            if (!stops_initialized) { observed_stops = state.stops; stops_initialized = true; }
+            if (model && state.stops != observed_stops) {
+                observed_stops = state.stops;
+                for (const auto& call : active) model->cancel(call.id);
+                active.clear();
+                buffered.clear();
+                prepared.reset();
+                seen = state.input;
+                for (uint64_t call : outstanding) if (told.insert(call).second) {
+                    send(w, agent, {}, "Interrupted.", call, uint8_t(Kind::Result));
+                    pushed = true;
+                }
+            }
             if (recovered && !retry && model) { start(); take_pieces(); hand_over(); }
             if (pushed) push(w);
             if (!wait(w, agent, (model && model->active()) || retry ? 0.01 : kForever)) return;
