@@ -1,5 +1,6 @@
 #include <cstring>
 #include <string>
+#include <utility>
 
 #include <doctest/doctest.h>
 
@@ -71,6 +72,27 @@ struct WorkBoard : AgentBoard {
     }
 };
 
+struct ReaderState {
+    agents::ModelRequest request;
+    std::vector<agents::ModelEvent> events;
+    unsigned starts = 0;
+};
+
+class ReaderModel : public agents::Model {
+public:
+    explicit ReaderModel(std::shared_ptr<ReaderState> state) : state_(std::move(state)) {}
+    uint64_t start(std::shared_ptr<const agents::ModelRequest> request) override {
+        state_->request = *request;
+        ++state_->starts;
+        return 7;
+    }
+    void cancel(uint64_t) override {}
+    std::vector<agents::ModelEvent> poll() override { return std::exchange(state_->events, {}); }
+    bool active() const override { return true; }
+private:
+    std::shared_ptr<ReaderState> state_;
+};
+
 } // namespace
 
 TEST_CASE("work: supporting quotes must come from the person's lines") {
@@ -93,6 +115,46 @@ TEST_CASE("work: a stale look can only contribute the first question") {
     CHECK(agents::work::look_use(at, Stand{4, 2, true}, false) == LookUse::FirstQuestion);
     CHECK(agents::work::look_use(at, Stand{5, 2, false}, true) == LookUse::Ignore);
     CHECK(agents::work::look_use(at, Stand{4, 3, false}, false) == LookUse::Ignore);
+}
+
+TEST_CASE("work: outside yes requires an isolated agreeing second reader") {
+    using agents::work::Consent;
+    using agents::ModelEventKind;
+    const std::vector<std::string> said{"A: yes, send it"};
+    auto shared = std::make_shared<ReaderState>();
+    auto reader_model = [&] { return std::make_unique<ReaderModel>(shared); };
+    agents::work::YesReader reader;
+    CHECK(reader.begin("yes", "send", "the report", "yes, send it", said, reader_model()) == Consent::Checking);
+    CHECK(shared->starts == 1);
+    CHECK(shared->request.words == "ASKED\nMay I send this: the report?\n\nTHEY SAID\nyes, send it");
+    CHECK(shared->request.entries.empty());
+    CHECK(shared->request.conversations.empty());
+    CHECK_FALSE(shared->request.tail);
+    shared->events = {{7, {}, {ModelEventKind::Text, {}, R"({"agreed":true})"}}, {7, {}, {ModelEventKind::End, {}, {}}}};
+    CHECK(reader.poll() == Consent::Agreed);
+
+    CHECK(reader.begin("yes", "send", "the report", "yes, send it", said, reader_model()) == Consent::Checking);
+    shared->events = {{7, {}, {ModelEventKind::Text, {}, R"({"agreed":false})"}}, {7, {}, {ModelEventKind::End, {}, {}}}};
+    CHECK(reader.poll() == Consent::Open);
+    CHECK(reader.begin("yes", "send", "the report", "yes, send it", said, reader_model()) == Consent::Checking);
+    shared->events = {{7, {}, {ModelEventKind::Text, {}, R"({"agreed":true})"}}, {7, {}, {ModelEventKind::Error, {}, "failed"}}, {7, {}, {ModelEventKind::End, {}, {}}}};
+    CHECK(reader.poll() == Consent::Open);
+    CHECK(reader.begin("yes", "send", "the report", "yes, send it", said, reader_model()) == Consent::Checking);
+    shared->events = {{7, {}, {ModelEventKind::Text, {}, R"({"agreed":true,"extra":true})"}}, {7, {}, {ModelEventKind::End, {}, {}}}};
+    CHECK(reader.poll() == Consent::Open);
+    const auto starts = shared->starts;
+    CHECK(reader.begin("yes", "send", "the report", "not said", said, reader_model()) == Consent::Open);
+    CHECK(shared->starts == starts);
+    CHECK(reader.begin("no", "send", "the report", "yes, send it", said, reader_model()) == Consent::Declined);
+    CHECK(shared->starts == starts);
+    CHECK(agents::work::kDeclined == "not wanted, nothing has been done and nothing is left to cancel");
+    agents::ModelSettings defaults;
+    defaults.instructions = "other context";
+    defaults.tools_json = "[]";
+    const auto settings = agents::work::yes_settings(defaults);
+    CHECK(settings.tools_json.empty());
+    CHECK(settings.instructions.find("Somebody was asked") == 0);
+    CHECK(settings.form_json.find("agreed") != std::string::npos);
 }
 
 TEST_CASE("work: a person's structured turn speaks and creates named work") {
