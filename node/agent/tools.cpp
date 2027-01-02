@@ -16,6 +16,11 @@ namespace {
 
 struct Call { uint64_t number; std::string text; };
 
+bool is_clang_call(const std::string& text) {
+    const auto json = nlohmann::json::parse(text, nullptr, false);
+    return json.is_object() && json.contains("name") && json["name"] == "clang_repl";
+}
+
 std::string dispatch(World& w, Id agent, const std::string& text) {
     const auto json = nlohmann::json::parse(text, nullptr, false);
     if (!json.is_object() || !json.contains("name") || !json["name"].is_string() ||
@@ -76,7 +81,7 @@ void tools(World& w, Id agent, Id boundary) {
         if (complete) {
             seen = last;
             for (auto it = calls.rbegin(); it != calls.rend(); ++it) {
-                if (answered.contains(it->number)) continue;
+                if (answered.contains(it->number) || is_clang_call(it->text)) continue;
                 send(w, agent, {}, dispatch(w, agent, it->text), it->number, uint8_t(Kind::Result));
                 sent = true;
             }

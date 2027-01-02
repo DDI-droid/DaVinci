@@ -1,5 +1,6 @@
 #pragma once
 #include <memory>
+#include <map>
 #include <optional>
 #include <string>
 #include <utility>
@@ -56,6 +57,8 @@ private:
     bool opened_ = false;
     // Whose snippet compiled last.
     uint16_t last_agent_ = 0;
+    struct ToolCompile { Id agent; uint64_t call, stops; };
+    std::map<uint64_t, ToolCompile> tool_compiles_;
 };
 
 } // namespace dv::code_process

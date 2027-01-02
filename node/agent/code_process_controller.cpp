@@ -2,6 +2,9 @@
 
 #include "agent/agents.hpp"
 #include "davinci/lib/machines.hpp"
+#include "davinci/payloads.hpp"
+
+#include <nlohmann/json.hpp>
 
 #include <algorithm>
 #include <cstdio>
@@ -32,6 +35,21 @@ CodeProcessController::CodeProcessController(SharedWorld& shared, World& w, Id b
         keep_session();
     };
     host_.on_asked = [this](const Registered& r, uint16_t agent) { carry_out(r, agent); };
+    host_.on_compiled = [this](const CompileResult& result) {
+        const auto found = tool_compiles_.find(result.id);
+        if (found == tool_compiles_.end()) return;
+        const ToolCompile request = found->second;
+        tool_compiles_.erase(found);
+        const agents::History* history = w_.get<agents::History>(request.agent);
+        if (!history || history->stops != request.stops || history->stopped) return;
+        std::string text = result.ok ? "Compiled.\n" : "Compilation failed.\n";
+        text += result.diagnostics;
+        text += result.output;
+        for (const auto& system : result.registered.systems) text += "\nSystem: " + system.name;
+        for (const auto& observer : result.registered.observers) text += "\nObserver: " + observer.name;
+        if (text.size() > 30000) text = text.substr(0, 30000) + "\n[output truncated]";
+        agents::send(w_, request.agent, {}, text, request.call, uint8_t(agents::Kind::Result));
+    };
     host_.on_new_code = [this](const std::set<uint64_t>& behaviors) { systems_.start_again(behaviors); };
     host_.on_loaded = [this](const LoadResult& r) {
         systems_.loaded(r.registered);
@@ -61,6 +79,7 @@ CodeProcessController::~CodeProcessController() {
     w_.remove_observer("dv.agents.board");
     w_.remove_observer("dv.agents.ipad");
     w_.remove_observer("dv.agents.message");
+    w_.remove_observer("dv.agents.clang_repl");
     for (const char* name : {"dv.code_process", "dv.code_process.observers"}) w_.remove_system(name);
 }
 
@@ -86,6 +105,26 @@ void CodeProcessController::open_systems() {
 
 void CodeProcessController::open_agents() {
     agents::install(w_);
+    w_.on<agents::Message>("dv.agents.clang_repl", [this](World& w, Id agent, const agents::Message& message) {
+        if (message.kind != uint8_t(agents::Kind::Tool) || w.parent(agent) != board_) return;
+        const agents::Identity* identity = w.get<agents::Identity>(agent);
+        if (!identity || identity->ipad) return;
+        const PayloadBytes* body = w.payloads().get(message.text);
+        if (!body || body->empty()) return;
+        const std::string text(reinterpret_cast<const char*>(body->data()), body->size());
+        const auto json = nlohmann::json::parse(text, nullptr, false);
+        if (!json.is_object() || !json.contains("name") || json["name"] != "clang_repl") return;
+        if (!json.contains("arguments") || !json["arguments"].is_object() ||
+            !json["arguments"].contains("code") || !json["arguments"]["code"].is_string()) {
+            agents::send(w, agent, {}, "Invalid clang_repl: provide code.", message.call, uint8_t(agents::Kind::Result));
+            return;
+        }
+        const agents::History* history = w.get<agents::History>(agent);
+        if (history && history->stopped) return;
+        const uint64_t stops = history ? history->stops : 0;
+        const uint64_t id = host_.compile(json["arguments"]["code"].get<std::string>(), 1);
+        tool_compiles_.emplace(id, ToolCompile{agent, message.call, stops});
+    });
     add_agent({});
     const auto check_ipad = [this](World& w, Id ipad) {
         if (ipad && w.has<IPad>(ipad) && machines::board_of(w, ipad)) add_agent(ipad);
