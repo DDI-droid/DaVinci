@@ -1,6 +1,9 @@
 // The library's kinds in the GPU scene, and the description that culls and draws it.
+#include <algorithm>
+#include <cmath>
 #include <cstring>
 
+#include "davinci/lib/hud.hpp"
 #include "davinci/lib/ink.hpp"
 #include "davinci/lib/machines.hpp"
 #include "davinci/lib/media.hpp"
@@ -60,6 +63,30 @@ void make_ink(World& w, Id id, ItemBuilder& out) {
     out.outline(rect, b.box, l, working_colour(s->brush.color));
 }
 
+// A HUD shape uses the same encoded outlines and item drawing as ink.
+void make_hud_shape(World& w, Id id, ItemBuilder& out) {
+    const hud::Shape* shape = w.get<hud::Shape>(id);
+    if (!shape || shape->size.x <= 0 || shape->size.y <= 0) return;
+    const float width = shape->size.x, height = shape->size.y;
+    const float r = std::clamp(shape->radius, 0.f, std::min(width, height) / 2);
+    std::vector<Vec2> points;
+    if (r == 0) points = {{0, 0}, {width, 0}, {width, height}, {0, height}};
+    else {
+        constexpr float half_pi = 1.57079632679f;
+        const Vec2 centers[] = {{width - r, r}, {width - r, height - r}, {r, height - r}, {r, r}};
+        for (int corner = 0; corner < 4; ++corner)
+            for (int n = 0; n <= 8; ++n) {
+                float a = (float(corner) - 1 + float(n) / 8) * half_pi;
+                points.push_back({centers[corner].x + r * std::cos(a), centers[corner].y + r * std::sin(a)});
+            }
+    }
+    Lookup l = out.encoded(std::move(points));
+    if (l.found != Found::Ready) return;
+    const Blob& b = *l.blob;
+    Vec4 rect{b.origin.x + b.box.x / b.scale, b.origin.y + b.box.y / b.scale, b.origin.x + b.box.z / b.scale, b.origin.y + b.box.w / b.scale};
+    out.outline(rect, b.box, l, working_colour(shape->color));
+}
+
 void make_image(World& w, Id id, ItemBuilder& out) {
     Bounds b;
     if (image::bounds(w, id, b)) out.image({b.min.x, b.min.y, b.max.x, b.max.y}, {1, 1, 1, 1});
@@ -99,6 +126,7 @@ Pass compute_pass(std::string name, uint32_t pipeline, std::vector<Bind> binds, 
 } // namespace
 
 void add_ready_made_makers(GpuScene& scene) {
+    scene.add_maker(Reflect<hud::Shape>::name, make_hud_shape);
     scene.add_maker(Reflect<text::Text>::name, make_text);
     scene.add_maker(Reflect<ink::Stroke>::name, make_ink, {Reflect<ink::Unsettled>::name});
     scene.add_maker(Reflect<image::Image>::name, make_image);

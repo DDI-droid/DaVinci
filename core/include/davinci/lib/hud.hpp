@@ -4,6 +4,18 @@
 
 namespace dv::hud {
 
+// A rounded, filled outline in the local points of an entity.
+struct Shape {
+    Vec2 size;
+    float radius = 0;
+    Vec4 color{1, 1, 1, 1};
+};
+
+// A colour swatch changes the current ink tool when tapped by its own view.
+struct ColourChoice {
+    Vec4 color{0, 0, 0, 1};
+};
+
 // A palette control selects this tool when tapped by its own view.
 struct ToolChoice {
     Id tool;
@@ -35,6 +47,10 @@ inline std::optional<WorldPlacement> screen_placement(World& w, Id view, Id enti
 
 } // namespace dv::hud
 
+DV_FIELDS(dv::hud::Shape, size, radius, color)
+DV_SPARSE(dv::hud::Shape)
+DV_FIELDS(dv::hud::ColourChoice, color)
+DV_SPARSE(dv::hud::ColourChoice)
 DV_FIELDS(dv::hud::ToolChoice, tool)
 DV_SPARSE(dv::hud::ToolChoice)
 DV_FIELDS(dv::hud::Voice, state, heard, spoken)

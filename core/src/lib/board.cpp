@@ -19,7 +19,7 @@ namespace dv::board {
 namespace {
 
 const char* const kSystems[] = {"dv.order.made", "dv.lifetime", "dv.text.layout", "dv.ink.shape", "dv.video.clock", "dv.text.changed", "dv.derive"};
-const char* const kObservers[] = {"dv.parent_gone", "dv.order", "dv.hud.tool"};
+const char* const kObservers[] = {"dv.parent_gone", "dv.order", "dv.hud.tool", "dv.hud.colour"};
 
 // Deletes a still-orphaned child with its descendants.
 void delete_orphan(World& w, Id child) {
@@ -119,6 +119,8 @@ Id Library::open() {
     video::register_types(w_);
     life::register_types(w_);
     input::register_types(w_);
+    w_.component<hud::Shape>(Storage::Sparse);
+    w_.component<hud::ColourChoice>(Storage::Sparse);
     w_.component<hud::ToolChoice>(Storage::Sparse);
     w_.component<hud::Voice>(Storage::Sparse, kTypeNoSync | kTypeNoSave);
     input::register_device_types(w_);
@@ -137,10 +139,29 @@ Id Library::open() {
         const auto* choice = w.get<hud::ToolChoice>(button);
         if (!choice || !w.alive(choice->tool) || !w.alive(tap.viewer) || !w.has<ViewState>(tap.viewer) || !machines::in_own_tree(w, tap.viewer)) return;
         for (Id parent = w.parent(button); parent; parent = w.parent(parent)) {
-            if (parent != tap.viewer) continue;
-            w.set(tap.viewer, input::ActiveTool{choice->tool});
-            return;
+            if (parent == tap.viewer) {
+                w.set(tap.viewer, input::ActiveTool{choice->tool});
+                return;
+            }
+            if (w.has<ViewState>(parent)) break;
         }
+    });
+    w_.on<input::Tap>("dv.hud.colour", [](World& w, Id button, const input::Tap& tap) {
+        const auto* choice = w.get<hud::ColourChoice>(button);
+        if (!choice || !w.alive(tap.viewer) || !w.has<ViewState>(tap.viewer) || !machines::in_own_tree(w, tap.viewer)) return;
+        bool own_view = false;
+        for (Id parent = w.parent(button); parent; parent = w.parent(parent)) {
+            if (parent == tap.viewer) { own_view = true; break; }
+            if (w.has<ViewState>(parent)) break;
+        }
+        if (!own_view) return;
+        const auto* active = w.get<input::ActiveTool>(tap.viewer);
+        if (!active || !w.alive(active->tool) || !machines::in_own_tree(w, active->tool)) return;
+        const auto* pen = w.get<ink_input::InkTool>(active->tool);
+        if (!pen) return;
+        ink_input::InkTool updated = *pen;
+        updated.brush.color = choice->color;
+        w.set(active->tool, updated);
     });
     w_.system("dv.lifetime", [](World& w) {
         uint64_t now = w.board_step();
@@ -157,6 +178,12 @@ Id Library::open() {
     });
     ink::install(w_);
     video::install(w_);
+    derive_bounds([](World& w) { return w.type<hud::Shape>(); }, [](World& w, Id id, Bounds& b) {
+        const auto* shape = w.get<hud::Shape>(id);
+        if (!shape) return false;
+        b = Bounds{{0, 0, 0}, {std::max(0.f, shape->size.x), std::max(0.f, shape->size.y), 0}};
+        return true;
+    });
     derive_bounds([](World& w) { return w.type<ink::Stroke>(); }, ink::bounds);
     derive_bounds([](World& w) { return w.type<ink::Unsettled>(); }, ink::bounds);
     derive_bounds([](World& w) { return w.type<text::Text>(); }, text::bounds);

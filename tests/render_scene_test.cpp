@@ -20,6 +20,7 @@
 
 #include "../core/src/render/lasso_lines.hpp"
 #include "davinci/lib/board.hpp"
+#include "davinci/lib/hud.hpp"
 #include "davinci/lib/ink.hpp"
 #include "davinci/lib/lasso.hpp"
 #include "davinci/lib/loader.hpp"
@@ -429,6 +430,30 @@ TEST_CASE("render scene: view descendants use screen records and remain above th
     s.update(~0u);
     REQUIRE(s.size() == 2);
     CHECK(element_at(s, s.order().size() - 1) == foreign);
+}
+
+TEST_CASE("render scene: a HUD shape uses an encoded outline and follows its view") {
+    Fixture b;
+    World& w = *b.w;
+    Id view = w.create();
+    w.set(view, ViewState{});
+    Id shape = w.create(view);
+    w.set(shape, Placement{});
+    w.set(shape, hud::Shape{{90, 40}, 12, {0.2f, 0.4f, 0.8f, 1}});
+    GpuScene& s = b.start();
+    s.select_view(view);
+    for (int i = 0; i < 3000 && s.order().empty(); ++i) {
+        w.step();
+        s.update(~0u);
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    REQUIRE(s.order().size() == 1);
+    CHECK(element_at(s, 0) == shape);
+    CHECK(s.elements()[s.items()[s.order()[0]].element].id[2] == 1);
+    const Bounds* bounds = w.get<Bounds>(shape);
+    REQUIRE(bounds);
+    CHECK(bounds->max.x == doctest::Approx(90));
+    CHECK(bounds->max.y == doctest::Approx(40));
 }
 
 TEST_CASE("render scene: an agent can add and remove a view child") {

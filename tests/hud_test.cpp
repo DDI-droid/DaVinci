@@ -1,6 +1,7 @@
 #include <doctest/doctest.h>
 
 #include "davinci/lib/hud.hpp"
+#include "davinci/lib/ink_interact.hpp"
 #include "input_rig.hpp"
 
 using namespace input_rig;
@@ -120,6 +121,26 @@ TEST_CASE("hud: tapping an added tool control selects its tool for its view") {
     r.w->emit(button, Tap{0, r.viewer, {}});
     r.w->dispatch();
     CHECK(r.w->get<ActiveTool>(r.viewer)->tool == other);
+}
+
+TEST_CASE("hud: a colour control changes only its own active ink tool") {
+    Rig r;
+    Id tool = r.w->create(r.device);
+    r.w->set(tool, ink_input::InkTool{});
+    r.w->set(r.viewer, ActiveTool{tool});
+    Id other_view = r.w->create(r.device);
+    r.w->set(other_view, ViewState{});
+    Id swatch = r.w->create(r.viewer);
+    r.w->set(swatch, hud::ColourChoice{{0.2f, 0.4f, 0.8f, 1}});
+    r.w->emit(swatch, Tap{0, other_view, {}});
+    r.w->dispatch();
+    CHECK(r.w->get<ink_input::InkTool>(tool)->brush.color.x == 0);
+    r.w->emit(swatch, Tap{0, r.viewer, {}});
+    r.w->dispatch();
+    const auto colour = r.w->get<ink_input::InkTool>(tool)->brush.color;
+    CHECK(colour.x == doctest::Approx(0.2f));
+    CHECK(colour.y == doctest::Approx(0.4f));
+    CHECK(colour.z == doctest::Approx(0.8f));
 }
 
 TEST_CASE("hud: a tool control cannot change a different view or select a deleted tool") {
