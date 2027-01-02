@@ -796,6 +796,8 @@ void check_cancel(bool claude) {
 void check_tool_order(const Json& body, bool claude) {
     std::set<std::string> pending;
     if (claude) {
+        REQUIRE_FALSE(body.at("messages").empty());
+        CHECK(body.at("messages").back().at("role") == "user");
         for (const auto& message : body.at("messages")) {
             const auto& content = message.at("content");
             if (message.at("role") == "assistant") {
@@ -817,6 +819,10 @@ void check_tool_order(const Json& body, bool claude) {
             }
         }
     } else {
+        REQUIRE_FALSE(body.at("input").empty());
+        const auto& last = body.at("input").back();
+        CHECK(last.value("role", std::string{}) != "assistant");
+        CHECK(last.value("type", std::string{}) != "function_call");
         for (const auto& item : body.at("input")) {
             const auto type = item.value("type", std::string{});
             if (type == "function_call") pending.insert(item.at("call_id").get<std::string>());
@@ -889,6 +895,82 @@ void check_tool_history(bool claude, bool reverse, const std::string& result = "
     const auto late_name = packed.find(late == 1 ? "tool_a" : "tool_b", answer);
     CHECK(late_name != std::string::npos);
     server.release();
+}
+
+void check_restart_history(bool claude, bool tool, bool second_answer) {
+    FixtureEnvironment environment;
+    model_test::Server server(claude ? claude_stream(true) : openai_stream(true));
+    REQUIRE(server.ready());
+    ModelSettings settings;
+    settings.model = "fixture-model";
+    settings.base_url = server.url();
+    settings.key_environment = kFixtureVariable;
+    auto model = claude ? claude_model(std::move(settings)) : openai_model(std::move(settings));
+    REQUIRE(model);
+    ModelRequest request;
+    auto add = [&](Kind kind, uint64_t call, const std::string& text, ProviderState state = {}) {
+        request.entries.emplace_back();
+        auto& line = request.entries.back();
+        line.kind = uint8_t(kind);
+        line.call = call;
+        line.text = text;
+        line.state = std::move(state);
+    };
+    add(Kind::Message, 0, "first question");
+    add(Kind::Answer, 0, "cut answer");
+    if (tool) {
+        const Json state = claude ? Json{{"type", "tool_use"}, {"id", "tool_a"}, {"name", "tool_a"}, {"input", Json::object()}} :
+            Json{{"type", "function_call"}, {"call_id", "tool_a"}, {"name", "tool_a"}, {"arguments", "{}"}};
+        add(Kind::Tool, 1, "tool_a", {claude ? "claude" : "openai", state.dump()});
+    }
+    add(Kind::Message, 0, "before restart");
+    if (tool) add(Kind::Result, 1, "unknown result");
+    add(Kind::Error, 0, "Interrupted by a restart.");
+    if (second_answer) {
+        add(Kind::Message, 0, "after restart");
+        add(Kind::Answer, 0, "second answer");
+        add(Kind::End, 0, "");
+        add(Kind::Message, 0, "third question");
+    }
+    REQUIRE(model->start(request));
+    const auto deadline = std::chrono::steady_clock::now() + 15s;
+    while (!server.received() && std::chrono::steady_clock::now() < deadline) std::this_thread::sleep_for(1ms);
+    REQUIRE(server.received());
+    const Json body = Json::parse(server.request(0).body);
+    check_tool_order(body, claude);
+    const auto packed = body.dump();
+    const auto first = packed.find("first question"), cut = packed.find("cut answer");
+    const auto before = packed.find("before restart"), error = packed.find("Interrupted by a restart.");
+    CHECK(first < cut);
+    CHECK(cut < before);
+    CHECK(before < error);
+    CHECK(error != std::string::npos);
+    if (tool) {
+        const auto result = packed.find("unknown result");
+        CHECK(result != std::string::npos);
+        CHECK(cut < result);
+        CHECK(result < before);
+    }
+    if (second_answer) {
+        const auto after = packed.find("after restart"), answer = packed.find("second answer");
+        CHECK(after != std::string::npos);
+        CHECK(answer != std::string::npos);
+        CHECK(error < after);
+        CHECK(after < answer);
+        CHECK(answer < packed.find("third question"));
+    }
+    server.release();
+}
+
+TEST_CASE("model streams: restart closes a partial answer before the next one") {
+    SUBCASE("Claude text resume") { check_restart_history(true, false, false); }
+    SUBCASE("Claude text next answer") { check_restart_history(true, false, true); }
+    SUBCASE("Claude tool resume") { check_restart_history(true, true, false); }
+    SUBCASE("Claude tool next answer") { check_restart_history(true, true, true); }
+    SUBCASE("OpenAI text resume") { check_restart_history(false, false, false); }
+    SUBCASE("OpenAI text next answer") { check_restart_history(false, false, true); }
+    SUBCASE("OpenAI tool resume") { check_restart_history(false, true, false); }
+    SUBCASE("OpenAI tool next answer") { check_restart_history(false, true, true); }
 }
 
 class FinishedStream final : public ModelStream {

@@ -50,7 +50,7 @@ public:
                 }
                 return;
             }
-            if (kind != Kind::Message && kind != Kind::Said && kind != Kind::Heard && kind != Kind::Answer) return;
+            if (kind != Kind::Message && kind != Kind::Said && kind != Kind::Heard && kind != Kind::Answer && kind != Kind::Error) return;
             const char* role = kind == Kind::Heard || kind == Kind::Answer ? "assistant" : "user";
             if (!line.text.empty()) append(role, {{"type", "text"}, {"text", line.text}});
             for (const auto& picture : line.pictures)

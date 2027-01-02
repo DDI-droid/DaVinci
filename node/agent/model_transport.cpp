@@ -129,20 +129,9 @@ void ordered_lines(const std::vector<const Line*>& history, const std::function<
         if (used[i]) continue;
         if (!answer(Kind(history[i]->kind))) { emit(*history[i]); continue; }
         size_t end = i;
-        bool closed = false;
         for (; end < history.size(); ++end) {
             const auto kind = Kind(history[end]->kind);
-            if (kind == Kind::End || kind == Kind::Stop) { ++end; closed = true; break; }
-        }
-        if (!closed) {
-            bool has_tool = false, after_result = false, after_message = false;
-            for (end = i; end < history.size(); ++end) {
-                const auto kind = Kind(history[end]->kind);
-                if (end != i && answer(kind) && (after_result || (after_message && !has_tool))) break;
-                if (kind == Kind::Tool) has_tool = true;
-                if (kind == Kind::Result) after_result = true;
-                if (kind == Kind::Message || kind == Kind::Said) after_message = true;
-            }
+            if (kind == Kind::End || kind == Kind::Stop || kind == Kind::Error) { ++end; break; }
         }
         std::vector<uint64_t> calls;
         for (size_t j = i; j < end; ++j) {
