@@ -68,6 +68,10 @@ TEST_CASE("voice agent: the iPad interaction agent has four explicit wires and a
     REQUIRE(entry);
     CHECK(entry->kind == uint8_t(agents::Kind::Heard));
     CHECK(text(w, entry->text) == "yes");
+    w.emit(agent, voice::Spoken{1, spoken});
+    const auto after = w.step_number() + 5;
+    REQUIRE(b.step_until([&] { return w.step_number() >= after; }));
+    CHECK(w.get<agents::History>(agent)->count == 3);
 }
 
 TEST_CASE("voice agent: streamed speech becomes numbered sentences, not pieces") {
