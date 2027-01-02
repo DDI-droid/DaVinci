@@ -1,5 +1,8 @@
 #include "agent/work.hpp"
 
+#include <limits>
+#include <utility>
+
 #include <nlohmann/json.hpp>
 
 namespace dv::agents::work {
@@ -71,6 +74,83 @@ std::string interaction_form(bool news) {
         for (const char* name : {"act", "remember", "drop", "stop"}) required.push_back(name);
     }
     return Json({{"type", "object"}, {"additionalProperties", false}, {"properties", properties}, {"required", required}}).dump();
+}
+
+bool parse_look(std::string_view text, Look& look) {
+    const auto value = Json::parse(text.begin(), text.end(), nullptr, false);
+    if (!only(value, {"named", "facts", "question", "waiting", "wrong"}) || value.size() != 5 ||
+        !value["named"].is_array() || !value["facts"].is_array() || !value["waiting"].is_array() || !value["wrong"].is_array()) return false;
+    const auto& q = value["question"];
+    if (!only(q, {"lost", "text"}) || q.size() != 2 || !q["lost"].is_string() || !q["text"].is_string()) return false;
+    Look result;
+    result.lost = q["lost"].get<std::string>();
+    result.question = q["text"].get<std::string>();
+    if (result.lost != "nothing" && result.lost != "somebody's work" && result.lost != "wrong place or people" && result.lost != "they want to be asked") return false;
+    const auto number = [](const Json& n, int64_t& out) {
+        if (!n.is_number_integer()) return false;
+        if (n.is_number_unsigned() && n.get<uint64_t>() > uint64_t(std::numeric_limits<int64_t>::max())) return false;
+        out = n.get<int64_t>();
+        return true;
+    };
+    for (const auto& row : value["named"]) {
+        if (!only(row, {"name", "is"}) || row.size() != 2 || !row["name"].is_string() || !row["is"].is_string()) return false;
+        result.named.push_back({row["name"].get<std::string>(), row["is"].get<std::string>()});
+    }
+    for (const auto& row : value["facts"]) {
+        if (!only(row, {"n", "what", "quote", "other"}) || row.size() != 4 || !row.contains("n") ||
+            !row.contains("what") || !row["what"].is_string() || !row.contains("quote") || !row["quote"].is_string() ||
+            !row.contains("other") || !row["other"].is_string()) return false;
+        FactReview fact;
+        if (!number(row["n"], fact.n)) return false;
+        fact.what = row["what"].get<std::string>();
+        fact.quote = row["quote"].get<std::string>();
+        fact.other = row["other"].get<std::string>();
+        result.facts.push_back(std::move(fact));
+    }
+    for (const auto& row : value["waiting"]) {
+        if (!only(row, {"n", "answer", "quote"}) || row.size() != 3 || !row.contains("n") ||
+            !row.contains("answer") || !row["answer"].is_string() || !row.contains("quote") || !row["quote"].is_string()) return false;
+        WaitingReview wait;
+        if (!number(row["n"], wait.n)) return false;
+        wait.answer = row["answer"].get<std::string>();
+        wait.quote = row["quote"].get<std::string>();
+        if (wait.answer != "yes" && wait.answer != "no" && wait.answer != "none") return false;
+        result.waiting.push_back(std::move(wait));
+    }
+    for (const auto& row : value["wrong"]) {
+        if (!only(row, {"n", "what"}) || row.size() != 2 || !row.contains("n") || !row.contains("what") || !row["what"].is_string()) return false;
+        Wrong wrong;
+        if (!number(row["n"], wrong.n)) return false;
+        wrong.what = row["what"].get<std::string>();
+        result.wrong.push_back(std::move(wrong));
+    }
+    look = std::move(result);
+    return true;
+}
+
+std::string look_form() {
+    const Json string = {{"type", "string"}}, integer = {{"type", "integer"}};
+    const auto object = [](Json properties, Json required) {
+        return Json{{"type", "object"}, {"additionalProperties", false}, {"properties", std::move(properties)}, {"required", std::move(required)}};
+    };
+    const auto array = [](Json item) { return Json{{"type", "array"}, {"items", std::move(item)}}; };
+    const Json named = object({{"name", string}, {"is", string}}, Json::array({"name", "is"}));
+    const Json fact = object({{"n", integer}, {"what", string}, {"quote", string}, {"other", string}}, Json::array({"n", "what", "quote", "other"}));
+    const Json question = object({{"lost", {{"type", "string"}, {"enum", Json::array({"nothing", "somebody's work", "wrong place or people", "they want to be asked"})}}},
+                                  {"text", string}}, Json::array({"lost", "text"}));
+    const Json waiting = object({{"n", integer}, {"answer", {{"type", "string"}, {"enum", Json::array({"yes", "no", "none"})}}}, {"quote", string}},
+                                Json::array({"n", "answer", "quote"}));
+    const Json wrong = object({{"n", integer}, {"what", string}}, Json::array({"n", "what"}));
+    return object({{"named", array(named)}, {"facts", array(fact)}, {"question", question}, {"waiting", array(waiting)}, {"wrong", array(wrong)}},
+                  Json::array({"named", "facts", "question", "waiting", "wrong"})).dump();
+}
+
+std::vector<Wrong> supported_wrong(std::span<const Wrong> wrong, size_t facts, bool finished, bool question_open, bool fresh) {
+    std::vector<Wrong> result;
+    if (!fresh || question_open) return result;
+    for (const Wrong& item : wrong)
+        if ((item.n == 0 && finished) || (item.n > 0 && uint64_t(item.n) <= facts)) result.push_back(item);
+    return result;
 }
 
 } // namespace dv::agents::work

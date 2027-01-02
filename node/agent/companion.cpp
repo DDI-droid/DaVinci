@@ -6,6 +6,8 @@
 
 #include <nlohmann/json.hpp>
 
+#include "davinci/payloads.hpp"
+
 namespace dv::agents::work {
 namespace {
 
@@ -114,6 +116,48 @@ LookUse look_use(Stand began, Stand now, bool was_open) {
     if (began == now) return LookUse::Fresh;
     if (began.person_lines != now.person_lines || was_open) return LookUse::Ignore;
     return LookUse::FirstQuestion;
+}
+
+bool is_choice(bool here_too, std::string_view quote, std::string_view other, std::span<const std::string> lines) {
+    const bool has_other = std::any_of(other.begin(), other.end(), [](unsigned char c) { return !std::isspace(c); });
+    return (has_other || !stands(quote, lines)) && !(here_too && quote.empty());
+}
+
+bool update_choices(World& w, Id work, std::span<const ChoiceFact> facts, std::span<const FactReview> reviews,
+                    std::span<const std::string> person_lines) {
+    if (!w.get<Work>(work)) return false;
+    struct Made { Id entity; std::string what, value; };
+    std::vector<Made> wanted;
+    for (size_t i = 0; i < facts.size(); ++i) {
+        const ChoiceFact& fact = facts[i];
+        const FactReview* row = nullptr;
+        for (const FactReview& review : reviews)
+            if (review.n > 0 && uint64_t(review.n) == i + 1) row = &review;
+        const std::string_view quote = row ? std::string_view(row->quote) : std::string_view{};
+        const std::string_view other = row ? std::string_view(row->other) : std::string_view("?");
+        if (!is_choice(fact.here_too, quote, other, person_lines)) continue;
+        if (!w.store().alive(fact.entity)) return false;
+        const size_t split = fact.text.find(": ");
+        wanted.push_back({fact.entity, row ? row->what : fact.text.substr(0, split),
+                          split == std::string::npos ? fact.text : fact.text.substr(split + 2)});
+    }
+    std::vector<Id> old;
+    w.query<const Choice>().each([&](Id id, const Choice& choice) { if (choice.work == work) old.push_back(id); });
+    std::vector<Id> created;
+    for (const Made& item : wanted) {
+        Choice choice;
+        choice.work = work;
+        choice.what = w.payloads().put(item.what.data(), item.what.size(), w.step_number());
+        choice.value = w.payloads().put(item.value.data(), item.value.size(), w.step_number());
+        const Id id = w.create(item.entity, choice);
+        if (!id) {
+            for (Id made : created) w.destroy(made);
+            return false;
+        }
+        created.push_back(id);
+    }
+    for (Id id : old) w.destroy(id);
+    return true;
 }
 
 bool stands(std::string_view quote, std::span<const std::string> lines) {

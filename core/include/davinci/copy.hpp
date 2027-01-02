@@ -14,6 +14,15 @@ namespace dv {
 
 constexpr double kForever = std::numeric_limits<double>::infinity();
 
+// An agent's own change and the component value before it.
+struct Edit {
+    uint16_t hand;
+    Id id;
+    TypeId type;
+    bool had, has;
+    std::vector<std::byte> before;
+};
+
 // What such a system calls on its copy, beside the calls every system uses. Each is for the copy's own thread, outside its loops.
 
 // Brings the copy up to date; false once the system should stop. Observers of events on the copy hear what came meanwhile.

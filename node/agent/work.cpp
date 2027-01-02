@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <utility>
 
 #include "agent/agents.hpp"
 #include "davinci/payloads.hpp"
@@ -49,6 +50,63 @@ bool find(World& w, std::string_view name, Id& found) {
 }
 } // namespace
 
+bool update_wishes(World& w, Id interaction, std::span<const std::string> remember, std::span<const std::string> drop) {
+    const Identity* identity = w.get<Identity>(interaction);
+    if (!identity || !identity->ipad) return false;
+    std::vector<std::string> dropped;
+    dropped.reserve(drop.size());
+    for (const auto& value : drop) dropped.push_back(plain(value));
+    std::vector<Id> remove;
+    bool complete = true;
+    if (!dropped.empty()) w.query<const Wish>().each([&](Id id, const Wish& wish) {
+        if (w.parent(id) != interaction) return;
+        std::string text;
+        if (!text_of(w, id, wish.text, text)) { complete = false; return; }
+        const std::string prior = plain(text);
+        if (std::any_of(dropped.begin(), dropped.end(), [&](const auto& d) {
+                return prior.find(d) != std::string::npos || d.find(prior) != std::string::npos;
+            })) remove.push_back(id);
+    });
+    if (!complete) return false;
+    std::vector<Id> added;
+    for (const auto& text : remember) {
+        Wish wish;
+        wish.text = w.payloads().put(text.data(), text.size(), w.step_number());
+        wish.made_step = w.step_number();
+        const Id id = w.create(interaction, wish);
+        if (!id) {
+            for (Id created : added) w.destroy(created);
+            return false;
+        }
+        added.push_back(id);
+    }
+    for (Id id : remove) w.destroy(id);
+    return true;
+}
+
+bool wish_lines(World& w, Id board, std::vector<WishLine>& lines) {
+    struct Row { uint64_t step; Id id, interaction; std::string text; };
+    std::vector<Row> rows;
+    bool complete = true;
+    w.query<const Wish>().each([&](Id id, const Wish& wish) {
+        const Id interaction = w.parent(id);
+        const Identity* identity = w.get<Identity>(interaction);
+        if (!identity || !identity->ipad || w.parent(interaction) != board) return;
+        std::string text;
+        if (!text_of(w, id, wish.text, text)) { complete = false; return; }
+        rows.push_back({wish.made_step, id, interaction, std::move(text)});
+    });
+    if (!complete) return false;
+    std::sort(rows.begin(), rows.end(), [](const Row& a, const Row& b) {
+        return a.step != b.step ? a.step < b.step : a.id < b.id;
+    });
+    std::vector<WishLine> result;
+    result.reserve(rows.size());
+    for (auto& row : rows) result.push_back({row.interaction, std::move(row.text)});
+    lines = std::move(result);
+    return true;
+}
+
 Id send_named(World& w, Id main, Id interaction, std::string_view name, std::string_view text) {
     const Identity* speaker = w.get<Identity>(interaction);
     if (!speaker || !speaker->ipad || !w.has<Identity>(main)) return {};
@@ -61,6 +119,8 @@ Id send_named(World& w, Id main, Id interaction, std::string_view name, std::str
         value.ipad = ipad;
         value.name = w.payloads().put(name.data(), name.size(), w.step_number());
         Identity identity;
+        identity.hand = agents::next_hand(w);
+        if (!identity.hand) { w.report("agent: no hand numbers remain"); return {}; }
         const size_t count = std::min(name.size(), sizeof(identity.name) - 1);
         std::memcpy(identity.name, name.data(), count);
         target = w.create(main, identity, value);

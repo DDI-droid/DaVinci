@@ -17,6 +17,8 @@ struct Listed {
     TypeId type;
     // The asynchronous system that handed it in, or one of the two below.
     uint16_t from;
+    // The agent whose own hand made it; zero for changes not made by an agent's own hand.
+    uint16_t hand;
 };
 static_assert(sizeof(Listed) == 16);
 

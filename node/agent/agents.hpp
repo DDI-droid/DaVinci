@@ -14,6 +14,7 @@ struct Identity {
     char name[64] = {};
     Hash128 model;
     uint8_t replace_on_input = 0;
+    uint16_t hand = 0;
 };
 
 struct Entry {
@@ -50,12 +51,14 @@ struct Message {
 bool send(World& w, Id target, Id from, std::string_view text, uint64_t call = 0, uint8_t kind = uint8_t(Kind::Message),
           std::span<const ModelPicture> pictures = {});
 bool converse(World& w, Id interaction, std::string_view text, uint8_t speaker, bool final, bool talking);
+// Call where agent creation is serialized; zero means that no hand number remains.
+uint16_t next_hand(World& w);
 void loop(World& w, Id agent, const ModelFactory& model);
 void install(World& w);
 
 } // namespace dv::agents
 
-DV_FIELDS(dv::agents::Identity, ipad, name, model, replace_on_input)
+DV_FIELDS(dv::agents::Identity, ipad, name, model, replace_on_input, hand)
 DV_SPARSE_LOCAL_SAVED(dv::agents::Identity)
 DV_FIELDS(dv::agents::Entry, previous, from, call, text, kind, provider_state, tokens_fresh, tokens_cached, tokens_written, tokens_output, usage_available, pictures, made_ms)
 DV_SPARSE_LOCAL_SAVED(dv::agents::Entry)

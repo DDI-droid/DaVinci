@@ -553,7 +553,7 @@ uint16_t AsyncSystems::from(size_t i, size_t Pushed::*first, size_t Pushed::*end
 void AsyncSystems::list_changes() {
     const uint64_t n = w_.published_changes_.size() - listed_changes_ + w_.published_ops_.size() - listed_ops_ + w_.changes_.size() + w_.ops_.size();
     append(steps_->changes, n, [&](uint64_t at) {
-        const auto list = [&](Id id, TypeId t, uint16_t from) { steps_->changes.at(at++) = {id.v, t, from}; };
+        const auto list = [&](Id id, TypeId t, uint16_t from) { steps_->changes.at(at++) = {id.v, t, from, 0}; };
         const auto list_op = [&](const StructOp& op, uint16_t from) { list(op.id, op.op == Op::Add || op.op == Op::Remove ? op.type : kNoType, from); };
         for (size_t i = listed_ops_; i < w_.published_ops_.size(); ++i) list_op(w_.published_ops_[i].op, from(i, &Pushed::ops, &Pushed::ops_end));
         for (size_t i = listed_changes_; i < w_.published_changes_.size(); ++i)

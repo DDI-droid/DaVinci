@@ -95,6 +95,85 @@ private:
 
 } // namespace
 
+TEST_CASE("agent: a new hand follows the greatest existing hand and never wraps") {
+    auto w = World::create(0);
+    CHECK(agents::next_hand(*w) == 1);
+    agents::Identity first;
+    first.hand = 1;
+    const Id id = w->create({}, first);
+    REQUIRE(id);
+    CHECK(agents::next_hand(*w) == 2);
+    agents::Identity other;
+    other.hand = 42;
+    REQUIRE(w->create({}, other));
+    CHECK(agents::next_hand(*w) == 43);
+    other.hand = UINT16_MAX;
+    REQUIRE(w->create({}, other));
+    CHECK(agents::next_hand(*w) == 0);
+}
+
+TEST_CASE("agent: main and iPad agents retain distinct hands across restart") {
+    WorkBoard b;
+    ScratchDir disk;
+    auto saver = std::make_unique<save::Saver>(*b.world, disk.path, 1);
+    REQUIRE(b.attach());
+    const Id a = b.ipad_agent(79);
+    const Id main = b.named("main_board_agent");
+    REQUIRE(a);
+    REQUIRE(main);
+    const auto* main_identity = b.world->get<agents::Identity>(main);
+    const auto* ipad_identity = b.world->get<agents::Identity>(a);
+    REQUIRE(main_identity);
+    REQUIRE(ipad_identity);
+    const uint16_t first = main_identity->hand, second = ipad_identity->hand;
+    CHECK(first != 0);
+    CHECK(second != 0);
+    CHECK(first != second);
+    b.step();
+    restart_from_disk(b, saver, disk.path, [] {}, work_settings());
+    REQUIRE(b.attach());
+    REQUIRE(b.step_until([&] { return b.world->get<agents::Identity>(main) && b.world->get<agents::Identity>(a); }));
+    CHECK(b.world->get<agents::Identity>(main)->hand == first);
+    CHECK(b.world->get<agents::Identity>(a)->hand == second);
+}
+
+TEST_CASE("work: separately written review and notification records survive restart") {
+    using namespace agents::work;
+    WorkBoard b;
+    ScratchDir disk;
+    auto saver = std::make_unique<save::Saver>(*b.world, disk.path, 1);
+    REQUIRE(b.attach());
+    const Id work = b.world->create(b.root);
+    const Id request = b.world->create(work);
+    REQUIRE(work);
+    REQUIRE(request);
+    const std::string question = "What colour?";
+    const Hash128 text = b.world->payloads().put(question.data(), question.size(), b.world->step_number());
+    Checked checked;
+    checked.question = text;
+    checked.state = uint8_t(Status::Waiting);
+    checked.tries = 2;
+    b.world->set(work, checked);
+    b.world->set(work, Told{text, {}, 12});
+    b.world->add<Stopped>(work);
+    b.world->set(request, Answer{3});
+    b.world->set(request, Asked{12});
+    b.step();
+    restart_from_disk(b, saver, disk.path, [] {}, work_settings());
+    REQUIRE(b.attach());
+    REQUIRE(b.step_until([&] { return b.world->has<Checked>(work) && b.world->has<Asked>(request); }));
+    REQUIRE(b.world->get<Checked>(work));
+    REQUIRE(b.world->get<Told>(work));
+    REQUIRE(b.world->get<Answer>(request));
+    REQUIRE(b.world->get<Asked>(request));
+    CHECK(b.world->has<Stopped>(work));
+    CHECK(b.world->get<Checked>(work)->question == text);
+    CHECK(b.world->get<Checked>(work)->tries == 2);
+    CHECK(b.world->get<Told>(work)->asked_at == 12);
+    CHECK(b.world->get<Answer>(request)->state == 3);
+    CHECK(b.world->get<Asked>(request)->at == 12);
+}
+
 TEST_CASE("work: structured turns are validated before applying anything") {
     agents::work::Turn turn;
     const std::string person = R"({"say":"Okay","send":[{"work":"sun","text":"Make a sun"}],"act":[{"op":"set","id":"clock","values":{"colour":"yellow"}}],"remember":["ask first"],"drop":[],"stop":[]})";
@@ -115,6 +194,25 @@ TEST_CASE("work: structured turns are validated before applying anything") {
     CHECK_FALSE(agents::work::parse_turn(R"({"say":"Done","send":[],"act":[]})", true, turn));
     CHECK(agents::work::interaction_form(true).find("remember") == std::string::npos);
     CHECK(agents::work::interaction_form(false).find("remember") != std::string::npos);
+}
+
+TEST_CASE("work: a companion look is validated as a whole and wrong is bounded to facts") {
+    using namespace agents::work;
+    Look look;
+    const std::string input = R"({"named":[{"name":"sun","is":"1"}],"facts":[{"n":1,"what":"colour","quote":"yellow","other":""}],"question":{"lost":"nothing","text":""},"waiting":[{"n":1,"answer":"no","quote":"no"}],"wrong":[{"n":0,"what":"missing"},{"n":1,"what":"colour"},{"n":2,"what":"not our fact"},{"n":-1,"what":"invalid"}]})";
+    REQUIRE(parse_look(input, look));
+    REQUIRE(look.wrong.size() == 4);
+    const auto running = supported_wrong(look.wrong, 1, false, false, true);
+    REQUIRE(running.size() == 1);
+    CHECK(running[0].what == "colour");
+    CHECK(supported_wrong(look.wrong, 1, true, false, true).size() == 2);
+    CHECK(supported_wrong(look.wrong, 1, true, true, true).empty());
+    CHECK(supported_wrong(look.wrong, 1, true, false, false).empty());
+    CHECK_FALSE(parse_look(R"({"named":[],"facts":[],"question":{"lost":"invented","text":""},"waiting":[],"wrong":[]})", look));
+    CHECK(look.wrong.size() == 4);
+    CHECK_FALSE(parse_look(R"({"named":[],"facts":[],"question":{"lost":"nothing","text":""},"waiting":[{"n":1,"answer":"maybe","quote":""}],"wrong":[]})", look));
+    CHECK_FALSE(parse_look(R"({"named":[],"facts":[],"question":{"lost":"nothing","text":""},"waiting":[],"wrong":[{"n":18446744073709551615,"what":"bad"}]})", look));
+    CHECK(look_form().find("waiting") != std::string::npos);
 }
 
 TEST_CASE("work: named messages reuse active work and carry an open question") {
@@ -150,6 +248,41 @@ TEST_CASE("work: named messages reuse active work and carry an open question") {
     CHECK(again);
     CHECK(again != sun);
     CHECK(w->get<agents::work::Work>(again)->ipad == ipad_b);
+}
+
+TEST_CASE("work: wishes are shared in order, dropped only by their owner, and survive restart") {
+    using namespace agents::work;
+    WorkBoard b;
+    ScratchDir disk;
+    auto saver = std::make_unique<save::Saver>(*b.world, disk.path, 1);
+    REQUIRE(b.attach());
+    const Id a = b.ipad_agent(81), other = b.ipad_agent(82);
+    REQUIRE(a);
+    REQUIRE(other);
+    const std::vector<std::string> none;
+    REQUIRE(update_wishes(*b.world, a, std::vector<std::string>{"Ask before buying", "Use blue"}, none));
+    REQUIRE(update_wishes(*b.world, other, std::vector<std::string>{"Ask before buying"}, none));
+    REQUIRE(update_wishes(*b.world, a, std::vector<std::string>{"Use green"}, std::vector<std::string>{"use BLUE!"}));
+    std::vector<WishLine> lines;
+    REQUIRE(wish_lines(*b.world, b.root, lines));
+    REQUIRE(lines.size() == 3);
+    CHECK(lines[0].interaction == a);
+    CHECK(lines[0].text == "Ask before buying");
+    CHECK(lines[1].interaction == other);
+    CHECK(lines[2].text == "Use green");
+    b.step();
+    restart_from_disk(b, saver, disk.path, [] {}, work_settings());
+    REQUIRE(b.attach());
+    lines.clear();
+    REQUIRE(b.step_until([&] { return wish_lines(*b.world, b.root, lines) && lines.size() == 3; }));
+    CHECK(lines[0].interaction == a);
+    CHECK(lines[1].interaction == other);
+    CHECK(lines[2].text == "Use green");
+    REQUIRE(update_wishes(*b.world, a, none, std::vector<std::string>{"before buying"}));
+    REQUIRE(wish_lines(*b.world, b.root, lines));
+    REQUIRE(lines.size() == 2);
+    CHECK(lines[0].interaction == other);
+    CHECK(lines[0].text == "Ask before buying");
 }
 
 TEST_CASE("work: finish and outside requests remain subject to review") {
@@ -198,6 +331,48 @@ TEST_CASE("work: supporting quotes must come from the person's lines") {
     CHECK_FALSE(agents::work::stands("sun at the top", lines));
     CHECK_FALSE(agents::work::stands("...", lines));
     CHECK_FALSE(agents::work::stands("make the moon", lines));
+}
+
+TEST_CASE("work: a choice is based on supported words, alternatives, and the current ipad") {
+    const std::vector<std::string> lines = {"make it yellow"};
+    CHECK_FALSE(agents::work::is_choice(false, "make it yellow", "", lines));
+    CHECK(agents::work::is_choice(false, "make it yellow", "gold", lines));
+    CHECK(agents::work::is_choice(false, "make it blue", "", lines));
+    CHECK(agents::work::is_choice(false, "", "", lines));
+    CHECK_FALSE(agents::work::is_choice(true, "", "gold", lines));
+    CHECK_FALSE(agents::work::is_choice(false, "make it yellow", " \t", lines));
+}
+
+TEST_CASE("work: choices belong to their fact and are replaced per work") {
+    using namespace agents::work;
+    auto w = World::create(0);
+    const Id work = w->create({}, Work{}), other = w->create({}, Work{});
+    const Id sun = w->create(), clock = w->create();
+    const std::vector<ChoiceFact> facts{{sun, "sun (circle): colour = yellow", false},
+                                        {clock, "clock: ipad = here", true}};
+    const std::vector<std::string> lines{"make it yellow"};
+    std::vector<FactReview> reviews{{1, "colour", "make it yellow", "gold"}, {2, "place", "", "another"}};
+    REQUIRE(update_choices(*w, work, facts, reviews, lines));
+    unsigned count = 0;
+    w->query<const Choice>().each([&](Id id, const Choice& choice) {
+        ++count;
+        CHECK(w->parent(id) == sun);
+        CHECK(choice.work == work);
+        const auto* what = w->payloads().get(choice.what);
+        const auto* value = w->payloads().get(choice.value);
+        REQUIRE(what);
+        REQUIRE(value);
+        CHECK(std::string(reinterpret_cast<const char*>(what->data()), what->size()) == "colour");
+        CHECK(std::string(reinterpret_cast<const char*>(value->data()), value->size()) == "colour = yellow");
+    });
+    CHECK(count == 1);
+    REQUIRE(update_choices(*w, other, std::vector<ChoiceFact>{{sun, "sun: size = 4", false}}, {}, lines));
+    CHECK_FALSE(update_choices(*w, work, std::vector<ChoiceFact>{{{}, "bad: value", false}}, {}, lines));
+    reviews[0].other.clear();
+    REQUIRE(update_choices(*w, work, facts, reviews, lines));
+    count = 0;
+    w->query<const Choice>().each([&](Id, const Choice& choice) { ++count; CHECK(choice.work == other); });
+    CHECK(count == 1);
 }
 
 TEST_CASE("work: a stale look can only contribute the first question") {
@@ -249,6 +424,21 @@ TEST_CASE("work: outside yes requires an isolated agreeing second reader") {
     CHECK(settings.tools_json.empty());
     CHECK(settings.instructions.find("Somebody was asked") == 0);
     CHECK(settings.form_json.find("agreed") != std::string::npos);
+}
+
+TEST_CASE("work: a named worker starts its agent process") {
+    WorkBoard b;
+    REQUIRE(b.attach());
+    const Id interaction = b.ipad_agent(80);
+    REQUIRE(interaction);
+    const Id main = b.named("main_board_agent");
+    REQUIRE(main);
+    const Id worker = agents::work::send_named(*b.world, main, interaction, "research", "Find it");
+    REQUIRE(worker);
+    agents::ModelScript script;
+    script.calls = {{{0, agents::ModelEventKind::Text, {}, "Found it"}}};
+    b.script(worker, script);
+    CHECK(b.step_until([&] { return b.entry(worker, agents::Kind::Answer, "Found it"); }));
 }
 
 TEST_CASE("work: a person's structured turn speaks and creates named work") {

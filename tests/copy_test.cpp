@@ -19,6 +19,7 @@
 #include "davinci/framework.hpp"
 #include "davinci/payloads.hpp"
 #include "davinci/save.hpp"
+#include "../core/src/copy_block.hpp"
 #include "scratch_dir.hpp"
 #include "test_components.hpp"
 #include "test_world.hpp"
@@ -349,6 +350,51 @@ private:
 };
 
 } // namespace
+
+TEST_CASE("async: a listed change has room for an agent hand") {
+    static_assert(sizeof(Listed) == 16);
+    const Listed ordinary{42, TypeId(3), 7, 0};
+    CHECK(ordinary.hand == 0);
+    const Listed own{42, TypeId(3), 7, 9};
+    CHECK(own.id == 42);
+    CHECK(own.type == TypeId(3));
+    CHECK(own.from == 7);
+    CHECK(own.hand == 9);
+}
+
+TEST_CASE("async: an edit describes the hand and its previous value") {
+    const Edit edit{3, Id{42}, TypeId(2), true, false, {std::byte{7}}};
+    CHECK(edit.hand == 3);
+    CHECK(edit.id == Id{42});
+    CHECK(edit.type == TypeId(2));
+    CHECK(edit.had);
+    CHECK_FALSE(edit.has);
+    REQUIRE(edit.before.size() == 1);
+    CHECK(edit.before[0] == std::byte{7});
+}
+
+TEST_CASE("async: a delayed pull merges the board's latest value over its older value") {
+    Board board;
+    Id object;
+    board.in_step([&](World& w) { object = w.create({}, t::Mass{0}); });
+    OnCopy copy(board, "reader");
+    copy([&](World& w) {
+        REQUIRE(pull(w));
+        REQUIRE(w.get<t::Mass>(object));
+        CHECK(w.get<t::Mass>(object)->kg == 0);
+    });
+    board->system("first hand", [=](World& w) { w.set(object, t::Mass{1}); }, once(), Author{0, 1});
+    board->step();
+    board->system("second hand", [=](World& w) { w.set(object, t::Mass{2}); }, once(), Author{0, 2});
+    board->step();
+    copy([&](World& w) {
+        REQUIRE(w.get<t::Mass>(object));
+        CHECK(w.get<t::Mass>(object)->kg == 0);
+        REQUIRE(pull(w));
+        REQUIRE(w.get<t::Mass>(object));
+        CHECK(w.get<t::Mass>(object)->kg == 2);
+    });
+}
 
 TEST_CASE("async: a system on a copy changes the board while steps run late") {
     Board board;
