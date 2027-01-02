@@ -250,6 +250,26 @@ TEST_CASE("agent tools: edit a file after reading it") {
     CHECK(content == "after\n");
 }
 
+TEST_CASE("agent tools: two file calls from one answer both finish") {
+    HostSettings settings = test_settings();
+    settings.agent_program = DV_PLAYED_AGENT_PROCESS;
+    AgentBoard board(settings);
+    REQUIRE(board.attach());
+    { std::ofstream file(board.dir.path + "/one.txt"); file << "first-file"; }
+    { std::ofstream file(board.dir.path + "/two.txt"); file << "second-file"; }
+    agents::ModelScript script;
+    script.calls = {{{0, agents::ModelEventKind::Tool, {}, R"({"name":"read","arguments":{"file_path":"one.txt"}})"},
+                     {0, agents::ModelEventKind::Tool, {}, R"({"name":"read","arguments":{"file_path":"two.txt"}})"}}};
+    const Id agent = scripted_agent(board, script);
+    REQUIRE(agent);
+    REQUIRE(agents::send(*board.world, agent, board.counted, "read both"));
+    REQUIRE(board.step_until([&] { return tool_results(*board.world, agent).size() >= 2; }));
+    const auto results = tool_results(*board.world, agent);
+    const std::string combined = results[0] + results[1];
+    CHECK(combined.find("first-file") != std::string::npos);
+    CHECK(combined.find("second-file") != std::string::npos);
+}
+
 TEST_CASE("agent tools: writing an existing unread file is denied") {
     HostSettings settings = test_settings();
     settings.agent_program = DV_PLAYED_AGENT_PROCESS;

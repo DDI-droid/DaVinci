@@ -1,8 +1,13 @@
 #include "agent/tools.hpp"
 
+#include <atomic>
 #include <cerrno>
+#include <chrono>
+#include <memory>
+#include <mutex>
 #include <sstream>
 #include <string>
+#include <thread>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
@@ -26,6 +31,27 @@ namespace dv::agents {
 namespace {
 
 struct Call { uint64_t number; std::string text; };
+
+struct Worker {
+    uint64_t call = 0;
+    std::atomic<bool> cancelled{false}, done{false};
+    std::mutex mutex;
+    int pid = -1;
+    std::string result;
+
+    void cancel() {
+        cancelled.store(true);
+#ifdef __linux__
+        std::lock_guard lock(mutex);
+        if (pid > 0) kill(pid, SIGKILL);
+#endif
+    }
+};
+
+struct CancelWorkers {
+    std::vector<std::shared_ptr<Worker>>& workers;
+    ~CancelWorkers() { for (const auto& worker : workers) worker->cancel(); }
+};
 
 bool is_clang_call(const std::string& text) {
     const auto json = nlohmann::json::parse(text, nullptr, false);
@@ -65,9 +91,9 @@ bool read_grants(World& w, Id agent, nlohmann::json& grants) {
     return true;
 }
 
-std::string run_file_worker(const std::string& directory, const nlohmann::json& request) {
+std::string run_file_worker(const std::string& directory, const nlohmann::json& request, const std::shared_ptr<Worker>& worker) {
 #ifdef __linux__
-    if (directory.empty()) return "Error: file enclosure unavailable.";
+    if (directory.empty() || worker->cancelled.load()) return "Error: file enclosure unavailable.";
     int sockets[2];
     if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sockets) != 0) return "Error: cannot start file worker.";
     if (sockets[0] < 3 || sockets[1] < 3) { close(sockets[0]); close(sockets[1]); return "Error: cannot start file worker."; }
@@ -85,6 +111,11 @@ std::string run_file_worker(const std::string& directory, const nlohmann::json& 
     posix_spawn_file_actions_destroy(&actions);
     close(sockets[1]);
     if (spawned != 0) { close(sockets[0]); return "Error: cannot start file worker."; }
+    {
+        std::lock_guard lock(worker->mutex);
+        worker->pid = pid;
+        if (worker->cancelled.load()) kill(pid, SIGKILL);
+    }
     const std::string input = request.dump();
     size_t written = 0;
     while (written < input.size()) {
@@ -107,30 +138,33 @@ std::string run_file_worker(const std::string& directory, const nlohmann::json& 
     close(sockets[0]);
     if (too_large) kill(pid, SIGKILL);
     int status = 0;
-    while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
+    bool reaped = false;
+    while (!reaped) {
+        {
+            std::lock_guard lock(worker->mutex);
+            const pid_t waited = waitpid(pid, &status, WNOHANG);
+            if (waited == pid || (waited < 0 && errno != EINTR)) { worker->pid = -1; reaped = true; }
+        }
+        if (!reaped) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
     if (written != input.size() || too_large || !WIFEXITED(status) || (WEXITSTATUS(status) != 0 && output.empty()))
         return "Error: file worker failed.";
     return output;
 #else
     (void)directory;
     (void)request;
+    (void)worker;
     return "Error: file enclosure unavailable.";
 #endif
 }
 
-std::string dispatch(World& w, Id agent, const std::string& directory, const std::string& text, bool& retry) {
+std::string dispatch(World& w, Id agent, const std::string& text) {
     const auto json = nlohmann::json::parse(text, nullptr, false);
     if (!json.is_object() || !json.contains("name") || !json["name"].is_string() ||
         !json.contains("arguments") || !json["arguments"].is_object())
         return "Invalid tool call: expected a name and an arguments object.";
     const std::string name = json["name"].get<std::string>();
     const auto& args = json["arguments"];
-    if (name == "read" || name == "write" || name == "edit") {
-        nlohmann::json request = json;
-        request.erase("grants");
-        if (name != "read" && !read_grants(w, agent, request["grants"])) { retry = true; return {}; }
-        return run_file_worker(directory, request);
-    }
     if (name == "send" || name == "stop") {
         if (!args.contains("agent") || !args["agent"].is_number_unsigned())
             return "Provide a numeric agent ID.";
@@ -155,13 +189,25 @@ std::string dispatch(World& w, Id agent, const std::string& directory, const std
 void tools(World& w, Id agent, Id boundary, const std::string& directory) {
     if (!pull(w)) return;
     Id seen = boundary;
+    std::vector<std::shared_ptr<Worker>> workers;
+    CancelWorkers cleanup{workers};
+    std::unordered_set<uint64_t> started;
+    uint64_t observed_stops = 0;
+    bool initialized = false;
     while (w.alive(agent)) {
         const History* history = w.get<History>(agent);
         if (!history) {
             if (!wait(w, agent, kForever)) return;
             continue;
         }
+        if (!initialized) { observed_stops = history->stops; initialized = true; }
+        if (history->stops != observed_stops || history->stopped) {
+            for (const auto& worker : workers) worker->cancel();
+            workers.clear();
+            observed_stops = history->stops;
+        }
         const Id last = history->last;
+        const bool agent_stopped = history->stopped;
         std::vector<Call> calls;
         std::unordered_set<uint64_t> answered;
         bool complete = true, stopped = false;
@@ -181,20 +227,47 @@ void tools(World& w, Id agent, Id boundary, const std::string& directory) {
             id = entry->previous;
         }
         bool sent = false;
-        if (complete) {
+        if (complete && !agent_stopped) {
             for (auto it = calls.rbegin(); it != calls.rend(); ++it) {
-                if (answered.contains(it->number) || is_clang_call(it->text)) continue;
-                bool retry = false;
-                const std::string result = dispatch(w, agent, directory, it->text, retry);
-                if (retry) { complete = false; break; }
-                send(w, agent, {}, result, it->number, uint8_t(Kind::Result));
-                answered.insert(it->number);
+                if (answered.contains(it->number) || started.contains(it->number) || is_clang_call(it->text)) continue;
+                auto request = nlohmann::json::parse(it->text, nullptr, false);
+                const auto name = request.is_object() && request.contains("name") && request["name"].is_string() ? request["name"].get<std::string>() : std::string{};
+                if ((name == "read" || name == "write" || name == "edit") && request.contains("arguments") && request["arguments"].is_object()) {
+                    request.erase("grants");
+                    if (name != "read" && !read_grants(w, agent, request["grants"])) { complete = false; break; }
+                    auto worker = std::make_shared<Worker>();
+                    worker->call = it->number;
+                    workers.push_back(worker);
+                    try {
+                        std::thread([worker, directory, request = std::move(request)] {
+                            try { worker->result = run_file_worker(directory, request, worker); }
+                            catch (const std::exception&) { worker->result = "Error: file worker failed."; }
+                            worker->done.store(true, std::memory_order_release);
+                        }).detach();
+                    } catch (const std::exception&) {
+                        workers.pop_back();
+                        send(w, agent, {}, "Error: cannot start file worker.", it->number, uint8_t(Kind::Result));
+                        sent = true;
+                    }
+                } else {
+                    send(w, agent, {}, dispatch(w, agent, it->text), it->number, uint8_t(Kind::Result));
+                    sent = true;
+                }
+                started.insert(it->number);
+            }
+        }
+        if (complete) seen = last;
+        for (auto it = workers.begin(); it != workers.end();) {
+            const auto& worker = *it;
+            if (!worker->done.load(std::memory_order_acquire)) { ++it; continue; }
+            if (!worker->cancelled.load()) {
+                send(w, agent, {}, worker->result, worker->call, uint8_t(Kind::Result));
                 sent = true;
             }
-            if (complete) seen = last;
+            it = workers.erase(it);
         }
         if (sent) push(w);
-        if (!wait(w, agent, complete ? kForever : 0.01)) return;
+        if (!wait(w, agent, complete && workers.empty() ? kForever : 0.01)) return;
     }
 }
 
