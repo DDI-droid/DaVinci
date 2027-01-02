@@ -11,6 +11,7 @@ add_library(dv_code_process STATIC
   code_process_controller.cpp
   code_process_runtime.cpp
   commands.cpp
+  companion.cpp
   compiled_types.cpp
   drawing_failures.cpp
   host.cpp
