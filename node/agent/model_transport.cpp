@@ -6,8 +6,10 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <condition_variable>
 #include <cstdlib>
+#include <ctime>
 #include <deque>
 #include <fstream>
 #include <mutex>
@@ -112,7 +114,7 @@ struct Call {
     long status = 0;
     double retry_after = -1;
     unsigned tries = 0;
-    bool delivered = false, bad_stream = false;
+    bool delivered = false, bad_stream = false, retry_milliseconds = false;
     std::atomic<bool> cancelled{false};
     std::mutex done_mutex;
     std::condition_variable done_cv;
@@ -188,13 +190,23 @@ size_t on_header(char* bytes, size_t size, size_t count, void* user) {
         const std::string header(line);
         if (space != std::string_view::npos) call.status = std::strtol(header.c_str() + space + 1, nullptr, 10);
         call.retry_after = -1;
+        call.retry_milliseconds = false;
         call.error_body.clear();
     } else {
         const std::string header(line);
-        if (header.size() >= 12 && strncasecmp(header.c_str(), "retry-after:", 12) == 0) {
+        const bool milliseconds = header.size() >= 15 && strncasecmp(header.c_str(), "retry-after-ms:", 15) == 0;
+        const bool seconds = header.size() >= 12 && strncasecmp(header.c_str(), "retry-after:", 12) == 0;
+        if (milliseconds || (seconds && !call.retry_milliseconds)) {
+            const char* start = header.c_str() + (milliseconds ? 15 : 12);
             char* end = nullptr;
-            const double value = std::strtod(header.c_str() + 12, &end);
-            if (end != header.c_str() + 12 && value >= 0) call.retry_after = value;
+            const double value = std::strtod(start, &end);
+            if (end != start && std::isfinite(value) && value >= 0) {
+                call.retry_after = milliseconds ? value / 1000.0 : value;
+                call.retry_milliseconds = milliseconds;
+            } else if (seconds) {
+                const time_t date = curl_getdate(start, nullptr);
+                if (date >= 0) call.retry_after = std::max(0.0, std::difftime(date, std::time(nullptr)));
+            }
         }
     }
     return length;
@@ -340,6 +352,7 @@ private:
         curl_easy_setopt(call->easy, CURLOPT_HEADERDATA, call.get());
         curl_easy_setopt(call->easy, CURLOPT_SSL_VERIFYPEER, 1L);
         curl_easy_setopt(call->easy, CURLOPT_SSL_VERIFYHOST, 2L);
+        if (loopback) curl_easy_setopt(call->easy, CURLOPT_NOPROXY, "*");
         curl_easy_setopt(call->easy, CURLOPT_NOSIGNAL, 1L);
         curl_easy_setopt(call->easy, CURLOPT_PROTOCOLS_STR, "http,https");
         active_[call->easy] = call;

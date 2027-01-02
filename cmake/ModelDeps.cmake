@@ -1,6 +1,22 @@
 include(FetchContent)
 
 block()
+  set(CARES_STATIC ON)
+  set(CARES_SHARED OFF)
+  set(CARES_STATIC_PIC ON)
+  set(CARES_INSTALL OFF)
+  set(CARES_THREADS OFF)
+  set(CARES_BUILD_TESTS OFF)
+  FetchContent_Declare(dv_cares
+    URL https://github.com/c-ares/c-ares/releases/download/v1.34.9/c-ares-1.34.9.tar.gz
+    URL_HASH SHA256=9364b70a12eb59a06830fb488d9357f90100dff0d98b23ea3593a183d43e6f2f
+    DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
+  FetchContent_MakeAvailable(dv_cares)
+  set(CARES_INCLUDE_DIR "${dv_cares_SOURCE_DIR}/include")
+  set(CARES_LIBRARY c-ares::cares_static)
+  set(CARES_USE_STATIC_LIBS ON)
+  set(ENABLE_ARES ON)
+  set(ENABLE_THREADED_RESOLVER OFF)
   set(BUILD_CURL_EXE OFF)
   set(BUILD_SHARED_LIBS OFF)
   set(BUILD_STATIC_LIBS ON)
@@ -10,8 +26,12 @@ block()
   set(CURL_ZLIB OFF)
   set(CURL_BROTLI OFF)
   set(CURL_ZSTD OFF)
-  set(CURL_DISABLE_LDAP ON)
-  set(ENABLE_THREADED_RESOLVER ON)
+  set(CURL_USE_LIBSSH2 OFF)
+  set(USE_NGHTTP2 OFF)
+  set(USE_LIBIDN2 OFF)
+  foreach(protocol DICT FILE FTP GOPHER IMAP LDAP LDAPS MQTT POP3 RTSP SMB SMTP TELNET TFTP)
+    set(CURL_DISABLE_${protocol} ON)
+  endforeach()
   FetchContent_Declare(dv_curl
     URL https://github.com/curl/curl/releases/download/curl-8_24_0/curl-8.24.0.tar.xz
     URL_HASH SHA256=fc2186817a3966cc99567da5d7284bcd5ed0538d654a634f666ebeeeebe4b174

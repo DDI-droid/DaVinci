@@ -91,7 +91,7 @@ public:
             blocks_.erase(found);
             arguments_.erase(index);
         } else if (type == "message_delta") {
-            if (event.contains("usage")) usage(event["usage"]);
+            if (event.contains("usage")) { usage(event["usage"]); usage_.available = true; }
         } else if (type == "message_stop") {
             ended_ = true;
             emit({ModelEventKind::End, {}, {}}, usage_);
@@ -108,7 +108,6 @@ private:
         if (value.contains("cache_read_input_tokens")) usage_.cached = value.value("cache_read_input_tokens", uint64_t{});
         if (value.contains("cache_creation_input_tokens")) usage_.written = value.value("cache_creation_input_tokens", uint64_t{});
         if (value.contains("output_tokens")) usage_.output = value.value("output_tokens", uint64_t{});
-        usage_.available = true;
     }
     std::map<int, Json> blocks_;
     std::map<int, std::string> arguments_;

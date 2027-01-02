@@ -792,6 +792,7 @@ jobs:
           cp assets/fonts/InterVariable*.ttf "$PROGRAMS/fonts"
           cp assets/fonts/LICENSE-Inter.txt "$PROGRAMS/licenses"
           cp build/_deps/dv_curl-src/COPYING "$PROGRAMS/licenses/curl-COPYING"
+          cp build/_deps/dv_cares-src/LICENSE.md "$PROGRAMS/licenses/c-ares-LICENSE.md"
           cp build/_deps/dv_json-src/LICENSE.MIT "$PROGRAMS/licenses/nlohmann-json-LICENSE.MIT"
           cp "$RUNNER_TEMP/slang/LICENSE" "$PROGRAMS/licenses/slang-LICENSE"
           cp build/_deps/volk-src/LICENSE.md "$PROGRAMS/licenses/volk-LICENSE.md"
