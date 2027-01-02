@@ -411,7 +411,9 @@ Id Router::binding_target(const Input& in, std::vector<Hit>& hits, std::vector<I
         std::optional<Source> category = source_category(w_, in.source);
         if (!category || !(kPointerSources & bit(*category))) return {};
         if ((in.kind == Kind::PencilTap || in.kind == Kind::PencilSqueeze) && !(in.flags & kPositioned)) return {};
-        hits = picking_.at(in.at, in.step, *category, board_units(settings_.hit_radius), absent);
+        hits = picking_.at_screen(viewer_, in.screen, *category, settings_.hit_radius);
+        if (!hits.empty() && hits.front().result == Shape::Unknown) return {};
+        if (hits.empty()) hits = picking_.at(in.at, in.step, *category, board_units(settings_.hit_radius), absent);
         path = path_of(hits);
         if (!hits.empty() && hits.front().result == Shape::Unknown) {
             unresolved = true;
@@ -449,6 +451,8 @@ void Router::place_pencil() {
 }
 
 Id Router::under(const Input& pencil) {
+    const std::vector<Hit>& screen_hits = picking_.at_screen(viewer_, pencil.screen, Source::Pencil, settings_.hit_radius);
+    if (!screen_hits.empty()) return screen_hits.front().element.id;
     const std::vector<Hit>& hits = picking_.at(pencil.at, pencil.step, Source::Pencil, board_units(settings_.hit_radius));
     return hits.empty() ? machines::own_board(w_) : hits.front().element.id;
 }
@@ -525,6 +529,8 @@ void Router::pointer_down(const Input& in) {
     p.down = p.last = in;
     const InputBinding* binding = w_.get<InputBinding>(in.source);
     if (!binding || binding->target != InputBindingTarget::UnderPointer || loaded_at(in)) return start(p, in, Absent::Skip);
+    std::optional<Source> category = source_category(w_, in.source);
+    if (category && !picking_.at_screen(viewer_, in.screen, *category, settings_.hit_radius).empty()) return start(p, in, Absent::Skip);
     p.waiting = true;
     p.waited_since = screen_step_;
     p.queued.push_back(in);

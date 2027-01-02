@@ -50,6 +50,24 @@ TEST_CASE("hud: screen picking is isolated by view and is independent of board c
     CHECK(r.lib.picking().at_screen(r.viewer, {15, 25}, Source::Finger, 0).empty());
 }
 
+TEST_CASE("hud: a pointer reaches the view control before the board") {
+    Rig r;
+    Id board = r.box(10, 20, 30, 40);
+    Id control = r.box(10, 20, 30, 40, r.viewer);
+    r.raw_input(board);
+    r.raw_input(control);
+    r.settle();
+    r.feed(pointer(1, Phase::Down, 15, 25));
+    r.feed(pointer(1, Phase::Up, 15, 25));
+    CHECK((r.raw_phases(control) == std::vector<Phase>{Phase::Down, Phase::Up}));
+    CHECK(r.raw_phases(board).empty());
+    r.w->destroy(control);
+    r.settle();
+    r.feed(pointer(2, Phase::Down, 15, 25));
+    r.feed(pointer(2, Phase::Up, 15, 25));
+    CHECK((r.raw_phases(board) == std::vector<Phase>{Phase::Down, Phase::Up}));
+}
+
 TEST_CASE("hud: voice is local and not saved") {
     Rig r;
     const TypeId type = r.w->type<hud::Voice>();
