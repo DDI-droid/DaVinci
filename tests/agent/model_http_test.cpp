@@ -827,6 +827,59 @@ void check_tool_history(bool claude, bool reverse) {
     server.release();
 }
 
+class FinishedStream final : public ModelStream {
+public:
+    explicit FinishedStream(std::promise<void>& destroyed) : destroyed_(destroyed) {}
+    ~FinishedStream() override { destroyed_.set_value(); }
+    Json request(const ModelRequest&, const ModelSettings&) override { return Json::object(); }
+    void event(const Json&, const Emit& emit) override {
+        ended_ = true;
+        emit({ModelEventKind::End, {}, {}}, {});
+    }
+    bool ended() const override { return ended_; }
+private:
+    std::promise<void>& destroyed_;
+    bool ended_ = false;
+};
+
+void check_strange_error(bool claude) {
+    FixtureEnvironment environment;
+    const std::string body = R"({"error":{"type":"rate_limit_error","details":{"error_code":{"unexpected":true}}}})";
+    model_test::Server server(std::vector<model_test::Reply>{
+        {body, 429, {}, false}, {claude ? claude_stream(true) : openai_stream(true), 200, {}, false}});
+    REQUIRE(server.ready());
+    ModelSettings settings;
+    settings.model = "fixture-model";
+    settings.base_url = server.url();
+    settings.key_environment = kFixtureVariable;
+    auto model = claude ? claude_model(std::move(settings)) : openai_model(std::move(settings));
+    REQUIRE(model);
+    server.release();
+    const auto deadline = std::chrono::steady_clock::now() + 15s;
+    for (int i = 0; i < 2; ++i) {
+        REQUIRE(model->start(ModelRequest{}));
+        bool error = false, ended = false;
+        std::string text;
+        auto take = [&](const std::vector<ModelEvent>& events) {
+            for (const auto& event : events) {
+                if (event.piece.kind == ModelEventKind::Error) error = true;
+                if (event.piece.kind == ModelEventKind::End) ended = true;
+                if (event.piece.kind == ModelEventKind::Text) text += event.piece.text;
+            }
+        };
+        while (model->active() && std::chrono::steady_clock::now() < deadline) {
+            take(model->poll());
+            if (model->active()) std::this_thread::sleep_for(1ms);
+        }
+        take(model->poll());
+        REQUIRE_FALSE(model->active());
+        CHECK(ended);
+        CHECK(error == (i == 0));
+        if (i == 1) CHECK(text == "caf\xC3\xA9");
+    }
+    CHECK(server.received() == 2);
+}
+
 void check_empty_answer(bool claude) {
     FixtureEnvironment environment;
     const std::string body = claude ?
@@ -931,6 +984,33 @@ TEST_CASE("model streams: unfinished tools get ordered results on both providers
     SUBCASE("Claude second") { check_tool_history(true, true); }
     SUBCASE("OpenAI first") { check_tool_history(false, false); }
     SUBCASE("OpenAI second") { check_tool_history(false, true); }
+}
+
+TEST_CASE("model streams: completed calls with queued events remain active") {
+    FixtureEnvironment environment;
+    model_test::Server server("data: {\"type\":\"finish\"}\n\n");
+    REQUIRE(server.ready());
+    ModelSettings settings;
+    settings.provider = "claude";
+    settings.model = "fixture-model";
+    settings.base_url = server.url();
+    settings.key_environment = kFixtureVariable;
+    std::promise<void> destroyed;
+    auto ready = destroyed.get_future();
+    auto model = streaming_model(std::move(settings), [&] { return std::make_unique<FinishedStream>(destroyed); });
+    REQUIRE(model->start(ModelRequest{}));
+    server.release();
+    REQUIRE(ready.wait_for(15s) == std::future_status::ready);
+    CHECK(model->active());
+    const auto events = model->poll();
+    REQUIRE(events.size() == 1);
+    CHECK(events.front().piece.kind == ModelEventKind::End);
+    CHECK_FALSE(model->active());
+}
+
+TEST_CASE("model streams: malformed rate-limit details cannot end the process") {
+    SUBCASE("Claude") { check_strange_error(true); }
+    SUBCASE("OpenAI") { check_strange_error(false); }
 }
 
 TEST_CASE("model streams: empty completed answers are errors") {
