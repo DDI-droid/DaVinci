@@ -6,6 +6,7 @@
 #include <set>
 #include <unordered_map>
 
+#include "davinci/bytes.hpp"
 #include "davinci/copy.hpp"
 #include "davinci/payloads.hpp"
 
@@ -14,11 +15,12 @@ namespace dv::agents {
 namespace {
 
 struct Cache {
-    struct Pending { Entry entry; std::string text; bool ready = false; };
+    struct Pending { Entry entry; std::string text; ProviderState state; std::vector<ModelPicture> pictures; bool ready = false; };
     Id last, target, next;
     uint64_t count = 0, target_count = 0, last_said = 0, max_call = 0;
     bool loading = false;
-    std::vector<Line> entries, spoken;
+    std::vector<Line> entries;
+    std::shared_ptr<const HistoryChunk> tail, spoken_tail;
     std::vector<Pending> pending;
 
     bool update(World& w, Id agent, const History& history) {
@@ -42,18 +44,55 @@ struct Cache {
             const PayloadBytes* bytes = w.payloads().fetch(p.entry.text, w.step_number());
             if (!bytes) { missing = true; continue; }
             if (!bytes->empty()) p.text.assign(reinterpret_cast<const char*>(bytes->data()), bytes->size());
+            if (p.entry.provider_state) {
+                const PayloadBytes* state = w.payloads().fetch(p.entry.provider_state, w.step_number());
+                if (!state) { missing = true; continue; }
+                Reader in(*state);
+                const auto [provider, provider_size] = in.bytes();
+                const auto [data, data_size] = in.bytes();
+                if (in.failed() || !in.done()) return false;
+                if (provider_size) p.state.provider.assign(reinterpret_cast<const char*>(provider), provider_size);
+                if (data_size) p.state.data.assign(reinterpret_cast<const char*>(data), data_size);
+            }
+            if (p.entry.pictures) {
+                const PayloadBytes* pictures = w.payloads().fetch(p.entry.pictures, w.step_number());
+                if (!pictures) { missing = true; continue; }
+                Reader in(*pictures);
+                const uint64_t count = in.var();
+                if (in.failed() || count > 1000) return false;
+                p.pictures.clear();
+                for (uint64_t i = 0; i < count; ++i) {
+                    ModelPicture picture;
+                    const auto [type, type_size] = in.bytes();
+                    const auto [data, data_size] = in.bytes();
+                    if (in.failed()) return false;
+                    if (type_size) picture.media_type.assign(reinterpret_cast<const char*>(type), type_size);
+                    if (data_size) picture.bytes.assign(data, data + data_size);
+                    p.pictures.push_back(std::move(picture));
+                }
+                if (!in.done()) return false;
+            }
             p.ready = true;
         }
         if (missing) return false;
+        auto batch = std::make_shared<HistoryChunk>();
+        auto speech = std::make_shared<HistoryChunk>();
+        batch->previous = tail;
+        speech->previous = spoken_tail;
         for (auto it = pending.rbegin(); it != pending.rend(); ++it) {
             const Entry& entry = it->entry;
             Line line{entry.previous, entry.from, entry.call, entry.kind, std::move(it->text)};
+            line.state = std::move(it->state);
+            line.pictures = std::move(it->pictures);
             ++count;
             max_call = std::max(max_call, entry.call);
             if (entry.kind == uint8_t(Kind::Said)) last_said = count;
-            if (entry.kind == uint8_t(Kind::Said) || entry.kind == uint8_t(Kind::Heard)) spoken.push_back(line);
+            if (entry.kind == uint8_t(Kind::Said) || entry.kind == uint8_t(Kind::Heard)) speech->entries.push_back(line);
+            batch->entries.push_back(line);
             entries.push_back(std::move(line));
         }
+        if (!batch->entries.empty()) tail = std::move(batch);
+        if (!speech->entries.empty()) spoken_tail = std::move(speech);
         last = target;
         pending.clear();
         loading = false;
@@ -99,6 +138,7 @@ struct AgentLoop {
     bool recovered = false, initialized = false, bad_model = false, retry = false, pushed = false;
     Hash128 model_hash, observed_words;
     std::unique_ptr<Model> model;
+    std::shared_ptr<const ModelRequest> prepared;
     std::vector<Active> active;
     std::deque<Buffered> buffered;
 
@@ -135,6 +175,7 @@ struct AgentLoop {
         if (config.model != model_hash) {
             model_hash = config.model;
             model.reset();
+            prepared.reset();
             active.clear();
             buffered.clear();
             initialized = false;
@@ -151,7 +192,7 @@ struct AgentLoop {
     bool snapshot(ModelRequest& request) {
         request.input = state.input;
         request.history = state.last;
-        request.entries = own.entries;
+        request.tail = own.tail;
         if (!words(w, agent, state.words, request.words)) return false;
         std::vector<Id> interactions;
         w.query<const Identity>().each([&](Id id, const Identity& identity) { if (identity.ipad) interactions.push_back(id); });
@@ -160,7 +201,8 @@ struct AgentLoop {
             const History h = value ? *value : History{};
             Cache& other = caches[id.v];
             if (!other.update(w, id, h)) return false;
-            ConversationSnapshot conversation{id, h.last, other.spoken};
+            ConversationSnapshot conversation{id, h.last};
+            conversation.tail = other.spoken_tail;
             conversation.talking = h.talking;
             if (!words(w, id, h.words, conversation.words)) return false;
             request.conversations.push_back(std::move(conversation));
@@ -176,10 +218,14 @@ struct AgentLoop {
             observed_input = state.input;
         }
         if (state.input == seen || state.input == state.answered || (state.talking && partial_input != state.input)) return;
-        ModelRequest request;
-        if (!snapshot(request)) { retry = true; return; }
-        const uint64_t id = model->start(request);
-        if (!id) return;
+        if (!prepared || prepared->input != state.input || prepared->history != state.last) {
+            auto request = std::make_shared<ModelRequest>();
+            if (!snapshot(*request)) { retry = true; return; }
+            prepared = std::move(request);
+        }
+        const uint64_t id = model->start(prepared);
+        if (!id) { retry = true; return; }
+        prepared.reset();
         seen = state.input;
         active.push_back({id, ++next_token, state.input, own.last_said, bool(state.talking || state.words)});
     }
@@ -206,6 +252,18 @@ struct AgentLoop {
             out.from = agent;
             out.target = piece.event.piece.target;
             out.text = w.payloads().put(piece.event.piece.text.data(), piece.event.piece.text.size(), w.step_number());
+            const ProviderState& state = piece.event.piece.state;
+            if (!state.provider.empty() || !state.data.empty()) {
+                Writer encoded;
+                encoded.str(state.provider);
+                encoded.str(state.data);
+                out.provider_state = w.payloads().put(encoded.buf().data(), encoded.buf().size(), w.step_number());
+            }
+            out.tokens_fresh = piece.event.usage.fresh;
+            out.tokens_cached = piece.event.usage.cached;
+            out.tokens_written = piece.event.usage.written;
+            out.tokens_output = piece.event.usage.output;
+            out.usage_available = piece.event.usage.available;
             out.call = piece.token;
             out.input = piece.event.request->input;
             out.kind = kind_of(kind);

@@ -20,6 +20,10 @@ struct Entry {
     uint64_t call = 0;
     Hash128 text;
     uint8_t kind = 0;
+    Hash128 provider_state;
+    uint64_t tokens_fresh = 0, tokens_cached = 0, tokens_written = 0, tokens_output = 0;
+    uint8_t usage_available = 0;
+    Hash128 pictures;
 };
 
 struct History {
@@ -34,9 +38,14 @@ struct Message {
     Hash128 text;
     uint64_t call = 0, input = 0;
     uint8_t kind = 0, talking = 0;
+    Hash128 provider_state;
+    uint64_t tokens_fresh = 0, tokens_cached = 0, tokens_written = 0, tokens_output = 0;
+    uint8_t usage_available = 0;
+    Hash128 pictures;
 };
 
-bool send(World& w, Id target, Id from, std::string_view text, uint64_t call = 0, uint8_t kind = uint8_t(Kind::Message));
+bool send(World& w, Id target, Id from, std::string_view text, uint64_t call = 0, uint8_t kind = uint8_t(Kind::Message),
+          std::span<const ModelPicture> pictures = {});
 bool converse(World& w, Id interaction, std::string_view text, uint8_t speaker, bool final, bool talking);
 void loop(World& w, Id agent, const ModelFactory& model);
 void install(World& w);
@@ -45,8 +54,8 @@ void install(World& w);
 
 DV_FIELDS(dv::agents::Identity, ipad, name, model)
 DV_SPARSE_LOCAL_SAVED(dv::agents::Identity)
-DV_FIELDS(dv::agents::Entry, previous, from, call, text, kind)
+DV_FIELDS(dv::agents::Entry, previous, from, call, text, kind, provider_state, tokens_fresh, tokens_cached, tokens_written, tokens_output, usage_available, pictures)
 DV_SPARSE_LOCAL_SAVED(dv::agents::Entry)
 DV_FIELDS(dv::agents::History, last, count, input, answered, words, talking)
 DV_SPARSE_LOCAL_SAVED(dv::agents::History)
-DV_FIELDS(dv::agents::Message, from, target, text, call, input, kind, talking)
+DV_FIELDS(dv::agents::Message, from, target, text, call, input, kind, talking, provider_state, tokens_fresh, tokens_cached, tokens_written, tokens_output, usage_available, pictures)
