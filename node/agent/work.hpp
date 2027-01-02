@@ -22,6 +22,16 @@ struct Work {
 Id send_named(World& w, Id main, Id interaction, std::string_view name, std::string_view text);
 bool stop_named(World& w, Id interaction, std::string_view name);
 
+// The tool dispatcher calls these for a worker; neither performs an outside action.
+bool finish(World& w, Id work, std::string_view report);
+enum class OutsideState : uint8_t { Waits, Asked, Checking, Done, Declined };
+struct Outside {
+    Hash128 action, what;
+    uint64_t asked_at = 0;
+    uint8_t state = uint8_t(OutsideState::Waits), told = 0;
+};
+Id outside(World& w, Id work, std::string_view action, std::string_view what);
+
 struct Send { std::string work, text; };
 struct Act { std::string op, id, values_json; };
 struct Turn {
@@ -42,6 +52,8 @@ struct Stand {
     bool finished = false;
     bool operator==(const Stand&) const = default;
 };
+// Done is possible only for a fresh, finished look with nothing open or wrong.
+Status settle(Status current, bool question, bool wrong, bool outside_pending, Stand looked, Stand now);
 
 enum class LookUse { Ignore, FirstQuestion, Fresh };
 LookUse look_use(Stand began, Stand now, bool was_open);
@@ -68,3 +80,5 @@ private:
 
 DV_FIELDS(dv::agents::work::Work, ipad, name, question, wrong, report, version, state, finished, tries)
 DV_SPARSE_LOCAL_SAVED(dv::agents::work::Work)
+DV_FIELDS(dv::agents::work::Outside, action, what, asked_at, state, told)
+DV_SPARSE_LOCAL_SAVED(dv::agents::work::Outside)

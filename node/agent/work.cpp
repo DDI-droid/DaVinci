@@ -97,4 +97,42 @@ bool stop_named(World& w, Id interaction, std::string_view name) {
     return true;
 }
 
+bool finish(World& w, Id work, std::string_view report) {
+    const Work* current = w.get<Work>(work);
+    if (!current || current->state == uint8_t(Status::Stopped)) return false;
+    Work next = *current;
+    next.report = w.payloads().put(report.data(), report.size(), w.step_number());
+    next.finished = 1;
+    next.state = uint8_t(Status::Checking);
+    ++next.version;
+    w.set(work, next);
+    return true;
+}
+
+Id outside(World& w, Id work, std::string_view action, std::string_view what) {
+    const Work* current = w.get<Work>(work);
+    if (!current || current->state == uint8_t(Status::Stopped) || what.empty() ||
+        (action != "buy" && action != "send" && action != "publish" && action != "delete")) return {};
+    Work next = *current;
+    Id existing;
+    bool complete = true;
+    w.query<const Outside>().each([&](Id id, const Outside& value) {
+        if (w.parent(id) != work) return;
+        std::string content;
+        if (!text_of(w, id, value.what, content)) { complete = false; return; }
+        if (content == what) existing = id;
+    });
+    if (!complete) return {};
+    if (existing) return existing;
+    Outside request;
+    request.action = w.payloads().put(action.data(), action.size(), w.step_number());
+    request.what = w.payloads().put(what.data(), what.size(), w.step_number());
+    const Id id = w.create(work, request);
+    if (!id) return {};
+    ++next.version;
+    next.state = uint8_t(Status::Waiting);
+    w.set(work, next);
+    return id;
+}
+
 } // namespace dv::agents::work
