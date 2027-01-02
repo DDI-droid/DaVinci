@@ -132,7 +132,8 @@ struct AgentLoop {
     Identity config;
     History state;
     std::set<uint64_t> outstanding, told;
-    uint64_t recovery_count = 0, next_token = 0, seen = 0, observed_input = 0, partial_input = 0, observed_stops = 0;
+    std::shared_ptr<const HistoryChunk> checked_tail;
+    uint64_t next_token = 0, seen = 0, observed_input = 0, partial_input = 0, observed_stops = 0;
     bool recovered = false, initialized = false, stops_initialized = false, bad_model = false, retry = false, pushed = false;
     Hash128 model_hash, observed_words;
     std::unique_ptr<Model> model;
@@ -156,14 +157,18 @@ struct AgentLoop {
 
     void recover() {
         std::vector<const HistoryChunk*> chunks;
-        for (auto chunk = own.tail; chunk; chunk = chunk->previous) chunks.push_back(chunk.get());
-        uint64_t index = 0;
-        for (auto it = chunks.rbegin(); it != chunks.rend(); ++it) for (const Line& entry : (*it)->entries) {
-            if (index++ < recovery_count) continue;
-            if (entry.kind == uint8_t(Kind::Tool)) outstanding.insert(entry.call);
-            if (entry.kind == uint8_t(Kind::Result)) outstanding.erase(entry.call);
+        auto chunk = own.tail;
+        for (; chunk && chunk != checked_tail; chunk = chunk->previous) chunks.push_back(chunk.get());
+        if (checked_tail && !chunk) {
+            outstanding.clear();
+            told.clear();
+            recovered = false;
         }
-        recovery_count = own.count;
+        for (auto it = chunks.rbegin(); it != chunks.rend(); ++it) for (const Line& entry : (*it)->entries) {
+            if (entry.kind == uint8_t(Kind::Tool)) outstanding.insert(entry.call);
+            if (entry.kind == uint8_t(Kind::Result)) { outstanding.erase(entry.call); told.erase(entry.call); }
+        }
+        checked_tail = own.tail;
         if (recovered) return;
         for (uint64_t call : outstanding) if (told.insert(call).second) {
             send(w, agent, {}, "Interrupted by a restart.", call, uint8_t(Kind::Result));
