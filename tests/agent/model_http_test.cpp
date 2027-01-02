@@ -6,6 +6,7 @@
 #include <fstream>
 #include <future>
 #include <map>
+#include <optional>
 #include <set>
 #include <string>
 #include <thread>
@@ -18,6 +19,7 @@
 #include "agent/model.hpp"
 #include "model_reasoning_streams.hpp"
 #include "model_server.hpp"
+#include "model_tls_server.hpp"
 #include "model_tool_streams.hpp"
 #include "red_png.hpp"
 #include "scratch_dir.hpp"
@@ -55,6 +57,61 @@ std::string openai_stream(bool complete) {
     if (complete) result +=
         "event: response.completed\ndata: {\"type\":\"response.completed\",\"sequence_number\":3,\"response\":{\"id\":\"resp_fixture\",\"object\":\"response\",\"status\":\"completed\",\"output\":[{\"id\":\"msg_fixture\",\"type\":\"message\",\"role\":\"assistant\",\"status\":\"completed\",\"content\":[{\"type\":\"output_text\",\"text\":\"caf\xC3\xA9\",\"annotations\":[],\"logprobs\":[]}]}],\"usage\":{\"input_tokens\":1234,\"input_tokens_details\":{\"cached_tokens\":222,\"cache_write_tokens\":111},\"output_tokens\":12,\"output_tokens_details\":{\"reasoning_tokens\":0},\"total_tokens\":1246}}}\n\n";
     return result;
+}
+
+TEST_CASE("model streams: TLS uses the owner's trust store and checks the hostname") {
+    bool trusted = false, wrong_host = false;
+    SUBCASE("a trusted local certificate is accepted") { trusted = true; }
+    SUBCASE("an untrusted local certificate is rejected") {}
+    SUBCASE("a trusted certificate for another host is rejected") { trusted = true; wrong_host = true; }
+    FixtureEnvironment environment;
+    ScratchDir scratch;
+    const std::string certificate = scratch.path + "/ca.pem";
+    model_test::TlsServer server(certificate, claude_stream(true), wrong_host);
+    REQUIRE(server.ready());
+    struct TrustEnvironment {
+        std::optional<std::string> old;
+        explicit TrustEnvironment(const std::string& file) {
+            if (const char* value = std::getenv("SSL_CERT_FILE")) old = value;
+            setenv("SSL_CERT_FILE", file.c_str(), 1);
+        }
+        ~TrustEnvironment() {
+            if (old) setenv("SSL_CERT_FILE", old->c_str(), 1);
+            else unsetenv("SSL_CERT_FILE");
+        }
+    } trust(trusted ? certificate : scratch.path + "/not-trusted.pem");
+    ModelSettings settings;
+    settings.model = "fixture-model";
+    settings.base_url = server.url();
+    settings.key_environment = kFixtureVariable;
+    auto model = claude_model(std::move(settings));
+    REQUIRE(model);
+    REQUIRE(model->start(ModelRequest{}));
+    std::vector<ModelEvent> events;
+    const auto deadline = std::chrono::steady_clock::now() + 15s;
+    while (model->active() && std::chrono::steady_clock::now() < deadline) {
+        auto next = model->poll();
+        events.insert(events.end(), next.begin(), next.end());
+        if (model->active()) std::this_thread::sleep_for(1ms);
+    }
+    auto next = model->poll();
+    events.insert(events.end(), next.begin(), next.end());
+    REQUIRE_FALSE(model->active());
+    CHECK(server.connected());
+    bool error = false;
+    std::string text;
+    for (const auto& event : events) {
+        if (event.piece.kind == ModelEventKind::Error) error = true;
+        if (event.piece.kind == ModelEventKind::Text) text += event.piece.text;
+    }
+    if (trusted && !wrong_host) {
+        CHECK(server.received());
+        CHECK_FALSE(error);
+        CHECK(text == "caf\xC3\xA9");
+    } else {
+        CHECK_FALSE(server.received());
+        CHECK(error);
+    }
 }
 
 void check_stream(bool claude, bool complete, bool provider_error = false) {
