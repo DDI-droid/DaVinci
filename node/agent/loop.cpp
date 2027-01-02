@@ -78,6 +78,7 @@ uint8_t kind_of(ModelEventKind kind) {
     case ModelEventKind::Message: return uint8_t(Kind::Handoff);
     case ModelEventKind::Error: return uint8_t(Kind::Error);
     case ModelEventKind::End: return uint8_t(Kind::End);
+    case ModelEventKind::Reasoning: return uint8_t(Kind::Reasoning);
     }
     return uint8_t(Kind::Error);
 }

@@ -7,7 +7,7 @@
 
 namespace dv::agents {
 
-enum class Kind : uint8_t { Message, Words, Said, Heard, Answer, Tool, Result, Handoff, Speech, Error, End };
+enum class Kind : uint8_t { Message, Words, Said, Heard, Answer, Tool, Result, Handoff, Speech, Error, End, Reasoning };
 
 struct Identity {
     Id ipad;
