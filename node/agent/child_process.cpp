@@ -12,7 +12,11 @@
 #include <algorithm>
 #include <cerrno>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
+#include <mutex>
+#include <set>
+#include <string_view>
 
 extern char** environ;
 
@@ -22,8 +26,16 @@ namespace {
 
 // Handed descriptors are first copied above this, so moving one into place never overwrites another.
 constexpr int kStagingFd = 64;
+std::mutex hidden_mutex;
+std::set<std::string> hidden_names;
 
 } // namespace
+
+void ChildProcess::hide_environment(const std::string& name) {
+    if (name.empty()) return;
+    std::lock_guard lock(hidden_mutex);
+    hidden_names.insert(name);
+}
 
 std::string exit_text(int status) {
     char buf[128];
@@ -51,9 +63,27 @@ std::unique_ptr<ChildProcess> ChildProcess::start(std::vector<std::string> comma
     for (std::string& a : command) argv.push_back(a.data());
     argv.push_back(nullptr);
 
+    std::set<std::string> hidden;
+    {
+        std::lock_guard lock(hidden_mutex);
+        hidden = hidden_names;
+    }
+    for (const char* source : {"DV_CLAUDE_KEY_ENVIRONMENT", "DV_OPENAI_KEY_ENVIRONMENT", "DV_MODEL_KEY_ENVIRONMENT"}) {
+        if (const char* name = std::getenv(source); name && *name) hidden.insert(name);
+        hidden.insert(source);
+    }
+    hidden.insert("DV_CLAUDE_KEY_FILE");
+    hidden.insert("DV_OPENAI_KEY_FILE");
+    hidden.insert("DV_MODEL_KEY_FILE");
+    std::vector<char*> environment;
+    for (char** entry = environ; *entry; ++entry) {
+        const std::string_view value(*entry);
+        if (!hidden.contains(std::string(value.substr(0, value.find('='))))) environment.push_back(*entry);
+    }
+    environment.push_back(nullptr);
     std::unique_ptr<ChildProcess> child(new ChildProcess);
     child->socket_ = ends[0];
-    const int failed = posix_spawn(&child->pid_, argv[0], &actions, nullptr, argv.data(), environ);
+    const int failed = posix_spawn(&child->pid_, argv[0], &actions, nullptr, argv.data(), environment.data());
     posix_spawn_file_actions_destroy(&actions);
     for (int fd : handed) close(fd);
     close(ends[1]);
