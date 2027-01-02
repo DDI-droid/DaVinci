@@ -1,4 +1,3 @@
-find_package(OpenSSL REQUIRED)
 add_executable(dv_tests
   main.cpp
   arena_test.cpp
@@ -57,6 +56,7 @@ add_executable(dv_tests
 )
 target_link_libraries(dv_tests PRIVATE dv_core dv_harfbuzz dv_doctest dv_warnings)
 if(TARGET CURL::libcurl)
+  find_package(OpenSSL REQUIRED)
   target_sources(dv_tests PRIVATE
     agent_loop_portable_test.cpp
     agent/model_http_test.cpp
