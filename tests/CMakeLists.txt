@@ -1,3 +1,4 @@
+find_package(OpenSSL REQUIRED)
 add_executable(dv_tests
   main.cpp
   agent_loop_portable_test.cpp
