@@ -181,7 +181,12 @@ struct AgentLoop {
             initialized = false;
             bad_model = false;
         }
-        if (!model_hash || model || bad_model) return;
+        if (model || bad_model) return;
+        if (!model_hash) {
+            if (factory) model = factory({});
+            if (!model) bad_model = true;
+            return;
+        }
         Payloads::For needed(w.payloads(), agent);
         if (const PayloadBytes* bytes = w.payloads().fetch(model_hash, w.step_number())) {
             if (factory) model = factory(*bytes);

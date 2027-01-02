@@ -50,6 +50,6 @@ std::unique_ptr<Model> claude_model(ModelSettings settings);
 std::unique_ptr<Model> openai_model(ModelSettings settings);
 
 using ModelFactory = std::function<std::unique_ptr<Model>(std::span<const std::byte>)>;
-ModelFactory model_factory();
+ModelFactory model_factory(ModelSettings defaults = {});
 
 } // namespace dv::agents

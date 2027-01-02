@@ -35,24 +35,28 @@ std::vector<std::byte> encode_model_settings(const ModelSettings& settings) {
     return std::move(out.buf());
 }
 
-ModelFactory model_factory() {
-    return [](std::span<const std::byte> bytes) -> std::unique_ptr<Model> {
-        Reader in(bytes);
-        if (in.u32() != 0x314d5644) return {};
-        ModelSettings settings;
-        auto read = [&](std::string& out) {
-            const auto [data, size] = in.bytes();
-            if (size) out.assign(reinterpret_cast<const char*>(data), size);
-        };
-        read(settings.provider);
-        read(settings.model);
-        read(settings.effort);
-        read(settings.instructions);
-        read(settings.tools_json);
-        read(settings.key_environment);
-        read(settings.key_file);
-        read(settings.base_url);
-        if (in.failed() || !in.done() || settings.model.empty()) return {};
+ModelFactory model_factory(ModelSettings defaults) {
+    return [defaults = std::move(defaults)](std::span<const std::byte> bytes) -> std::unique_ptr<Model> {
+        ModelSettings settings = defaults;
+        if (!bytes.empty()) {
+            Reader in(bytes);
+            if (in.u32() != 0x314d5644) return {};
+            settings = {};
+            auto read = [&](std::string& out) {
+                const auto [data, size] = in.bytes();
+                if (size) out.assign(reinterpret_cast<const char*>(data), size);
+            };
+            read(settings.provider);
+            read(settings.model);
+            read(settings.effort);
+            read(settings.instructions);
+            read(settings.tools_json);
+            read(settings.key_environment);
+            read(settings.key_file);
+            read(settings.base_url);
+            if (in.failed() || !in.done()) return {};
+        }
+        if (settings.model.empty()) return {};
         if (settings.provider == "claude") return claude_model(std::move(settings));
         if (settings.provider == "openai") return openai_model(std::move(settings));
         return {};
