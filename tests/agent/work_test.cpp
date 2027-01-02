@@ -152,6 +152,43 @@ TEST_CASE("work: named messages reuse active work and carry an open question") {
     CHECK(w->get<agents::work::Work>(again)->ipad == ipad_b);
 }
 
+TEST_CASE("work: finish and outside requests remain subject to review") {
+    auto w = World::create(0);
+    agents::install(*w);
+    const Id main = w->create({}, agents::Identity{});
+    agents::Identity interaction;
+    interaction.ipad = w->create();
+    const Id person = w->create(main, interaction);
+    const Id job = agents::work::send_named(*w, main, person, "report", "Write a report");
+    REQUIRE(job);
+    const Id request = agents::work::outside(*w, job, "send", "the report");
+    REQUIRE(request);
+    REQUIRE(w->get<agents::work::Outside>(request));
+    CHECK(w->get<agents::work::Outside>(request)->state == uint8_t(agents::work::OutsideState::Waits));
+    CHECK(agents::work::outside(*w, job, "send", "the report") == request);
+    CHECK(agents::work::finish(*w, job, "Ready"));
+    CHECK(w->get<agents::work::Work>(job)->finished == 1);
+    CHECK(w->get<agents::work::Work>(job)->state == uint8_t(agents::work::Status::Checking));
+    CHECK(w->get<agents::work::Outside>(request)->state == uint8_t(agents::work::OutsideState::Waits));
+    REQUIRE(agents::work::stop_named(*w, person, "report"));
+    CHECK_FALSE(agents::work::finish(*w, job, "Ready"));
+    CHECK_FALSE(agents::work::outside(*w, job, "send", "another report"));
+}
+
+TEST_CASE("work: done requires a fresh finished look with nothing open or wrong") {
+    using agents::work::settle;
+    using agents::work::Stand;
+    using agents::work::Status;
+    const Stand now{3, 4, true}, old{3, 3, true}, running{3, 4, false};
+    CHECK(settle(Status::Stopped, false, false, false, now, now) == Status::Stopped);
+    CHECK(settle(Status::Running, true, false, false, now, now) == Status::Waiting);
+    CHECK(settle(Status::Running, false, false, true, now, now) == Status::Waiting);
+    CHECK(settle(Status::Running, false, false, false, running, running) == Status::Running);
+    CHECK(settle(Status::Checking, false, false, false, old, now) == Status::Checking);
+    CHECK(settle(Status::Checking, false, true, false, now, now) == Status::Checking);
+    CHECK(settle(Status::Checking, false, false, false, now, now) == Status::Done);
+}
+
 TEST_CASE("work: supporting quotes must come from the person's lines") {
     const std::vector<std::string> lines{"A: Make the sun a warm yellow", "B: Put it at the top"};
     CHECK(agents::work::stands("make sun yellow", lines));

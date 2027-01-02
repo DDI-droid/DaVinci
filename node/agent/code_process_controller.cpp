@@ -100,7 +100,7 @@ void CodeProcessController::open_agents() {
 void CodeProcessController::add_agent(Id ipad) {
     Id entity;
     w_.query<const agents::Identity>().each([&](Id id, const agents::Identity& identity) {
-        if (identity.ipad == ipad) entity = id;
+        if (w_.parent(id) == board_ && identity.ipad == ipad) entity = id;
     });
     const std::string agent_name = ipad ? "ipad_" + std::to_string(ipad.device()) + "_interaction_agent" : "main_board_agent";
     if (!entity) {

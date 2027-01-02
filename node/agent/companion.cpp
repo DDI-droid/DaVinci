@@ -102,6 +102,14 @@ Consent YesReader::poll() {
     return state_;
 }
 
+Status settle(Status current, bool question, bool wrong, bool outside_pending, Stand looked, Stand now) {
+    if (current == Status::Stopped) return Status::Stopped;
+    if (question || outside_pending) return Status::Waiting;
+    if (!now.finished) return Status::Running;
+    if (looked != now || wrong) return Status::Checking;
+    return Status::Done;
+}
+
 LookUse look_use(Stand began, Stand now, bool was_open) {
     if (began == now) return LookUse::Fresh;
     if (began.person_lines != now.person_lines || was_open) return LookUse::Ignore;
