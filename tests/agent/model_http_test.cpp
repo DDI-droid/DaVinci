@@ -1009,6 +1009,39 @@ TEST_CASE("model streams: unfinished tools get ordered results on both providers
     SUBCASE("OpenAI second") { check_tool_history(false, true); }
 }
 
+TEST_CASE("model streams: factory selects only the chosen maker route") {
+    model_test::Server server(std::vector<model_test::Reply>{{claude_stream(true), 200, {}, false},
+                                                             {openai_stream(true), 200, {}, false}});
+    REQUIRE(server.ready());
+    auto routes = std::make_shared<ModelRoutes>();
+    routes->claude = {"fixture-claude-key", server.url()};
+    routes->openai = {"fixture-openai-key", server.url()};
+    auto factory = model_factory({}, routes);
+    dv::agents::ModelSettings settings;
+    settings.provider = "claude";
+    settings.model = "fixture-model";
+    auto first = factory(encode_model_settings(settings));
+    settings.provider = "openai";
+    auto second = factory(encode_model_settings(settings));
+    REQUIRE(first);
+    REQUIRE(second);
+    server.release();
+    REQUIRE(first->start(ModelRequest{}));
+    const auto deadline = std::chrono::steady_clock::now() + 15s;
+    while (!server.received() && std::chrono::steady_clock::now() < deadline) std::this_thread::sleep_for(1ms);
+    REQUIRE(server.received() == 1);
+    REQUIRE(second->start(ModelRequest{}));
+    while (server.received() < 2 && std::chrono::steady_clock::now() < deadline) std::this_thread::sleep_for(1ms);
+    REQUIRE(server.received() == 2);
+    const auto one = server.request(0), two = server.request(1);
+    CHECK(one.headers.find("x-api-key: fixture-claude-key\r\n") != std::string::npos);
+    CHECK(one.headers.find("fixture-openai-key") == std::string::npos);
+    CHECK(two.headers.find("authorization: Bearer fixture-openai-key\r\n") != std::string::npos);
+    CHECK(two.headers.find("fixture-claude-key") == std::string::npos);
+    CHECK(one.body.find("fixture-claude-key") == std::string::npos);
+    CHECK(two.body.find("fixture-openai-key") == std::string::npos);
+}
+
 TEST_CASE("model streams: completed calls with queued events remain active") {
     FixtureEnvironment environment;
     model_test::Server server("data: {\"type\":\"finish\"}\n\n");
