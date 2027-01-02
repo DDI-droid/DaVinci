@@ -1,0 +1,130 @@
+name: agents-3-final
+
+on:
+  push: {}
+  workflow_dispatch: {}
+
+jobs:
+  linux:
+    name: linux ${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: Toolchain
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
+          sudo apt-get update -qq -o Acquire::Retries=3
+          sudo apt-get install -y -qq ninja-build libssl-dev llvm-18-dev libclang-18-dev libclang-cpp18-dev libclang-common-18-dev liblld-18-dev zlib1g-dev libzstd-dev
+      - name: Configure
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DDV_WERROR=ON -DDV_BUILD_BENCH=OFF -DDV_BUILD_CODE_PROCESS=ON -DDV_BUILD_QUIC=ON
+      - name: Build
+        run: cmake --build build --target dv_tests dv_quic_tests dv_code_process_tests -j 4
+      - name: Restart repair cases
+        if: matrix.arch == 'x64'
+        run: timeout 600 stdbuf -oL ./build/tests/agent/dv_code_process_tests --test-case='*restart closes a partial answer*,*recovery closes a cut answer*,*interrupted answer starts again*' --duration=true
+      - name: Whole dv_tests
+        run: timeout 1800 stdbuf -oL ./build/tests/dv_tests --duration=true
+      - name: Agent tests
+        run: timeout 2400 stdbuf -oL ./build/tests/agent/dv_code_process_tests --duration=true
+      - name: Whole dv_quic_tests
+        if: matrix.arch == 'x64'
+        run: |
+          sudo sysctl -w net.core.rmem_max=33554432 net.core.wmem_max=33554432
+          timeout 1800 stdbuf -oL ./build/tests/quic/dv_quic_tests --duration=true
+
+  mac:
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: Configure
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=RelWithDebInfo -DDV_BUILD_TESTS=ON -DDV_BUILD_BENCH=OFF -DDV_BUILD_NODE=OFF -DDV_BUILD_CODE_PROCESS=OFF
+      - name: Build
+        run: cmake --build build --target dv_tests -j 4
+      - name: Whole dv_tests
+        run: ./build/tests/dv_tests --duration=true
+
+  sanitizers:
+    name: ${{ matrix.sanitizer }} agent tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        sanitizer: [asan, tsan]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: Toolchain
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
+          sudo apt-get update -qq -o Acquire::Retries=3
+          sudo apt-get install -y -qq ninja-build libssl-dev llvm-18-dev libclang-18-dev libclang-cpp18-dev libclang-common-18-dev liblld-18-dev zlib1g-dev libzstd-dev clang-18 libclang-rt-18-dev clang-20 libclang-rt-20-dev
+      - name: TSan address randomness
+        if: matrix.sanitizer == 'tsan'
+        run: sudo sysctl -w vm.mmap_rnd_bits=28
+      - name: Configure ASan and UBSan
+        if: matrix.sanitizer == 'asan'
+        run: >
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DDV_BUILD_BENCH=OFF -DDV_BUILD_NODE=ON -DDV_BUILD_CODE_PROCESS=ON -DDV_BUILD_QUIC=ON
+          -DCMAKE_C_COMPILER=clang-18 -DCMAKE_CXX_COMPILER=clang++-18
+          "-DCMAKE_CXX_FLAGS=-fsanitize=address,undefined -fno-sanitize-recover=undefined -fno-omit-frame-pointer"
+          "-DCMAKE_C_FLAGS=-fsanitize=address,undefined -fno-sanitize-recover=undefined -fno-omit-frame-pointer"
+          "-DCMAKE_EXE_LINKER_FLAGS=-fsanitize=address,undefined"
+          "-DCMAKE_SHARED_LINKER_FLAGS=-fsanitize=address,undefined"
+          "-DCMAKE_MODULE_LINKER_FLAGS=-fsanitize=address,undefined"
+      - name: Configure TSan
+        if: matrix.sanitizer == 'tsan'
+        run: >
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DDV_BUILD_BENCH=OFF -DDV_BUILD_NODE=ON -DDV_BUILD_CODE_PROCESS=ON -DDV_BUILD_QUIC=ON
+          -DCMAKE_C_COMPILER=clang-20 -DCMAKE_CXX_COMPILER=clang++-20
+          "-DCMAKE_CXX_FLAGS=-fsanitize=thread -D__SANITIZE_THREAD__ -fno-omit-frame-pointer"
+          "-DCMAKE_C_FLAGS=-fsanitize=thread -fno-omit-frame-pointer"
+          "-DCMAKE_EXE_LINKER_FLAGS=-fsanitize=thread -shared-libsan -Wl,-rpath,/usr/lib/llvm-20/lib/clang/20/lib/linux"
+          "-DCMAKE_SHARED_LINKER_FLAGS=-fsanitize=thread -shared-libsan -Wl,-rpath,/usr/lib/llvm-20/lib/clang/20/lib/linux"
+          "-DCMAKE_MODULE_LINKER_FLAGS=-fsanitize=thread -shared-libsan -Wl,-rpath,/usr/lib/llvm-20/lib/clang/20/lib/linux"
+      - name: Build
+        run: cmake --build build --target dv_code_process_tests -j 4
+      - name: Agent tests under ASan
+        if: matrix.sanitizer == 'asan'
+        env:
+          ASAN_OPTIONS: allow_user_poisoning=0:detect_leaks=0:abort_on_error=1:handle_segv=0:handle_sigbus=0:handle_sigill=0:handle_sigfpe=0
+          UBSAN_OPTIONS: print_stacktrace=1
+        run: timeout 3600 ./build/tests/agent/dv_code_process_tests --duration=true
+      - name: Agent tests under TSan
+        if: matrix.sanitizer == 'tsan'
+        env:
+          DV_TEST_WORLD_ADDRESS: '7e8000000000'
+          TSAN_OPTIONS: halt_on_error=1:handle_segv=0:handle_sigbus=0:handle_sigill=0:handle_sigfpe=0
+        run: timeout 3600 stdbuf -oL ./build/tests/agent/dv_code_process_tests --duration=true
+
+  release:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: Toolchain
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
+          sudo apt-get update -qq -o Acquire::Retries=3
+          sudo apt-get install -y -qq ninja-build libssl-dev llvm-18-dev libclang-18-dev libclang-cpp18-dev libclang-common-18-dev liblld-18-dev zlib1g-dev libzstd-dev
+      - name: Configure
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DDV_WERROR=ON -DDV_BUILD_TESTS=OFF -DDV_BUILD_BENCH=OFF -DDV_BUILD_NODE=ON -DDV_BUILD_CODE_PROCESS=ON -DDV_BUILD_QUIC=ON
+      - name: Build
+        run: cmake --build build --target davinci-node davinci-agent-process davinci-code-process davinci-clang -j 4
