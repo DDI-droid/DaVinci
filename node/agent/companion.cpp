@@ -72,7 +72,8 @@ Consent YesReader::begin(std::string_view answer, std::string_view action, std::
     model_ = std::move(model);
     try {
         call_ = model_->start(yes_request(action, what, quote));
-        state_ = Consent::Checking;
+        if (call_) state_ = Consent::Checking;
+        else model_.reset();
     } catch (const std::exception&) {
         model_.reset();
     }
@@ -92,7 +93,8 @@ Consent YesReader::poll() {
             else if (event.piece.kind != ModelEventKind::Reasoning) error_ = true;
         }
     } catch (const std::exception&) { error_ = true; ended = true; }
-    if (!ended) return state_;
+    if (!ended && model_->active()) return state_;
+    if (!ended) error_ = true;
     const auto result = nlohmann::json::parse(text_, nullptr, false);
     state_ = !error_ && result.is_object() && result.size() == 1 && result.contains("agreed") &&
                      result["agreed"].is_boolean() && result["agreed"].get<bool>() ? Consent::Agreed : Consent::Open;

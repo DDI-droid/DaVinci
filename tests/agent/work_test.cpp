@@ -95,6 +95,28 @@ private:
 
 } // namespace
 
+TEST_CASE("work: structured turns are validated before applying anything") {
+    agents::work::Turn turn;
+    const std::string person = R"({"say":"Okay","send":[{"work":"sun","text":"Make a sun"}],"act":[{"op":"set","id":"clock","values":{"colour":"yellow"}}],"remember":["ask first"],"drop":[],"stop":[]})";
+    REQUIRE(agents::work::parse_turn(person, false, turn));
+    CHECK(turn.say == "Okay");
+    REQUIRE(turn.send.size() == 1);
+    CHECK(turn.send[0].text == "Make a sun");
+    REQUIRE(turn.act.size() == 1);
+    CHECK(turn.act[0].values_json == R"({"colour":"yellow"})");
+    CHECK_FALSE(agents::work::parse_turn(person, true, turn));
+    CHECK(turn.say == "Okay");
+    CHECK_FALSE(agents::work::parse_turn(R"({"say":"bad","send":[],"act":[{"op":"create","id":"x"}],"remember":[],"drop":[],"stop":[]})", false, turn));
+    CHECK_FALSE(agents::work::parse_turn(R"({"say":"bad","send":[],"act":[{"op":"set","id":"x"}],"remember":[],"drop":[],"stop":[]})", false, turn));
+    CHECK_FALSE(agents::work::parse_turn(R"({"say":"bad","send":[],"act":[],"remember":[],"drop":[],"stop":[],"extra":0})", false, turn));
+    REQUIRE(agents::work::parse_turn(R"({"say":"Done","send":[]})", true, turn));
+    CHECK(turn.say == "Done");
+    CHECK(turn.act.empty());
+    CHECK_FALSE(agents::work::parse_turn(R"({"say":"Done","send":[],"act":[]})", true, turn));
+    CHECK(agents::work::interaction_form(true).find("remember") == std::string::npos);
+    CHECK(agents::work::interaction_form(false).find("remember") != std::string::npos);
+}
+
 TEST_CASE("work: supporting quotes must come from the person's lines") {
     const std::vector<std::string> lines{"A: Make the sun a warm yellow", "B: Put it at the top"};
     CHECK(agents::work::stands("make sun yellow", lines));
