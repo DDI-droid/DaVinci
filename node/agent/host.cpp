@@ -80,7 +80,7 @@ struct Host::Process {
 
 Host::Host(SharedWorld& world, HostSettings settings)
     : world_(world), settings_(std::move(settings)), restarts_(settings_.restart),
-      agent_(world, command(settings_.agent_program, settings_, world), settings_.restart, settings_.compile_deadline, session_) {
+      agent_(world, command(settings_.agent_program, settings_, world), settings_.restart, settings_.compile_deadline, session_, settings_.makers) {
     agent_.on_compiled = [this](CompiledCode code) { compiled(std::move(code)); };
     agent_.on_recompiled = [this](CompiledCode all) { recompiled(std::move(all)); };
     agent_.on_target_compiled = [this](uint8_t processor, CompiledCode all) { target_compiled(processor, std::move(all)); };
