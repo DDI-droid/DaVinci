@@ -1,5 +1,6 @@
 #include <atomic>
 #include <chrono>
+#include <iostream>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -96,7 +97,7 @@ TEST_CASE("converse: streamed speech is delivered before the form finishes") {
 }
 
 namespace {
-struct Reply { std::string json, speech; bool held = false; };
+struct Reply { std::string json, speech; bool held = false; agents::ModelUsage usage{}; };
 struct Script {
     std::mutex mutex;
     std::vector<Reply> replies;
@@ -128,7 +129,7 @@ public:
             script_->closed_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
             out.push_back({call_, request_, {agents::ModelEventKind::Speech, {}, reply_.speech}});
         }
-        out.push_back({call_, request_, {agents::ModelEventKind::End, {}, {}}});
+        out.push_back({call_, request_, {agents::ModelEventKind::End, {}, {}}, reply_.usage});
         return out;
     }
     bool active() const override { return active_; }
@@ -221,6 +222,42 @@ TEST_CASE("converse: a finished work is reported once and again on a new complet
     REQUIRE(step_until(*b.w, [&] { return b.starts() >= 2; }));
 }
 
+TEST_CASE("converse: cancelled news comes back after the person's turn") {
+    ConverseBoard b;
+    const Id work = agents::work::ensure(*b.w, "shed", b.ipad);
+    agents::work::Checked checked; checked.state = uint8_t(agents::work::State::Done); checked.done = 1;
+    checked.report = b.text("ready"); b.w->set(work, checked);
+    b.script->replies.push_back({R"({"say":"","send":[]})", "", true});
+    b.script->replies.push_back({empty_turn, ""});
+    b.script->replies.push_back({R"({"say":"Ready","send":[]})", "Ready"});
+    b.start();
+    REQUIRE(step_until(*b.w, [&] { return b.starts() == 1; }));
+    REQUIRE(b.say("Hello"));
+    REQUIRE(step_until(*b.w, [&] { return b.script->cancellations > 0; }));
+    b.script->release = true;
+    REQUIRE(step_until(*b.w, [&] { return b.starts() >= 3; }));
+    CHECK(b.request(2).find("is finished: ready") != std::string::npos);
+}
+
+TEST_CASE("converse: a failed answer retries and records model usage") {
+    ConverseBoard b;
+    b.script->replies.push_back({"not json", ""});
+    b.script->replies.push_back({empty_turn, "", false, {12, 3, 4, 5, true}});
+    b.start(); REQUIRE(b.say("Hello"));
+    REQUIRE(step_until(*b.w, [&] { return has_kind(*b.w, b.agent, agents::Kind::End); }));
+    CHECK(b.starts() == 2);
+    const auto* history = b.w->get<agents::History>(b.agent);
+    REQUIRE(history);
+    const auto* end = b.w->get<agents::Entry>(history->last);
+    REQUIRE(end);
+    CHECK(end->kind == uint8_t(agents::Kind::End));
+    CHECK(end->tokens_fresh == 12);
+    CHECK(end->tokens_cached == 3);
+    CHECK(end->tokens_written == 4);
+    CHECK(end->tokens_output == 5);
+    CHECK(end->usage_available);
+}
+
 TEST_CASE("converse: an outside action falls back to a direct question after two tellings") {
     ConverseBoard b;
     const Id work = agents::work::make(*b.w, b.main, "shopping", b.ipad, true);
@@ -305,7 +342,7 @@ TEST_CASE("converse: unfinished words also defer news without the talking flag")
     const Id work = agents::work::ensure(*b.w, "shed", b.ipad);
     agents::work::Checked checked;
     checked.state = uint8_t(agents::work::State::Done); checked.done = 1;
-    checked.report = payload(*b.w, "ready");
+    checked.report = b.text("ready");
     b.w->set(work, checked);
     REQUIRE(agents::converse(*b.w, b.agent, "partial", 0, false, false));
     b.start();
@@ -432,6 +469,8 @@ TEST_CASE("converse: first call and streamed speech have low latency") {
     const auto seen_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(seen.time_since_epoch()).count();
     REQUIRE(b.script->started_ns > 0);
     REQUIRE(b.script->closed_ns > 0);
+    std::cout << "said-to-start ns=" << b.script->started_ns - said_ns
+              << " closed-to-board ns=" << seen_ns - b.script->closed_ns << '\n';
     CHECK(b.script->started_ns - said_ns <= 2000000);
     CHECK(seen_ns - b.script->closed_ns <= 2000000);
 }
