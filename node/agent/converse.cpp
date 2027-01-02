@@ -278,12 +278,13 @@ struct Conversation {
                 last_input = history.input; stops = history.stops; token = own.max_call; initialized = true;
             }
             if (history.input != last_input) { last_input = history.input; failures = 0; retry_at = {}; }
-            if (history.stops != stops || (model && (history.input != call_input || history.talking || own.last_said > person_seen))) {
+            const bool speaking = history.talking || bool(history.words);
+            if (history.stops != stops || (model && (history.input != call_input || speaking || own.last_said > person_seen))) {
                 stops = history.stops;
                 if (model && call) model->cancel(call);
                 model = nullptr; call = 0; answer.clear(); news.clear();
             }
-            if (!model && !history.stopped && !history.talking && Clock::now() >= retry_at) {
+            if (!model && !history.stopped && !speaking && Clock::now() >= retry_at) {
                 if (own.last_said > person_seen) {
                     std::string words;
                     if (const auto* one = histories.of(agent)) for (auto it = one->lines.rbegin(); it != one->lines.rend(); ++it)
@@ -303,7 +304,7 @@ struct Conversation {
                 for (const ModelEvent& event : model->poll()) {
                     if (event.call != call) continue;
                     if (event.piece.kind == ModelEventKind::Text) answer += event.piece.text;
-                    else if (event.piece.kind == ModelEventKind::Speech && !event.piece.text.empty() && !spoken && !history.talking) {
+                    else if (event.piece.kind == ModelEventKind::Speech && !event.piece.text.empty() && !spoken && !speaking) {
                         entry(Kind::Speech, event.piece.text); push(w); spoken = true;
                     } else if (event.piece.kind == ModelEventKind::Error) failed = true;
                     else if (event.piece.kind == ModelEventKind::End) {

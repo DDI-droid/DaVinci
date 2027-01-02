@@ -300,6 +300,22 @@ TEST_CASE("converse: news waits while the person is talking") {
     CHECK(b.request(1).find("is finished") != std::string::npos);
 }
 
+TEST_CASE("converse: unfinished words also defer news without the talking flag") {
+    ConverseBoard b;
+    const Id work = agents::work::ensure(*b.w, "shed", b.ipad);
+    agents::work::Checked checked;
+    checked.state = uint8_t(agents::work::State::Done); checked.done = 1;
+    checked.report = payload(*b.w, "ready");
+    b.w->set(work, checked);
+    REQUIRE(agents::converse(*b.w, b.agent, "partial", 0, false, false));
+    b.start();
+    const auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(350);
+    while (std::chrono::steady_clock::now() < end) { b.w->step(); std::this_thread::sleep_for(std::chrono::milliseconds(2)); }
+    CHECK(b.starts() == 0);
+    REQUIRE(b.say("Finished speaking"));
+    REQUIRE(step_until(*b.w, [&] { return b.starts() > 0; }));
+}
+
 TEST_CASE("converse: remembered and dropped wishes appear on both iPads") {
     ConverseBoard b;
     const Id ipad2 = b.w->create();
