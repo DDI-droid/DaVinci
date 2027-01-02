@@ -80,8 +80,16 @@ public:
         if (!snapshot || script_.calls.empty()) return 0;
         const ModelRequest& request = *snapshot;
         const auto now = Clock::now();
-        if (!script_.trace_file.empty()) std::ofstream(script_.trace_file, std::ios::app) << "start "
-            << std::chrono::duration_cast<std::chrono::nanoseconds>(now.time_since_epoch()).count() << ' ' << request.input << ' ' << request.conversations.size() << '\n';
+        if (!script_.trace_file.empty()) {
+            std::ofstream trace(script_.trace_file, std::ios::app);
+            trace << "start " << std::chrono::duration_cast<std::chrono::nanoseconds>(now.time_since_epoch()).count()
+                  << ' ' << request.input << ' ' << request.conversations.size() << '\n';
+            std::vector<const HistoryChunk*> chunks;
+            for (auto chunk = request.tail; chunk; chunk = chunk->previous) chunks.push_back(chunk.get());
+            for (auto it = chunks.rbegin(); it != chunks.rend(); ++it)
+                for (const auto& line : (*it)->entries) trace << "history " << request.input << ' ' << unsigned(line.kind) << ' ' << line.call << ' ' << line.text << '\n';
+            for (const auto& line : request.entries) trace << "history " << request.input << ' ' << unsigned(line.kind) << ' ' << line.call << ' ' << line.text << '\n';
+        }
         if (failed_starts_ < script_.fail_starts) { ++failed_starts_; return 0; }
         const uint64_t id = ++next_;
         uint64_t index = request.input ? request.input - 1 : 0;
