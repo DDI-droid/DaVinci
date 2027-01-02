@@ -1,4 +1,5 @@
 #include "davinci/lib/picking.hpp"
+#include "davinci/lib/hud.hpp"
 
 #include "davinci/render/renderer.hpp"
 
@@ -130,6 +131,8 @@ template <class F> void Picking::candidates(const Box2& box, uint64_t step, Abse
     forget_old();
     index_.query(box, [&](Handle h) {
         if (!w_.alive(h)) return;
+        for (Id parent = h; parent; parent = w_.parent(parent))
+            if (w_.has<ViewState>(parent)) return;
         const WorldPlacement* wp = then(h, step, absent);
         if (wp && box_of(*wp).overlaps(box)) f(h, *wp);
     });
@@ -191,6 +194,37 @@ const std::vector<Hit>& Picking::at(Vec2d p, uint64_t step, Source source, doubl
             have_top = true;
         }
     });
+    if (have_top) hits_.push_back(top.hit);
+    return hits_;
+}
+
+const std::vector<Hit>& Picking::at_screen(Id view, Vec2 p, Source source, float radius) {
+    hits_.clear();
+    if (!(kPointerSources & bit(source)) || !w_.alive(view) || !w_.has<ViewState>(view)) return hits_;
+    Found top{};
+    bool have_top = false;
+    std::vector<Id> pending;
+    for (Id child : w_.kids(view)) pending.push_back(child);
+    while (!pending.empty()) {
+        Id id = pending.back();
+        pending.pop_back();
+        if (w_.has<ViewState>(id)) continue;
+        for (Id child : w_.kids(id)) pending.push_back(child);
+        std::optional<WorldPlacement> screen = hud::screen_placement(w_, view, id);
+        if (!screen) continue;
+        const WorldPlacement& placement = *screen;
+        const HitShape* hit_shape = w_.get<HitShape>(id);
+        HitShape fallback;
+        const HitShape& shape = hit_shape ? *hit_shape : fallback;
+        Vec2 local = to_local(placement, {p.x, p.y});
+        Shape result = tested(id, shape, local, radius / largest(placement.scale));
+        if (result == Shape::Miss) continue;
+        Found candidate{{id, local, shape.kind, result}, placement};
+        if (!have_top || in_front(candidate.wp, id, top.wp, top.hit.element.id, draw_order_)) {
+            top = candidate;
+            have_top = true;
+        }
+    }
     if (have_top) hits_.push_back(top.hit);
     return hits_;
 }

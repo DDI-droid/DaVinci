@@ -32,6 +32,24 @@ TEST_CASE("hud: screen placement is independent of a distant camera and zoom") {
     CHECK_FALSE(hud::screen_placement(*r.w, r.viewer, r.root));
 }
 
+TEST_CASE("hud: screen picking is isolated by view and is independent of board coordinates") {
+    Rig r;
+    Id other = r.w->create(r.device);
+    r.w->set(other, ViewState{});
+    Id first = r.box(10, 20, 30, 40, r.viewer);
+    Id second = r.box(10, 20, 30, 40, other);
+    r.settle();
+    const auto& mine = r.lib.picking().at_screen(r.viewer, {15, 25}, Source::Finger, 0);
+    REQUIRE(mine.size() == 1);
+    CHECK(mine.front().element.id == first);
+    const auto& theirs = r.lib.picking().at_screen(other, {15, 25}, Source::Finger, 0);
+    REQUIRE(theirs.size() == 1);
+    CHECK(theirs.front().element.id == second);
+    CHECK(r.lib.picking().at({15, 25}, r.w->board_step(), Source::Finger, 0).empty());
+    r.w->destroy(first);
+    CHECK(r.lib.picking().at_screen(r.viewer, {15, 25}, Source::Finger, 0).empty());
+}
+
 TEST_CASE("hud: voice is local and not saved") {
     Rig r;
     const TypeId type = r.w->type<hud::Voice>();

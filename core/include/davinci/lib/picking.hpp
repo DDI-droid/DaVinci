@@ -77,6 +77,8 @@ public:
 
     // The topmost element hit at step for this pointer source.
     const std::vector<Hit>& at(Vec2d p, uint64_t step, Source source, double radius, Absent absent = Absent::Skip);
+    // Current screen-space hit in this view's subtree, with the point and radius in screen points.
+    const std::vector<Hit>& at_screen(Id view, Vec2 p, Source source, float radius);
     // Every element whose HitShape at step lies within radius of the segment from a to b.
     const std::vector<Handle>& touching(Vec2d a, Vec2d b, uint64_t step, double radius);
     // f(Handle) for each entity that may have a part in the box, now or a few steps ago.
