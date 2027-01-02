@@ -109,6 +109,14 @@ void CodeProcessController::add_agent(Id ipad) {
         std::snprintf(identity.name, sizeof(identity.name), "%s", agent_name.c_str());
         entity = w_.create(board_, identity);
     }
+    if (!ipad) {
+        const std::string tool_name = "system_tools_" + agent_name;
+        if (!w_.has_system(tool_name)) {
+            const agents::History* history = w_.get<agents::History>(entity);
+            const Id boundary = history ? history->last : Id{};
+            systems_.run_library_in_agent_process(tool_name, "davinci.tools:" + std::to_string(entity.v) + ":" + std::to_string(boundary.v));
+        }
+    }
     const std::string name = "system_" + agent_name;
     if (!w_.has_system(name)) {
         const bool stopped = std::find(w_.stopped_systems().begin(), w_.stopped_systems().end(), name) != w_.stopped_systems().end();

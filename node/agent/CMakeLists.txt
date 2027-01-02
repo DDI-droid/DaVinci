@@ -29,6 +29,7 @@ add_library(dv_code_process STATIC
   shared_world.cpp
   system_turns.cpp
   telling.cpp
+  tools.cpp
   turn_commands.cpp
   turns.cpp
   wire.cpp

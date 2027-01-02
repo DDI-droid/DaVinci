@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "agent/agents.hpp"
+#include "agent/tools.hpp"
 #include "agent/async_process.hpp"
 #include "agent/program.hpp"
 #include "agent/protocol.hpp"
@@ -190,6 +191,14 @@ private:
 void run(const RunRequest& what, const Systems& systems, const agents::ModelFactory& model) {
     std::thread([what, &systems, &model] {
         run_agent_copy(what.place, [&]() -> World::SystemFn {
+            constexpr const char* tools_prefix = "davinci.tools:";
+            if (what.system.starts_with(tools_prefix)) {
+                const char* first = what.system.c_str() + std::char_traits<char>::length(tools_prefix);
+                char* end = nullptr;
+                const Id entity{std::strtoull(first, &end, 10)};
+                const Id boundary{end && *end == ':' ? std::strtoull(end + 1, nullptr, 10) : 0};
+                return [entity, boundary](World& w) { agents::tools(w, entity, boundary); };
+            }
             constexpr const char* prefix = "davinci.agent:";
             if (what.system.starts_with(prefix)) {
                 const Id entity{std::strtoull(what.system.c_str() + std::char_traits<char>::length(prefix), nullptr, 10)};
