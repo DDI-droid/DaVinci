@@ -1,8 +1,13 @@
 #include "agent/agent_process.hpp"
 
 #include <algorithm>
+#include <cstdlib>
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
 #include <utility>
 
+#include "agent/model.hpp"
 #include "davinci/copy.hpp"
 
 namespace dv::code_process {
@@ -29,9 +34,16 @@ std::vector<std::byte> without_library(const KeptSnippet& s) {
     return compiler::encode(code);
 }
 
+MakerPlaces maker_places_from_environment() {
+    const auto get = [](const char* name) { const char* value = std::getenv(name); return value ? std::string(value) : std::string(); };
+    return {{get("DV_CLAUDE_KEY_FILE"), get("DV_CLAUDE_BASE_URL")},
+            {get("DV_OPENAI_KEY_FILE"), get("DV_OPENAI_BASE_URL")}};
+}
+
 AgentProcess::AgentProcess(const SharedWorld& world, std::vector<std::string> command, RestartSettings restart, std::chrono::milliseconds compile_deadline,
-                           const SessionState& session)
-    : copies_(world), command_(std::move(command)), deadline_(compile_deadline), session_(session), restarts_(restart) {}
+                           const SessionState& session, MakerPlaces makers)
+    : copies_(world), command_(std::move(command)), claude_(std::move(makers.claude)), openai_(std::move(makers.openai)),
+      deadline_(compile_deadline), session_(session), restarts_(restart) {}
 
 void AgentProcess::start() {
     running_ = true;
@@ -59,7 +71,33 @@ void AgentProcess::poll() {
     if (process_ || !running_ || starting_ || !restarts_.due()) return;
     std::string error;
     process_ = ChildProcess::start(command_, copies_.files(), &error);
-    if (process_) return send_session();
+    if (process_) {
+        const auto route = [](const MakerPlace& place) {
+            agents::ModelRoute result;
+            result.base_url = place.address;
+            if (place.file.empty()) return result;
+            const int fd = ::open(place.file.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+            if (fd < 0) { result.error = "The model key file could not be opened."; return result; }
+            struct stat info{};
+            if (fstat(fd, &info) != 0 || !S_ISREG(info.st_mode) || info.st_uid != geteuid() || !(info.st_mode & S_IRUSR) || (info.st_mode & 0077)) {
+                result.error = "The model key file must be a regular file owned by the user and accessible only to its owner.";
+            } else {
+                char buffer[8193];
+                const ssize_t size = ::read(fd, buffer, sizeof(buffer));
+                if (size < 0 || size == ssize_t(sizeof(buffer))) result.error = "The model key file could not be read or is too large.";
+                else {
+                    result.key.assign(buffer, size_t(size));
+                    const auto end = result.key.find_first_of("\r\n");
+                    if (end != std::string::npos) result.key.resize(end);
+                }
+            }
+            ::close(fd);
+            return result;
+        };
+        const agents::ModelRoutes routes{route(claude_), route(openai_)};
+        process_->send(Msg::MakerSetup, agents::encode_model_routes(routes));
+        return send_session();
+    }
     restarts_.ended(Clock::now());
     on_crash(error);
 }

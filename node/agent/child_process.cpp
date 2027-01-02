@@ -12,7 +12,10 @@
 #include <algorithm>
 #include <cerrno>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
+#include <set>
+#include <string_view>
 
 extern char** environ;
 
@@ -51,9 +54,16 @@ std::unique_ptr<ChildProcess> ChildProcess::start(std::vector<std::string> comma
     for (std::string& a : command) argv.push_back(a.data());
     argv.push_back(nullptr);
 
+    const std::set<std::string> hidden{"DV_CLAUDE_KEY_FILE", "DV_OPENAI_KEY_FILE", "DV_MODEL_KEY_FILE"};
+    std::vector<char*> environment;
+    for (char** entry = environ; *entry; ++entry) {
+        const std::string_view value(*entry);
+        if (!hidden.contains(std::string(value.substr(0, value.find('='))))) environment.push_back(*entry);
+    }
+    environment.push_back(nullptr);
     std::unique_ptr<ChildProcess> child(new ChildProcess);
     child->socket_ = ends[0];
-    const int failed = posix_spawn(&child->pid_, argv[0], &actions, nullptr, argv.data(), environ);
+    const int failed = posix_spawn(&child->pid_, argv[0], &actions, nullptr, argv.data(), environment.data());
     posix_spawn_file_actions_destroy(&actions);
     for (int fd : handed) close(fd);
     close(ends[1]);

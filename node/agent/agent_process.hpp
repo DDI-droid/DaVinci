@@ -14,6 +14,10 @@
 
 namespace dv::code_process {
 
+struct MakerPlace { std::string file, address; };
+struct MakerPlaces { MakerPlace claude, openai; };
+MakerPlaces maker_places_from_environment();
+
 // A snippet's compiled code without its library: what later code can use of it, or what it's compiled again from.
 std::vector<std::byte> without_library(const KeptSnippet& s);
 
@@ -21,7 +25,7 @@ std::vector<std::byte> without_library(const KeptSnippet& s);
 class AgentProcess {
 public:
     // `command` starts it. Every new one takes in `session`, which stays the host's.
-    AgentProcess(const SharedWorld& world, std::vector<std::string> command, RestartSettings restart, std::chrono::milliseconds compile_deadline, const SessionState& session);
+    AgentProcess(const SharedWorld& world, std::vector<std::string> command, RestartSettings restart, std::chrono::milliseconds compile_deadline, const SessionState& session, MakerPlaces makers);
 
     void start();
     void stop();
@@ -77,6 +81,7 @@ private:
 
     AgentCopies copies_;
     std::vector<std::string> command_;
+    MakerPlace claude_, openai_;
     std::chrono::milliseconds deadline_;
     const SessionState& session_;
     Restarts restarts_;

@@ -200,14 +200,17 @@ void run(const RunRequest& what, const Systems& systems, const agents::ModelFact
     }).detach();
 }
 
-void answer(Sessions& sessions, const Systems& systems, const agents::ModelFactory& model, const Frame& f) {
+void answer(Sessions& sessions, const Systems& systems, const agents::ModelFactory& model, agents::ModelRoutes* routes, const Frame& f) {
     Session& session = sessions.current();
     const std::span<const std::byte> body = f.body;
     OpenRequest open;
     CompileRequest compile;
     AgainRequest again;
     RunRequest what;
-    if (f.kind == uint32_t(Msg::Open) && decode(body, open)) sessions.open(open);
+    if (f.kind == uint32_t(Msg::MakerSetup)) {
+        if (routes && !agents::decode_model_routes(body, *routes)) quit("invalid maker setup");
+    }
+    else if (f.kind == uint32_t(Msg::Open) && decode(body, open)) sessions.open(open);
     else if (f.kind == uint32_t(Msg::Know)) session.know(body);
     else if (f.kind == uint32_t(Msg::Started) && body.size() == 1) session.started(body[0] != std::byte(0));
     else if (f.kind == uint32_t(Msg::Compile) && decode(body, compile)) send_frame(kAgentSocketFd, uint32_t(Msg::Code), encode(session.compile(compile)));
@@ -218,12 +221,12 @@ void answer(Sessions& sessions, const Systems& systems, const agents::ModelFacto
 
 } // namespace
 
-void run_agent_process(int argc, char** argv, const Systems& systems, const agents::ModelFactory& model) {
+void run_agent_process(int argc, char** argv, const Systems& systems, const agents::ModelFactory& model, agents::ModelRoutes* routes) {
     const ProgramArgs args = parse_program_args(argc, argv);
     map_board(args.place);
     begin_program(args);
     Sessions sessions;
-    for (Frame f; recv_frame(kAgentSocketFd, f);) answer(sessions, systems, model, f);
+    for (Frame f; recv_frame(kAgentSocketFd, f);) answer(sessions, systems, model, routes, f);
     std::_Exit(0);
 }
 

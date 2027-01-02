@@ -71,6 +71,28 @@ TEST_CASE("agent history: ten thousand unplaced entries survive saving and leave
     CHECK(remaining == 0);
 }
 
+TEST_CASE("agent model: scripted start failures do not consume an answer") {
+    agents::ModelScript source;
+    source.fail_starts = 2;
+    source.calls = {{{0, agents::ModelEventKind::Text, {}, "answer"}}};
+    const auto bytes = agents::encode_script(source);
+    agents::ModelScript decoded;
+    REQUIRE(agents::decode_script(bytes, decoded));
+    CHECK(decoded.fail_starts == 2);
+    auto model = agents::played_model(std::move(decoded));
+    agents::ModelRequest request;
+    request.input = 1;
+    CHECK(model->start(request) == 0);
+    CHECK(model->start(request) == 0);
+    const auto call = model->start(request);
+    REQUIRE(call);
+    const auto events = model->poll();
+    REQUIRE(events.size() == 2);
+    CHECK(events[0].call == call);
+    CHECK(events[0].piece.text == "answer");
+    CHECK(events[1].piece.kind == agents::ModelEventKind::End);
+}
+
 TEST_CASE("agent model: concurrent snapshots and cancelled late pieces") {
     agents::ModelScript source;
     source.late_after_cancel = true;

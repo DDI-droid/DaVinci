@@ -562,8 +562,7 @@ TEST_CASE("cluster link: where the cluster says it is dialed, asked or not, is w
 
     // One that has just started doesn't know yet where its router lets it be reached.
     front->cluster.tell({.cluster = {home}});
-    REQUIRE(front->until([&] { return (news = kept.poll()) && news->number == 0; }));
-    CHECK(kept.cluster() == home + "," + outside + key);
+    CHECK(front->until([&] { return kept.poll(), kept.cluster() == home + "," + outside + key; }));
 }
 
 TEST_CASE("cluster link: a board is dialed where the cluster was reached and then from outside, and by an iPad that is outside only there") {

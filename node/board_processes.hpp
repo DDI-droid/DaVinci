@@ -31,6 +31,8 @@ public:
     std::uint16_t port(std::uint64_t board) const;
     // Where a board that listens is reached from outside, "ip:port"; empty while its router gives it no port.
     std::string outside(std::uint64_t board) const;
+    // Boards whose live network has this device connected.
+    std::vector<std::uint64_t> boards_for(const std::string& key) const;
     // The router's UPnP description, if it needs one: a board started from now on asks there at once instead of looking for a router.
     void ask_router_at(const std::string& upnp_root_url) { upnp_root_url_ = upnp_root_url; }
     // Hears what the processes tell and starts those again that crashed, without waiting.
@@ -46,6 +48,7 @@ private:
         std::uint16_t port = 0;
         bool listens = false;
         std::string outside;
+        std::vector<std::string> peers;
         pid_t pid = 0; // 0 while it waits to be started.
         int channel = -1; // The socket it tells through where it is reached, and hears through where the main node's board is.
         std::optional<process::Cgroup> group; // Holds the board process and its programs.

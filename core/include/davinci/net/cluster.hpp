@@ -25,6 +25,17 @@ struct BoardInfo {
     std::string name;
     std::int64_t opened_ms = 0; // When it was last opened, in milliseconds since 1970.
     bool runs = false; // It listens, so opening it takes no loading.
+    bool operator==(const BoardInfo&) const = default;
+};
+
+// A paired machine, or the main node; since_ms is zero if its last transition was not observed.
+struct ClusterMachine {
+    std::string key, name;
+    MachineKind kind = MachineKind::None;
+    bool main = false, connected = false;
+    std::int64_t since_ms = 0;
+    std::vector<std::uint64_t> boards;
+    bool operator==(const ClusterMachine&) const = default;
 };
 
 struct Ask {
@@ -47,6 +58,7 @@ struct Answer {
     std::vector<std::string> cluster; // Where the cluster is dialed at home and at the address its user named, in this order.
     std::string cluster_outside; // The same from outside, after those; empty while its router gives it none.
     std::vector<BoardInfo> boards; // The whole list.
+    std::vector<ClusterMachine> machines; // Main node and all paired devices, including those away.
 };
 
 std::vector<std::byte> bytes_of(const Ask& ask);

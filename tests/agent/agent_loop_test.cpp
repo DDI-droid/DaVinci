@@ -1,17 +1,25 @@
 #include <algorithm>
+#include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <ctime>
 #include <fstream>
 #include <optional>
 #include <sstream>
+#include <thread>
 #include <doctest/doctest.h>
 #include <signal.h>
+#include <sys/stat.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 #include "agent_board.hpp"
 #include "agent/agents.hpp"
+#include "agent/child_process.hpp"
 #include "agent/model.hpp"
 #include "played_model.hpp"
+#include "model_server.hpp"
+#include "model_tool_streams.hpp"
 #include "davinci/lib/machines.hpp"
 #include "davinci/payloads.hpp"
 
@@ -88,6 +96,28 @@ bool has_kind(FakeBoard& b, Id agent, agents::Kind kind) {
     return entries && std::any_of(entries->begin(), entries->end(), [&](const auto& entry) { return entry.kind == uint8_t(kind); });
 }
 
+struct MakerEnvironment {
+    ScratchDir disk;
+    std::vector<std::pair<std::string, std::optional<std::string>>> old;
+    MakerEnvironment(const char* variable, const std::string& address) {
+        const std::string path = disk.path + "/maker-key";
+        { std::ofstream file(path); const char* key = std::getenv(variable); if (key) file << key; }
+        chmod(path.c_str(), 0600);
+        for (const auto& [name, value] : std::vector<std::pair<std::string, std::string>>{
+                 {"DV_CLAUDE_KEY_FILE", path}, {"DV_CLAUDE_BASE_URL", address}}) {
+            const char* previous = std::getenv(name.c_str());
+            old.emplace_back(name, previous ? std::optional<std::string>(previous) : std::nullopt);
+            setenv(name.c_str(), value.c_str(), 1);
+        }
+    }
+    ~MakerEnvironment() {
+        for (const auto& [name, value] : old) {
+            if (value) setenv(name.c_str(), value->c_str(), 1);
+            else unsetenv(name.c_str());
+        }
+    }
+};
+
 bool trace(const std::string& path, uint64_t turn, uint64_t& ns, size_t& conversations) {
     std::ifstream in(path);
     std::string line;
@@ -147,6 +177,287 @@ ProcUsage usage(pid_t pid) {
 #endif
 
 } // namespace
+
+#if defined(__linux__)
+TEST_CASE("agent loop: node children do not inherit the model key filename") {
+    struct Environment {
+        std::vector<std::pair<std::string, std::optional<std::string>>> old;
+        void set(const char* name, const char* value) {
+            const char* previous = std::getenv(name);
+            old.emplace_back(name, previous ? std::optional<std::string>(previous) : std::nullopt);
+            setenv(name, value, 1);
+        }
+        ~Environment() {
+            for (const auto& [name, value] : old) {
+                if (value) setenv(name.c_str(), value->c_str(), 1);
+                else unsetenv(name.c_str());
+            }
+        }
+    } environment;
+    environment.set("DV_CLAUDE_KEY_FILE", "/fixture-only");
+    std::string error;
+    auto child = dv::code_process::ChildProcess::start(
+        {"/bin/sh", "-c", "test -z \"${DV_CLAUDE_KEY_FILE+x}\""}, {}, &error);
+    REQUIRE_MESSAGE(child, error);
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    while (child->alive() && std::chrono::steady_clock::now() < deadline) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    REQUIRE_FALSE(child->alive());
+    const int status = child->end();
+    REQUIRE(WIFEXITED(status));
+    CHECK(WEXITSTATUS(status) == 0);
+}
+#endif
+
+TEST_CASE("agent loop: a maker file accessible to others is refused") {
+    ScratchDir disk;
+    const std::string path = disk.path + "/maker-key";
+    { std::ofstream file(path); file << "fixture-only\n"; }
+    REQUIRE(chmod(path.c_str(), 0644) == 0);
+    const char* previous = std::getenv("DV_CLAUDE_KEY_FILE");
+    const std::optional<std::string> saved = previous ? std::optional<std::string>(previous) : std::nullopt;
+    setenv("DV_CLAUDE_KEY_FILE", path.c_str(), 1);
+    HostSettings settings = test_settings();
+    if (saved) setenv("DV_CLAUDE_KEY_FILE", saved->c_str(), 1);
+    else unsetenv("DV_CLAUDE_KEY_FILE");
+    agent_board::AgentBoard board(std::move(settings));
+    REQUIRE(board.attach());
+    Id agent;
+    board.world->query<const agents::Identity>().each([&](Id id, const agents::Identity& identity) { if (!identity.ipad) agent = id; });
+    REQUIRE(agent);
+    agents::ModelSettings model;
+    model.provider = "claude";
+    model.model = "fixture-model";
+    const auto bytes = agents::encode_model_settings(model);
+    auto identity = *board.world->get<agents::Identity>(agent);
+    identity.model = board.world->payloads().put(bytes.data(), bytes.size(), board.world->step_number());
+    board.world->set(agent, identity);
+    REQUIRE(agents::send(*board.world, agent, board.counted, "hello"));
+    REQUIRE(board.step_until([&] {
+        const auto entries = agents::history(*board.world, agent);
+        return entries && std::any_of(entries->begin(), entries->end(), [](const auto& entry) {
+            return entry.kind == uint8_t(agents::Kind::Error) && entry.text.find("owner") != std::string::npos;
+        });
+    }));
+}
+
+TEST_CASE("agent loop: real process takes its model defaults at startup") {
+    struct Environment {
+        std::vector<std::pair<std::string, std::optional<std::string>>> old;
+        void set(const char* name, const std::string& value) {
+            const char* previous = std::getenv(name);
+            old.emplace_back(name, previous ? std::optional<std::string>(previous) : std::nullopt);
+            setenv(name, value.c_str(), 1);
+        }
+        ~Environment() {
+            for (const auto& [name, value] : old) {
+                if (value) setenv(name.c_str(), value->c_str(), 1);
+                else unsetenv(name.c_str());
+            }
+        }
+    } environment;
+    constexpr const char* fixture_variable = "DV_DEFAULT_MODEL_FIXTURE_AUTH_ONLY";
+    const std::string answer =
+        "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_default\",\"type\":\"message\",\"role\":\"assistant\",\"content\":[],\"model\":\"fixture-model\",\"usage\":{\"input_tokens\":1,\"output_tokens\":1}}}\n\n"
+        "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n"
+        "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"hello\"}}\n\n"
+        "event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n"
+        "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n";
+    model_test::Server server(std::vector<model_test::Reply>{{answer, 200, {}, false}, {answer, 200, {}, false}});
+    REQUIRE(server.ready());
+    environment.set(fixture_variable, std::to_string(getpid()));
+    environment.set("DV_MODEL_PROVIDER", "claude");
+    environment.set("DV_MODEL_NAME", "fixture-default");
+    environment.set("DV_MODEL_EFFORT", "low");
+    environment.set("DV_MODEL_INSTRUCTIONS", "Use the supplied defaults.");
+    environment.set("DV_MODEL_TOOLS", "[]");
+    MakerEnvironment maker(fixture_variable, server.url());
+    HostSettings node_settings = test_settings();
+    environment.set("DV_CLAUDE_BASE_URL", "http://127.0.0.1:1");
+    agent_board::AgentBoard board(std::move(node_settings));
+    REQUIRE(board.attach());
+    Id agent;
+    board.world->query<const agents::Identity>().each([&](Id id, const agents::Identity& identity) { if (!identity.ipad) agent = id; });
+    REQUIRE(agent);
+    CHECK_FALSE(board.world->get<agents::Identity>(agent)->model);
+    server.release();
+    REQUIRE(agents::send(*board.world, agent, board.counted, "hello with defaults"));
+    REQUIRE(board.step_until([&] { return server.received() >= 1; }));
+    const auto captured = server.request(0);
+    const auto body = captured.body;
+    const bool maker_key_arrived = captured.headers.find("x-api-key: " + std::to_string(getpid()) + "\r\n") != std::string::npos;
+    CHECK(maker_key_arrived);
+    CHECK(body.find("fixture-default") != std::string::npos);
+    CHECK(body.find("Use the supplied defaults.") != std::string::npos);
+    CHECK(body.find("hello with defaults") != std::string::npos);
+    REQUIRE(board.step_until([&] {
+        const auto entries = agents::history(*board.world, agent);
+        return entries && std::any_of(entries->begin(), entries->end(), [](const auto& entry) { return entry.kind == uint8_t(agents::Kind::End); });
+    }));
+    agents::ModelSettings settings;
+    settings.provider = "claude";
+    settings.model = "fixture-override";
+    settings.instructions = "Use the agent's own settings.";
+    const auto bytes = agents::encode_model_settings(settings);
+    auto identity = *board.world->get<agents::Identity>(agent);
+    identity.model = board.world->payloads().put(bytes.data(), bytes.size(), board.world->step_number());
+    board.world->set(agent, identity);
+    REQUIRE(agents::send(*board.world, agent, board.counted, "hello with override"));
+    REQUIRE(board.step_until([&] { return server.received() >= 2; }));
+    const auto overridden = server.request(1).body;
+    CHECK(overridden.find("fixture-override") != std::string::npos);
+    CHECK(overridden.find("Use the agent's own settings.") != std::string::npos);
+    CHECK(overridden.find("hello with override") != std::string::npos);
+}
+
+TEST_CASE("agent loop: real model process receives tool results and finishes") {
+    constexpr const char* variable = "DV_AGENT_PROCESS_FIXTURE_AUTH_ONLY";
+    struct Environment {
+        const char* name;
+        explicit Environment(const char* value) : name(value) { setenv(name, std::to_string(getpid()).c_str(), 1); }
+        ~Environment() { unsetenv(name); }
+    } environment(variable);
+    const std::string answer =
+        "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_done\",\"type\":\"message\",\"role\":\"assistant\",\"content\":[],\"model\":\"fixture-model\",\"stop_reason\":null,\"stop_sequence\":null,\"usage\":{\"input_tokens\":1,\"output_tokens\":1}}}\n\n"
+        "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n"
+        "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"tool work finished\"}}\n\n"
+        "event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n"
+        "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\",\"stop_sequence\":null},\"usage\":{\"output_tokens\":3}}\n\n"
+        "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n";
+    model_test::Server server(std::vector<model_test::Reply>{{model_test::claude_tool_with_reasoning(), 200, {}, false}, {answer, 200, {}, false}});
+    REQUIRE(server.ready());
+    agents::ModelSettings settings;
+    settings.provider = "claude";
+    settings.model = "fixture-model";
+    settings.instructions = "You are a test agent.";
+    settings.tools_json = R"([{"name":"first","description":"first tool","input_schema":{"type":"object","properties":{"n":{"type":"number"}}}},{"name":"second","description":"second tool","input_schema":{"type":"object","properties":{"n":{"type":"number"}}}}])";
+    MakerEnvironment maker(variable, server.url());
+    const auto bytes = agents::encode_model_settings(settings);
+    REQUIRE_FALSE(bytes.empty());
+    agent_board::AgentBoard board;
+    REQUIRE(board.attach());
+    Id agent;
+    board.world->query<const agents::Identity>().each([&](Id id, const agents::Identity& identity) { if (!identity.ipad) agent = id; });
+    REQUIRE(agent);
+    auto identity = *board.world->get<agents::Identity>(agent);
+    identity.model = board.world->payloads().put(bytes.data(), bytes.size(), board.world->step_number());
+    board.world->set(agent, identity);
+    server.release();
+    const auto message_time = std::chrono::steady_clock::now();
+    REQUIRE(agents::send(*board.world, agent, board.counted, "please call the tool"));
+    std::vector<uint64_t> calls;
+    REQUIRE(board.step_until([&] {
+        const auto entries = agents::history(*board.world, agent);
+        if (!entries) return false;
+        calls.clear();
+        bool ended = false;
+        for (const auto& entry : *entries) {
+            if (entry.kind == uint8_t(agents::Kind::Tool)) calls.push_back(entry.call);
+            if (entry.kind == uint8_t(agents::Kind::End)) ended = true;
+        }
+        return calls.size() == 1 && ended;
+    }));
+    REQUIRE(server.received() >= 1);
+    const auto first_byte = server.request(0).first_byte;
+    REQUIRE(first_byte >= message_time);
+    std::printf("agent model send_to_http_first_byte_ms=%.3f\n", std::chrono::duration<double, std::milli>(first_byte - message_time).count());
+    const pid_t child = board.code_process_controller->host().agent_process().pid();
+    REQUIRE(child > 0);
+    REQUIRE(kill(child, SIGSTOP) == 0);
+    int status = 0;
+    REQUIRE(waitpid(child, &status, WUNTRACED) == child);
+    REQUIRE(WIFSTOPPED(status));
+    REQUIRE(agents::send(*board.world, agent, board.other, "result first", calls[0], uint8_t(agents::Kind::Result)));
+    board.world->step();
+    REQUIRE(kill(child, SIGKILL) == 0);
+    REQUIRE(board.step_until([&] {
+        const auto entries = agents::history(*board.world, agent);
+        return entries && std::any_of(entries->begin(), entries->end(), [](const auto& entry) { return entry.text == "tool work finished"; });
+    }));
+    REQUIRE(server.received() == 2);
+    const auto second = server.request(1).body;
+    CHECK(second.find("tool_a") != std::string::npos);
+    CHECK(second.find("fixture-signature") != std::string::npos);
+    CHECK(second.find("result first") != std::string::npos);
+}
+
+#if defined(__linux__)
+TEST_CASE("agent loop: measure real model request and streamed piece cost") {
+    constexpr const char* variable = "DV_AGENT_COST_FIXTURE_AUTH_ONLY";
+    struct Environment {
+        const char* name;
+        explicit Environment(const char* value) : name(value) { setenv(name, std::to_string(getpid()).c_str(), 1); }
+        ~Environment() { unsetenv(name); }
+    } environment(variable);
+    model_test::Reply reply;
+    const std::string start =
+        "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_cost\",\"type\":\"message\",\"role\":\"assistant\",\"content\":[],\"model\":\"fixture-model\",\"stop_reason\":null,\"stop_sequence\":null,\"usage\":{\"input_tokens\":1,\"output_tokens\":1}}}\n\n"
+        "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n";
+    constexpr size_t pieces = 12;
+    for (size_t i = 0; i < pieces; ++i) {
+        std::string chunk = i == 0 ? start : "";
+        chunk += "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"piece\"}}\n\n";
+        if (i + 1 == pieces) chunk +=
+            "event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n"
+            "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\",\"stop_sequence\":null},\"usage\":{\"output_tokens\":12}}\n\n"
+            "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n";
+        reply.chunks.push_back(std::move(chunk));
+    }
+    model_test::Server server(std::vector<model_test::Reply>{reply});
+    REQUIRE(server.ready());
+    agents::ModelSettings settings;
+    settings.provider = "claude";
+    settings.model = "fixture-model";
+    settings.instructions = "You are a test agent.";
+    MakerEnvironment maker(variable, server.url());
+    const auto bytes = agents::encode_model_settings(settings);
+    REQUIRE_FALSE(bytes.empty());
+    agent_board::AgentBoard board;
+    REQUIRE(board.attach());
+    Id agent;
+    board.world->query<const agents::Identity>().each([&](Id id, const agents::Identity& identity) { if (!identity.ipad) agent = id; });
+    REQUIRE(agent);
+    auto identity = *board.world->get<agents::Identity>(agent);
+    identity.model = board.world->payloads().put(bytes.data(), bytes.size(), board.world->step_number());
+    board.world->set(agent, identity);
+    const pid_t child = board.code_process_controller->host().agent_process().pid();
+    REQUIRE(child > 0);
+    clockid_t clock{};
+    REQUIRE(clock_getcpuclockid(child, &clock) == 0);
+    auto cpu_ns = [&] {
+        timespec value{};
+        REQUIRE(clock_gettime(clock, &value) == 0);
+        return int64_t(value.tv_sec) * 1000000000 + value.tv_nsec;
+    };
+    std::ifstream cpuinfo("/proc/cpuinfo");
+    std::string info;
+    while (std::getline(cpuinfo, info)) {
+        if (info.rfind("model name", 0) == 0 || info.rfind("Hardware", 0) == 0 || info.rfind("CPU part", 0) == 0) {
+            std::printf("agent model machine: %s\n", info.c_str());
+            break;
+        }
+    }
+    server.release();
+    const auto message_time = std::chrono::steady_clock::now();
+    REQUIRE(agents::send(*board.world, agent, board.counted, "measure"));
+    REQUIRE(board.step_until([&] { return server.received() == 1; }));
+    const auto first_byte = server.request(0).first_byte;
+    REQUIRE(first_byte >= message_time);
+    std::printf("agent model send_to_http_first_byte_ms=%.3f\n", std::chrono::duration<double, std::milli>(first_byte - message_time).count());
+    for (size_t i = 0; i < pieces; ++i) {
+        const int64_t before = cpu_ns();
+        server.release_chunks(i + 1);
+        REQUIRE(board.step_until([&] {
+            const auto entries = agents::history(*board.world, agent);
+            return entries && size_t(std::count_if(entries->begin(), entries->end(), [](const auto& entry) {
+                return entry.kind == uint8_t(agents::Kind::Answer) && entry.text == "piece";
+            })) == i + 1;
+        }));
+        const int64_t spent = cpu_ns() - before;
+        CHECK(spent >= 0);
+        std::printf("agent model streamed_piece=%zu agent_cpu_us=%.3f\n", i + 1, double(spent) / 1000.0);
+    }
+}
+#endif
 
 TEST_CASE("agent loop: played model keeps snapshots and returns late pieces after cancellation") {
     agents::ModelScript script;
@@ -357,11 +668,156 @@ TEST_CASE("agent loop: a model answer reaches the agent history") {
     CHECK((*entries)[1].text == "hello");
 }
 
+TEST_CASE("agent loop: a failed model start retries without a new message") {
+    FakeBoard b;
+    REQUIRE(b.attach());
+    const Id agent = agent_for(b);
+    REQUIRE(agent);
+    agents::ModelScript script;
+    script.fail_starts = 2;
+    script.trace_file = b.dir.path + "/failed-start-trace";
+    script.calls = {{{0, agents::ModelEventKind::Text, {}, "after retry"}}};
+    play(b, agent, script);
+    REQUIRE(agents::send(*b.world, agent, b.counted, "question"));
+    REQUIRE(b.step_until([&] { return has_text(b, agent, "after retry"); }));
+    CHECK(trace_count(script.trace_file, "start", 1) == 3);
+}
+
+TEST_CASE("agent loop: worker keeps a streaming answer before the next message") {
+    FakeBoard b;
+    REQUIRE(b.attach());
+    const Id agent = agent_for(b);
+    REQUIRE(agent);
+    agents::ModelScript script;
+    script.gate_file = b.dir.path + "/worker-stream-gate";
+    script.trace_file = b.dir.path + "/worker-stream-trace";
+    script.calls = {{{0, agents::ModelEventKind::Text, {}, "first piece"}, {0, agents::ModelEventKind::Text, {}, "last piece", 1}},
+                    {{0, agents::ModelEventKind::Text, {}, "second answer"}}};
+    play(b, agent, script);
+    REQUIRE(agents::send(*b.world, agent, b.counted, "first"));
+    REQUIRE(b.step_until([&] { return has_text(b, agent, "first piece"); }));
+    REQUIRE(agents::send(*b.world, agent, b.counted, "second"));
+    REQUIRE(b.step_until([&] { return has_text(b, agent, "second"); }));
+    for (int i = 0; i != 20; ++i) b.step();
+    CHECK(trace_count(script.trace_file, "start", 2) == 0);
+    std::ofstream(script.gate_file) << 1;
+    REQUIRE(b.step_until([&] { return has_text(b, agent, "last piece") && has_text(b, agent, "second answer"); }));
+    CHECK(trace_count(script.trace_file, "start", 1) == 1);
+    CHECK(trace_count(script.trace_file, "start", 2) == 1);
+}
+
+TEST_CASE("agent loop: worker batches both tool results and intervening messages") {
+    bool reverse = false;
+    SUBCASE("first then second") { reverse = false; }
+    SUBCASE("second then first") { reverse = true; }
+    FakeBoard b;
+    REQUIRE(b.attach());
+    const Id agent = agent_for(b);
+    REQUIRE(agent);
+    agents::ModelScript script;
+    script.trace_file = b.dir.path + (reverse ? "/worker-tools-reverse" : "/worker-tools-forward");
+    script.calls.resize(4);
+    script.calls[0] = {{0, agents::ModelEventKind::Tool, {}, "tool one"}, {0, agents::ModelEventKind::Tool, {}, "tool two"}};
+    script.calls[3] = {{0, agents::ModelEventKind::Text, {}, "both done"}};
+    play(b, agent, script);
+    REQUIRE(agents::send(*b.world, agent, b.counted, "start"));
+    REQUIRE(b.step_until([&] { return has_text(b, agent, "tool one") && has_text(b, agent, "tool two") && has_kind(b, agent, agents::Kind::End); }));
+    const auto entries = agents::history(*b.world, agent);
+    REQUIRE(entries);
+    std::vector<uint64_t> calls;
+    for (const auto& entry : *entries) if (entry.kind == uint8_t(agents::Kind::Tool)) calls.push_back(entry.call);
+    REQUIRE(calls.size() == 2);
+    REQUIRE(agents::send(*b.world, agent, b.other, "first result", calls[reverse ? 1 : 0], uint8_t(agents::Kind::Result)));
+    REQUIRE(b.step_until([&] { return has_text(b, agent, "first result"); }));
+    REQUIRE(agents::send(*b.world, agent, b.counted, "between results"));
+    REQUIRE(b.step_until([&] { return has_text(b, agent, "between results"); }));
+    for (int i = 0; i != 20; ++i) b.step();
+    CHECK(trace_count(script.trace_file, "start", 2) == 0);
+    CHECK(trace_count(script.trace_file, "start", 3) == 0);
+    REQUIRE(agents::send(*b.world, agent, b.other, "second result", calls[reverse ? 0 : 1], uint8_t(agents::Kind::Result)));
+    REQUIRE(b.step_until([&] { return has_text(b, agent, "both done"); }));
+    CHECK(trace_count(script.trace_file, "start", 4) == 1);
+    std::ifstream in(script.trace_file);
+    std::string line, history;
+    while (std::getline(in, line)) if (line.starts_with("history 4 ")) history += line + '\n';
+    const auto first = history.find("first result"), message = history.find("between results"), second = history.find("second result");
+    CHECK(first != std::string::npos);
+    CHECK(message != std::string::npos);
+    CHECK(second != std::string::npos);
+    CHECK(first < message);
+    CHECK(message < second);
+}
+
+TEST_CASE("agent loop: stop interrupts a streaming worker and its tool") {
+    const auto stop_kind = []<typename K>() -> std::optional<uint8_t> {
+        if constexpr (requires { K::Stop; }) return uint8_t(K::Stop);
+        return {};
+    };
+    const auto stop = stop_kind.template operator()<agents::Kind>();
+    REQUIRE(stop);
+    FakeBoard b;
+    REQUIRE(b.attach());
+    const Id agent = agent_for(b);
+    REQUIRE(agent);
+    agents::ModelScript script;
+    script.gate_file = b.dir.path + "/worker-stop-gate";
+    script.trace_file = b.dir.path + "/worker-stop-trace";
+    const std::string request = R"({"name":"long tool","arguments":{"value":"not the name"}})";
+    script.calls = {{{0, agents::ModelEventKind::Tool, {}, request}, {0, agents::ModelEventKind::Text, {}, "too late", 1}}};
+    play(b, agent, script);
+    REQUIRE(agents::send(*b.world, agent, b.counted, "start"));
+    REQUIRE(b.step_until([&] { return has_text(b, agent, request); }));
+    auto entries = agents::history(*b.world, agent);
+    REQUIRE(entries);
+    const auto tool = std::find_if(entries->begin(), entries->end(), [&](const auto& line) { return line.text == request; });
+    REQUIRE(tool != entries->end());
+    const uint64_t call = tool->call;
+    REQUIRE(agents::send(*b.world, agent, b.counted, "", 0, *stop));
+    REQUIRE(b.step_until([&] { return has_text(b, agent, "Interrupted."); }));
+    std::ofstream(script.gate_file) << 1;
+    REQUIRE(agents::send(*b.world, agent, b.other, "late outcome", call, uint8_t(agents::Kind::Result)));
+    REQUIRE(b.step_until([&] {
+        const auto lines = agents::history(*b.world, agent);
+        return lines && std::any_of(lines->begin(), lines->end(), [](const auto& line) {
+            return line.kind == uint8_t(agents::Kind::Message) && line.text == "long tool: late outcome";
+        });
+    }));
+    for (int i = 0; i != 20; ++i) b.step();
+    CHECK_FALSE(has_text(b, agent, "too late"));
+    CHECK(trace_count(script.trace_file, "start", 1) == 1);
+}
+
+TEST_CASE("agent loop: entries carry their wall clock creation time") {
+    FakeBoard b;
+    REQUIRE(b.attach());
+    const Id agent = agent_for(b);
+    REQUIRE(agent);
+    const auto milliseconds = [] { return uint64_t(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count()); };
+    const uint64_t before = milliseconds();
+    REQUIRE(agents::send(*b.world, agent, b.counted, "timestamped"));
+    REQUIRE(b.step_until([&] { return has_text(b, agent, "timestamped"); }));
+    const uint64_t after = milliseconds();
+    const auto time_of = []<typename E>(const E& entry) -> uint64_t {
+        if constexpr (requires { entry.made_ms; }) return entry.made_ms;
+        return 0;
+    };
+    const auto* history = b.world->get<agents::History>(agent);
+    REQUIRE(history);
+    const auto* entry = b.world->get<agents::Entry>(history->last);
+    REQUIRE(entry);
+    const uint64_t time = time_of(*entry);
+    CHECK(time >= before);
+    CHECK(time <= after);
+}
+
 TEST_CASE("agent loop: a new message starts a second call while the first is pending") {
     FakeBoard b;
     REQUIRE(b.attach());
     const Id agent = agent_for(b);
     REQUIRE(agent);
+    auto identity = *b.world->get<agents::Identity>(agent);
+    identity.replace_on_input = 1;
+    b.world->set(agent, identity);
     agents::ModelScript script;
     script.late_after_cancel = true;
     script.gate_file = b.dir.path + "/two-calls-gate";
@@ -385,6 +841,9 @@ TEST_CASE("agent loop: a newer message fences late text, tools and speech withou
     REQUIRE(b.attach());
     const Id agent = agent_for(b);
     REQUIRE(agent);
+    auto identity = *b.world->get<agents::Identity>(agent);
+    identity.replace_on_input = 1;
+    b.world->set(agent, identity);
     const Id worker = b.world->create(b.root, agents::Identity{});
     REQUIRE(agents::send(*b.world, agent, b.counted, "first"));
     b.step();
@@ -416,6 +875,9 @@ TEST_CASE("agent loop: a cancelled played call can arrive late without committin
     REQUIRE(b.attach());
     const Id agent = agent_for(b);
     REQUIRE(agent);
+    auto identity = *b.world->get<agents::Identity>(agent);
+    identity.replace_on_input = 1;
+    b.world->set(agent, identity);
     agents::ModelScript script;
     script.late_after_cancel = true;
     script.calls = {{{0, agents::ModelEventKind::Text, {}, "started"},
@@ -611,7 +1073,39 @@ TEST_CASE("agent loop: early tool calls wait for final words even during a pause
     CHECK(trace_count(script.trace_file, "start", 1) == 1);
 }
 
+TEST_CASE("agent loop: final punctuation and case do not restart a spoken answer") {
+    std::string partial, final;
+    SUBCASE("capital and period") { partial = "make it bigger"; final = "Make it bigger."; }
+    SUBCASE("doubled spaces and punctuation") { partial = "make  it bigger"; final = "Make it, bigger!"; }
+    SUBCASE("decimal is preserved") { partial = "make it 1.5"; final = "Make it 1.5."; }
+    FakeBoard b;
+    REQUIRE(b.attach());
+    MachineArrived arrived{};
+    arrived.kind = MachineKind::IPad;
+    arrived.key[0] = 38;
+    const Id ipad = machines::pair(*b.world, arrived);
+    REQUIRE(ipad);
+    REQUIRE(b.step_until([&] { return bool(agent_for(b, ipad)); }));
+    const Id interaction = agent_for(b, ipad);
+    agents::ModelScript script;
+    script.trace_file = b.dir.path + "/same-words-trace";
+    script.calls = {{{0, agents::ModelEventKind::Speech, {}, "spoken once"}}, {{0, agents::ModelEventKind::Speech, {}, "spoken twice"}}};
+    play(b, interaction, script);
+    REQUIRE(agents::converse(*b.world, interaction, partial, 0, false, true));
+    REQUIRE(b.step_until([&] { return trace_count(script.trace_file, "piece", 1, 0) == 1; }));
+    REQUIRE(agents::converse(*b.world, interaction, partial, 0, false, false));
+    REQUIRE(b.step_until([&] { return has_text(b, interaction, "spoken once"); }));
+    REQUIRE(agents::converse(*b.world, interaction, final, 0, true, false));
+    for (int i = 0; i < 20; ++i) { b.world->step(); std::this_thread::sleep_for(std::chrono::milliseconds(1)); }
+    CHECK(trace_count(script.trace_file, "start", 1) == 1);
+    CHECK(trace_count(script.trace_file, "start", 2) == 0);
+    CHECK_FALSE(has_text(b, interaction, "spoken twice"));
+}
+
 TEST_CASE("agent loop: changed final words discard the early answer and ask again") {
+    std::string partial, final;
+    SUBCASE("extra words") { partial = "make it bigger"; final = "Make it bigger, and red."; }
+    SUBCASE("internal punctuation") { partial = "make it 1.5"; final = "Make it 15."; }
     FakeBoard b;
     REQUIRE(b.attach());
     MachineArrived arrived{};
@@ -625,10 +1119,10 @@ TEST_CASE("agent loop: changed final words discard the early answer and ask agai
     script.trace_file = b.dir.path + "/changed-words-trace";
     script.calls = {{{0, agents::ModelEventKind::Text, {}, "obsolete"}}, {{0, agents::ModelEventKind::Text, {}, "corrected"}}};
     play(b, interaction, script);
-    REQUIRE(agents::converse(*b.world, interaction, "make a sun", 0, false, true));
+    REQUIRE(agents::converse(*b.world, interaction, partial, 0, false, true));
     REQUIRE(b.step_until([&] { return trace_count(script.trace_file, "piece", 1, 0) == 1; }));
     CHECK_FALSE(has_text(b, interaction, "obsolete"));
-    REQUIRE(agents::converse(*b.world, interaction, "make a moon", 0, true, false));
+    REQUIRE(agents::converse(*b.world, interaction, final, 0, true, false));
     REQUIRE(b.step_until([&] { return has_text(b, interaction, "corrected"); }));
     CHECK_FALSE(has_text(b, interaction, "obsolete"));
     CHECK(trace_count(script.trace_file, "start", 1) == 1);
@@ -754,6 +1248,83 @@ TEST_CASE("agent loop: an interrupted answer starts again from the whole saved h
     CHECK(has_text(b, agent, "part one"));
     CHECK_FALSE(has_text(b, agent, "old continuation"));
     CHECK(trace_count(script.trace_file, "start", 1) == 2);
+    const auto entries = agents::history(*b.world, agent);
+    REQUIRE(entries);
+    const auto close = std::find_if(entries->begin(), entries->end(), [](const auto& line) {
+        return line.kind == uint8_t(agents::Kind::Error) && line.text == "Interrupted by a restart.";
+    });
+    REQUIRE(close != entries->end());
+    CHECK(close < std::find_if(entries->begin(), entries->end(), [](const auto& line) { return line.text == "new answer"; }));
+    std::ifstream in(script.trace_file);
+    const std::string trace_text((std::istreambuf_iterator<char>(in)), {});
+    const auto start = trace_text.rfind("start ");
+    REQUIRE(start != std::string::npos);
+    CHECK(trace_text.find(" 9 0 Interrupted by a restart.\n", start) != std::string::npos);
+}
+
+TEST_CASE("agent loop: recovery closes a cut answer before continuing") {
+    bool tool = false;
+    SUBCASE("cut text") {}
+    SUBCASE("cut between tools") { tool = true; }
+    FakeBoard b;
+    REQUIRE(b.attach());
+    const Id agent = agent_for(b);
+    REQUIRE(agent);
+    agents::ModelScript script;
+    script.gate_file = b.dir.path + "/restart-close-gate";
+    script.trace_file = b.dir.path + "/restart-close-trace";
+    script.resume_after = tool ? "first tool" : "cut answer";
+    script.resume_call = 1;
+    script.calls = {{{0, tool ? agents::ModelEventKind::Tool : agents::ModelEventKind::Text, {}, script.resume_after},
+                     {0, tool ? agents::ModelEventKind::Tool : agents::ModelEventKind::Text, {}, "old continuation", 1}},
+                    {{0, agents::ModelEventKind::Text, {}, "second answer", 2}}};
+    play(b, agent, script);
+    REQUIRE(agents::send(*b.world, agent, b.counted, "first question"));
+    REQUIRE(b.step_until([&] { return has_text(b, agent, script.resume_after); }));
+    REQUIRE(agents::send(*b.world, agent, b.counted, "before restart"));
+    REQUIRE(b.step_until([&] { return has_text(b, agent, "before restart"); }));
+    const pid_t process = b.code_process_controller->host().agent_process().pid();
+    REQUIRE(process > 0);
+    REQUIRE(kill(process, SIGKILL) == 0);
+    REQUIRE(b.step_until([&] {
+        const auto entries = agents::history(*b.world, agent);
+        return entries && std::any_of(entries->begin(), entries->end(), [](const auto& line) {
+            return line.kind == uint8_t(agents::Kind::Error) && line.text == "Interrupted by a restart.";
+        });
+    }));
+    REQUIRE(b.step_until([&] {
+        std::ifstream in(script.trace_file);
+        const std::string text((std::istreambuf_iterator<char>(in)), {});
+        const auto start = text.rfind("start ");
+        return start != std::string::npos && text.find(" 9 0 Interrupted by a restart.\n", start) != std::string::npos;
+    }));
+    REQUIRE(agents::send(*b.world, agent, b.counted, "after restart"));
+    REQUIRE(b.step_until([&] { return has_text(b, agent, "after restart"); }));
+    std::ofstream(script.gate_file) << 2;
+    REQUIRE(b.step_until([&] { return has_text(b, agent, "second answer"); }));
+    CHECK_FALSE(has_text(b, agent, "old continuation"));
+    const auto entries = agents::history(*b.world, agent);
+    REQUIRE(entries);
+    auto position = [&](std::string_view text, agents::Kind kind) {
+        return std::find_if(entries->begin(), entries->end(), [&](const auto& line) { return line.kind == uint8_t(kind) && line.text == text; });
+    };
+    const auto before = position("before restart", agents::Kind::Message);
+    const auto close = position("Interrupted by a restart.", agents::Kind::Error);
+    const auto after = position("after restart", agents::Kind::Message);
+    const auto answer = position("second answer", agents::Kind::Answer);
+    REQUIRE(before != entries->end());
+    REQUIRE(close != entries->end());
+    REQUIRE(after != entries->end());
+    REQUIRE(answer != entries->end());
+    CHECK(before < close);
+    CHECK(close < after);
+    CHECK(after < answer);
+    if (tool) {
+        const auto result = position("Interrupted by a restart.", agents::Kind::Result);
+        REQUIRE(result != entries->end());
+        CHECK(before < result);
+        CHECK(result < close);
+    }
 }
 
 TEST_CASE("agent loop: a tool interrupted by a process crash is unknown and not repeated") {
@@ -769,7 +1340,7 @@ TEST_CASE("agent loop: a tool interrupted by a process crash is unknown and not 
     const pid_t first = b.code_process_controller->host().agent_process().pid();
     REQUIRE(first > 0);
     REQUIRE(kill(first, SIGKILL) == 0);
-    REQUIRE(b.step_until([&] { return has_text(b, agent, "previous tool outcome unknown"); }));
+    REQUIRE(b.step_until([&] { return has_text(b, agent, "Interrupted by a restart."); }));
     REQUIRE(b.step_until([&] { return has_text(b, agent, "understood"); }));
     const auto entries = agents::history(*b.world, agent);
     REQUIRE(entries);
@@ -791,7 +1362,7 @@ TEST_CASE("agent loop: a saved board reports an unfinished tool as unknown after
     b.step();
     restart_from_disk(b, saver, disk.path, [] {}, fake_settings());
     REQUIRE(b.attach());
-    REQUIRE(b.step_until([&] { return has_text(b, agent, "previous tool outcome unknown"); }));
+    REQUIRE(b.step_until([&] { return has_text(b, agent, "Interrupted by a restart."); }));
     REQUIRE(b.step_until([&] { return has_text(b, agent, "saw unknown"); }));
     const auto entries = agents::history(*b.world, agent);
     REQUIRE(entries);
@@ -815,7 +1386,7 @@ TEST_CASE("agent loop: multiple tools in one call have distinct unknown outcomes
     REQUIRE(b.step_until([&] { return has_text(b, agent, "both unknown"); }));
     const auto entries = agents::history(*b.world, agent);
     REQUIRE(entries);
-    CHECK(std::count_if(entries->begin(), entries->end(), [](const auto& entry) { return entry.text == "previous tool outcome unknown"; }) == 2);
+    CHECK(std::count_if(entries->begin(), entries->end(), [](const auto& entry) { return entry.kind == uint8_t(agents::Kind::Result) && entry.text == "Interrupted by a restart."; }) == 2);
 }
 
 TEST_CASE("agent loop: multiple tool results start one new call on their shared history") {
@@ -861,10 +1432,10 @@ TEST_CASE("agent loop: a completed tool is not reported unknown") {
     const pid_t process = b.code_process_controller->host().agent_process().pid();
     REQUIRE(process > 0);
     REQUIRE(kill(process, SIGKILL) == 0);
-    REQUIRE(b.step_until([&] { return has_text(b, agent, "previous tool outcome unknown"); }));
+    REQUIRE(b.step_until([&] { return has_text(b, agent, "Interrupted by a restart."); }));
     const auto after = agents::history(*b.world, agent);
     REQUIRE(after);
-    CHECK(std::count_if(after->begin(), after->end(), [](const auto& entry) { return entry.text == "previous tool outcome unknown"; }) == 1);
+    CHECK(std::count_if(after->begin(), after->end(), [](const auto& entry) { return entry.kind == uint8_t(agents::Kind::Result) && entry.text == "Interrupted by a restart."; }) == 1);
 }
 
 TEST_CASE("agent loop: changing the model keeps outstanding tool calls distinct") {
@@ -874,12 +1445,21 @@ TEST_CASE("agent loop: changing the model keeps outstanding tool calls distinct"
     REQUIRE(agent);
     agents::ModelScript first, second;
     first.calls = {{{0, agents::ModelEventKind::Tool, {}, "first tool"}}};
-    second.calls = {{}, {{0, agents::ModelEventKind::Tool, {}, "second tool"}}, {}, {{0, agents::ModelEventKind::Text, {}, "after both"}}};
+    second.calls = {{}, {}, {{0, agents::ModelEventKind::Tool, {}, "second tool"}}, {{0, agents::ModelEventKind::Text, {}, "after both"}}};
     play(b, agent, first);
     REQUIRE(agents::send(*b.world, agent, b.counted, "one"));
     REQUIRE(b.step_until([&] { return has_text(b, agent, "first tool"); }));
+    const auto before = agents::history(*b.world, agent);
+    REQUIRE(before);
+    const auto first_tool = std::find_if(before->begin(), before->end(), [](const auto& entry) { return entry.text == "first tool"; });
+    REQUIRE(first_tool != before->end());
+    const uint64_t first_call = first_tool->call;
     play(b, agent, second);
     REQUIRE(agents::send(*b.world, agent, b.counted, "two"));
+    REQUIRE(b.step_until([&] { return has_text(b, agent, "two"); }));
+    for (int i = 0; i != 20; ++i) b.step();
+    CHECK_FALSE(has_text(b, agent, "second tool"));
+    REQUIRE(agents::send(*b.world, agent, b.other, "first result", first_call, uint8_t(agents::Kind::Result)));
     REQUIRE(b.step_until([&] { return has_text(b, agent, "second tool"); }));
     const pid_t process = b.code_process_controller->host().agent_process().pid();
     REQUIRE(process > 0);
@@ -887,7 +1467,7 @@ TEST_CASE("agent loop: changing the model keeps outstanding tool calls distinct"
     REQUIRE(b.step_until([&] { return has_text(b, agent, "after both"); }));
     const auto entries = agents::history(*b.world, agent);
     REQUIRE(entries);
-    CHECK(std::count_if(entries->begin(), entries->end(), [](const auto& entry) { return entry.text == "previous tool outcome unknown"; }) == 2);
+    CHECK(std::count_if(entries->begin(), entries->end(), [](const auto& entry) { return entry.kind == uint8_t(agents::Kind::Result) && entry.text == "Interrupted by a restart."; }) == 1);
 }
 
 TEST_CASE("agent loop: the agents' process starts again without making a new agent") {

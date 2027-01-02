@@ -26,6 +26,8 @@ struct HostSettings {
     // The code process's executable, and the agent process's.
     std::string program;
     std::string agent_program;
+    // Maker locations are captured with node settings, not chosen by an agent.
+    MakerPlaces makers = maker_places_from_environment();
     // A joined node loads code but does not compile or run an agent.
     bool with_agent = true;
     // Largest message one turn carries each way; pages are committed only as they are written.

@@ -1,7 +1,5 @@
 add_executable(dv_tests
   main.cpp
-  agent_loop_portable_test.cpp
-  agent/played_model.cpp
   arena_test.cpp
   bulk_test.cpp
   create_test.cpp
@@ -57,7 +55,21 @@ add_executable(dv_tests
   world_test.cpp
 )
 target_link_libraries(dv_tests PRIVATE dv_core dv_harfbuzz dv_doctest dv_warnings)
-target_include_directories(dv_tests PRIVATE ${PROJECT_SOURCE_DIR}/node)
+if(TARGET CURL::libcurl)
+  find_package(OpenSSL REQUIRED)
+  target_sources(dv_tests PRIVATE
+    agent_loop_portable_test.cpp
+    agent/model_http_test.cpp
+    agent/model_stream_test.cpp
+    agent/played_model.cpp
+    ../node/agent/model_claude.cpp
+    ../node/agent/model_openai.cpp
+    ../node/agent/model_transport.cpp
+    ../node/agent/model_settings.cpp
+  )
+  target_link_libraries(dv_tests PRIVATE CURL::libcurl OpenSSL::SSL OpenSSL::Crypto nlohmann_json::nlohmann_json)
+endif()
+target_include_directories(dv_tests PRIVATE ${PROJECT_SOURCE_DIR}/node ${PROJECT_SOURCE_DIR}/tests)
 target_include_directories(dv_tests SYSTEM PRIVATE ${PROJECT_SOURCE_DIR}/third_party/stb)
 target_compile_definitions(dv_tests PRIVATE DV_ASSETS_DIR="${PROJECT_SOURCE_DIR}/assets" DV_TESTS_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
 add_test(NAME dv_tests COMMAND dv_tests)

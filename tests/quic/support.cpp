@@ -65,17 +65,17 @@ namespace {
 bool write_identity(const std::string& name, const Identity& identity) {
     EVP_PKEY* key = EVP_EC_gen("P-256");
     X509* certificate = X509_new();
+    X509_NAME* subject = X509_NAME_new();
     bool written = false;
-    if (key != nullptr && certificate != nullptr) {
+    if (key != nullptr && certificate != nullptr && subject != nullptr) {
         X509_set_version(certificate, 2);
         ASN1_INTEGER_set(X509_get_serialNumber(certificate), 1);
         X509_gmtime_adj(X509_getm_notBefore(certificate), 0);
         X509_gmtime_adj(X509_getm_notAfter(certificate), 2 * 24 * 3600);
         X509_set_pubkey(certificate, key);
-        X509_NAME* subject = X509_get_subject_name(certificate);
-        X509_NAME_add_entry_by_txt(subject, "CN", MBSTRING_ASC, reinterpret_cast<const unsigned char*>(name.c_str()), -1, -1, 0);
-        X509_set_issuer_name(certificate, subject);
-        if (X509_sign(certificate, key, EVP_sha256()) > 0) {
+        if (X509_NAME_add_entry_by_txt(subject, "CN", MBSTRING_ASC, reinterpret_cast<const unsigned char*>(name.c_str()), -1, -1, 0) == 1 &&
+            X509_set_subject_name(certificate, subject) == 1 && X509_set_issuer_name(certificate, subject) == 1 &&
+            X509_sign(certificate, key, EVP_sha256()) > 0) {
             FILE* key_file = std::fopen(identity.key.c_str(), "w");
             FILE* certificate_file = std::fopen(identity.certificate.c_str(), "w");
             written = key_file != nullptr && certificate_file != nullptr && PEM_write_PrivateKey(key_file, key, nullptr, nullptr, 0, nullptr, nullptr) == 1 &&
@@ -84,6 +84,7 @@ bool write_identity(const std::string& name, const Identity& identity) {
             if (certificate_file != nullptr) std::fclose(certificate_file);
         }
     }
+    X509_NAME_free(subject);
     X509_free(certificate);
     EVP_PKEY_free(key);
     return written;

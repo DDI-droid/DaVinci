@@ -11,6 +11,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <array>
 #include <cerrno>
 #include <csignal>
@@ -206,17 +207,17 @@ template <class Write> bool write_own_file(const std::string& path, Write&& writ
 bool make_identity(const std::string& key_path, const std::string& cert_path) {
     EVP_PKEY* key = EVP_EC_gen("P-256");
     X509* certificate = X509_new();
+    X509_NAME* subject = X509_NAME_new();
     bool written = false;
-    if (key && certificate) {
+    if (key && certificate && subject) {
         X509_set_version(certificate, 2);
         ASN1_INTEGER_set(X509_get_serialNumber(certificate), 1);
         X509_gmtime_adj(X509_getm_notBefore(certificate), 0);
         X509_gmtime_adj(X509_getm_notAfter(certificate), 100L * 365 * 24 * 3600);
         X509_set_pubkey(certificate, key);
-        X509_NAME* subject = X509_get_subject_name(certificate);
-        X509_NAME_add_entry_by_txt(subject, "CN", MBSTRING_ASC, reinterpret_cast<const unsigned char*>("davinci-node"), -1, -1, 0);
-        X509_set_issuer_name(certificate, subject);
-        if (X509_sign(certificate, key, EVP_sha256()) > 0) {
+        if (X509_NAME_add_entry_by_txt(subject, "CN", MBSTRING_ASC, reinterpret_cast<const unsigned char*>("davinci-node"), -1, -1, 0) == 1 &&
+            X509_set_subject_name(certificate, subject) == 1 && X509_set_issuer_name(certificate, subject) == 1 &&
+            X509_sign(certificate, key, EVP_sha256()) > 0) {
             // The key takes its name last, so a start that ends early leaves none.
             const std::string unnamed = key_path + ".new";
             written = write_own_file(cert_path, [&](FILE* f) { return PEM_write_X509(f, certificate) == 1; }) &&
@@ -224,6 +225,7 @@ bool make_identity(const std::string& key_path, const std::string& cert_path) {
                       std::rename(unnamed.c_str(), key_path.c_str()) == 0;
         }
     }
+    X509_NAME_free(subject);
     X509_free(certificate);
     EVP_PKEY_free(key);
     return written;
@@ -584,9 +586,32 @@ int run_board(const Args& args) {
     std::fflush(stdout);
     std::optional<std::string> outside = stack.external_address();
     tell_where(args.tell, listening, outside);
+    std::vector<std::string> told_peers;
+    auto next_peers = std::chrono::steady_clock::now();
 
     keep_stepping(*world, rate, [&] {
         if (const auto now = stack.external_address(); now != outside) tell_where(args.tell, listening, outside = now);
+        const auto now = std::chrono::steady_clock::now();
+        if (now < next_peers) return;
+        next_peers = now + std::chrono::seconds(1);
+        const auto peers = network.connected_peers();
+        int sent = 0;
+        const auto tell = [&](const std::string& message) {
+            if (sent == 32) return false;
+            if (::send(args.tell, message.data(), message.size(), MSG_NOSIGNAL) >= 0) { ++sent; return true; }
+            if (errno != EAGAIN && errno != EWOULDBLOCK) g_stop = 1;
+            return false;
+        };
+        for (auto at = told_peers.begin(); at != told_peers.end();) {
+            if (std::binary_search(peers.begin(), peers.end(), *at)) { ++at; continue; }
+            if (!tell("peer- " + *at)) return;
+            at = told_peers.erase(at);
+        }
+        for (const auto& key : peers) {
+            if (std::find(told_peers.begin(), told_peers.end(), key) != told_peers.end()) continue;
+            if (!tell("peer+ " + key)) return;
+            told_peers.push_back(key);
+        }
     });
     saver.flush();
     std::printf("stopped at step %llu\n", (unsigned long long)world->step_number());

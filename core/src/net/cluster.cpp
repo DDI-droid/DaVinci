@@ -67,21 +67,51 @@ std::vector<std::byte> bytes_of(const Answer& answer) {
     out.u32(std::uint32_t(answer.cluster.size()));
     for (const std::string& address : answer.cluster) out.str(address);
     out.str(answer.cluster_outside);
+    out.u32(std::uint32_t(answer.boards.size()));
     for (const BoardInfo& board : answer.boards) {
         out.u64(board.id);
         out.str(board.name);
         out.put(board.opened_ms);
         out.u8(board.runs);
     }
+    out.u32(std::uint32_t(answer.machines.size()));
+    for (const ClusterMachine& machine : answer.machines) {
+        out.str(machine.key);
+        out.str(machine.name);
+        out.put(machine.kind);
+        out.u8(machine.main);
+        out.u8(machine.connected);
+        out.put(machine.since_ms);
+        out.u32(std::uint32_t(machine.boards.size()));
+        for (std::uint64_t board : machine.boards) out.u64(board);
+    }
     return std::move(out.buf());
 }
 
 std::optional<Answer> read_answer(std::span<const std::byte> bytes) {
     Reader in(bytes);
-    Answer answer{in.u32(), in.u64(), in.u16(), in.str(), in.u8() != 0, in.str(), {}, {}, {}};
-    for (std::uint32_t left = in.u32(); left && !in.done(); --left) answer.cluster.push_back(in.str());
+    Answer answer;
+    answer.number = in.u32();
+    answer.board = in.u64();
+    answer.port = in.u16();
+    answer.outside = in.str();
+    answer.more = in.u8() != 0;
+    answer.why = in.str();
+    for (std::uint32_t left = in.u32(); left && !in.failed(); --left) answer.cluster.push_back(in.str());
     answer.cluster_outside = in.str();
-    while (!in.done()) answer.boards.push_back({in.u64(), in.str(), in.get<std::int64_t>(), in.u8() != 0});
+    for (std::uint32_t left = in.u32(); left && !in.failed(); --left)
+        answer.boards.push_back({in.u64(), in.str(), in.get<std::int64_t>(), in.u8() != 0});
+    for (std::uint32_t left = in.u32(); left && !in.failed(); --left) {
+        ClusterMachine machine;
+        machine.key = in.str();
+        machine.name = in.str();
+        machine.kind = in.get<MachineKind>();
+        machine.main = in.u8() != 0;
+        machine.connected = in.u8() != 0;
+        machine.since_ms = in.get<std::int64_t>();
+        for (std::uint32_t boards = in.u32(); boards && !in.failed(); --boards) machine.boards.push_back(in.u64());
+        answer.machines.push_back(std::move(machine));
+    }
     return if_whole(in, std::move(answer));
 }
 
