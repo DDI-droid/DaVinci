@@ -23,14 +23,19 @@ std::string dispatch(World& w, Id agent, const std::string& text) {
         return "Invalid tool call: expected a name and an arguments object.";
     const std::string name = json["name"].get<std::string>();
     const auto& args = json["arguments"];
-    if (name == "send") {
-        if (!args.contains("agent") || !args["agent"].is_number_unsigned() ||
-            !args.contains("text") || !args["text"].is_string())
-            return "Invalid send: provide an agent ID and text.";
+    if (name == "send" || name == "stop") {
+        if (!args.contains("agent") || !args["agent"].is_number_unsigned())
+            return "Provide a numeric agent ID.";
+        if (name == "send" && (!args.contains("text") || !args["text"].is_string()))
+            return "Invalid send: provide text.";
         const Id target{args["agent"].get<uint64_t>()};
         const Identity* identity = w.get<Identity>(target);
         if (!identity || identity->ipad || (w.parent(target) != agent && w.parent(agent) != target))
             return "No such related agent.";
+        if (name == "stop") {
+            if (!send(w, target, agent, "Stop.", 0, uint8_t(Kind::Stop))) return "Could not stop the agent.";
+            return "Stop requested.";
+        }
         if (!send(w, target, agent, args["text"].get<std::string>())) return "Could not send the message.";
         return "Message sent.";
     }

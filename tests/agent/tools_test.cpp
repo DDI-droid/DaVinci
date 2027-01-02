@@ -78,3 +78,28 @@ TEST_CASE("agent tools: send delivers to a child agent") {
         return body && std::string(reinterpret_cast<const char*>(body->data()), body->size()) == "hello child";
     }));
 }
+
+TEST_CASE("agent tools: stop signals a child agent") {
+    HostSettings settings = test_settings();
+    settings.agent_program = DV_PLAYED_AGENT_PROCESS;
+    AgentBoard board(settings);
+    REQUIRE(board.attach());
+    Id main;
+    board.world->query<const agents::Identity>().each([&](Id id, const agents::Identity& identity) {
+        if (!identity.ipad) main = id;
+    });
+    REQUIRE(main);
+    const Id child = board.world->create(main, agents::Identity{});
+    agents::ModelScript script;
+    const std::string call = R"({"name":"stop","arguments":{"agent":)" + std::to_string(child.v) + "}}";
+    script.calls = {{{0, agents::ModelEventKind::Tool, {}, call}}};
+    const auto encoded = agents::encode_script(script);
+    auto identity = *board.world->get<agents::Identity>(main);
+    identity.model = board.world->payloads().put(encoded.data(), encoded.size(), board.world->step_number());
+    board.world->set(main, identity);
+    REQUIRE(agents::send(*board.world, main, board.counted, "stop the child"));
+    REQUIRE(board.step_until([&] {
+        const auto* history = board.world->get<agents::History>(child);
+        return history && history->stopped && history->stops > 0;
+    }));
+}
