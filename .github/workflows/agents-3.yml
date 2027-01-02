@@ -17,4 +17,5 @@ jobs:
       - name: Build
         run: cmake --build build --target dv_tests -j 4
       - name: Selected repairs
-        run: ./build/tests/dv_tests '-tc=model streams: strict forms*,model streams: empty completed*,model streams: malformed rate-limit*,model streams: completed calls*'
+        run: |
+          ./build/tests/dv_tests '-tc=model streams: strict forms*,model streams: empty completed*,model streams: malformed rate-limit*,model streams: completed calls*'
