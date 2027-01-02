@@ -39,7 +39,10 @@ public:
             }
             if (kind == Kind::Result) {
                 auto found = calls.find(line.call);
-                if (found != calls.end()) input.push_back({{"type", "function_call_output"}, {"call_id", found->second}, {"output", line.text}});
+                if (found != calls.end()) {
+                    input.push_back({{"type", "function_call_output"}, {"call_id", found->second}, {"output", line.text}});
+                    calls.erase(found);
+                }
                 return;
             }
             if (kind != Kind::Message && kind != Kind::Said && kind != Kind::Heard && kind != Kind::Answer) return;
@@ -51,9 +54,9 @@ public:
                 {"image_url", "data:" + picture.media_type + ";base64," + base64(picture.bytes)}});
             input.push_back({{"role", "user"}, {"content", std::move(content)}});
         };
-        for (const Line* line : lines(request)) add(*line);
+        ordered_lines(lines(request), add);
         for (const auto& conversation : request.conversations) {
-            for (const Line* line : lines(conversation)) add(*line);
+            ordered_lines(lines(conversation), add);
             text("user", conversation.words);
         }
         text("user", request.words);

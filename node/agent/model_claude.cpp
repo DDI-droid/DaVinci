@@ -44,7 +44,10 @@ public:
             }
             if (kind == Kind::Result) {
                 auto found = calls.find(line.call);
-                if (found != calls.end()) append("user", {{"type", "tool_result"}, {"tool_use_id", found->second}, {"content", line.text}});
+                if (found != calls.end()) {
+                    append("user", {{"type", "tool_result"}, {"tool_use_id", found->second}, {"content", line.text}});
+                    calls.erase(found);
+                }
                 return;
             }
             if (kind != Kind::Message && kind != Kind::Said && kind != Kind::Heard && kind != Kind::Answer) return;
@@ -53,9 +56,9 @@ public:
             for (const auto& picture : line.pictures)
                 append("user", {{"type", "image"}, {"source", {{"type", "base64"}, {"media_type", picture.media_type}, {"data", base64(picture.bytes)}}}});
         };
-        for (const Line* line : lines(request)) add(*line);
+        ordered_lines(lines(request), add);
         for (const auto& conversation : request.conversations) {
-            for (const Line* line : lines(conversation)) add(*line);
+            ordered_lines(lines(conversation), add);
             if (!conversation.words.empty()) append("user", {{"type", "text"}, {"text", conversation.words}});
         }
         if (!request.words.empty()) append("user", {{"type", "text"}, {"text", request.words}});

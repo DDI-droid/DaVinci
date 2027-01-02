@@ -13,11 +13,13 @@
 #include <ctime>
 #include <deque>
 #include <fstream>
+#include <limits>
 #include <mutex>
 #include <thread>
 #include <unordered_map>
 #include <utility>
 
+#include "agent/agents.hpp"
 #include "davinci/bytes.hpp"
 
 namespace dv::agents {
@@ -38,8 +40,10 @@ std::vector<std::byte> encode_model_routes(const ModelRoutes& routes) {
     Writer out;
     out.str(routes.claude.key);
     out.str(routes.claude.base_url);
+    out.str(routes.claude.error);
     out.str(routes.openai.key);
     out.str(routes.openai.base_url);
+    out.str(routes.openai.error);
     return std::move(out.buf());
 }
 
@@ -52,8 +56,10 @@ bool decode_model_routes(std::span<const std::byte> bytes, ModelRoutes& routes) 
     ModelRoutes parsed;
     read(parsed.claude.key);
     read(parsed.claude.base_url);
+    read(parsed.claude.error);
     read(parsed.openai.key);
     read(parsed.openai.base_url);
+    read(parsed.openai.error);
     if (in.failed() || !in.done()) return false;
     routes = std::move(parsed);
     return true;
@@ -115,6 +121,58 @@ std::vector<const Line*> collect_lines(const std::shared_ptr<const HistoryChunk>
 
 std::vector<const Line*> lines(const ModelRequest& request) { return collect_lines(request.tail, request.entries); }
 std::vector<const Line*> lines(const ConversationSnapshot& conversation) { return collect_lines(conversation.tail, conversation.entries); }
+
+void ordered_lines(const std::vector<const Line*>& history, const std::function<void(const Line&)>& emit) {
+    const auto answer = [](Kind kind) { return kind == Kind::Reasoning || kind == Kind::Answer || kind == Kind::Tool; };
+    std::vector<bool> used(history.size());
+    for (size_t i = 0; i < history.size(); ++i) {
+        if (used[i]) continue;
+        if (!answer(Kind(history[i]->kind))) { emit(*history[i]); continue; }
+        size_t end = i;
+        bool closed = false;
+        for (; end < history.size(); ++end) {
+            const auto kind = Kind(history[end]->kind);
+            if (kind == Kind::End || kind == Kind::Stop) { ++end; closed = true; break; }
+        }
+        if (!closed) {
+            bool has_tool = false, after_result = false, after_message = false;
+            for (end = i; end < history.size(); ++end) {
+                const auto kind = Kind(history[end]->kind);
+                if (end != i && answer(kind) && (after_result || (after_message && !has_tool))) break;
+                if (kind == Kind::Tool) has_tool = true;
+                if (kind == Kind::Result) after_result = true;
+                if (kind == Kind::Message || kind == Kind::Said) after_message = true;
+            }
+        }
+        std::vector<uint64_t> calls;
+        for (size_t j = i; j < end; ++j) {
+            const auto kind = Kind(history[j]->kind);
+            if (!used[j] && answer(kind)) {
+                emit(*history[j]);
+                used[j] = true;
+                if (kind == Kind::Tool) calls.push_back(history[j]->call);
+            }
+        }
+        std::vector<bool> found(calls.size());
+        for (size_t j = i; j < history.size(); ++j) {
+            if (j >= end && answer(Kind(history[j]->kind))) break;
+            if (used[j] || Kind(history[j]->kind) != Kind::Result) continue;
+            for (size_t k = 0; k < calls.size(); ++k) if (!found[k] && history[j]->call == calls[k]) {
+                emit(*history[j]);
+                used[j] = true;
+                found[k] = true;
+                break;
+            }
+        }
+        for (size_t k = 0; k < calls.size(); ++k) if (!found[k]) {
+            Line missing;
+            missing.kind = uint8_t(Kind::Result);
+            missing.call = calls[k];
+            missing.text = "Interrupted.";
+            emit(missing);
+        }
+    }
+}
 
 namespace {
 
@@ -328,6 +386,7 @@ size_t on_data(char* bytes, size_t size, size_t count, void* user) noexcept {
 class Network {
 public:
     static Network& instance() { static Network network; return network; }
+    uint64_t poll_returns() const { return poll_returns_.load(std::memory_order_relaxed); }
     void add(std::shared_ptr<Call> call) {
         {
             std::lock_guard lock(mutex_);
@@ -371,7 +430,7 @@ private:
         if (call->cancelled) { call->finish(); return; }
         std::string key = call->route->key;
         if (key.empty()) {
-            call->error("The model key is missing; configure it at node startup.");
+            call->error(call->route->error.empty() ? "The model key is missing; configure it at node startup." : call->route->error);
             call->finish();
             return;
         }
@@ -504,7 +563,14 @@ private:
                         try { complete(call, message->data.result); } catch (...) { fail(call); }
                     }
                 }
-                curl_multi_poll(multi_, nullptr, 0, 50, nullptr);
+                int timeout = std::numeric_limits<int>::max();
+                const auto before_wait = Clock::now();
+                for (const auto& call : waiting_) {
+                    const auto delay = std::chrono::ceil<std::chrono::milliseconds>(call->retry_at - before_wait).count();
+                    timeout = std::min(timeout, int(std::clamp<int64_t>(delay, 0, std::numeric_limits<int>::max())));
+                }
+                curl_multi_poll(multi_, nullptr, 0, timeout, nullptr);
+                poll_returns_.fetch_add(1, std::memory_order_relaxed);
             } catch (...) {
                 for (const auto& call : incoming) fail(call);
                 for (const auto& call : cancelled) fail(call);
@@ -519,6 +585,7 @@ private:
     CURLM* multi_ = nullptr;
     std::thread worker_;
     std::atomic<bool> stopping_{false};
+    std::atomic<uint64_t> poll_returns_{0};
     std::mutex mutex_;
     std::deque<std::shared_ptr<Call>> incoming_, cancelled_;
     std::unordered_map<CURL*, std::shared_ptr<Call>> active_;
@@ -582,6 +649,8 @@ private:
 };
 
 } // namespace
+
+uint64_t network_poll_returns() { return Network::instance().poll_returns(); }
 
 std::unique_ptr<Model> streaming_model(ModelSettings settings, ModelRoute route, StreamFactory factory) {
     return std::make_unique<StreamingModel>(std::move(settings), std::move(route), std::move(factory));

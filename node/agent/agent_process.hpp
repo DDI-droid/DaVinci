@@ -14,7 +14,7 @@
 
 namespace dv::code_process {
 
-struct MakerPlace { std::string environment, file, address; };
+struct MakerPlace { std::string file, address; };
 struct MakerPlaces { MakerPlace claude, openai; };
 MakerPlaces maker_places_from_environment();
 

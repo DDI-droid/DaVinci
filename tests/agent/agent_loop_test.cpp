@@ -97,10 +97,14 @@ bool has_kind(FakeBoard& b, Id agent, agents::Kind kind) {
 }
 
 struct MakerEnvironment {
+    ScratchDir disk;
     std::vector<std::pair<std::string, std::optional<std::string>>> old;
     MakerEnvironment(const char* variable, const std::string& address) {
+        const std::string path = disk.path + "/maker-key";
+        { std::ofstream file(path); const char* key = std::getenv(variable); if (key) file << key; }
+        chmod(path.c_str(), 0600);
         for (const auto& [name, value] : std::vector<std::pair<std::string, std::string>>{
-                 {"DV_CLAUDE_KEY_ENVIRONMENT", variable}, {"DV_CLAUDE_KEY_FILE", ""}, {"DV_CLAUDE_BASE_URL", address}}) {
+                 {"DV_CLAUDE_KEY_FILE", path}, {"DV_CLAUDE_BASE_URL", address}}) {
             const char* previous = std::getenv(name.c_str());
             old.emplace_back(name, previous ? std::optional<std::string>(previous) : std::nullopt);
             setenv(name.c_str(), value.c_str(), 1);
@@ -175,7 +179,7 @@ ProcUsage usage(pid_t pid) {
 } // namespace
 
 #if defined(__linux__)
-TEST_CASE("agent loop: node children do not inherit the named model key") {
+TEST_CASE("agent loop: node children do not inherit the model key filename") {
     struct Environment {
         std::vector<std::pair<std::string, std::optional<std::string>>> old;
         void set(const char* name, const char* value) {
@@ -190,11 +194,10 @@ TEST_CASE("agent loop: node children do not inherit the named model key") {
             }
         }
     } environment;
-    environment.set("DV_CLAUDE_KEY_ENVIRONMENT", "DV_MODEL_CHILD_FIXTURE_AUTH_ONLY");
-    environment.set("DV_MODEL_CHILD_FIXTURE_AUTH_ONLY", "fixture-only");
+    environment.set("DV_CLAUDE_KEY_FILE", "/fixture-only");
     std::string error;
     auto child = dv::code_process::ChildProcess::start(
-        {"/bin/sh", "-c", "test -z \"${DV_MODEL_CHILD_FIXTURE_AUTH_ONLY+x}\""}, {}, &error);
+        {"/bin/sh", "-c", "test -z \"${DV_CLAUDE_KEY_FILE+x}\""}, {}, &error);
     REQUIRE_MESSAGE(child, error);
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
     while (child->alive() && std::chrono::steady_clock::now() < deadline) std::this_thread::sleep_for(std::chrono::milliseconds(1));
@@ -267,9 +270,7 @@ TEST_CASE("agent loop: real process takes its model defaults at startup") {
     environment.set("DV_MODEL_EFFORT", "low");
     environment.set("DV_MODEL_INSTRUCTIONS", "Use the supplied defaults.");
     environment.set("DV_MODEL_TOOLS", "[]");
-    environment.set("DV_CLAUDE_KEY_ENVIRONMENT", fixture_variable);
-    environment.set("DV_CLAUDE_KEY_FILE", "");
-    environment.set("DV_CLAUDE_BASE_URL", server.url());
+    MakerEnvironment maker(fixture_variable, server.url());
     HostSettings node_settings = test_settings();
     environment.set("DV_CLAUDE_BASE_URL", "http://127.0.0.1:1");
     agent_board::AgentBoard board(std::move(node_settings));
@@ -1073,6 +1074,10 @@ TEST_CASE("agent loop: early tool calls wait for final words even during a pause
 }
 
 TEST_CASE("agent loop: final punctuation and case do not restart a spoken answer") {
+    std::string partial, final;
+    SUBCASE("capital and period") { partial = "make it bigger"; final = "Make it bigger."; }
+    SUBCASE("doubled spaces and punctuation") { partial = "make  it bigger"; final = "Make it, bigger!"; }
+    SUBCASE("decimal is preserved") { partial = "make it 1.5"; final = "Make it 1.5."; }
     FakeBoard b;
     REQUIRE(b.attach());
     MachineArrived arrived{};
@@ -1086,11 +1091,11 @@ TEST_CASE("agent loop: final punctuation and case do not restart a spoken answer
     script.trace_file = b.dir.path + "/same-words-trace";
     script.calls = {{{0, agents::ModelEventKind::Speech, {}, "spoken once"}}, {{0, agents::ModelEventKind::Speech, {}, "spoken twice"}}};
     play(b, interaction, script);
-    REQUIRE(agents::converse(*b.world, interaction, "make it bigger", 0, false, true));
+    REQUIRE(agents::converse(*b.world, interaction, partial, 0, false, true));
     REQUIRE(b.step_until([&] { return trace_count(script.trace_file, "piece", 1, 0) == 1; }));
-    REQUIRE(agents::converse(*b.world, interaction, "make it bigger", 0, false, false));
+    REQUIRE(agents::converse(*b.world, interaction, partial, 0, false, false));
     REQUIRE(b.step_until([&] { return has_text(b, interaction, "spoken once"); }));
-    REQUIRE(agents::converse(*b.world, interaction, "Make it bigger.", 0, true, false));
+    REQUIRE(agents::converse(*b.world, interaction, final, 0, true, false));
     for (int i = 0; i < 20; ++i) { b.world->step(); std::this_thread::sleep_for(std::chrono::milliseconds(1)); }
     CHECK(trace_count(script.trace_file, "start", 1) == 1);
     CHECK(trace_count(script.trace_file, "start", 2) == 0);
@@ -1098,6 +1103,9 @@ TEST_CASE("agent loop: final punctuation and case do not restart a spoken answer
 }
 
 TEST_CASE("agent loop: changed final words discard the early answer and ask again") {
+    std::string partial, final;
+    SUBCASE("extra words") { partial = "make it bigger"; final = "Make it bigger, and red."; }
+    SUBCASE("internal punctuation") { partial = "make it 1.5"; final = "Make it 15."; }
     FakeBoard b;
     REQUIRE(b.attach());
     MachineArrived arrived{};
@@ -1111,10 +1119,10 @@ TEST_CASE("agent loop: changed final words discard the early answer and ask agai
     script.trace_file = b.dir.path + "/changed-words-trace";
     script.calls = {{{0, agents::ModelEventKind::Text, {}, "obsolete"}}, {{0, agents::ModelEventKind::Text, {}, "corrected"}}};
     play(b, interaction, script);
-    REQUIRE(agents::converse(*b.world, interaction, "make it bigger", 0, false, true));
+    REQUIRE(agents::converse(*b.world, interaction, partial, 0, false, true));
     REQUIRE(b.step_until([&] { return trace_count(script.trace_file, "piece", 1, 0) == 1; }));
     CHECK_FALSE(has_text(b, interaction, "obsolete"));
-    REQUIRE(agents::converse(*b.world, interaction, "Make it bigger, and red.", 0, true, false));
+    REQUIRE(agents::converse(*b.world, interaction, final, 0, true, false));
     REQUIRE(b.step_until([&] { return has_text(b, interaction, "corrected"); }));
     CHECK_FALSE(has_text(b, interaction, "obsolete"));
     CHECK(trace_count(script.trace_file, "start", 1) == 1);
