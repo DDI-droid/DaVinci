@@ -15,6 +15,7 @@ add_library(dv_code_process STATIC
   compiled_types.cpp
   drawing_failures.cpp
   host.cpp
+  interaction.cpp
   load_service.cpp
   loop.cpp
   machine_systems.cpp

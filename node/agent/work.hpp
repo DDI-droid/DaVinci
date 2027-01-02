@@ -4,10 +4,23 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include "agent/model.hpp"
 
 namespace dv::agents::work {
+
+struct Send { std::string work, text; };
+struct Act { std::string op, id, values_json; };
+struct Turn {
+    std::string say;
+    std::vector<Send> send;
+    std::vector<Act> act;
+    std::vector<std::string> remember, drop, stop;
+};
+// Rejects a whole malformed turn, including actions in a news turn.
+bool parse_turn(std::string_view text, bool news, Turn& turn);
+std::string interaction_form(bool news);
 
 // A quotation is supported only when each of its sentences appears in one person's line, in order.
 bool stands(std::string_view quote, std::span<const std::string> lines);
