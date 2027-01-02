@@ -133,7 +133,7 @@ TEST_CASE("work: separately written review and notification records survive rest
     checked.state = uint8_t(State::Waiting);
     checked.tries = 2;
     b.world->set(work, checked);
-    b.world->set(work, Told{text, 12});
+    b.world->set(work, agents::work::Told{text, 12});
     b.world->add<Stopped>(work);
     b.world->set(request, Answer{uint8_t(Consent::Declined)});
     b.world->set(request, Asked{12});
@@ -142,13 +142,13 @@ TEST_CASE("work: separately written review and notification records survive rest
     REQUIRE(b.attach());
     REQUIRE(b.step_until([&] { return b.world->has<Checked>(work) && b.world->has<Asked>(request); }));
     REQUIRE(b.world->get<Checked>(work));
-    REQUIRE(b.world->get<Told>(work));
+    REQUIRE(b.world->get<agents::work::Told>(work));
     REQUIRE(b.world->get<Answer>(request));
     REQUIRE(b.world->get<Asked>(request));
     CHECK(b.world->has<Stopped>(work));
     CHECK(b.world->get<Checked>(work)->question == text);
     CHECK(b.world->get<Checked>(work)->tries == 2);
-    CHECK(b.world->get<Told>(work)->question_ms == 12);
+    CHECK(b.world->get<agents::work::Told>(work)->question_ms == 12);
     CHECK(b.world->get<Answer>(request)->consent == uint8_t(Consent::Declined));
     CHECK(b.world->get<Asked>(request)->at_ms == 12);
 }
