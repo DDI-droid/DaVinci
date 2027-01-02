@@ -250,6 +250,56 @@ TEST_CASE("agent tools: edit a file after reading it") {
     CHECK(content == "after\n");
 }
 
+TEST_CASE("agent tools: writing an existing unread file is denied") {
+    HostSettings settings = test_settings();
+    settings.agent_program = DV_PLAYED_AGENT_PROCESS;
+    AgentBoard board(settings);
+    REQUIRE(board.attach());
+    { std::ofstream file(board.dir.path + "/unread.txt"); file << "original"; }
+    agents::ModelScript script;
+    script.calls = {{{0, agents::ModelEventKind::Tool, {}, R"({"name":"write","arguments":{"file_path":"unread.txt","content":"changed"}})"}}};
+    const Id agent = scripted_agent(board, script);
+    REQUIRE(agent);
+    REQUIRE(agents::send(*board.world, agent, board.counted, "write the file"));
+    REQUIRE(board.step_until([&] { return !tool_results(*board.world, agent).empty(); }));
+    const auto results = tool_results(*board.world, agent);
+    CHECK(results[0].find("read") != std::string::npos);
+    CHECK(results[0].find("unavailable") == std::string::npos);
+    std::ifstream file(board.dir.path + "/unread.txt");
+    std::string content;
+    file >> content;
+    CHECK(content == "original");
+}
+
+#ifdef __linux__
+TEST_CASE("agent tools: file reads deny links to outside the board") {
+    HostSettings settings = test_settings();
+    settings.agent_program = DV_PLAYED_AGENT_PROCESS;
+    AgentBoard board(settings);
+    REQUIRE(board.attach());
+    ScratchDir private_dir;
+    const std::string secret = private_dir.path + "/secret";
+    { std::ofstream file(secret); file << "outside-secret-value"; }
+    REQUIRE(symlink(secret.c_str(), (board.dir.path + "/symlink").c_str()) == 0);
+    REQUIRE(link(secret.c_str(), (board.dir.path + "/hardlink").c_str()) == 0);
+    agents::ModelScript script;
+    script.calls = {
+        {{0, agents::ModelEventKind::Tool, {}, R"({"name":"read","arguments":{"file_path":"symlink"}})"}},
+        {{0, agents::ModelEventKind::Tool, {}, R"({"name":"read","arguments":{"file_path":"hardlink"}})"}}
+    };
+    const Id agent = scripted_agent(board, script);
+    REQUIRE(agent);
+    REQUIRE(agents::send(*board.world, agent, board.counted, "read both files"));
+    REQUIRE(board.step_until([&] { return tool_results(*board.world, agent).size() >= 2; }));
+    const auto results = tool_results(*board.world, agent);
+    for (const auto& result : results) {
+        CHECK(result.find("outside-secret-value") == std::string::npos);
+        CHECK(result.find("Error:") != std::string::npos);
+        CHECK(result.find("unavailable") == std::string::npos);
+    }
+}
+#endif
+
 TEST_CASE("agent tools: send delivers to a child agent") {
     HostSettings settings = test_settings();
     settings.agent_program = DV_PLAYED_AGENT_PROCESS;

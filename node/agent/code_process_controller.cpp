@@ -11,6 +11,14 @@
 #include <cstring>
 
 namespace dv::code_process {
+namespace {
+std::string hex_directory(const std::string& directory) {
+    constexpr char digits[] = "0123456789abcdef";
+    std::string result;
+    for (unsigned char c : directory) { result += digits[c >> 4]; result += digits[c & 15]; }
+    return result;
+}
+} // namespace
 
 CodeProcessController::CodeProcessController(SharedWorld& shared, World& w, Id board, HostSettings settings)
     : w_(w), board_(board), record_(w, board), components_(w), host_(shared, std::move(settings)), machines_(w, host_), telling_(w, host_), systems_(w, host_, telling_), observers_(w, host_, telling_) {
@@ -69,6 +77,7 @@ CodeProcessController::CodeProcessController(SharedWorld& shared, World& w, Id b
 std::unique_ptr<CodeProcessController> CodeProcessController::open(SharedWorld& shared, World& w, Id board, const std::string& dir, HostSettings settings,
                                              std::string* error) {
     std::unique_ptr<CodeProcessController> controller(new CodeProcessController(shared, w, board, std::move(settings)));
+    controller->board_directory_ = dir;
     controller->cli_ = CliServer::listen(dir, controller->host_, error);
     if (!controller->cli_) return nullptr;
     controller->host_.start();
@@ -153,7 +162,7 @@ void CodeProcessController::add_agent(Id ipad) {
         if (!w_.has_system(tool_name)) {
             const agents::History* history = w_.get<agents::History>(entity);
             const Id boundary = history ? history->last : Id{};
-            systems_.run_library_in_agent_process(tool_name, "davinci.tools:" + std::to_string(entity.v) + ":" + std::to_string(boundary.v));
+            systems_.run_library_in_agent_process(tool_name, "davinci.tools:" + std::to_string(entity.v) + ":" + std::to_string(boundary.v) + ":" + hex_directory(board_directory_));
         }
     }
     const std::string name = "system_" + agent_name;

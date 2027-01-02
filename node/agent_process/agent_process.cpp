@@ -6,7 +6,9 @@
 #include <chrono>
 #include <climits>
 #include <cstdlib>
+#include <cstring>
 #include <fstream>
+#include <iostream>
 #include <memory>
 #include <span>
 #include <string>
@@ -14,6 +16,7 @@
 #include <vector>
 
 #include "agent/agents.hpp"
+#include "agent/file_worker.hpp"
 #include "agent/tools.hpp"
 #include "agent/async_process.hpp"
 #include "agent/program.hpp"
@@ -187,6 +190,19 @@ private:
     Session* current_ = nullptr;
 };
 
+std::string directory_from_hex(const char* hex) {
+    std::string result;
+    const auto digit = [](char c) -> int { return c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : -1; };
+    while (*hex) {
+        if (!hex[1]) return {};
+        const int high = digit(hex[0]), low = digit(hex[1]);
+        if (high < 0 || low < 0 || (high == 0 && low == 0)) return {};
+        result += char(high * 16 + low);
+        hex += 2;
+    }
+    return result;
+}
+
 // Each on a thread and a copy of its own, beside the compiler; how it ended is said beside the copy.
 void run(const RunRequest& what, const Systems& systems, const agents::ModelFactory& model) {
     std::thread([what, &systems, &model] {
@@ -196,8 +212,9 @@ void run(const RunRequest& what, const Systems& systems, const agents::ModelFact
                 const char* first = what.system.c_str() + std::char_traits<char>::length(tools_prefix);
                 char* end = nullptr;
                 const Id entity{std::strtoull(first, &end, 10)};
-                const Id boundary{end && *end == ':' ? std::strtoull(end + 1, nullptr, 10) : 0};
-                return [entity, boundary](World& w) { agents::tools(w, entity, boundary); };
+                const Id boundary{end && *end == ':' ? std::strtoull(end + 1, &end, 10) : 0};
+                const std::string directory = end && *end == ':' ? directory_from_hex(end + 1) : std::string{};
+                return [entity, boundary, directory](World& w) { agents::tools(w, entity, boundary, directory); };
             }
             constexpr const char* prefix = "davinci.agent:";
             if (what.system.starts_with(prefix)) {
@@ -231,6 +248,11 @@ void answer(Sessions& sessions, const Systems& systems, const agents::ModelFacto
 } // namespace
 
 void run_agent_process(int argc, char** argv, const Systems& systems, const agents::ModelFactory& model, agents::ModelRoutes* routes) {
+    if (argc == 3 && std::strcmp(argv[1], "--davinci-file-worker") == 0) {
+        const int result = agents::file_worker(argv[2]);
+        std::cout.flush();
+        std::_Exit(result);
+    }
     const ProgramArgs args = parse_program_args(argc, argv);
     map_board(args.place);
     begin_program(args);

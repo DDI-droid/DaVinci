@@ -42,6 +42,7 @@ private:
 
     World& w_;
     Id board_;
+    std::string board_directory_;
     SessionRecord record_;
     AgentComponents components_;
     Host host_;
