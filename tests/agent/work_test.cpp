@@ -5,6 +5,7 @@
 
 #include "agent_board.hpp"
 #include "agent/agents.hpp"
+#include "agent/work.hpp"
 #include "davinci/lib/machines.hpp"
 #include "played_model.hpp"
 
@@ -48,6 +49,7 @@ struct WorkBoard : AgentBoard {
     bool entry(Id agent, agents::Kind kind, const std::string& text) {
         const auto* history = world->get<agents::History>(agent);
         Id next = history ? history->last : Id{};
+        Payloads::For needed(world->payloads(), agent);
         for (uint64_t n = history ? history->count : 0; n && next; --n) {
             const auto* value = world->get<agents::Entry>(next);
             if (!value) return false;
@@ -70,6 +72,17 @@ struct WorkBoard : AgentBoard {
 };
 
 } // namespace
+
+TEST_CASE("work: supporting quotes must come from the person's lines") {
+    const std::vector<std::string> lines{"A: Make the sun a warm yellow", "B: Put it at the top"};
+    CHECK(agents::work::stands("make sun yellow", lines));
+    CHECK(agents::work::stands("A: make the sun... B: at the top", lines));
+    CHECK(agents::work::stands("Make the sun. Put it at the top", lines));
+    CHECK_FALSE(agents::work::stands("yellow sun", lines));
+    CHECK_FALSE(agents::work::stands("sun at the top", lines));
+    CHECK_FALSE(agents::work::stands("...", lines));
+    CHECK_FALSE(agents::work::stands("make the moon", lines));
+}
 
 TEST_CASE("work: a person's structured turn speaks and creates named work") {
     WorkBoard b;
@@ -95,10 +108,12 @@ TEST_CASE("work: two iPads can each send to the same named work") {
     script.calls = {{{0, agents::ModelEventKind::Text, {},
                       R"({"say":"","send":[{"work":"sun","text":"Make it yellow"}],"act":[],"remember":[],"drop":[],"stop":[]})"}}};
     b.script(first, script);
+    script.calls = {{{0, agents::ModelEventKind::Text, {},
+                      R"({"say":"","send":[{"work":"sun","text":"Put it high"}],"act":[],"remember":[],"drop":[],"stop":[]})"}}};
     b.script(second, script);
     REQUIRE(agents::converse(*b.world, first, "Make it yellow", 0, true, false));
-    REQUIRE(agents::converse(*b.world, second, "Make it yellow", 0, true, false));
+    REQUIRE(agents::converse(*b.world, second, "Put it high", 0, true, false));
     REQUIRE(b.step_until([&] { return bool(b.named("sun")); }));
     const Id work = b.named("sun");
-    CHECK(b.step_until([&] { return b.entry(work, agents::Kind::Message, "Make it yellow"); }));
+    CHECK(b.step_until([&] { return b.entry(work, agents::Kind::Message, "Make it yellow") && b.entry(work, agents::Kind::Message, "Put it high"); }));
 }
