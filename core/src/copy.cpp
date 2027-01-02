@@ -337,7 +337,8 @@ private:
     // Who belongs under a parent that isn't here yet.
     std::unordered_map<Id, Id, IdHash> unplaced_;
 
-    bool keeps_edits_ = false;
+    // brings_all_: this pull copies the whole board, so nothing in it is a change.
+    bool keeps_edits_ = false, brings_all_ = false;
     uint64_t pulls_ = 0;
     std::vector<Listing> listings_;
     std::unordered_map<Key, Was, KeyHash> was_;
@@ -480,7 +481,7 @@ bool Copy::do_part() {
 void Copy::begin_part() {
     looks_.clear();
     looked_ = 0;
-    everything_ = std::exchange(behind_, false);
+    brings_all_ = everything_ = std::exchange(behind_, false);
     whole_parts_ = everything_ ? 2 : std::max(whole_parts_ - 1, 0);
     if (everything_) {
         table_ = 1;
@@ -753,7 +754,7 @@ void Copy::place_the_rest() {
 
 // What goes in this pull, the first time it does; none for what a copy of everything brings.
 Copy::Was* Copy::remember(Id id, TypeId t, bool had) {
-    if (!keeps_edits_ || everything_) return nullptr;
+    if (!keeps_edits_ || brings_all_) return nullptr;
     const auto [at, first] = was_.try_emplace({id, t});
     if (!first) return nullptr;
     at->second.had = had;
