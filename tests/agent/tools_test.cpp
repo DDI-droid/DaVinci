@@ -5,6 +5,7 @@
 #include <vector>
 
 #include <doctest/doctest.h>
+#include <nlohmann/json.hpp>
 
 #include "agent_board.hpp"
 #include "agent/agents.hpp"
@@ -12,6 +13,53 @@
 #include "played_model.hpp"
 
 using namespace agent_board;
+
+TEST_CASE("agent tools: clang_repl reports an error and accepts a repair") {
+    HostSettings settings = test_settings();
+    settings.agent_program = DV_PLAYED_AGENT_PROCESS;
+    AgentBoard board(settings);
+    REQUIRE(board.attach());
+    Id agent;
+    board.world->query<const agents::Identity>().each([&](Id id, const agents::Identity& identity) {
+        if (!identity.ipad) agent = id;
+    });
+    REQUIRE(agent);
+    const auto call = [](const std::string& code) {
+        return nlohmann::json{{"name", "clang_repl"}, {"arguments", {{"code", code}}}}.dump();
+    };
+    agents::ModelScript script;
+    script.calls = {
+        {{0, agents::ModelEventKind::Tool, {}, call("this is not C++;")}},
+        {{0, agents::ModelEventKind::Tool, {}, call(system_snippet("tool_repair", board.counted, "r->hz = 42;"))}}
+    };
+    const auto encoded = agents::encode_script(script);
+    auto identity = *board.world->get<agents::Identity>(agent);
+    identity.model = board.world->payloads().put(encoded.data(), encoded.size(), board.world->step_number());
+    board.world->set(agent, identity);
+    REQUIRE(agents::send(*board.world, agent, board.counted, "compile then fix it"));
+    std::vector<std::string> results;
+    REQUIRE(board.step_until([&] {
+        results.clear();
+        const auto* history = board.world->get<agents::History>(agent);
+        if (!history) return false;
+        for (Id id = history->last; id;) {
+            const auto* entry = board.world->get<agents::Entry>(id);
+            if (!entry) return false;
+            if (entry->kind == uint8_t(agents::Kind::Result)) {
+                const auto* body = board.world->payloads().get(entry->text);
+                if (!body) return false;
+                results.emplace_back(reinterpret_cast<const char*>(body->data()), body->size());
+            }
+            id = entry->previous;
+        }
+        return results.size() >= 2;
+    }));
+    std::reverse(results.begin(), results.end());
+    REQUIRE(results[0].find("unavailable") == std::string::npos);
+    CHECK(results[0].find("error") != std::string::npos);
+    CHECK(results[1].find("tool_repair") != std::string::npos);
+    CHECK(board.step_until([&] { return board.count() == 42; }));
+}
 
 TEST_CASE("agent tools: a missing file returns an error to the calling model") {
     HostSettings settings = test_settings();
@@ -24,7 +72,7 @@ TEST_CASE("agent tools: a missing file returns an error to the calling model") {
     });
     REQUIRE(agent);
     agents::ModelScript script;
-    script.calls = {{{0, agents::ModelEventKind::Tool, {}, R"({"name":"read_file","arguments":{"path":"missing-tool-test-file"}})"}}};
+    script.calls = {{{0, agents::ModelEventKind::Tool, {}, R"({"name":"read","arguments":{"file_path":"missing-tool-test-file"}})"}}};
     const auto encoded = agents::encode_script(script);
     auto identity = *board.world->get<agents::Identity>(agent);
     identity.model = board.world->payloads().put(encoded.data(), encoded.size(), board.world->step_number());
@@ -53,7 +101,7 @@ TEST_CASE("agent tools: a missing file returns an error to the calling model") {
     CHECK(result.find("unavailable") == std::string::npos);
 }
 
-TEST_CASE("agent tools: write_file creates a board file") {
+TEST_CASE("agent tools: write creates a board file") {
     HostSettings settings = test_settings();
     settings.agent_program = DV_PLAYED_AGENT_PROCESS;
     AgentBoard board(settings);
@@ -64,7 +112,7 @@ TEST_CASE("agent tools: write_file creates a board file") {
     });
     REQUIRE(agent);
     agents::ModelScript script;
-    script.calls = {{{0, agents::ModelEventKind::Tool, {}, R"({"name":"write_file","arguments":{"path":"tools-output.txt","text":"saved content"}})"}}};
+    script.calls = {{{0, agents::ModelEventKind::Tool, {}, R"({"name":"write","arguments":{"file_path":"tools-output.txt","content":"saved content"}})"}}};
     const auto encoded = agents::encode_script(script);
     auto identity = *board.world->get<agents::Identity>(agent);
     identity.model = board.world->payloads().put(encoded.data(), encoded.size(), board.world->step_number());
