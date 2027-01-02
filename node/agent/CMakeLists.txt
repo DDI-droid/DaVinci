@@ -17,9 +17,7 @@ add_library(dv_code_process STATIC
   load_service.cpp
   loop.cpp
   machine_systems.cpp
-  model_claude.cpp
-  model_openai.cpp
-  model_transport.cpp
+  model_settings.cpp
   observer_turns.cpp
   once.cpp
   program.cpp
@@ -35,7 +33,7 @@ add_library(dv_code_process STATIC
 )
 target_include_directories(dv_code_process PUBLIC ${PROJECT_SOURCE_DIR}/node)
 find_package(Threads REQUIRED)
-target_link_libraries(dv_code_process PUBLIC dv_core dv_loader ${CMAKE_DL_LIBS} Threads::Threads CURL::libcurl nlohmann_json::nlohmann_json PRIVATE dv_warnings)
+target_link_libraries(dv_code_process PUBLIC dv_core dv_loader ${CMAKE_DL_LIBS} Threads::Threads nlohmann_json::nlohmann_json PRIVATE dv_warnings)
 
 # What links in here runs agents' code: it uses the library inside, so all of it is kept and exported, and code counts for one build only.
 add_library(dv_runs_agent_code INTERFACE)

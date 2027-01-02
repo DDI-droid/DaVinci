@@ -49,7 +49,8 @@ if(DV_WERROR)
 endif()
 
 include(cmake/Deps.cmake)
-if(DV_BUILD_CODE_PROCESS OR DV_BUILD_TESTS)
+# No iPad talks to a model.
+if(DV_BUILD_CODE_PROCESS OR (DV_BUILD_TESTS AND NOT IOS))
   include(cmake/ModelDeps.cmake)
 endif()
 
