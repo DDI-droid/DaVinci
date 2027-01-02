@@ -75,8 +75,10 @@ private:
     bool hangs();
     void ended(const std::string& how);
 
+    struct MakerPlace { std::string environment, file, address; };
     AgentCopies copies_;
     std::vector<std::string> command_;
+    MakerPlace claude_, openai_;
     std::chrono::milliseconds deadline_;
     const SessionState& session_;
     Restarts restarts_;

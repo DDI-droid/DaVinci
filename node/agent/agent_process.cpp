@@ -1,8 +1,11 @@
 #include "agent/agent_process.hpp"
 
 #include <algorithm>
+#include <cstdlib>
+#include <fstream>
 #include <utility>
 
+#include "agent/model.hpp"
 #include "davinci/copy.hpp"
 
 namespace dv::code_process {
@@ -31,7 +34,13 @@ std::vector<std::byte> without_library(const KeptSnippet& s) {
 
 AgentProcess::AgentProcess(const SharedWorld& world, std::vector<std::string> command, RestartSettings restart, std::chrono::milliseconds compile_deadline,
                            const SessionState& session)
-    : copies_(world), command_(std::move(command)), deadline_(compile_deadline), session_(session), restarts_(restart) {}
+    : copies_(world), command_(std::move(command)), deadline_(compile_deadline), session_(session), restarts_(restart) {
+    const auto get = [](const char* name) { const char* value = std::getenv(name); return value ? std::string(value) : std::string(); };
+    claude_ = {get("DV_CLAUDE_KEY_ENVIRONMENT"), get("DV_CLAUDE_KEY_FILE"), get("DV_CLAUDE_BASE_URL")};
+    openai_ = {get("DV_OPENAI_KEY_ENVIRONMENT"), get("DV_OPENAI_KEY_FILE"), get("DV_OPENAI_BASE_URL")};
+    ChildProcess::hide_environment(claude_.environment);
+    ChildProcess::hide_environment(openai_.environment);
+}
 
 void AgentProcess::start() {
     running_ = true;
@@ -59,7 +68,23 @@ void AgentProcess::poll() {
     if (process_ || !running_ || starting_ || !restarts_.due()) return;
     std::string error;
     process_ = ChildProcess::start(command_, copies_.files(), &error);
-    if (process_) return send_session();
+    if (process_) {
+        const auto route = [](const MakerPlace& place) {
+            agents::ModelRoute result;
+            result.base_url = place.address;
+            if (!place.file.empty() && place.environment.empty()) {
+                std::ifstream file(place.file, std::ios::binary);
+                if (file) std::getline(file, result.key);
+                if (!result.key.empty() && result.key.back() == '\r') result.key.pop_back();
+            } else if (place.file.empty() && !place.environment.empty()) {
+                if (const char* text = std::getenv(place.environment.c_str())) result.key = text;
+            }
+            return result;
+        };
+        const agents::ModelRoutes routes{route(claude_), route(openai_)};
+        process_->send(Msg::MakerSetup, agents::encode_model_routes(routes));
+        return send_session();
+    }
     restarts_.ended(Clock::now());
     on_crash(error);
 }

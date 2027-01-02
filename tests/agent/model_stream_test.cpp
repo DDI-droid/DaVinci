@@ -42,11 +42,10 @@ TEST_CASE("model streams: defaults and agent settings make separate models") {
 }
 
 TEST_CASE("model streams: a missing key reports an error without a network request") {
-    auto check = [](std::unique_ptr<Model> (*maker)(ModelSettings)) {
+    auto check = [](std::unique_ptr<Model> (*maker)(ModelSettings, ModelRoute)) {
         ModelSettings settings;
         settings.model = "fixture-model";
-        settings.key_file = "/a-path-that-does-not-exist-for-this-model-test/key";
-        auto model = maker(std::move(settings));
+        auto model = maker(std::move(settings), {});
         REQUIRE(model);
         ModelRequest request;
         request.input = 1;
@@ -73,11 +72,10 @@ TEST_CASE("model streams: a missing key reports an error without a network reque
 }
 
 TEST_CASE("model streams: cancellation fences queued events") {
-    auto check = [](std::unique_ptr<Model> (*maker)(ModelSettings)) {
+    auto check = [](std::unique_ptr<Model> (*maker)(ModelSettings, ModelRoute)) {
         ModelSettings settings;
         settings.model = "fixture-model";
-        settings.key_file = "/a-path-that-does-not-exist-for-this-model-test/key";
-        auto model = maker(std::move(settings));
+        auto model = maker(std::move(settings), {});
         REQUIRE(model);
         const auto call = model->start(ModelRequest{});
         REQUIRE(call);

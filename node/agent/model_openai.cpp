@@ -104,9 +104,9 @@ private:
 
 } // namespace
 
-std::unique_ptr<Model> openai_model(ModelSettings settings) {
+std::unique_ptr<Model> openai_model(ModelSettings settings, ModelRoute route) {
     settings.provider = "openai";
-    return streaming_model(std::move(settings), [] { return std::make_unique<OpenAIStream>(); });
+    return streaming_model(std::move(settings), std::move(route), [] { return std::make_unique<OpenAIStream>(); });
 }
 
 } // namespace dv::agents

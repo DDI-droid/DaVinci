@@ -23,25 +23,47 @@ namespace dv::agents {
 
 std::vector<std::byte> encode_model_settings(const ModelSettings& settings) {
     Writer out;
-    out.u32(0x314d5644);
+    out.u32(0x324d5644);
     out.str(settings.provider);
     out.str(settings.model);
     out.str(settings.effort);
     out.str(settings.instructions);
     out.str(settings.tools_json);
     out.str(settings.form_json);
-    out.str(settings.key_environment);
-    out.str(settings.key_file);
-    out.str(settings.base_url);
     return std::move(out.buf());
 }
 
-ModelFactory model_factory(ModelSettings defaults) {
-    return [defaults = std::move(defaults)](std::span<const std::byte> bytes) -> std::unique_ptr<Model> {
+std::vector<std::byte> encode_model_routes(const ModelRoutes& routes) {
+    Writer out;
+    out.str(routes.claude.key);
+    out.str(routes.claude.base_url);
+    out.str(routes.openai.key);
+    out.str(routes.openai.base_url);
+    return std::move(out.buf());
+}
+
+bool decode_model_routes(std::span<const std::byte> bytes, ModelRoutes& routes) {
+    Reader in(bytes);
+    auto read = [&](std::string& value) {
+        const auto [data, size] = in.bytes();
+        value.assign(size ? reinterpret_cast<const char*>(data) : "", size);
+    };
+    ModelRoutes parsed;
+    read(parsed.claude.key);
+    read(parsed.claude.base_url);
+    read(parsed.openai.key);
+    read(parsed.openai.base_url);
+    if (in.failed() || !in.done()) return false;
+    routes = std::move(parsed);
+    return true;
+}
+
+ModelFactory model_factory(ModelSettings defaults, std::shared_ptr<const ModelRoutes> routes) {
+    return [defaults = std::move(defaults), routes = std::move(routes)](std::span<const std::byte> bytes) -> std::unique_ptr<Model> {
         ModelSettings settings = defaults;
         if (!bytes.empty()) {
             Reader in(bytes);
-            if (in.u32() != 0x314d5644) return {};
+            if (in.u32() != 0x324d5644) return {};
             settings = {};
             auto read = [&](std::string& out) {
                 const auto [data, size] = in.bytes();
@@ -53,14 +75,11 @@ ModelFactory model_factory(ModelSettings defaults) {
             read(settings.instructions);
             read(settings.tools_json);
             read(settings.form_json);
-            read(settings.key_environment);
-            read(settings.key_file);
-            read(settings.base_url);
             if (in.failed() || !in.done()) return {};
         }
         if (settings.model.empty()) return {};
-        if (settings.provider == "claude") return claude_model(std::move(settings));
-        if (settings.provider == "openai") return openai_model(std::move(settings));
+        if (settings.provider == "claude") return claude_model(std::move(settings), routes ? routes->claude : ModelRoute{});
+        if (settings.provider == "openai") return openai_model(std::move(settings), routes ? routes->openai : ModelRoute{});
         return {};
     };
 }
@@ -112,6 +131,7 @@ struct Call {
     std::shared_ptr<Shared> owner;
     std::shared_ptr<const ModelRequest> request;
     std::shared_ptr<const ModelSettings> settings;
+    std::shared_ptr<const ModelRoute> route;
     StreamFactory factory;
     std::unique_ptr<ModelStream> stream;
     CURL* easy = nullptr;
@@ -151,18 +171,6 @@ struct Call {
         emit({ModelEventKind::End, {}, {}});
     }
 };
-
-bool missing_key(const ModelSettings& settings, std::string& value) {
-    if (!settings.key_file.empty()) {
-        std::ifstream file(settings.key_file, std::ios::binary);
-        if (!file) return true;
-        std::getline(file, value);
-        if (!value.empty() && value.back() == '\r') value.pop_back();
-    } else if (!settings.key_environment.empty()) {
-        if (const char* text = std::getenv(settings.key_environment.c_str())) value = text;
-    }
-    return value.empty();
-}
 
 std::string ca_file() {
     if (const char* named = std::getenv("SSL_CERT_FILE"); named && *named) return named;
@@ -313,9 +321,9 @@ private:
     }
     void begin(const std::shared_ptr<Call>& call) {
         if (call->cancelled) { call->finish(); return; }
-        std::string key;
-        if (missing_key(*call->settings, key)) {
-            call->error("The model key is missing; set the named environment variable or file.");
+        std::string key = call->route->key;
+        if (key.empty()) {
+            call->error("The model key is missing; configure it at node startup.");
             call->finish();
             return;
         }
@@ -336,7 +344,7 @@ private:
         ++call->tries;
         call->easy = curl_easy_init();
         if (!call->easy) { call->error("The model connection could not be started."); call->finish(); return; }
-        std::string base = call->settings->base_url;
+        std::string base = call->route->base_url;
         if (base.empty()) base = call->settings->provider == "claude" ? "https://api.anthropic.com" : "https://api.openai.com";
         CURLU* parsed = curl_url();
         char *scheme = nullptr, *host = nullptr, *user = nullptr;
@@ -471,8 +479,9 @@ private:
 
 class StreamingModel final : public Model {
 public:
-    StreamingModel(ModelSettings settings, StreamFactory factory)
-        : settings_(std::make_shared<const ModelSettings>(std::move(settings))), factory_(std::move(factory)), shared_(std::make_shared<Shared>()) {}
+    StreamingModel(ModelSettings settings, ModelRoute route, StreamFactory factory)
+        : settings_(std::make_shared<const ModelSettings>(std::move(settings))), route_(std::make_shared<const ModelRoute>(std::move(route))),
+          factory_(std::move(factory)), shared_(std::make_shared<Shared>()) {}
     ~StreamingModel() override {
         std::vector<uint64_t> calls;
         { std::lock_guard lock(shared_->mutex); for (const auto& [id, call] : shared_->calls) { (void)call; calls.push_back(id); } }
@@ -484,6 +493,7 @@ public:
         call->owner = shared_;
         call->request = std::move(request);
         call->settings = settings_;
+        call->route = route_;
         call->factory = factory_;
         {
             std::lock_guard lock(shared_->mutex);
@@ -512,14 +522,15 @@ public:
     bool active() const override { std::lock_guard lock(shared_->mutex); return !shared_->calls.empty() || !shared_->events.empty(); }
 private:
     std::shared_ptr<const ModelSettings> settings_;
+    std::shared_ptr<const ModelRoute> route_;
     StreamFactory factory_;
     std::shared_ptr<Shared> shared_;
 };
 
 } // namespace
 
-std::unique_ptr<Model> streaming_model(ModelSettings settings, StreamFactory factory) {
-    return std::make_unique<StreamingModel>(std::move(settings), std::move(factory));
+std::unique_ptr<Model> streaming_model(ModelSettings settings, ModelRoute route, StreamFactory factory) {
+    return std::make_unique<StreamingModel>(std::move(settings), std::move(route), std::move(factory));
 }
 
 } // namespace dv::agents

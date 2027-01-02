@@ -125,9 +125,9 @@ private:
 
 } // namespace
 
-std::unique_ptr<Model> claude_model(ModelSettings settings) {
+std::unique_ptr<Model> claude_model(ModelSettings settings, ModelRoute route) {
     settings.provider = "claude";
-    return streaming_model(std::move(settings), [] { return std::make_unique<ClaudeStream>(); });
+    return streaming_model(std::move(settings), std::move(route), [] { return std::make_unique<ClaudeStream>(); });
 }
 
 } // namespace dv::agents
