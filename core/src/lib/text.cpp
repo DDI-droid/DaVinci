@@ -119,6 +119,14 @@ void set_text(World& w, Id id, std::string_view utf8) {
     w.set(id, *t);
 }
 
+// By their hash, so the words needn't be here.
+bool set_if_unchanged(World& w, Id id, std::string_view before, std::string_view after) {
+    const Text* t = w.get<Text>(id);
+    if (!t || !(t->utf8 ? t->utf8 == content_hash(before.data(), before.size()) : before.empty())) return false;
+    set_text(w, id, after);
+    return true;
+}
+
 void set_style(World& w, Id id, const Style& style) {
     std::optional<Text> t = w.read<Text>(id);
     if (!t) return;

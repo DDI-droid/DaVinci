@@ -51,6 +51,7 @@ add_executable(dv_tests
   sync_units_test.cpp
   text_test.cpp
   tree_systems_test.cpp
+  trial_test.cpp
   video_test.cpp
   world_test.cpp
 )

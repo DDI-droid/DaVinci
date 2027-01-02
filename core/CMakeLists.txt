@@ -80,6 +80,7 @@ add_library(dv_core STATIC
   src/lib/trackpad.cpp
   src/lib/tree_sync.cpp
   src/lib/tree_systems.cpp
+  src/lib/trial.cpp
   src/lib/vendor_impl.cpp
   src/lib/video_file.cpp
   src/lib/wires.cpp

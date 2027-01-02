@@ -27,6 +27,7 @@
 #include "davinci/payloads.hpp"
 #include "davinci/steady.hpp"
 #include "davinci/sync.hpp"
+#include "store_fields.hpp"
 
 namespace dv {
 
@@ -80,21 +81,6 @@ struct Noted {
 constexpr uint64_t kWhole = ~uint64_t(0);
 constexpr uint64_t bit_of(uint32_t field) { return uint64_t(1) << std::min(field, 63u); }
 
-// Calls f(bit, offset, size) for each field of a type; one that names none counts as one field.
-template <class F> void each_field(const TypeInfo& t, F&& f) {
-    if (!t.fields.n && t.size) f(uint64_t(1), 0u, t.size);
-    for (uint32_t k = 0; k < t.fields.n; ++k) f(bit_of(k), t.fields[k].offset, t.fields[k].size * t.fields[k].count);
-}
-
-std::vector<TypeId> components_of(const Store& s, Id id) {
-    const Table& t = s.tables[s.loc(id)->table];
-    std::vector<TypeId> out(t.types, t.types + t.ntypes);
-    if (s.may_have_sparse(id))
-        for (size_t i = 0; i < s.pools.n; ++i)
-            if (s.pool_get(s.pools[i], id)) out.push_back(s.pools[i].type);
-    return out;
-}
-
 // The layout that t took the place of, if it did.
 TypeId replaced_by(const Store& s, TypeId t) {
     for (TypeId old = 0; old < t; ++old)
@@ -113,12 +99,6 @@ template <class T, uint64_t N> bool read_on(const Ring<T, N>& list, uint64_t& fr
     const bool all = list.reached.load() - from <= N;
     from = end;
     return all;
-}
-
-void forget_marks(Store& s) {
-    s.drain_changes([](Id, TypeId, const void*) {});
-    s.drain_log([](const StructOp&) {});
-    s.drain_orphans([](const Orphan&) {});
 }
 
 // What was handed in and isn't on the board yet. In two halves, so a field handed in over and over still leaves the older one.
@@ -391,11 +371,7 @@ void Copy::next_ids() {
 void Copy::same_types() {
     while (theirs_.type_count() < mine_.type_count()) {
         const TypeId t = TypeId(theirs_.type_count());
-        Writer out;
-        sync::write_typedef(mine_, t, out);
-        Reader in(out.buf());
-        TypeId number;
-        DV_CHECK(theirs_.register_type(sync::read_typedef(in, number)) == t, "a copy's two stores number their types alike");
+        DV_CHECK(theirs_.register_type(desc_of(mine_, t)) == t, "a copy's two stores number their types alike");
         const TypeId old = replaced_by(theirs_, t);
         if (old == kNoType) continue;
         last_->convert_values(old, t);
@@ -715,8 +691,8 @@ void Copy::merge_value(Id id, TypeId t, bool has, const std::byte* value) {
         theirs_.add(id, t, value);
         return;
     }
-    each_field(type, [&](uint64_t bit, uint32_t at, uint32_t size) {
-        if (flying & bit) return;
+    each_field(type, [&](uint32_t field, uint32_t at, uint32_t size) {
+        if (flying & bit_of(field)) return;
         if (!std::memcmp(now + at, had + at, size)) std::memcpy(now + at, value + at, size);
         std::memcpy(had + at, value + at, size);
     });
@@ -964,10 +940,10 @@ void Copy::hand_value(Id id, TypeId t) {
     std::vector<Gap> runs;
     uint64_t fields = 0;
     if (had) {
-        each_field(type, [&](uint64_t bit, uint32_t at, uint32_t size) {
+        each_field(type, [&](uint32_t field, uint32_t at, uint32_t size) {
             if (!std::memcmp(now + at, had + at, size)) return;
             std::memcpy(had + at, now + at, size);
-            fields |= bit;
+            fields |= bit_of(field);
             if (!runs.empty() && runs.back().offset + runs.back().size == at) runs.back().size += size;
             else runs.push_back({at, size});
         });

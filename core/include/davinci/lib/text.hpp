@@ -102,6 +102,8 @@ Hash128 add_font(World& w, const void* data, size_t n);
 
 Id create(World& w, std::string_view utf8, Hash128 font, const Style& style = {}, const Placement& at = {}, Id parent = {});
 void set_text(World& w, Id id, std::string_view utf8);
+// Sets the text if it still says `before`; else false, and it stays as somebody left it meanwhile.
+bool set_if_unchanged(World& w, Id id, std::string_view before, std::string_view after);
 void set_style(World& w, Id id, const Style& style);
 std::string get_text(World& w, Id id);
 // Lays the text out and stores it; the library does this for changed elements in this machine's tree.
