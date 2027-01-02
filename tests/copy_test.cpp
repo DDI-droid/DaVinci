@@ -450,8 +450,8 @@ TEST_CASE("async: run-once code that takes queries is told from a system beside 
     copy([](World& w) { keep_edits(w); });
     CHECK(edits_on(copy).empty());
     const Author agent{kLocalDevice, 3};
-    board->system("glows", [](Query<Look, const Count> q) { q.each([](Look& l, const Count&) { l.light += 1; }); }, HowOften{}, agent);
-    board->system("grow", [](Query<Look, const t::Pos> q) { q.each([](Look& l, const t::Pos&) { l.size = 5; }); }, once(), agent);
+    board->system("glows", [](Query<Look, const Count> q) { q.each([](Handle, Look& l, const Count&) { l.light += 1; }); }, HowOften{}, agent);
+    board->system("grow", [](Query<Look, const t::Pos> q) { q.each([](Handle, Look& l, const t::Pos&) { l.size = 5; }); }, once(), agent);
     board->step();
     const std::vector<Edit> edits = edits_on(copy);
     CHECK(edits.size() == 1);
