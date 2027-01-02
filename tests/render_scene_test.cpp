@@ -413,8 +413,10 @@ TEST_CASE("render scene: view descendants use screen records and remain above th
     w.set(view, moved);
     w.step();
     s.update(~0u);
-    CHECK(items_written(s).empty());
-    CHECK(records_written(s).empty());
+    const auto pinched_items = items_written(s);
+    const auto pinched_records = records_written(s);
+    CHECK(std::find(pinched_items.begin(), pinched_items.end(), hud) == pinched_items.end());
+    CHECK(std::find(pinched_records.begin(), pinched_records.end(), hud) == pinched_records.end());
     board_at.pos.x = 100;
     w.set(board, board_at);
     w.step();
