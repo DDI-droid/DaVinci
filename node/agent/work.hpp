@@ -22,7 +22,7 @@ struct Work {
 Id send_named(World& w, Id main, Id interaction, std::string_view name, std::string_view text);
 bool stop_named(World& w, Id interaction, std::string_view name);
 
-// The tool dispatcher calls these for a worker; neither performs an outside action.
+// For the tool dispatcher to call for a worker; neither performs an outside action.
 bool finish(World& w, Id work, std::string_view report);
 enum class OutsideState : uint8_t { Waits, Asked, Checking, Done, Declined };
 struct Outside {
