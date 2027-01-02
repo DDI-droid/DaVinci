@@ -68,6 +68,31 @@ TEST_CASE("hud: a pointer reaches the view control before the board") {
     CHECK((r.raw_phases(board) == std::vector<Phase>{Phase::Down, Phase::Up}));
 }
 
+TEST_CASE("hud: a screen tap selects a tool at a distant camera") {
+    Rig r;
+    LocalHolds holds(*r.w);
+    install(*r.router, holds);
+    Id tool = r.w->create();
+    Id control = r.box(10, 20, 30, 40, r.viewer);
+    r.w->set(control, hud::ToolChoice{tool});
+    r.w->set(control, Gestures{gesture_bit(GestureKind::Tap)});
+    ViewState view;
+    view.camera = {9007199254740992.0, 9007199254740992.0, 0};
+    view.zoom = 0.01f;
+    r.w->set(r.viewer, view);
+    r.settle();
+    Input down = pointer(1, Phase::Down, 0, 0);
+    down.screen = {15, 25};
+    down.at = {view.camera.x, view.camera.y};
+    Input up = down;
+    up.phase = Phase::Up;
+    r.feed(down);
+    r.feed(up);
+    const ActiveTool* selected = r.w->get<ActiveTool>(r.viewer);
+    REQUIRE(selected);
+    CHECK(selected->tool == tool);
+}
+
 TEST_CASE("hud: voice is local and not saved") {
     Rig r;
     const TypeId type = r.w->type<hud::Voice>();
