@@ -26,6 +26,17 @@ else()
   target_compile_definitions(dv_blake3 PRIVATE BLAKE3_NO_SSE2 BLAKE3_NO_SSE41 BLAKE3_NO_AVX2 BLAKE3_NO_AVX512)
 endif()
 
+# FTXUI 7.0.3 (MIT) supplies the terminal and its screen buffer.
+if(DV_BUILD_TESTS OR (DV_BUILD_NODE AND DV_BUILD_CODE_PROCESS))
+  include(FetchContent)
+  set(FTXUI_ENABLE_INSTALL OFF CACHE BOOL "" FORCE)
+  FetchContent_Declare(ftxui
+    GIT_REPOSITORY https://github.com/ArthurSonzogni/FTXUI.git
+    GIT_TAG v7.0.3
+    GIT_SHALLOW ON)
+  FetchContent_MakeAvailable(ftxui)
+endif()
+
 # Test-only dependencies are fetched at configure time at pinned versions.
 if(DV_BUILD_TESTS OR DV_BUILD_BENCH)
   include(FetchContent)

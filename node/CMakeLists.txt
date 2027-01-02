@@ -119,7 +119,7 @@ if(DV_BUILD_CODE_PROCESS)
     target_link_libraries(davinci-node PRIVATE dv_code_process)
     target_compile_definitions(davinci-node PRIVATE DV_CODE_PROCESS=1 DV_CODE_PROCESS_PROGRAM="$<TARGET_FILE:davinci-code-process>"
                                DV_AGENT_PROCESS_PROGRAM="$<TARGET_FILE:davinci-agent-process>")
-    add_dependencies(davinci-node davinci-code-process davinci-agent-process davinci-clang dv_python_package)
+    add_dependencies(davinci-node davinci-code-process davinci-agent-process davinci-clang davinci dv_python_package)
   endif()
 endif()
 
