@@ -37,7 +37,7 @@ bool wait(World& w, Id entity, double seconds = kForever);
 // The same for anything on the copy.
 bool wait(World& w, double seconds = kForever);
 
-// From now on each pull keeps what agents changed by their own hand; asked for before the first pull, which gives none.
+// From now on each pull keeps what agents changed by their own hand; the first one of a copy, which brings the whole board, none.
 void keep_edits(World& w);
 // Those the pulls since the last call brought.
 std::vector<Edit> take_edits(World& w);

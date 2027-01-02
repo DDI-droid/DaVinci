@@ -155,16 +155,18 @@ TEST_CASE("work: separately written review and notification records survive rest
 
 TEST_CASE("work: structured turns are validated before applying anything") {
     agents::work::Turn turn;
-    const std::string person = R"({"say":"Okay","send":[{"work":"sun","text":"Make a sun"}],"act":[{"op":"set","id":"clock","values":{"colour":"yellow"}}],"remember":["ask first"],"drop":[],"stop":[]})";
+    const std::string person = R"({"say":"Okay","send":[{"work":"sun","text":"Make a sun"}],"act":[{"op":"set","id":"#17","field":"Placement.pos","value":"10, 20, 0"}],"remember":["ask first"],"drop":[],"stop":[]})";
     REQUIRE(agents::work::parse_turn(person, false, turn));
     CHECK(turn.say == "Okay");
     REQUIRE(turn.send.size() == 1);
     CHECK(turn.send[0].text == "Make a sun");
     REQUIRE(turn.act.size() == 1);
-    CHECK(turn.act[0].values_json == R"({"colour":"yellow"})");
+    CHECK(turn.act[0].id == "#17");
+    CHECK(turn.act[0].field == "Placement.pos");
+    CHECK(turn.act[0].value == "10, 20, 0");
     CHECK_FALSE(agents::work::parse_turn(person, true, turn));
     CHECK(turn.say == "Okay");
-    CHECK_FALSE(agents::work::parse_turn(R"({"say":"bad","send":[],"act":[{"op":"create","id":"x"}],"remember":[],"drop":[],"stop":[]})", false, turn));
+    CHECK_FALSE(agents::work::parse_turn(R"({"say":"bad","send":[],"act":[{"op":"create","id":"x","field":"","value":""}],"remember":[],"drop":[],"stop":[]})", false, turn));
     CHECK_FALSE(agents::work::parse_turn(R"({"say":"bad","send":[],"act":[{"op":"set","id":"x"}],"remember":[],"drop":[],"stop":[]})", false, turn));
     CHECK_FALSE(agents::work::parse_turn(R"({"say":"bad","send":[],"act":[],"remember":[],"drop":[],"stop":[],"extra":0})", false, turn));
     REQUIRE(agents::work::parse_turn(R"({"say":"Done","send":[]})", true, turn));

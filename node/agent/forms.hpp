@@ -9,7 +9,8 @@
 namespace dv::agents::work {
 
 struct Send { std::string work, text; };
-struct Act { std::string op, id, values_json; };
+// field and value as the board's text has them: "Placement.pos", "10, 20, 0"; empty for a delete.
+struct Act { std::string op, id, field, value; };
 // What the interaction agent does at once.
 struct Turn {
     std::string say;

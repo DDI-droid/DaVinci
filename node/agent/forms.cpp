@@ -1,7 +1,9 @@
 #include "agent/forms.hpp"
 
 #include <limits>
+#include <string>
 #include <utility>
+#include <vector>
 
 #include <nlohmann/json.hpp>
 
@@ -46,12 +48,14 @@ bool parse_turn(std::string_view text, bool news, Turn& turn) {
         if (!value.contains("act") || !value["act"].is_array() || !value.contains("remember") ||
             !value.contains("drop") || !value.contains("stop")) return false;
         for (const auto& item : value["act"]) {
-            if (!only(item, {"op", "id", "values"}) || !item.contains("op") || !item["op"].is_string() ||
-                !item.contains("id") || !item["id"].is_string()) return false;
-            const std::string op = item["op"].get<std::string>();
-            if (op != "set" && op != "delete") return false;
-            if ((op == "set" && !item.contains("values")) || (item.contains("values") && !item["values"].is_object())) return false;
-            result.act.push_back({op, item["id"].get<std::string>(), item.contains("values") ? item["values"].dump() : ""});
+            if (!only(item, {"op", "id", "field", "value"}) || item.size() != 4) return false;
+            std::vector<std::string> parts;
+            for (const char* part : {"op", "id", "field", "value"}) {
+                if (!item.contains(part) || !item[part].is_string()) return false;
+                parts.push_back(item[part].get<std::string>());
+            }
+            if (parts[0] != "set" && parts[0] != "delete") return false;
+            result.act.push_back({parts[0], parts[1], parts[2], parts[3]});
         }
         if (!strings(value["remember"], result.remember) || !strings(value["drop"], result.drop) || !strings(value["stop"], result.stop)) return false;
     }
@@ -68,8 +72,8 @@ std::string interaction_form(bool news) {
     Json required = Json::array({"say", "send"});
     if (!news) {
         properties["act"] = {{"type", "array"}, {"items", {{"type", "object"}, {"additionalProperties", false},
-            {"properties", {{"op", {{"type", "string"}, {"enum", Json::array({"set", "delete"})}}}, {"id", string}, {"values", {{"type", "object"}}}}},
-            {"required", Json::array({"op", "id"})}}}};
+            {"properties", {{"op", {{"type", "string"}, {"enum", Json::array({"set", "delete"})}}}, {"id", string}, {"field", string}, {"value", string}}},
+            {"required", Json::array({"op", "id", "field", "value"})}}}};
         properties["remember"] = properties["drop"] = properties["stop"] = strings;
         for (const char* name : {"act", "remember", "drop", "stop"}) required.push_back(name);
     }
