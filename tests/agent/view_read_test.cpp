@@ -41,5 +41,28 @@ TEST_CASE("agent view read: independent newest-first pages stop at the requested
     CHECK(third.entries[0].call == 2);
     CHECK_FALSE(bool(third.next));
     const Page other = read(*w, agent, {}, stop, 2);
+    REQUIRE(other.entries.size() == 2);
     CHECK(other.entries[0].id == first.entries[0].id);
+}
+
+TEST_CASE("agent view read: large entry is sent without truncation in bounded parts") {
+    auto w = test_world(0);
+    const Id agent = w->create({}, agents::Identity{});
+    const std::string text(140000, 'x');
+    const Hash128 hash = w->payloads().put(text.data(), text.size(), w->step_number());
+    const Id entry = w->create(agent, agents::Entry{{}, agent, 0, hash, uint8_t(agents::Kind::Answer)});
+    w->set(agent, agents::History{entry, 1});
+    std::string joined;
+    Id next;
+    size_t offset = 0;
+    for (int i = 0; i < 3; ++i) {
+        const Page page = read(*w, agent, next, {}, 20, offset);
+        REQUIRE(page.entries.size() == 1);
+        CHECK(page.entries[0].text.size() <= 65536);
+        joined += page.entries[0].text;
+        next = page.next;
+        offset = page.next_offset;
+    }
+    CHECK(joined == text);
+    CHECK_FALSE(bool(next));
 }
