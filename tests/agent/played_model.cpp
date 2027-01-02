@@ -17,6 +17,7 @@ std::vector<std::byte> encode_script(const ModelScript& script) {
     out.str(script.trace_file);
     out.str(script.resume_after);
     out.u32(script.resume_call);
+    out.u32(script.fail_starts);
     out.u32(uint32_t(script.calls.size()));
     for (const auto& call : script.calls) {
         out.u32(uint32_t(call.size()));
@@ -44,6 +45,7 @@ bool decode_script(std::span<const std::byte> bytes, ModelScript& script) {
     read_string(result.trace_file);
     read_string(result.resume_after);
     result.resume_call = in.u32();
+    result.fail_starts = in.u32();
     const uint32_t calls = in.u32();
     if (in.failed() || calls > 1024) return false;
     result.calls.resize(calls);
@@ -57,7 +59,7 @@ bool decode_script(std::span<const std::byte> bytes, ModelScript& script) {
             piece.target = in.id();
             read_string(piece.text);
             piece.gate = in.u64();
-            if (in.failed() || kind > uint8_t(ModelEventKind::End)) return false;
+            if (in.failed() || kind > uint8_t(ModelEventKind::Reasoning)) return false;
             piece.kind = ModelEventKind(kind);
             call.push_back(std::move(piece));
         }
@@ -76,14 +78,15 @@ public:
     explicit Played(ModelScript script) : script_(std::move(script)) {}
     uint64_t start(const ModelRequest& request) override {
         if (script_.calls.empty()) return 0;
+        const auto now = Clock::now();
+        if (!script_.trace_file.empty()) std::ofstream(script_.trace_file, std::ios::app) << "start "
+            << std::chrono::duration_cast<std::chrono::nanoseconds>(now.time_since_epoch()).count() << ' ' << request.input << ' ' << request.conversations.size() << '\n';
+        if (failed_starts_ < script_.fail_starts) { ++failed_starts_; return 0; }
         const uint64_t id = ++next_;
         uint64_t index = request.input ? request.input - 1 : 0;
         if (!script_.resume_after.empty() && std::any_of(request.entries.begin(), request.entries.end(), [&](const auto& entry) { return entry.text == script_.resume_after; }))
             index = script_.resume_call;
-        const auto now = Clock::now();
         calls_.push_back({id, std::make_shared<const ModelRequest>(request), size_t(index % script_.calls.size()), 0, now, false});
-        if (!script_.trace_file.empty()) std::ofstream(script_.trace_file, std::ios::app) << "start "
-            << std::chrono::duration_cast<std::chrono::nanoseconds>(now.time_since_epoch()).count() << ' ' << request.input << ' ' << request.conversations.size() << '\n';
         return id;
     }
     void cancel(uint64_t id) override { for (auto& call : calls_) if (call.id == id) call.cancelled = true; }
@@ -113,6 +116,7 @@ public:
 private:
     ModelScript script_;
     uint64_t next_ = 0, gate_ = 0;
+    uint32_t failed_starts_ = 0;
     std::vector<Call> calls_;
 };
 

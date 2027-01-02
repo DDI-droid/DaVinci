@@ -1,0 +1,58 @@
+#include <chrono>
+#include <thread>
+#include <utility>
+#include <vector>
+
+#include <doctest/doctest.h>
+
+#include "agent/model.hpp"
+
+using namespace dv::agents;
+
+TEST_CASE("model streams: a missing key reports an error without a network request") {
+    auto check = [](std::unique_ptr<Model> (*maker)(ModelSettings)) {
+        ModelSettings settings;
+        settings.model = "fixture-model";
+        settings.key_file = "/a-path-that-does-not-exist-for-this-model-test/key";
+        auto model = maker(std::move(settings));
+        REQUIRE(model);
+        ModelRequest request;
+        request.input = 1;
+        const auto call = model->start(request);
+        REQUIRE(call);
+        std::vector<ModelEvent> events;
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+        while (model->active() && std::chrono::steady_clock::now() < deadline) {
+            auto next = model->poll();
+            events.insert(events.end(), next.begin(), next.end());
+            if (model->active()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        auto next = model->poll();
+        events.insert(events.end(), next.begin(), next.end());
+        REQUIRE_FALSE(model->active());
+        REQUIRE(events.size() == 2);
+        CHECK(events[0].call == call);
+        CHECK(events[0].piece.kind == ModelEventKind::Error);
+        CHECK(events[0].piece.text.find("key") != std::string::npos);
+        CHECK(events[1].piece.kind == ModelEventKind::End);
+    };
+    SUBCASE("Claude") { check(claude_model); }
+    SUBCASE("OpenAI") { check(openai_model); }
+}
+
+TEST_CASE("model streams: cancellation fences queued events") {
+    auto check = [](std::unique_ptr<Model> (*maker)(ModelSettings)) {
+        ModelSettings settings;
+        settings.model = "fixture-model";
+        settings.key_file = "/a-path-that-does-not-exist-for-this-model-test/key";
+        auto model = maker(std::move(settings));
+        REQUIRE(model);
+        const auto call = model->start(ModelRequest{});
+        REQUIRE(call);
+        model->cancel(call);
+        CHECK(model->poll().empty());
+        CHECK_FALSE(model->active());
+    };
+    SUBCASE("Claude") { check(claude_model); }
+    SUBCASE("OpenAI") { check(openai_model); }
+}

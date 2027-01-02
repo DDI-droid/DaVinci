@@ -11,9 +11,11 @@
 
 namespace dv::agents {
 
-enum class ModelEventKind : uint8_t { Text, Tool, Speech, Message, Error, End };
-struct ModelPiece { ModelEventKind kind = ModelEventKind::Text; Id target; std::string text; };
-struct Line { Id previous, from; uint64_t call = 0; uint8_t kind = 0; std::string text; };
+enum class ModelEventKind : uint8_t { Text, Tool, Speech, Message, Error, End, Reasoning };
+struct ProviderState { std::string provider, data; };
+struct ModelPiece { ModelEventKind kind = ModelEventKind::Text; Id target; std::string text; ProviderState state; };
+struct ModelPicture { std::string media_type; std::vector<std::byte> bytes; };
+struct Line { Id previous, from; uint64_t call = 0; uint8_t kind = 0; std::string text; std::vector<ModelPicture> pictures; ProviderState state; };
 struct ConversationSnapshot { Id interaction, history; std::vector<Line> entries; std::string words; bool talking = false; };
 struct ModelRequest {
     uint64_t input = 0;
@@ -22,7 +24,8 @@ struct ModelRequest {
     std::vector<ConversationSnapshot> conversations;
     std::string words;
 };
-struct ModelEvent { uint64_t call = 0; std::shared_ptr<const ModelRequest> request; ModelPiece piece; };
+struct ModelUsage { uint64_t fresh = 0, cached = 0, written = 0, output = 0; bool available = false; };
+struct ModelEvent { uint64_t call = 0; std::shared_ptr<const ModelRequest> request; ModelPiece piece; ModelUsage usage; };
 
 class Model {
 public:
@@ -32,6 +35,16 @@ public:
     virtual std::vector<ModelEvent> poll() = 0;
     virtual bool active() const = 0;
 };
+
+struct ModelSettings {
+    // Tool schemas use objects with name, description and input_schema.
+    std::string provider, model, effort, instructions, tools_json;
+    std::string key_environment, key_file, base_url;
+};
+
+std::vector<std::byte> encode_model_settings(const ModelSettings& settings);
+std::unique_ptr<Model> claude_model(ModelSettings settings);
+std::unique_ptr<Model> openai_model(ModelSettings settings);
 
 using ModelFactory = std::function<std::unique_ptr<Model>(std::span<const std::byte>)>;
 
