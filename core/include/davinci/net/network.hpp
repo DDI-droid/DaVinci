@@ -68,6 +68,8 @@ public:
     const std::string& error() const { return error_; }
     // The main node turned this machine away because it isn't paired, or no longer is: it needs a new code for its cluster.
     bool not_paired() const { return not_paired_; }
+    // Keys of peers whose board connections are up, in order and without duplicates.
+    std::vector<std::string> connected_peers() const;
     // The key hook for a machine's stack: a main node without a list takes every key; another machine takes only the keys it reaches.
     static PeerKeyHook peer_hook(bool main);
     // The key hook for a main node's stack: the keys on its list, which it reads again for one that isn't, as that may have been paired a moment ago.

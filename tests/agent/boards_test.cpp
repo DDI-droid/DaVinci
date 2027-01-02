@@ -195,6 +195,91 @@ Opening watch(quic_test::Machine& pad, Clock::time_point began, size_t strokes) 
 
 } // namespace
 
+TEST_CASE("cluster list: a new link receives an initial snapshot without asking") {
+    const Cluster cluster;
+    const Node node({}, cluster.log, kCompileMs, kForIPads);
+    Asking arriving(pairing_in(cluster.log), kOne);
+    REQUIRE(within(kPatience, [&] {
+        while (auto news = arriving.link.poll()) {
+            if (news->number != 0) continue;
+            const auto found = std::find_if(news->machines.begin(), news->machines.end(), [](const auto& machine) {
+                return machine.kind == dv::MachineKind::IPad && machine.connected;
+            });
+            if (found != news->machines.end()) return true;
+        }
+        return false;
+    }));
+}
+
+TEST_CASE("cluster list: another iPad comes and goes") {
+    const Cluster cluster;
+    const Node node({}, cluster.log, kCompileMs, kForIPads);
+    Asking watcher(pairing_in(cluster.log), kAsker);
+    REQUIRE(watcher.answer(watcher.link.list()));
+    {
+        Asking arriving(pairing_in(cluster.log), kOne);
+        REQUIRE(arriving.answer(arriving.link.list()));
+        std::optional<dv::net::Answer> news;
+        REQUIRE(within(kPatience, [&] {
+            while (auto next = watcher.link.poll()) {
+                if (next->number != 0) continue;
+                const auto online = std::count_if(next->machines.begin(), next->machines.end(), [](const auto& m) {
+                    return m.kind == dv::MachineKind::IPad && m.connected;
+                });
+                if (online == 2) { news = std::move(next); return true; }
+            }
+            return false;
+        }));
+        REQUIRE(news);
+        REQUIRE_FALSE(news->machines.empty());
+        CHECK(news->machines.front().main);
+        CHECK(news->machines.front().connected);
+    }
+    REQUIRE(within(kPatience, [&] {
+        while (auto news = watcher.link.poll()) {
+            if (news->number != 0) continue;
+            const auto away = std::count_if(news->machines.begin(), news->machines.end(), [](const auto& m) {
+                return m.kind == dv::MachineKind::IPad && !m.connected && m.since_ms > 0;
+            });
+            if (away == 1) return true;
+        }
+        return false;
+    }));
+}
+
+TEST_CASE("cluster list: a board reports who has it open") {
+    const Cluster cluster;
+    const Node node({}, cluster.log, kCompileMs, kForIPads);
+    Asking watcher(pairing_in(cluster.log), kAsker);
+    const std::uint64_t board = watcher.make("Studio");
+    std::string key;
+    {
+        Pad pad(pairing_in(cluster.log), {}, 0, kOne, nullptr, board);
+        REQUIRE(joined(pad));
+        REQUIRE(within(kPatience, [&] {
+            pad.w().step();
+            while (auto news = watcher.link.poll()) {
+                if (news->number != 0) continue;
+                for (const auto& machine : news->machines) {
+                    if (machine.kind == dv::MachineKind::IPad && std::find(machine.boards.begin(), machine.boards.end(), board) != machine.boards.end()) {
+                        key = machine.key;
+                        return true;
+                    }
+                }
+            }
+            return false;
+        }));
+    }
+    REQUIRE(within(kPatience, [&] {
+        while (auto news = watcher.link.poll()) {
+            if (news->number != 0) continue;
+            for (const auto& machine : news->machines)
+                if (machine.key == key && machine.boards.empty()) return true;
+        }
+        return false;
+    }));
+}
+
 TEST_CASE("boards: two run at once with an iPad on each, and nothing of one reaches the other") {
     const Cluster cluster;
     const Node node({}, cluster.log, kCompileMs, kForIPads);

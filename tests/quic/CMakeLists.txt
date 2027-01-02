@@ -7,6 +7,7 @@ add_executable(dv_quic_tests
   basic_test.cpp
   board_door_test.cpp
   board_id_test.cpp
+  cluster_list_test.cpp
   create_test.cpp
   drawing_size_test.cpp
   drop_test.cpp

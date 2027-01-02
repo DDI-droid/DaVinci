@@ -32,20 +32,29 @@ public:
     void tell(const net::Answer& news);
     // Whether it is another node, which joins the boards that run and opens none.
     bool is_node(net::LinkId device) const;
+    // Every paired device, including those away; times start when this process observes a change.
+    std::vector<net::ClusterMachine> machines(const std::function<std::vector<std::uint64_t>(const std::string&)>& boards_for);
     const net::QuicStack& stack() const { return stack_; }
 
 private:
     struct Device {
         std::string key;
-        bool paired = false;
+        bool paired = false, connected = false, needs_initial = true;
+        std::vector<std::byte> pending;
         net::MessageReader reader;
     };
     bool hear(net::LinkId link, Device& device);
 
+    struct Presence {
+        bool connected = false;
+        std::int64_t since_ms = 0;
+    };
+    std::unordered_map<std::string, Presence> presence_;
     pairing::Paired& paired_;
     Asked asked_;
     net::QuicStack stack_;
     std::unordered_map<net::LinkId, Device> devices_;
+    std::vector<std::byte> latest_;
 };
 
 } // namespace dv::node_process
