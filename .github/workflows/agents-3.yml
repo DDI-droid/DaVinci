@@ -1,0 +1,24 @@
+name: agents-3-models-x64
+
+on:
+  push: {}
+  workflow_dispatch: {}
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: Toolchain
+        run: |
+          sudo apt-get update -qq -o Acquire::Retries=3
+          sudo apt-get install -y -qq ninja-build libssl-dev
+      - name: Configure
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DDV_WERROR=ON -DDV_BUILD_BENCH=OFF -DDV_BUILD_NODE=OFF
+      - name: Build
+        run: cmake --build build --target dv_tests -j 4
+      - name: Tests
+        run: ./build/tests/dv_tests --duration=true
