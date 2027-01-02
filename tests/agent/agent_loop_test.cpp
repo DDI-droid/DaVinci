@@ -1,10 +1,12 @@
 #include <algorithm>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <ctime>
 #include <fstream>
 #include <optional>
 #include <sstream>
+#include <thread>
 #include <doctest/doctest.h>
 #include <signal.h>
 #include <sys/wait.h>
@@ -12,6 +14,7 @@
 
 #include "agent_board.hpp"
 #include "agent/agents.hpp"
+#include "agent/child_process.hpp"
 #include "agent/model.hpp"
 #include "played_model.hpp"
 #include "model_server.hpp"
@@ -151,6 +154,37 @@ ProcUsage usage(pid_t pid) {
 #endif
 
 } // namespace
+
+#if defined(__linux__)
+TEST_CASE("agent loop: node children do not inherit the named model key") {
+    struct Environment {
+        std::vector<std::pair<std::string, std::optional<std::string>>> old;
+        void set(const char* name, const char* value) {
+            const char* previous = std::getenv(name);
+            old.emplace_back(name, previous ? std::optional<std::string>(previous) : std::nullopt);
+            setenv(name, value, 1);
+        }
+        ~Environment() {
+            for (const auto& [name, value] : old) {
+                if (value) setenv(name.c_str(), value->c_str(), 1);
+                else unsetenv(name.c_str());
+            }
+        }
+    } environment;
+    environment.set("DV_CLAUDE_KEY_ENVIRONMENT", "DV_MODEL_CHILD_FIXTURE_AUTH_ONLY");
+    environment.set("DV_MODEL_CHILD_FIXTURE_AUTH_ONLY", "fixture-only");
+    std::string error;
+    auto child = dv::code_process::ChildProcess::start(
+        {"/bin/sh", "-c", "test -z \"${DV_MODEL_CHILD_FIXTURE_AUTH_ONLY+x}\""}, {}, &error);
+    REQUIRE_MESSAGE(child, error);
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    while (child->alive() && std::chrono::steady_clock::now() < deadline) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    REQUIRE_FALSE(child->alive());
+    const int status = child->end();
+    REQUIRE(WIFEXITED(status));
+    CHECK(WEXITSTATUS(status) == 0);
+}
+#endif
 
 TEST_CASE("agent loop: real process takes its model defaults at startup") {
     struct Environment {
