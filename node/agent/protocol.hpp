@@ -53,6 +53,8 @@ enum class Msg : uint32_t {
     Again = 24,
     // Board process to the agent process: one of the agents' own systems, to run on its copy. Carries a RunRequest.
     Run = 25,
+    // Board process to the agent process: maker routes over their private connection, before any session.
+    MakerSetup = 26,
 };
 
 // The Clang CLI's socket, in a directory of the board's that only the node's user may enter.

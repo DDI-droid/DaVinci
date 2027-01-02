@@ -22,7 +22,7 @@ public:
 };
 
 using StreamFactory = std::function<std::unique_ptr<ModelStream>()>;
-std::unique_ptr<Model> streaming_model(ModelSettings settings, StreamFactory factory);
+std::unique_ptr<Model> streaming_model(ModelSettings settings, ModelRoute route, StreamFactory factory);
 std::string base64(std::span<const std::byte> bytes);
 std::vector<const Line*> lines(const ModelRequest& request);
 std::vector<const Line*> lines(const ConversationSnapshot& conversation);

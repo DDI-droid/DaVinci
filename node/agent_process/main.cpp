@@ -15,8 +15,6 @@ int main(int argc, char** argv) {
     defaults.effort = value("DV_MODEL_EFFORT");
     defaults.instructions = value("DV_MODEL_INSTRUCTIONS");
     defaults.tools_json = value("DV_MODEL_TOOLS");
-    defaults.key_environment = value("DV_MODEL_KEY_ENVIRONMENT");
-    defaults.key_file = value("DV_MODEL_KEY_FILE");
-    defaults.base_url = value("DV_MODEL_BASE_URL");
-    dv::agent_process::run_agent_process(argc, argv, {}, dv::agents::model_factory(std::move(defaults)));
+    auto routes = std::make_shared<dv::agents::ModelRoutes>();
+    dv::agent_process::run_agent_process(argc, argv, {}, dv::agents::model_factory(std::move(defaults), routes), routes.get());
 }

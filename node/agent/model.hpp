@@ -42,7 +42,6 @@ public:
 struct ModelSettings {
     // Tool schemas use objects with name, description and input_schema.
     std::string provider, model, effort, instructions, tools_json, form_json;
-    std::string key_environment, key_file, base_url;
 };
 
 struct ModelRoute {
@@ -55,13 +54,10 @@ struct ModelRoutes {
 std::vector<std::byte> encode_model_settings(const ModelSettings& settings);
 std::vector<std::byte> encode_model_routes(const ModelRoutes& routes);
 bool decode_model_routes(std::span<const std::byte> bytes, ModelRoutes& routes);
-std::unique_ptr<Model> claude_model(ModelSettings settings);
-std::unique_ptr<Model> claude_model(ModelSettings settings, ModelRoute route);
-std::unique_ptr<Model> openai_model(ModelSettings settings);
-std::unique_ptr<Model> openai_model(ModelSettings settings, ModelRoute route);
+std::unique_ptr<Model> claude_model(ModelSettings settings, ModelRoute route = {});
+std::unique_ptr<Model> openai_model(ModelSettings settings, ModelRoute route = {});
 
 using ModelFactory = std::function<std::unique_ptr<Model>(std::span<const std::byte>)>;
-ModelFactory model_factory(ModelSettings defaults = {});
-ModelFactory model_factory(ModelSettings defaults, std::shared_ptr<const ModelRoutes> routes);
+ModelFactory model_factory(ModelSettings defaults = {}, std::shared_ptr<const ModelRoutes> routes = {});
 
 } // namespace dv::agents

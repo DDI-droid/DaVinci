@@ -95,6 +95,24 @@ bool has_kind(FakeBoard& b, Id agent, agents::Kind kind) {
     return entries && std::any_of(entries->begin(), entries->end(), [&](const auto& entry) { return entry.kind == uint8_t(kind); });
 }
 
+struct MakerEnvironment {
+    std::vector<std::pair<std::string, std::optional<std::string>>> old;
+    MakerEnvironment(const char* variable, const std::string& address) {
+        for (const auto& [name, value] : std::vector<std::pair<std::string, std::string>>{
+                 {"DV_CLAUDE_KEY_ENVIRONMENT", variable}, {"DV_CLAUDE_KEY_FILE", ""}, {"DV_CLAUDE_BASE_URL", address}}) {
+            const char* previous = std::getenv(name.c_str());
+            old.emplace_back(name, previous ? std::optional<std::string>(previous) : std::nullopt);
+            setenv(name.c_str(), value.c_str(), 1);
+        }
+    }
+    ~MakerEnvironment() {
+        for (const auto& [name, value] : old) {
+            if (value) setenv(name.c_str(), value->c_str(), 1);
+            else unsetenv(name.c_str());
+        }
+    }
+};
+
 bool trace(const std::string& path, uint64_t turn, uint64_t& ns, size_t& conversations) {
     std::ifstream in(path);
     std::string line;
@@ -202,8 +220,13 @@ TEST_CASE("agent loop: real process takes its model defaults at startup") {
         }
     } environment;
     constexpr const char* fixture_variable = "DV_DEFAULT_MODEL_FIXTURE_AUTH_ONLY";
-    model_test::Server server(std::vector<model_test::Reply>{{model_test::claude_tool_with_reasoning(), 200, {}, false},
-                                                             {model_test::claude_tool_with_reasoning(), 200, {}, false}});
+    const std::string answer =
+        "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_default\",\"type\":\"message\",\"role\":\"assistant\",\"content\":[],\"model\":\"fixture-model\",\"usage\":{\"input_tokens\":1,\"output_tokens\":1}}}\n\n"
+        "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n"
+        "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"hello\"}}\n\n"
+        "event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n"
+        "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n";
+    model_test::Server server(std::vector<model_test::Reply>{{answer, 200, {}, false}, {answer, 200, {}, false}});
     REQUIRE(server.ready());
     environment.set(fixture_variable, std::to_string(getpid()));
     environment.set("DV_MODEL_PROVIDER", "claude");
@@ -211,9 +234,9 @@ TEST_CASE("agent loop: real process takes its model defaults at startup") {
     environment.set("DV_MODEL_EFFORT", "low");
     environment.set("DV_MODEL_INSTRUCTIONS", "Use the supplied defaults.");
     environment.set("DV_MODEL_TOOLS", "[]");
-    environment.set("DV_MODEL_KEY_ENVIRONMENT", fixture_variable);
-    environment.set("DV_MODEL_KEY_FILE", "");
-    environment.set("DV_MODEL_BASE_URL", server.url());
+    environment.set("DV_CLAUDE_KEY_ENVIRONMENT", fixture_variable);
+    environment.set("DV_CLAUDE_KEY_FILE", "");
+    environment.set("DV_CLAUDE_BASE_URL", server.url());
     agent_board::AgentBoard board;
     REQUIRE(board.attach());
     Id agent;
@@ -235,8 +258,6 @@ TEST_CASE("agent loop: real process takes its model defaults at startup") {
     settings.provider = "claude";
     settings.model = "fixture-override";
     settings.instructions = "Use the agent's own settings.";
-    settings.key_environment = fixture_variable;
-    settings.base_url = server.url();
     const auto bytes = agents::encode_model_settings(settings);
     auto identity = *board.world->get<agents::Identity>(agent);
     identity.model = board.world->payloads().put(bytes.data(), bytes.size(), board.world->step_number());
@@ -270,8 +291,7 @@ TEST_CASE("agent loop: real model process receives tool results and finishes") {
     settings.model = "fixture-model";
     settings.instructions = "You are a test agent.";
     settings.tools_json = R"([{"name":"first","description":"first tool","input_schema":{"type":"object","properties":{"n":{"type":"number"}}}},{"name":"second","description":"second tool","input_schema":{"type":"object","properties":{"n":{"type":"number"}}}}])";
-    settings.key_environment = variable;
-    settings.base_url = server.url();
+    MakerEnvironment maker(variable, server.url());
     const auto bytes = agents::encode_model_settings(settings);
     REQUIRE_FALSE(bytes.empty());
     agent_board::AgentBoard board;
@@ -349,8 +369,7 @@ TEST_CASE("agent loop: measure real model request and streamed piece cost") {
     settings.provider = "claude";
     settings.model = "fixture-model";
     settings.instructions = "You are a test agent.";
-    settings.key_environment = variable;
-    settings.base_url = server.url();
+    MakerEnvironment maker(variable, server.url());
     const auto bytes = agents::encode_model_settings(settings);
     REQUIRE_FALSE(bytes.empty());
     agent_board::AgentBoard board;

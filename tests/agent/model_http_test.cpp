@@ -34,6 +34,30 @@ constexpr const char* kFixtureVariable = "DV_MODEL_STREAM_FIXTURE_AUTH_ONLY";
 
 std::string fixture_value() { return "fixture-" + std::to_string(getpid()); }
 
+struct FixtureSettings : dv::agents::ModelSettings {
+    std::string key_environment, key_file, base_url;
+};
+using ModelSettings = FixtureSettings;
+
+ModelRoute fixture_route(const FixtureSettings& settings) {
+    ModelRoute route;
+    route.base_url = settings.base_url;
+    if (!settings.key_file.empty()) {
+        std::ifstream file(settings.key_file, std::ios::binary);
+        if (file) std::getline(file, route.key);
+    } else if (const char* value = std::getenv(settings.key_environment.c_str())) route.key = value;
+    return route;
+}
+
+std::unique_ptr<Model> claude_model(FixtureSettings settings) {
+    auto route = fixture_route(settings);
+    return dv::agents::claude_model(std::move(settings), std::move(route));
+}
+std::unique_ptr<Model> openai_model(FixtureSettings settings) {
+    auto route = fixture_route(settings);
+    return dv::agents::openai_model(std::move(settings), std::move(route));
+}
+
 struct FixtureEnvironment {
     FixtureEnvironment() { setenv(kFixtureVariable, fixture_value().c_str(), 1); }
     ~FixtureEnvironment() { unsetenv(kFixtureVariable); }
@@ -503,9 +527,6 @@ void check_reload(bool claude) {
     const auto second = model->start(request);
     REQUIRE(second);
     CHECK(second != first);
-    while (!server.received() && std::chrono::steady_clock::now() < deadline) std::this_thread::sleep_for(1ms);
-    REQUIRE(server.received() == 1);
-    server.release();
     bool error = false, done = false;
     while (model->active() && std::chrono::steady_clock::now() < deadline) {
         for (const auto& event : model->poll()) {
@@ -521,8 +542,9 @@ void check_reload(bool claude) {
         if (event.piece.kind == ModelEventKind::End) done = true;
     }
     REQUIRE_FALSE(model->active());
-    CHECK_FALSE(error);
+    CHECK(error);
     CHECK(done);
+    CHECK(server.received() == 0);
 }
 
 void check_file_reload(bool claude) {
@@ -581,9 +603,9 @@ void check_file_reload(bool claude) {
     }
     take(model->poll(), second);
     REQUIRE_FALSE(model->active());
-    CHECK(error);
+    CHECK_FALSE(error);
     CHECK(ended);
-    CHECK(server.received() == 1);
+    CHECK(server.received() == 2);
 }
 
 void check_failure(bool claude, int kind) {
@@ -832,7 +854,7 @@ class FinishedStream final : public ModelStream {
 public:
     explicit FinishedStream(std::promise<void>& destroyed) : destroyed_(destroyed) {}
     ~FinishedStream() override { destroyed_.set_value(); }
-    Json request(const ModelRequest&, const ModelSettings&) override { return Json::object(); }
+    Json request(const ModelRequest&, const dv::agents::ModelSettings&) override { return Json::object(); }
     void event(const Json&, const Emit& emit) override {
         ended_ = true;
         emit({ModelEventKind::End, {}, {}}, {});
@@ -991,14 +1013,13 @@ TEST_CASE("model streams: completed calls with queued events remain active") {
     FixtureEnvironment environment;
     model_test::Server server("data: {\"type\":\"finish\"}\n\n");
     REQUIRE(server.ready());
-    ModelSettings settings;
+    dv::agents::ModelSettings settings;
     settings.provider = "claude";
     settings.model = "fixture-model";
-    settings.base_url = server.url();
-    settings.key_environment = kFixtureVariable;
+    ModelRoute route{fixture_value(), server.url()};
     std::promise<void> destroyed;
     auto ready = destroyed.get_future();
-    auto model = streaming_model(std::move(settings), [&] { return std::make_unique<FinishedStream>(destroyed); });
+    auto model = streaming_model(std::move(settings), std::move(route), [&] { return std::make_unique<FinishedStream>(destroyed); });
     REQUIRE(model->start(ModelRequest{}));
     server.release();
     REQUIRE(ready.wait_for(15s) == std::future_status::ready);
@@ -1064,12 +1085,12 @@ TEST_CASE("model streams: each agent keeps its own model settings") {
     SUBCASE("OpenAI") { check_agent_settings(false); }
 }
 
-TEST_CASE("model streams: environment credentials are read at each call") {
+TEST_CASE("model streams: maker key is fixed for the model lifetime") {
     SUBCASE("Claude") { check_reload(true); }
     SUBCASE("OpenAI") { check_reload(false); }
 }
 
-TEST_CASE("model streams: named credential files are read at each call") {
+TEST_CASE("model streams: maker key remains after the source is removed") {
     SUBCASE("Claude") { check_file_reload(true); }
     SUBCASE("OpenAI") { check_file_reload(false); }
 }
