@@ -13,6 +13,7 @@ add_executable(dv_tests
   drawing_size_test.cpp
   float_test.cpp
   hid_test.cpp
+  hud_test.cpp
   ink_test.cpp
   input_test.cpp
   input_review_test.cpp
