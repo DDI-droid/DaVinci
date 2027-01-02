@@ -29,6 +29,7 @@ std::vector<std::byte> encode_model_settings(const ModelSettings& settings) {
     out.str(settings.effort);
     out.str(settings.instructions);
     out.str(settings.tools_json);
+    out.str(settings.form_json);
     out.str(settings.key_environment);
     out.str(settings.key_file);
     out.str(settings.base_url);
@@ -51,6 +52,7 @@ ModelFactory model_factory(ModelSettings defaults) {
             read(settings.effort);
             read(settings.instructions);
             read(settings.tools_json);
+            read(settings.form_json);
             read(settings.key_environment);
             read(settings.key_file);
             read(settings.base_url);
@@ -180,8 +182,10 @@ bool quota(const Call& call) {
     const std::string type = error.contains("type") && error["type"].is_string() ? error["type"].get<std::string>() : "";
     if (type == "insufficient_quota" || type == "billing_error" || code.find("spend_limit") != std::string::npos ||
         code.find("usage_limit") != std::string::npos || code == "credit_balance_exhausted") return true;
-    if (error.contains("details") && error["details"].is_object())
-        return error["details"].value("error_code", std::string{}) == "enforced_spend_limit_reached";
+    if (error.contains("details") && error["details"].is_object()) {
+        const Json& details = error["details"];
+        return details.contains("error_code") && details["error_code"].is_string() && details["error_code"] == "enforced_spend_limit_reached";
+    }
     return false;
 }
 
@@ -195,7 +199,7 @@ std::string error_text(const Call& call, CURLcode code) {
     return "The model response ended before it was complete.";
 }
 
-size_t on_header(char* bytes, size_t size, size_t count, void* user) {
+size_t read_header(char* bytes, size_t size, size_t count, void* user) {
     auto& call = *static_cast<Call*>(user);
     const size_t length = size * count;
     std::string_view line(bytes, length);
@@ -226,15 +230,20 @@ size_t on_header(char* bytes, size_t size, size_t count, void* user) {
     return length;
 }
 
-size_t on_data(char* bytes, size_t size, size_t count, void* user) {
+size_t on_header(char* bytes, size_t size, size_t count, void* user) noexcept {
+    try { return read_header(bytes, size, count, user); }
+    catch (...) { static_cast<Call*>(user)->bad_stream = true; return 0; }
+}
+
+size_t on_data(char* bytes, size_t size, size_t count, void* user) noexcept {
     auto& call = *static_cast<Call*>(user);
     const size_t length = size * count;
     if (call.cancelled) return 0;
-    if (call.status != 200) {
-        if (call.error_body.size() < 65536) call.error_body.append(bytes, std::min(length, size_t(65536) - call.error_body.size()));
-        return length;
-    }
     try {
+        if (call.status != 200) {
+            if (call.error_body.size() < 65536) call.error_body.append(bytes, std::min(length, size_t(65536) - call.error_body.size()));
+            return length;
+        }
         for (size_t i = 0; i < length; ++i) {
             if (bytes[i] != '\n') { call.line.push_back(bytes[i]); continue; }
             if (!call.line.empty() && call.line.back() == '\r') call.line.pop_back();
@@ -392,44 +401,64 @@ private:
         if (code != CURLE_OK || call->bad_stream || call->status != 200 || !call->stream->ended()) call->error(error_text(*call, code));
         call->finish();
     }
-    void run() {
+    void fail(const std::shared_ptr<Call>& call) noexcept {
+        try { cleanup(call); } catch (...) {}
+        try { call->error("The model connection encountered an unexpected error."); } catch (...) {}
+        try { call->finish(); } catch (...) {}
+    }
+    void run() noexcept {
         while (!stopping_) {
             std::deque<std::shared_ptr<Call>> incoming, cancelled;
-            {
-                std::lock_guard lock(mutex_);
-                incoming.swap(incoming_);
-                cancelled.swap(cancelled_);
+            try {
+                {
+                    std::lock_guard lock(mutex_);
+                    incoming.swap(incoming_);
+                    cancelled.swap(cancelled_);
+                }
+                while (!cancelled.empty()) {
+                    auto call = cancelled.front();
+                    cancelled.pop_front();
+                    try { cleanup(call); std::erase(waiting_, call); call->finish(); }
+                    catch (...) { fail(call); }
+                }
+                while (!incoming.empty()) {
+                    auto call = incoming.front();
+                    incoming.pop_front();
+                    try {
+                        bool done = false;
+                        { std::lock_guard lock(call->done_mutex); done = call->done; }
+                        if (!done) begin(call);
+                    } catch (...) { fail(call); }
+                }
+                const auto now = Clock::now();
+                for (auto it = waiting_.begin(); it != waiting_.end();) {
+                    if ((*it)->retry_at > now) { ++it; continue; }
+                    auto call = *it;
+                    it = waiting_.erase(it);
+                    try { begin(call); } catch (...) { fail(call); }
+                }
+                int running = 0;
+                curl_multi_perform(multi_, &running);
+                int remaining = 0;
+                while (CURLMsg* message = curl_multi_info_read(multi_, &remaining)) {
+                    if (message->msg != CURLMSG_DONE) continue;
+                    auto found = active_.find(message->easy_handle);
+                    if (found != active_.end()) {
+                        auto call = found->second;
+                        try { complete(call, message->data.result); } catch (...) { fail(call); }
+                    }
+                }
+                curl_multi_poll(multi_, nullptr, 0, 50, nullptr);
+            } catch (...) {
+                for (const auto& call : incoming) fail(call);
+                for (const auto& call : cancelled) fail(call);
+                while (!active_.empty()) { auto call = active_.begin()->second; fail(call); }
+                for (const auto& call : waiting_) fail(call);
+                waiting_.clear();
             }
-            for (auto& call : cancelled) {
-                cleanup(call);
-                std::erase(waiting_, call);
-                call->finish();
-            }
-            for (auto& call : incoming) {
-                bool done = false;
-                { std::lock_guard lock(call->done_mutex); done = call->done; }
-                if (!done) begin(call);
-            }
-            const auto now = Clock::now();
-            for (auto it = waiting_.begin(); it != waiting_.end();) {
-                if ((*it)->retry_at > now) { ++it; continue; }
-                auto call = *it;
-                it = waiting_.erase(it);
-                begin(call);
-            }
-            int running = 0;
-            curl_multi_perform(multi_, &running);
-            int remaining = 0;
-            while (CURLMsg* message = curl_multi_info_read(multi_, &remaining)) {
-                if (message->msg != CURLMSG_DONE) continue;
-                auto found = active_.find(message->easy_handle);
-                if (found != active_.end()) { auto call = found->second; complete(call, message->data.result); }
-            }
-            curl_multi_poll(multi_, nullptr, 0, 50, nullptr);
         }
-        for (auto& [easy, call] : active_) { (void)easy; call->cancelled = true; }
-        while (!active_.empty()) { auto call = active_.begin()->second; cleanup(call); call->finish(); }
-        for (auto& call : waiting_) call->finish();
+        while (!active_.empty()) { auto call = active_.begin()->second; call->cancelled = true; fail(call); }
+        for (const auto& call : waiting_) { call->cancelled = true; fail(call); }
     }
     CURLM* multi_ = nullptr;
     std::thread worker_;
@@ -480,7 +509,7 @@ public:
         result.swap(shared_->events);
         return result;
     }
-    bool active() const override { std::lock_guard lock(shared_->mutex); return !shared_->calls.empty(); }
+    bool active() const override { std::lock_guard lock(shared_->mutex); return !shared_->calls.empty() || !shared_->events.empty(); }
 private:
     std::shared_ptr<const ModelSettings> settings_;
     StreamFactory factory_;

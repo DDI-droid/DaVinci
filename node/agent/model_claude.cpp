@@ -17,6 +17,8 @@ public:
             result["output_config"] = {{"effort", settings.effort}};
             result["thinking"] = {{"type", "adaptive"}};
         }
+        if (!settings.form_json.empty()) result["output_config"]["format"] = {{"type", "json_schema"}, {"schema", Json::parse(settings.form_json)}};
+        result["cache_control"] = {{"type", "ephemeral"}};
         if (!settings.instructions.empty())
             result["system"] = Json::array({{{"type", "text"}, {"text", settings.instructions}, {"cache_control", {{"type", "ephemeral"}}}}});
         if (!settings.tools_json.empty()) {
@@ -71,7 +73,11 @@ public:
             Json& block = blocks_[index];
             const Json& delta = event.at("delta");
             const std::string kind = delta.value("type", std::string{});
-            if (kind == "text_delta") emit({ModelEventKind::Text, {}, delta.value("text", std::string{})}, {});
+            if (kind == "text_delta") {
+                const std::string text = delta.value("text", std::string{});
+                answered_ = answered_ || !text.empty();
+                emit({ModelEventKind::Text, {}, text}, {});
+            }
             else if (kind == "thinking_delta") block["thinking"] = block.value("thinking", std::string{}) + delta.value("thinking", std::string{});
             else if (kind == "signature_delta") block["signature"] = block.value("signature", std::string{}) + delta.value("signature", std::string{});
             else if (kind == "input_json_delta") arguments_[index] += delta.value("partial_json", std::string{});
@@ -86,6 +92,7 @@ public:
             } else if (kind == "tool_use") {
                 if (!arguments_[index].empty()) block["input"] = Json::parse(arguments_[index]);
                 const Json tool = {{"name", block.value("name", std::string{})}, {"arguments", block["input"]}};
+                answered_ = true;
                 emit({ModelEventKind::Tool, {}, tool.dump(), {"claude", block.dump()}}, {});
             }
             blocks_.erase(found);
@@ -94,6 +101,7 @@ public:
             if (event.contains("usage")) { usage(event["usage"]); usage_.available = true; }
         } else if (type == "message_stop") {
             ended_ = true;
+            if (!answered_) emit({ModelEventKind::Error, {}, "The model returned an empty answer."}, {});
             emit({ModelEventKind::End, {}, {}}, usage_);
         } else if (type == "error") {
             ended_ = true;
@@ -112,7 +120,7 @@ private:
     std::map<int, Json> blocks_;
     std::map<int, std::string> arguments_;
     ModelUsage usage_;
-    bool ended_ = false;
+    bool ended_ = false, answered_ = false;
 };
 
 } // namespace

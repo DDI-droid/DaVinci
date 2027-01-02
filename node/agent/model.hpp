@@ -41,7 +41,7 @@ public:
 
 struct ModelSettings {
     // Tool schemas use objects with name, description and input_schema.
-    std::string provider, model, effort, instructions, tools_json;
+    std::string provider, model, effort, instructions, tools_json, form_json;
     std::string key_environment, key_file, base_url;
 };
 
