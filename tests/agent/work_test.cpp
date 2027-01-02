@@ -84,6 +84,17 @@ TEST_CASE("work: supporting quotes must come from the person's lines") {
     CHECK_FALSE(agents::work::stands("make the moon", lines));
 }
 
+TEST_CASE("work: a stale look can only contribute the first question") {
+    using agents::work::LookUse;
+    using agents::work::Stand;
+    const Stand at{4, 2, false};
+    CHECK(agents::work::look_use(at, at, false) == LookUse::Fresh);
+    CHECK(agents::work::look_use(at, Stand{5, 2, false}, false) == LookUse::FirstQuestion);
+    CHECK(agents::work::look_use(at, Stand{4, 2, true}, false) == LookUse::FirstQuestion);
+    CHECK(agents::work::look_use(at, Stand{5, 2, false}, true) == LookUse::Ignore);
+    CHECK(agents::work::look_use(at, Stand{4, 3, false}, false) == LookUse::Ignore);
+}
+
 TEST_CASE("work: a person's structured turn speaks and creates named work") {
     WorkBoard b;
     REQUIRE(b.attach());
