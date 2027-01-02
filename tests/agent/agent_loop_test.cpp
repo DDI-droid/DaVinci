@@ -246,7 +246,10 @@ TEST_CASE("agent loop: real process takes its model defaults at startup") {
     server.release();
     REQUIRE(agents::send(*board.world, agent, board.counted, "hello with defaults"));
     REQUIRE(board.step_until([&] { return server.received() >= 1; }));
-    const auto body = server.request(0).body;
+    const auto captured = server.request(0);
+    const auto body = captured.body;
+    const bool maker_key_arrived = captured.headers.find("x-api-key: " + std::to_string(getpid()) + "\r\n") != std::string::npos;
+    CHECK(maker_key_arrived);
     CHECK(body.find("fixture-default") != std::string::npos);
     CHECK(body.find("Use the supplied defaults.") != std::string::npos);
     CHECK(body.find("hello with defaults") != std::string::npos);
@@ -1296,12 +1299,21 @@ TEST_CASE("agent loop: changing the model keeps outstanding tool calls distinct"
     REQUIRE(agent);
     agents::ModelScript first, second;
     first.calls = {{{0, agents::ModelEventKind::Tool, {}, "first tool"}}};
-    second.calls = {{}, {{0, agents::ModelEventKind::Tool, {}, "second tool"}}, {}, {{0, agents::ModelEventKind::Text, {}, "after both"}}};
+    second.calls = {{}, {}, {{0, agents::ModelEventKind::Tool, {}, "second tool"}}, {{0, agents::ModelEventKind::Text, {}, "after both"}}};
     play(b, agent, first);
     REQUIRE(agents::send(*b.world, agent, b.counted, "one"));
     REQUIRE(b.step_until([&] { return has_text(b, agent, "first tool"); }));
+    const auto before = agents::history(*b.world, agent);
+    REQUIRE(before);
+    const auto first_tool = std::find_if(before->begin(), before->end(), [](const auto& entry) { return entry.text == "first tool"; });
+    REQUIRE(first_tool != before->end());
+    const uint64_t first_call = first_tool->call;
     play(b, agent, second);
     REQUIRE(agents::send(*b.world, agent, b.counted, "two"));
+    REQUIRE(b.step_until([&] { return has_text(b, agent, "two"); }));
+    for (int i = 0; i != 20; ++i) b.step();
+    CHECK_FALSE(has_text(b, agent, "second tool"));
+    REQUIRE(agents::send(*b.world, agent, b.other, "first result", first_call, uint8_t(agents::Kind::Result)));
     REQUIRE(b.step_until([&] { return has_text(b, agent, "second tool"); }));
     const pid_t process = b.code_process_controller->host().agent_process().pid();
     REQUIRE(process > 0);
@@ -1309,7 +1321,7 @@ TEST_CASE("agent loop: changing the model keeps outstanding tool calls distinct"
     REQUIRE(b.step_until([&] { return has_text(b, agent, "after both"); }));
     const auto entries = agents::history(*b.world, agent);
     REQUIRE(entries);
-    CHECK(std::count_if(entries->begin(), entries->end(), [](const auto& entry) { return entry.text == "Interrupted by a restart."; }) == 2);
+    CHECK(std::count_if(entries->begin(), entries->end(), [](const auto& entry) { return entry.text == "Interrupted by a restart."; }) == 1);
 }
 
 TEST_CASE("agent loop: the agents' process starts again without making a new agent") {

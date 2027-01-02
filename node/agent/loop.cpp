@@ -175,6 +175,7 @@ struct AgentLoop {
 
     void configure() {
         if (config.model != model_hash) {
+            if (model && !config.replace_on_input && (!active.empty() || !outstanding.empty())) return;
             model_hash = config.model;
             model.reset();
             prepared.reset();
@@ -300,9 +301,9 @@ struct AgentLoop {
             if (!retry) recover();
             configure();
             if (!stops_initialized) { observed_stops = state.stops; stops_initialized = true; }
-            if (model && state.stops != observed_stops) {
+            if (state.stops != observed_stops) {
                 observed_stops = state.stops;
-                for (const auto& call : active) model->cancel(call.id);
+                if (model) for (const auto& call : active) model->cancel(call.id);
                 active.clear();
                 buffered.clear();
                 prepared.reset();
