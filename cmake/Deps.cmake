@@ -29,6 +29,9 @@ endif()
 # FTXUI 7.0.3 (MIT) supplies the terminal and its screen buffer.
 if(DV_BUILD_TESTS OR (DV_BUILD_NODE AND DV_BUILD_CODE_PROCESS))
   include(FetchContent)
+  include(${PROJECT_SOURCE_DIR}/cmake/Opening.cmake)
+  add_library(dv_view_opening INTERFACE)
+  target_include_directories(dv_view_opening INTERFACE ${PROJECT_BINARY_DIR}/generated)
   set(FTXUI_ENABLE_INSTALL OFF CACHE BOOL "" FORCE)
   FetchContent_Declare(ftxui
     GIT_REPOSITORY https://github.com/ArthurSonzogni/FTXUI.git

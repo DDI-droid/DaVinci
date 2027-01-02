@@ -27,6 +27,15 @@ std::vector<std::string> picture(const View& view, int width) {
 
 } // namespace
 
+TEST_CASE("agent view opening: stand-in first and last frames") {
+    const auto first = opening::frame(0);
+    const auto last = opening::frame(opening::frames - 1);
+    REQUIRE(first.size() == 1);
+    REQUIRE(last.size() == 1);
+    CHECK(first[0] == "D                   ");
+    CHECK(last[0] == "DaVinci Engine      ");
+}
+
 TEST_CASE("agent view drawing: home at 80 and 120 columns") {
     View view;
     for (int width : {80, 120}) {

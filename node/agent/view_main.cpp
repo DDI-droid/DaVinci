@@ -1,3 +1,4 @@
+#include <fcntl.h>
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <unistd.h>
@@ -84,7 +85,7 @@ struct Shared {
     std::string folder;
     uint64_t agent = 0, generation = 0;
     int fd = -1;
-    bool done = false;
+    bool done = false, opening = false;
 
     void disconnect() {
         ++generation;
@@ -248,6 +249,14 @@ int main(int argc, char** argv) {
         });
     }
     if (!chosen.empty() && board == shared.boards.end()) { std::fputs("There is no such board.\n", stderr); return 1; }
+    std::error_code data_error;
+    std::filesystem::create_directories(data, data_error);
+    const int mark = open((data + "/view-opening").c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+    if (mark >= 0) {
+        close(mark);
+        shared.opening = opening::frames > 1;
+        if (shared.opening) shared.view.opening_frame = 0;
+    }
     if (board != shared.boards.end()) {
         shared.folder = board->folder;
         shared.view.board = board->name;
@@ -309,6 +318,7 @@ int main(int argc, char** argv) {
         if (!command.empty() && command[0] == '/')
             field = ftxui::vbox(ftxui::text("/board  /main  /agents  /agent-tree  /ecs  /help  /exit") | ftxui::dim, field);
         View copy = shared.view;
+        copy.terminal_width = app.dimx();
         const auto now = StateClock::Clock::now();
         for (const auto& [id, clock] : shared.clocks) {
             const auto elapsed = clock.since(now);
@@ -321,6 +331,11 @@ int main(int argc, char** argv) {
     auto component = ftxui::CatchEvent(renderer, [&](ftxui::Event event) {
         std::lock_guard lock(shared.mutex);
         View& view = shared.view;
+        if (shared.opening && event != ftxui::Event::Custom) {
+            shared.opening = false;
+            view.opening_frame = opening::frames - 1;
+            return true;
+        }
         if (event == ftxui::Event::CtrlC) { app.Exit(); return true; }
         if (event == ftxui::Event::CtrlO) { view.full = !view.full; return true; }
         if (event == ftxui::Event::Escape) {
@@ -357,7 +372,11 @@ int main(int argc, char** argv) {
     std::atomic<bool> stop_clock{false};
     std::thread clock([&] {
         while (!stop_clock.load()) {
-            std::this_thread::sleep_for(1s);
+            std::this_thread::sleep_for(std::chrono::milliseconds(std::max(1, 1000 / opening::fps)));
+            {
+                std::lock_guard lock(shared.mutex);
+                if (shared.opening && ++shared.view.opening_frame >= opening::frames - 1) shared.opening = false;
+            }
             if (!stop_clock.load()) app.PostEvent(ftxui::Event::Custom);
         }
     });

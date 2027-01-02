@@ -8,6 +8,7 @@
 #include "agent/view_read.hpp"
 #include "agent/view_state.hpp"
 #include "ftxui/dom/elements.hpp"
+#include "dv_view_opening.hpp"
 
 namespace dv::agent_view {
 
@@ -22,6 +23,7 @@ struct View {
     Id selected_agent;
     size_t selected = 0, scroll = 0;
     bool full = false;
+    int opening_frame = opening::frames - 1, terminal_width = 80;
     std::string board, status, notice;
 };
 
@@ -43,7 +45,8 @@ inline ftxui::Element draw(const View& view, ftxui::Element input) {
     using namespace ftxui;
     Elements rows;
     if (view.screen == ScreenKind::Home) {
-        rows.push_back(text("DaVinci Engine") | bold);
+        if (view.terminal_width < opening::width) rows.push_back(text("DaVinci Engine") | bold);
+        else for (const auto& line : opening::frame(view.opening_frame)) rows.push_back(text(line) | bold);
         rows.push_back(text(""));
         rows.push_back(text("Cluster status unavailable"));
     } else if (view.screen == ScreenKind::Conversation) {
