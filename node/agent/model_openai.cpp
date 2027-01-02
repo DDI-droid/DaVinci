@@ -45,7 +45,7 @@ public:
                 }
                 return;
             }
-            if (kind != Kind::Message && kind != Kind::Said && kind != Kind::Heard && kind != Kind::Answer) return;
+            if (kind != Kind::Message && kind != Kind::Said && kind != Kind::Heard && kind != Kind::Answer && kind != Kind::Error) return;
             const char* role = kind == Kind::Heard || kind == Kind::Answer ? "assistant" : "user";
             if (line.pictures.empty()) { text(role, line.text); return; }
             Json content = Json::array();

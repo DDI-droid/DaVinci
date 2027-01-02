@@ -1248,6 +1248,83 @@ TEST_CASE("agent loop: an interrupted answer starts again from the whole saved h
     CHECK(has_text(b, agent, "part one"));
     CHECK_FALSE(has_text(b, agent, "old continuation"));
     CHECK(trace_count(script.trace_file, "start", 1) == 2);
+    const auto entries = agents::history(*b.world, agent);
+    REQUIRE(entries);
+    const auto close = std::find_if(entries->begin(), entries->end(), [](const auto& line) {
+        return line.kind == uint8_t(agents::Kind::Error) && line.text == "Interrupted by a restart.";
+    });
+    REQUIRE(close != entries->end());
+    CHECK(close < std::find_if(entries->begin(), entries->end(), [](const auto& line) { return line.text == "new answer"; }));
+    std::ifstream in(script.trace_file);
+    const std::string trace_text((std::istreambuf_iterator<char>(in)), {});
+    const auto start = trace_text.rfind("start ");
+    REQUIRE(start != std::string::npos);
+    CHECK(trace_text.find(" 9 0 Interrupted by a restart.\n", start) != std::string::npos);
+}
+
+TEST_CASE("agent loop: recovery closes a cut answer before continuing") {
+    bool tool = false;
+    SUBCASE("cut text") {}
+    SUBCASE("cut between tools") { tool = true; }
+    FakeBoard b;
+    REQUIRE(b.attach());
+    const Id agent = agent_for(b);
+    REQUIRE(agent);
+    agents::ModelScript script;
+    script.gate_file = b.dir.path + "/restart-close-gate";
+    script.trace_file = b.dir.path + "/restart-close-trace";
+    script.resume_after = tool ? "first tool" : "cut answer";
+    script.resume_call = 1;
+    script.calls = {{{0, tool ? agents::ModelEventKind::Tool : agents::ModelEventKind::Text, {}, script.resume_after},
+                     {0, tool ? agents::ModelEventKind::Tool : agents::ModelEventKind::Text, {}, "old continuation", 1}},
+                    {{0, agents::ModelEventKind::Text, {}, "second answer", 2}}};
+    play(b, agent, script);
+    REQUIRE(agents::send(*b.world, agent, b.counted, "first question"));
+    REQUIRE(b.step_until([&] { return has_text(b, agent, script.resume_after); }));
+    REQUIRE(agents::send(*b.world, agent, b.counted, "before restart"));
+    REQUIRE(b.step_until([&] { return has_text(b, agent, "before restart"); }));
+    const pid_t process = b.code_process_controller->host().agent_process().pid();
+    REQUIRE(process > 0);
+    REQUIRE(kill(process, SIGKILL) == 0);
+    REQUIRE(b.step_until([&] {
+        const auto entries = agents::history(*b.world, agent);
+        return entries && std::any_of(entries->begin(), entries->end(), [](const auto& line) {
+            return line.kind == uint8_t(agents::Kind::Error) && line.text == "Interrupted by a restart.";
+        });
+    }));
+    REQUIRE(b.step_until([&] {
+        std::ifstream in(script.trace_file);
+        const std::string text((std::istreambuf_iterator<char>(in)), {});
+        const auto start = text.rfind("start ");
+        return start != std::string::npos && text.find(" 9 0 Interrupted by a restart.\n", start) != std::string::npos;
+    }));
+    REQUIRE(agents::send(*b.world, agent, b.counted, "after restart"));
+    REQUIRE(b.step_until([&] { return has_text(b, agent, "after restart"); }));
+    std::ofstream(script.gate_file) << 2;
+    REQUIRE(b.step_until([&] { return has_text(b, agent, "second answer"); }));
+    CHECK_FALSE(has_text(b, agent, "old continuation"));
+    const auto entries = agents::history(*b.world, agent);
+    REQUIRE(entries);
+    auto position = [&](std::string_view text, agents::Kind kind) {
+        return std::find_if(entries->begin(), entries->end(), [&](const auto& line) { return line.kind == uint8_t(kind) && line.text == text; });
+    };
+    const auto before = position("before restart", agents::Kind::Message);
+    const auto close = position("Interrupted by a restart.", agents::Kind::Error);
+    const auto after = position("after restart", agents::Kind::Message);
+    const auto answer = position("second answer", agents::Kind::Answer);
+    REQUIRE(before != entries->end());
+    REQUIRE(close != entries->end());
+    REQUIRE(after != entries->end());
+    REQUIRE(answer != entries->end());
+    CHECK(before < close);
+    CHECK(close < after);
+    CHECK(after < answer);
+    if (tool) {
+        const auto result = position("Interrupted by a restart.", agents::Kind::Result);
+        REQUIRE(result != entries->end());
+        CHECK(before < result);
+        CHECK(result < close);
+    }
 }
 
 TEST_CASE("agent loop: a tool interrupted by a process crash is unknown and not repeated") {
@@ -1309,7 +1386,7 @@ TEST_CASE("agent loop: multiple tools in one call have distinct unknown outcomes
     REQUIRE(b.step_until([&] { return has_text(b, agent, "both unknown"); }));
     const auto entries = agents::history(*b.world, agent);
     REQUIRE(entries);
-    CHECK(std::count_if(entries->begin(), entries->end(), [](const auto& entry) { return entry.text == "Interrupted by a restart."; }) == 2);
+    CHECK(std::count_if(entries->begin(), entries->end(), [](const auto& entry) { return entry.kind == uint8_t(agents::Kind::Result) && entry.text == "Interrupted by a restart."; }) == 2);
 }
 
 TEST_CASE("agent loop: multiple tool results start one new call on their shared history") {
@@ -1358,7 +1435,7 @@ TEST_CASE("agent loop: a completed tool is not reported unknown") {
     REQUIRE(b.step_until([&] { return has_text(b, agent, "Interrupted by a restart."); }));
     const auto after = agents::history(*b.world, agent);
     REQUIRE(after);
-    CHECK(std::count_if(after->begin(), after->end(), [](const auto& entry) { return entry.text == "Interrupted by a restart."; }) == 1);
+    CHECK(std::count_if(after->begin(), after->end(), [](const auto& entry) { return entry.kind == uint8_t(agents::Kind::Result) && entry.text == "Interrupted by a restart."; }) == 1);
 }
 
 TEST_CASE("agent loop: changing the model keeps outstanding tool calls distinct") {
@@ -1390,7 +1467,7 @@ TEST_CASE("agent loop: changing the model keeps outstanding tool calls distinct"
     REQUIRE(b.step_until([&] { return has_text(b, agent, "after both"); }));
     const auto entries = agents::history(*b.world, agent);
     REQUIRE(entries);
-    CHECK(std::count_if(entries->begin(), entries->end(), [](const auto& entry) { return entry.text == "Interrupted by a restart."; }) == 1);
+    CHECK(std::count_if(entries->begin(), entries->end(), [](const auto& entry) { return entry.kind == uint8_t(agents::Kind::Result) && entry.text == "Interrupted by a restart."; }) == 1);
 }
 
 TEST_CASE("agent loop: the agents' process starts again without making a new agent") {

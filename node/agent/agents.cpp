@@ -119,7 +119,7 @@ void install(World& w) {
             next.stopped = 1;
             next.stop_input = ++next.input;
             next.answered = next.input;
-        } else if (kind != uint8_t(Kind::Heard) &&
+        } else if (kind != uint8_t(Kind::Heard) && !(kind == uint8_t(Kind::Error) && message.from == agent && message.call == 0) &&
                    (message.input < next.stop_input || (identity->replace_on_input && message.input != next.input))) {
             return;
         }

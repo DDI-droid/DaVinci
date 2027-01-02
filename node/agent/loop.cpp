@@ -134,7 +134,7 @@ struct AgentLoop {
     std::set<uint64_t> outstanding, told;
     std::shared_ptr<const HistoryChunk> checked_tail;
     uint64_t next_token = 0, seen = 0, observed_input = 0, partial_input = 0, observed_stops = 0;
-    bool recovered = false, initialized = false, stops_initialized = false, bad_model = false, retry = false, pushed = false;
+    bool recovered = false, answer_open = false, closing = false, initialized = false, stops_initialized = false, bad_model = false, retry = false, pushed = false;
     Hash128 model_hash, observed_words;
     std::unique_ptr<Model> model;
     std::shared_ptr<const ModelRequest> prepared;
@@ -162,11 +162,14 @@ struct AgentLoop {
         if (checked_tail && !chunk) {
             outstanding.clear();
             told.clear();
-            recovered = false;
+            answer_open = closing = recovered = false;
         }
         for (auto it = chunks.rbegin(); it != chunks.rend(); ++it) for (const Line& entry : (*it)->entries) {
-            if (entry.kind == uint8_t(Kind::Tool)) outstanding.insert(entry.call);
-            if (entry.kind == uint8_t(Kind::Result)) { outstanding.erase(entry.call); told.erase(entry.call); }
+            const auto kind = Kind(entry.kind);
+            if (kind == Kind::Answer || kind == Kind::Reasoning || kind == Kind::Tool || kind == Kind::Speech || kind == Kind::Handoff) answer_open = true;
+            if (kind == Kind::End || kind == Kind::Stop || kind == Kind::Error) { answer_open = false; closing = false; }
+            if (kind == Kind::Tool) outstanding.insert(entry.call);
+            if (kind == Kind::Result) { outstanding.erase(entry.call); told.erase(entry.call); }
         }
         checked_tail = own.tail;
         if (recovered) return;
@@ -174,8 +177,24 @@ struct AgentLoop {
             send(w, agent, {}, "Interrupted by a restart.", call, uint8_t(Kind::Result));
             pushed = true;
         }
-        if (outstanding.empty()) { recovered = true; next_token = own.max_call; seen = state.answered; }
-        else retry = true;
+        if (!outstanding.empty()) { retry = true; return; }
+        if (answer_open) {
+            if (!closing) {
+                Message message;
+                message.from = agent;
+                constexpr std::string_view reason = "Interrupted by a restart.";
+                message.text = w.payloads().put(reason.data(), reason.size(), w.step_number());
+                message.input = state.input;
+                message.kind = uint8_t(Kind::Error);
+                w.send(agent, message);
+                closing = pushed = true;
+            }
+            retry = true;
+            return;
+        }
+        recovered = true;
+        next_token = own.max_call;
+        seen = state.answered;
     }
 
     void configure() {
